@@ -52,7 +52,8 @@
       "deleteAll": "Удалить всё",
       "deleteAllAriaLabel": "Удалить всю историю",
       "deleteAllConfirm": "Удалить все беседы ({count})? Это действие нельзя отменить.",
-      "deleteAllFailed": "Не удалось удалить историю"
+      "deleteAllFailed": "Не удалось удалить историю",
+      "deleteConfirm": "Удалить «{title}»? Это действие нельзя отменить."
     },
     "fork": {
       "ariaLabel": "Ответвить разговор",

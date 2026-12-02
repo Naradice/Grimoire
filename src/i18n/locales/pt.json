@@ -52,7 +52,8 @@
       "deleteAll": "Excluir tudo",
       "deleteAllAriaLabel": "Excluir todo o histórico",
       "deleteAllConfirm": "Excluir todas as {count} conversas? Esta ação não pode ser desfeita.",
-      "deleteAllFailed": "Não foi possível excluir o histórico"
+      "deleteAllFailed": "Não foi possível excluir o histórico",
+      "deleteConfirm": "Excluir “{title}”? Esta ação não pode ser desfeita."
     },
     "fork": {
       "ariaLabel": "Bifurcar conversa",

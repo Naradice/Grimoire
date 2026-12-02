@@ -24,7 +24,8 @@ import {
   scheduleAnimationFrame,
   type ScheduledAnimationFrame,
 } from '../../utils/animationFrame';
-import type { HistoryConversationOpenState } from './controllers/ConversationController';
+import { clearHistorySearch, type HistoryConversationOpenState } from './controllers/ConversationController';
+import { isClickInsideOverlay } from './historyOverlayClick';
 import {
   InlineOrchestratorPlan,
   type OrchestratorPlanDecision,
@@ -830,6 +831,7 @@ export class GrimoireView extends ItemView {
   private closeHistoryDropdown(): void {
     this.historyDropdown?.removeClass('visible');
     this.historyDropdown?.setAttribute('aria-hidden', 'true');
+    if (this.historyDropdown) clearHistorySearch(this.historyDropdown);
     this.syncHistoryButtonState(false);
   }
 
@@ -1046,7 +1048,8 @@ export class GrimoireView extends ItemView {
     const activeDocument = this.containerEl.ownerDocument;
 
     // Document-level click to close dropdowns
-    this.registerDomEvent(activeDocument, 'click', () => {
+    this.registerDomEvent(activeDocument, 'click', (e) => {
+      if (isClickInsideOverlay(e.target)) return;
       this.closeHistoryDropdown();
     });
 

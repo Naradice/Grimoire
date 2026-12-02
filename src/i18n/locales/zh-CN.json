@@ -52,7 +52,8 @@
       "deleteAll": "全部删除",
       "deleteAllAriaLabel": "删除全部历史记录",
       "deleteAllConfirm": "要删除全部 {count} 个对话吗？此操作无法撤销。",
-      "deleteAllFailed": "无法删除历史记录"
+      "deleteAllFailed": "无法删除历史记录",
+      "deleteConfirm": "删除“{title}”？此操作无法撤销。"
     },
     "fork": {
       "ariaLabel": "分叉对话",

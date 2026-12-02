@@ -406,6 +406,11 @@ inert, which is the default right sidebar; above it the title's room froze at 31
 scanned the same 55 characters a 400px one did. 480 gives the title about 70 characters, inside the
 45-75 a reader scans; the full tab width this list carried before Nordic is what put it past that.
 
+Deleting one conversation asks first, naming it, as deleting all of them does. The search survives
+the redraw that follows, so several matches can be removed one after another, and is forgotten when
+the panel closes. A click in a dialog or a menu is not an outside click: both are attached to the
+document body, and answering the question must not close the panel that asked it.
+
 A 34px search row, then rows of 56px at radius 4 with a hover wash. The open conversation carries a
 1.5px accent leading rule. A row is two lines: the title has the first to itself, full width, and
 truncates; the second carries the monospace 11px time and the model that answered, `14:02 | GPT-5.4`,

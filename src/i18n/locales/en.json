@@ -52,7 +52,8 @@
       "deleteAll": "Delete all",
       "deleteAllAriaLabel": "Delete all history",
       "deleteAllConfirm": "Delete all {count} conversations? This cannot be undone.",
-      "deleteAllFailed": "Failed to delete history"
+      "deleteAllFailed": "Failed to delete history",
+      "deleteConfirm": "Delete “{title}”? This cannot be undone."
     },
     "fork": {
       "ariaLabel": "Fork conversation",

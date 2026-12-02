@@ -3,7 +3,11 @@ import '@/providers';
 import { createMockEl } from '@test/helpers/mockElement';
 import { Menu, Notice } from 'obsidian';
 
-import { ConversationController, type ConversationControllerDeps } from '@/features/chat/controllers/ConversationController';
+import {
+  clearHistorySearch,
+  ConversationController,
+  type ConversationControllerDeps,
+} from '@/features/chat/controllers/ConversationController';
 import { ChatState } from '@/features/chat/state/ChatState';
 import { requestTabRename } from '@/features/chat/ui/RenameTabModal';
 import { t } from '@/i18n/i18n';
@@ -1136,6 +1140,92 @@ describe('ConversationController', () => {
         await clickHandlers![0]({ stopPropagation: jest.fn() });
 
         expect(deps.plugin.deleteConversation).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('deleting one conversation from history', () => {
+      const conversations = [
+        { id: 'conv-1', providerId: 'claude', title: 'Fish research', createdAt: 1000, lastResponseAt: 3000, messageCount: 3, preview: 'Ocean notes' },
+        { id: 'conv-2', providerId: 'codex', title: 'Patch work', createdAt: 2000, lastResponseAt: 2000, messageCount: 4, preview: 'History layout' },
+      ];
+
+      function typeSearch(container: any, value: string): void {
+        const input = container.querySelector('.grimoire-history-search-input');
+        input.value = value;
+        input._eventListeners.get('input')![0]({ currentTarget: input });
+      }
+
+      async function clickDelete(container: any, conversationId: string): Promise<void> {
+        const button = getHistoryItem(container, conversationId).querySelector('.grimoire-delete-btn');
+        button!._eventListeners!.get('click')![0]({ stopPropagation: jest.fn() });
+        await flushPromises();
+      }
+
+      beforeEach(() => {
+        (confirm as jest.Mock).mockClear();
+        (deps.plugin.getConversationList as jest.Mock).mockReturnValue(conversations);
+      });
+
+      it('asks before deleting, naming the conversation', async () => {
+        const container = createMockEl();
+        controller.renderHistoryDropdown(container, { onSelectConversation: jest.fn() });
+
+        await clickDelete(container, 'conv-2');
+
+        expect(confirm).toHaveBeenCalledWith(
+          deps.plugin.app,
+          'Delete “Patch work”? This cannot be undone.',
+          'Delete',
+        );
+        expect(deps.plugin.deleteConversation).toHaveBeenCalledWith('conv-2');
+      });
+
+      it('keeps the conversation when the question is declined', async () => {
+        (confirm as jest.Mock).mockResolvedValueOnce(false);
+        const container = createMockEl();
+        controller.renderHistoryDropdown(container, { onSelectConversation: jest.fn() });
+
+        await clickDelete(container, 'conv-2');
+
+        expect(deps.plugin.deleteConversation).not.toHaveBeenCalled();
+      });
+
+      it('does not delete when a response started while the question was open', async () => {
+        (confirm as jest.Mock).mockImplementationOnce(async () => {
+          deps.state.isStreaming = true;
+          return true;
+        });
+        const container = createMockEl();
+        controller.renderHistoryDropdown(container, { onSelectConversation: jest.fn() });
+
+        await clickDelete(container, 'conv-2');
+
+        expect(deps.plugin.deleteConversation).not.toHaveBeenCalled();
+      });
+
+      it('keeps the search when the panel is emptied and redrawn', () => {
+        const container = createMockEl();
+        const options = { onSelectConversation: jest.fn() };
+        controller.renderHistoryDropdown(container, options);
+        typeSearch(container, 'patch');
+
+        container.empty();
+        controller.renderHistoryDropdown(container, options);
+
+        expect(container.querySelector('.grimoire-history-search-input').value).toBe('patch');
+        expect(getHistoryItems(container).map(getHistoryTitle)).toEqual(['Patch work']);
+      });
+
+      it('forgets the search once the panel closes', () => {
+        const container = createMockEl();
+        const options = { onSelectConversation: jest.fn() };
+        controller.renderHistoryDropdown(container, options);
+        typeSearch(container, 'patch');
+
+        clearHistorySearch(container);
+        controller.renderHistoryDropdown(container, options);
+
+        expect(getHistoryItems(container)).toHaveLength(2);
       });
     });
 

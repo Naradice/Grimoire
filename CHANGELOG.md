@@ -2,6 +2,12 @@
 
 User-facing changes by release.
 
+## 2.0.17 - Unreleased
+
+### Improved
+
+- Ask before deleting a single conversation from history. The history search now stays in place while you delete, and answering a dialog or using a menu no longer closes the panel.
+
 ## 2.0.16 - 2026-11-28
 
 ### Fixed

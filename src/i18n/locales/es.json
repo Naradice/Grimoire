@@ -52,7 +52,8 @@
       "deleteAll": "Eliminar todo",
       "deleteAllAriaLabel": "Eliminar todo el historial",
       "deleteAllConfirm": "¿Eliminar las {count} conversaciones? Esta acción no se puede deshacer.",
-      "deleteAllFailed": "No se pudo eliminar el historial"
+      "deleteAllFailed": "No se pudo eliminar el historial",
+      "deleteConfirm": "¿Eliminar “{title}”? Esta acción no se puede deshacer."
     },
     "fork": {
       "ariaLabel": "Bifurcar conversación",

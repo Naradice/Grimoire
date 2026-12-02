@@ -52,7 +52,8 @@
       "deleteAll": "Tout supprimer",
       "deleteAllAriaLabel": "Supprimer tout l’historique",
       "deleteAllConfirm": "Supprimer les {count} conversations ? Cette action est irréversible.",
-      "deleteAllFailed": "Impossible de supprimer l’historique"
+      "deleteAllFailed": "Impossible de supprimer l’historique",
+      "deleteConfirm": "Supprimer « {title} » ? Cette action est irréversible."
     },
     "fork": {
       "ariaLabel": "Bifurquer la conversation",

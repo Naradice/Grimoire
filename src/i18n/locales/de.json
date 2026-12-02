@@ -52,7 +52,8 @@
       "deleteAll": "Alle löschen",
       "deleteAllAriaLabel": "Gesamten Verlauf löschen",
       "deleteAllConfirm": "Alle {count} Unterhaltungen löschen? Dies kann nicht rückgängig gemacht werden.",
-      "deleteAllFailed": "Verlauf konnte nicht gelöscht werden"
+      "deleteAllFailed": "Verlauf konnte nicht gelöscht werden",
+      "deleteConfirm": "„{title}“ löschen? Dies kann nicht rückgängig gemacht werden."
     },
     "fork": {
       "ariaLabel": "Konversation verzweigen",

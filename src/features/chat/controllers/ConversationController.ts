@@ -151,6 +151,20 @@ function settleToolCallsLeftRunning(messages: readonly ChatMessage[]): void {
   }
 }
 
+/**
+ * What is typed into each history panel's search.
+ *
+ * Kept by container rather than on a controller: the view empties the panel
+ * before redrawing it, and a delete can move the redraw to another tab's
+ * controller, so neither the input nor the instance outlives it.
+ */
+const historySearchQueries = new WeakMap<HTMLElement, string>();
+
+/** Called when a history panel closes, so it opens on the whole list again. */
+export function clearHistorySearch(container: HTMLElement): void {
+  historySearchQueries.delete(container);
+}
+
 export class ConversationController {
   private deps: ConversationControllerDeps;
   private callbacks: ConversationCallbacks;
@@ -764,6 +778,7 @@ export class ConversationController {
     const isVisible = dropdown.hasClass('visible');
     if (isVisible) {
       dropdown.removeClass('visible');
+      clearHistorySearch(dropdown);
     } else {
       this.updateHistoryDropdown();
       dropdown.addClass('visible');
@@ -781,7 +796,10 @@ export class ConversationController {
     if (dropdown) {
       this.renderHistoryItems(dropdown, {
         onSelectConversation: (id) => this.switchTo(id),
-        onClose: () => dropdown.removeClass('visible'),
+        onClose: () => {
+          dropdown.removeClass('visible');
+          clearHistorySearch(dropdown);
+        },
         onRerender: () => this.updateHistoryDropdown(),
       });
       return;
@@ -886,10 +904,14 @@ export class ConversationController {
     };
 
     searchInput.addEventListener('input', (event) => {
-      renderList((event.currentTarget as HTMLInputElement).value);
+      const { value } = event.currentTarget as HTMLInputElement;
+      historySearchQueries.set(container, value);
+      renderList(value);
     });
 
-    renderList();
+    const query = historySearchQueries.get(container) ?? '';
+    searchInput.value = query;
+    renderList(query);
   }
 
   private async deleteAllHistory(
@@ -1116,7 +1138,7 @@ export class ConversationController {
       e.stopPropagation();
       runConversationAction(
         () => this.runHistoryAction(
-          () => this.deleteHistoryConversation(conv.id, options),
+          () => this.deleteHistoryConversation(conv, options),
           t('chat.ui.errors.deleteConversationFailed'),
         ),
         t('chat.ui.errors.deleteConversationFailed'),
@@ -1316,7 +1338,7 @@ export class ConversationController {
       .setTitle(t('common.delete'))
       .onClick(() => {
         void this.runHistoryAction(
-          () => this.deleteHistoryConversation(conversationId, options),
+          () => this.deleteHistoryConversation(conv, options),
           t('chat.ui.errors.deleteConversationFailed'),
         );
       }));
@@ -1325,11 +1347,22 @@ export class ConversationController {
   }
 
   private async deleteHistoryConversation(
-    conversationId: string,
+    conversation: ConversationMeta,
     options: HistoryRenderOptions,
   ): Promise<void> {
     const { plugin, state } = this.deps;
     if (state.isStreaming) return;
+
+    const conversationId = conversation.id;
+    const title = conversation.title?.trim()
+      || this.formatDate(this.getHistoryTimestamp(conversation));
+    const confirmed = await confirm(
+      plugin.app,
+      t('chat.history.deleteConfirm', { title }),
+      t('common.delete'),
+    );
+    // A response may have started while the question was open.
+    if (!confirmed || state.isStreaming) return;
 
     await plugin.deleteConversation(conversationId);
     options.onRerender();
