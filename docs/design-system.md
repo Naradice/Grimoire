@@ -411,6 +411,11 @@ the redraw that follows, so several matches can be removed one after another, an
 the panel closes. A click in a dialog or a menu is not an outside click: both are attached to the
 document body, and answering the question must not close the panel that asked it.
 
+With a project selected the list holds that project's conversations, and with none selected, those
+that belong to no project. Where that leaves any out, a band under the search names the scope and
+offers the rest. "Delete all" reaches only what is listed. The drawing does not show this band yet;
+it moves with the project tabs.
+
 A 34px search row, then rows of 56px at radius 4 with a hover wash. The open conversation carries a
 1.5px accent leading rule. A row is two lines: the title has the first to itself, full width, and
 truncates; the second carries the monospace 11px time and the model that answered, `14:02 | GPT-5.4`,

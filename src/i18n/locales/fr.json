@@ -548,6 +548,10 @@
         "switchOpenSession": "Basculer vers la session ouverte",
         "rename": "Renommer",
         "noneToResume": "Aucune conversation à reprendre",
+        "vaultScope": "Tout le coffre",
+        "showAll": "Tout afficher ({count} de plus)",
+        "showScoped": "Afficher uniquement cette portée",
+        "noneInScope": "Pas encore de discussion ici",
         "titleSourceModel": "Généré automatiquement",
         "titleSourceManual": "Manuel"
       },
@@ -1024,6 +1028,8 @@
       "add": "Ajouter un espace de travail",
       "delete": "Supprimer",
       "workspaceName": "Nom de l’espace de travail",
+      "workingFolder": "Dossier de travail",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Invite système de l’espace de travail",
       "vaultFolders": "Dossiers du coffre de l’espace",
       "vaultFiles": "Fichiers du coffre de l’espace",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Reprendre la conversation",
+      "showAll": "Afficher tous les projets",
       "empty": "Aucune conversation",
       "current": "Session actuelle"
     },

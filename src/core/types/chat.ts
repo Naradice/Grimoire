@@ -131,6 +131,8 @@ export interface PersistedAssistantResponseMetadata {
 export interface Conversation {
   id: string;
   providerId: ProviderId;
+  /** The project this conversation was started in. Fixed for its lifetime. */
+  projectId?: string;
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -177,6 +179,7 @@ export type TitleSource = 'fallback' | 'model' | 'manual';
 export interface ConversationMeta {
   id: string;
   providerId: ProviderId;
+  projectId?: string;
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -206,6 +209,7 @@ export interface ConversationMeta {
 export interface SessionMetadata {
   id: string;
   providerId?: ProviderId;
+  projectId?: string;
   title: string;
   titleGenerationStatus?: 'pending' | 'success' | 'failed';
   /** Where the current title came from. Absent on conversations older than the field. */

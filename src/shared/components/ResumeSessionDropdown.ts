@@ -13,6 +13,8 @@ import { t } from '../../i18n/i18n';
 export interface ResumeSessionDropdownCallbacks {
   onSelect: (conversationId: string) => void;
   onDismiss: () => void;
+  /** Present when conversations of other projects are left out of the list. */
+  onShowAll?: () => void;
 }
 
 export class ResumeSessionDropdown {
@@ -61,7 +63,7 @@ export class ResumeSessionDropdown {
         return true;
       case 'Enter':
       case 'Tab':
-        if (this.conversations.length > 0) {
+        if (this.itemCount() > 0) {
           e.preventDefault();
           this.selectItem();
           return true;
@@ -90,6 +92,10 @@ export class ResumeSessionDropdown {
   }
 
   private selectItem(): void {
+    if (this.callbacks.onShowAll && this.selectedIndex === this.conversations.length) {
+      this.callbacks.onShowAll();
+      return;
+    }
     if (this.conversations.length === 0) return;
     const selected = this.conversations[this.selectedIndex];
     if (!selected) return;
@@ -104,9 +110,14 @@ export class ResumeSessionDropdown {
   }
 
   private navigate(direction: number): void {
-    const maxIndex = this.conversations.length - 1;
+    const maxIndex = this.itemCount() - 1;
     this.selectedIndex = Math.max(0, Math.min(maxIndex, this.selectedIndex + direction));
     this.updateSelection();
+  }
+
+  /** The conversations, and the row that lifts the project filter. */
+  private itemCount(): number {
+    return this.conversations.length + (this.callbacks.onShowAll ? 1 : 0);
   }
 
   private updateSelection(): void {
@@ -135,7 +146,7 @@ export class ResumeSessionDropdown {
 
     if (this.conversations.length === 0) {
       this.dropdownEl.createDiv({ cls: 'grimoire-resume-empty', text: t('shared.resumeConversation.empty') });
-      return;
+      if (!this.callbacks.onShowAll) return;
     }
 
     const list = this.dropdownEl.createDiv({ cls: 'grimoire-resume-list' });
@@ -172,6 +183,24 @@ export class ResumeSessionDropdown {
         this.updateSelection();
       });
     }
+
+    this.renderShowAll(list);
+  }
+
+  private renderShowAll(list: HTMLElement): void {
+    const onShowAll = this.callbacks.onShowAll;
+    if (!onShowAll) return;
+
+    const index = this.conversations.length;
+    const item = list.createDiv({ cls: 'grimoire-resume-item grimoire-resume-show-all' });
+    if (index === this.selectedIndex) item.addClass('selected');
+    setIcon(item.createDiv({ cls: 'grimoire-resume-item-icon' }), 'list');
+    item.createDiv({ cls: 'grimoire-resume-item-title', text: t('shared.resumeConversation.showAll') });
+    item.addEventListener('click', () => onShowAll());
+    item.addEventListener('mouseenter', () => {
+      this.selectedIndex = index;
+      this.updateSelection();
+    });
   }
 
   private formatDate(timestamp: number): string {

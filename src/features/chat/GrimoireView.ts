@@ -996,7 +996,10 @@ export class GrimoireView extends ItemView {
     runtime: NonNullable<ReturnType<NonNullable<GrimoirePlugin['getApplicationRuntimeOrNull']>>>,
   ): Promise<boolean> {
     try {
-      const conversation = await this.plugin.createConversation({ providerId });
+      const conversation = await this.plugin.createConversation({
+        providerId,
+        projectId: this.plugin.getConversationSync(ownerId)?.projectId ?? null,
+      });
       const identity = opaqueAgentId();
       const runIdentity = agentRunId(`agr-${identity}`);
       runtime.agentDispatcher.rememberGoal(runIdentity, prompt);

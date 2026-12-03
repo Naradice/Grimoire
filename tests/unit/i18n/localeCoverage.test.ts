@@ -43,6 +43,7 @@ const SHARED_WITH_ENGLISH = new Set([
   'settings.customModelAliases.placeholder',
   'settings.agentEditor.namePlaceholder',
   'settings.agentEditor.options',
+  'settings.projectWorkspaces.workingFolderPlaceholder',
 ]);
 
 /**

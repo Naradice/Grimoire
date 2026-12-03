@@ -548,6 +548,10 @@
         "switchOpenSession": "Alternar para a sessão aberta",
         "rename": "Renomear",
         "noneToResume": "Nenhuma conversa para retomar",
+        "vaultScope": "Vault inteiro",
+        "showAll": "Mostrar tudo (mais {count})",
+        "showScoped": "Mostrar apenas este escopo",
+        "noneInScope": "Ainda não há chats aqui",
         "titleSourceModel": "Gerado automaticamente",
         "titleSourceManual": "Manual"
       },
@@ -1024,6 +1028,8 @@
       "add": "Adicionar espaço de trabalho",
       "delete": "Excluir",
       "workspaceName": "Nome do espaço de trabalho",
+      "workingFolder": "Pasta de trabalho",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Prompt de sistema do espaço",
       "vaultFolders": "Pastas do cofre do espaço",
       "vaultFiles": "Arquivos do cofre do espaço",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Retomar conversa",
+      "showAll": "Mostrar todos os projetos",
       "empty": "Nenhuma conversa",
       "current": "Sessão atual"
     },

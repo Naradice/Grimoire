@@ -548,6 +548,10 @@
         "switchOpenSession": "Zu geöffneter Sitzung wechseln",
         "rename": "Umbenennen",
         "noneToResume": "Keine Unterhaltungen zum Fortsetzen",
+        "vaultScope": "Gesamter Vault",
+        "showAll": "Alle anzeigen ({count} weitere)",
+        "showScoped": "Nur diesen Bereich anzeigen",
+        "noneInScope": "Hier gibt es noch keine Chats",
         "titleSourceModel": "Automatisch erzeugt",
         "titleSourceManual": "Manuell"
       },
@@ -1024,6 +1028,8 @@
       "add": "Arbeitsbereich hinzufügen",
       "delete": "Löschen",
       "workspaceName": "Arbeitsbereichsname",
+      "workingFolder": "Arbeitsordner",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Systemprompt des Arbeitsbereichs",
       "vaultFolders": "Tresorordner",
       "vaultFiles": "Tresordateien",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Unterhaltung fortsetzen",
+      "showAll": "Alle Projekte anzeigen",
       "empty": "Keine Unterhaltungen",
       "current": "Aktuelle Sitzung"
     },

@@ -548,6 +548,10 @@
         "switchOpenSession": "열린 세션으로 전환",
         "rename": "이름 바꾸기",
         "noneToResume": "재개할 대화가 없습니다",
+        "vaultScope": "전체 볼트",
+        "showAll": "모두 보기 ({count}개 더)",
+        "showScoped": "이 범위만 보기",
+        "noneInScope": "아직 채팅이 없습니다",
         "titleSourceModel": "자동 생성",
         "titleSourceManual": "수동"
       },
@@ -1024,6 +1028,8 @@
       "add": "작업공간 추가",
       "delete": "삭제",
       "workspaceName": "작업공간 이름",
+      "workingFolder": "작업 폴더",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "작업공간 시스템 프롬프트",
       "vaultFolders": "작업공간 보관소 폴더",
       "vaultFiles": "작업공간 보관소 파일",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "대화 재개",
+      "showAll": "모든 프로젝트 보기",
       "empty": "대화가 없습니다",
       "current": "현재 세션"
     },

@@ -598,7 +598,7 @@ export class SessionStorage {
       ...(meta.vaultSearchContexts ?? []), ...(collectVaultSearchContexts(messages) ?? []),
     ] });
     return {
-      id: meta.id, providerId: meta.providerId ?? DEFAULT_CHAT_PROVIDER_ID,
+      id: meta.id, providerId: meta.providerId ?? DEFAULT_CHAT_PROVIDER_ID, projectId: meta.projectId,
       title: meta.title, createdAt: meta.createdAt, updatedAt: meta.updatedAt,
       lastResponseAt, messageCount: messages.length, preview: getMessagePreview(messages) || 'New conversation',
       hasUserMessage: messages.some(message => message.role === 'user'),
@@ -616,6 +616,7 @@ export class SessionStorage {
       return {
         id: meta.id,
         providerId: meta.providerId ?? DEFAULT_CHAT_PROVIDER_ID,
+        projectId: meta.projectId,
         title: meta.title,
         createdAt: meta.createdAt,
         updatedAt: meta.updatedAt,
@@ -650,6 +651,7 @@ export class SessionStorage {
     return {
       id: metadata.id,
       providerId: metadata.providerId ?? defaultProviderId,
+      projectId: metadata.projectId,
       title: metadata.title,
       createdAt: metadata.createdAt,
       updatedAt: metadata.updatedAt,
@@ -690,6 +692,7 @@ export class SessionStorage {
     return {
       id: conversation.id,
       providerId: conversation.providerId,
+      projectId: conversation.projectId,
       title: conversation.title,
       titleGenerationStatus: conversation.titleGenerationStatus,
       titleSource: conversation.titleSource,

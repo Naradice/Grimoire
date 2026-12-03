@@ -551,6 +551,7 @@ export class TabManager implements TabManagerInterface {
     const duplicateConversation = await this.plugin.createConversation({
       providerId: original.providerId,
       model: original.model,
+      projectId: original.projectId ?? null,
     });
 
     try {
@@ -840,6 +841,7 @@ export class TabManager implements TabManagerInterface {
     const conversation = await this.plugin.createConversation({
       providerId: context.providerId,
       model: context.model,
+      projectId: context.projectId ?? null,
     });
 
     const title = context.sourceTitle

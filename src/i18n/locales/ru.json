@@ -548,6 +548,10 @@
         "switchOpenSession": "Перейти к открытому сеансу",
         "rename": "Переименовать",
         "noneToResume": "Нет диалогов для возобновления",
+        "vaultScope": "Всё хранилище",
+        "showAll": "Показать все (ещё {count})",
+        "showScoped": "Показать только эту область",
+        "noneInScope": "Здесь пока нет чатов",
         "titleSourceModel": "Сгенерирован автоматически",
         "titleSourceManual": "Вручную"
       },
@@ -1024,6 +1028,8 @@
       "add": "Добавить рабочую область",
       "delete": "Удалить",
       "workspaceName": "Название рабочей области",
+      "workingFolder": "Рабочая папка",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Системный промпт рабочей области",
       "vaultFolders": "Папки хранилища рабочей области",
       "vaultFiles": "Файлы хранилища рабочей области",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Продолжить разговор",
+      "showAll": "Показать все проекты",
       "empty": "Нет разговоров",
       "current": "Текущая сессия"
     },

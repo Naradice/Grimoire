@@ -3,6 +3,7 @@ import { Notice, setIcon } from 'obsidian';
 
 import { createObsidianVaultNoteSource } from '@/app/context/ObsidianVaultNoteSource';
 
+import { resolveTurnWorkspace } from '../../../core/context/projectScope';
 import { ProjectWorkspaceStore } from '../../../core/context/ProjectWorkspaceStore';
 import { RelevantNotesService } from '../../../core/context/RelevantNotesService';
 import { VaultSearchService } from '../../../core/context/VaultSearchService';
@@ -1057,6 +1058,8 @@ export interface ForkContext {
   /** 1-based index used for fork title suffix (counts only non-interrupt user messages). */
   forkAtUserMessage?: number;
   currentNote?: string;
+  /** The source conversation's project; a fork stays in it. */
+  projectId?: string;
 }
 
 function deepCloneMessages(messages: ChatMessage[]): ChatMessage[] {
@@ -1081,6 +1084,7 @@ interface ForkSource {
   sourceProviderState?: Record<string, unknown>;
   sourceTitle?: string;
   currentNote?: string;
+  projectId?: string;
   model?: string;
 }
 
@@ -1113,6 +1117,7 @@ function resolveForkSource(tab: TabData, plugin: GrimoirePlugin): ForkSource | n
     sourceProviderState: getOpaqueProviderState(conversation),
     sourceTitle: conversation?.title,
     currentNote: conversation?.currentNote,
+    projectId: conversation?.projectId,
     model: resolveTabModel(tab, plugin, conversation),
   };
 }
@@ -1165,6 +1170,7 @@ async function handleForkRequest(
     sourceTitle: source.sourceTitle,
     forkAtUserMessage: countUserMessagesForForkTitle(msgs.slice(0, userIdx + 1)),
     currentNote: source.currentNote,
+    projectId: source.projectId,
     model: source.model,
   });
 }
@@ -1217,6 +1223,7 @@ async function handleForkAll(
     sourceTitle: source.sourceTitle,
     forkAtUserMessage: countUserMessagesForForkTitle(msgs) + 1,
     currentNote: source.currentNote,
+    projectId: source.projectId,
     model: source.model,
   });
 }
@@ -1458,12 +1465,13 @@ export function initializeTabControllers(
     getActiveProviderSettings: () => getTabSettingsSnapshot(tab, plugin),
     refreshPlanUsage: () => refreshPlanUsageUI(tab),
     getVaultSearchService: () => services.vaultSearchService,
-    getActiveProjectWorkspace: () => new ProjectWorkspaceStore(
-      plugin.settings.contextEngine ?? {
-        projectWorkspaces: [],
-        activeProjectWorkspaceId: '',
-      },
-    ).getActiveWorkspace(),
+    getActiveProjectWorkspace: () => {
+      const conversationId = tab.state.currentConversationId ?? tab.conversationId;
+      return resolveTurnWorkspace(
+        plugin.settings.contextEngine,
+        conversationId ? plugin.getConversationSync(conversationId) : null,
+      );
+    },
     applyProjectWorkspaceRouting: async ({ providerId, model }) => {
       if (tab.lifecycleState !== 'blank') {
         return getTabProviderId(tab, plugin);

@@ -548,6 +548,10 @@
         "switchOpenSession": "Switch to open session",
         "rename": "Rename",
         "noneToResume": "No conversations to resume",
+        "vaultScope": "Whole vault",
+        "showAll": "Show all ({count} more)",
+        "showScoped": "Show this scope only",
+        "noneInScope": "No chats here yet",
         "titleSourceModel": "Auto-generated",
         "titleSourceManual": "Manual"
       },
@@ -1024,6 +1028,8 @@
       "add": "Add workspace",
       "delete": "Delete",
       "workspaceName": "Workspace name",
+      "workingFolder": "Working folder",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Workspace system prompt",
       "vaultFolders": "Workspace vault folders",
       "vaultFiles": "Workspace vault files",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Resume conversation",
+      "showAll": "Show all projects",
       "empty": "No conversations",
       "current": "Current session"
     },

@@ -38,6 +38,21 @@ describe('selective conversation loading', () => {
     expect((await createStorage().loadMetadata('closed'))?.messages?.[0].content).toBe('Hello closed');
   });
 
+  it('keeps the project of a conversation through the record and the header cache', async () => {
+    const { createStorage } = vault();
+    const storage = createStorage();
+    await storage.createMetadata({ id: 'chat', title: 'In A', createdAt: 1, updatedAt: 2, projectId: 'project-a' });
+    const built = await storage.listConversations(new Set());
+    const cached = await createStorage().listConversations(new Set());
+
+    for (const listing of [built, cached]) {
+      expect(listing.unloaded?.get('chat')?.projectId).toBe('project-a');
+    }
+    const loaded = createStorage().toConversation((await storage.loadMetadata('chat'))!, 'codex');
+    expect(loaded.projectId).toBe('project-a');
+    expect(storage.toSessionMetadata(loaded).projectId).toBe('project-a');
+  });
+
   it('refreshes externally changed records and drops deleted ones', async () => {
     const { adapter, createStorage, changed } = vault();
     const storage = createStorage();

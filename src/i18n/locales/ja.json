@@ -548,6 +548,10 @@
         "switchOpenSession": "開いているセッションに切り替え",
         "rename": "名前を変更",
         "noneToResume": "再開する会話はありません",
+        "vaultScope": "Vault全体",
+        "showAll": "すべて表示（他 {count}件）",
+        "showScoped": "この範囲のみ表示",
+        "noneInScope": "ここにはまだチャットがありません",
         "titleSourceModel": "自動生成",
         "titleSourceManual": "手動"
       },
@@ -1024,6 +1028,8 @@
       "add": "ワークスペースを追加",
       "delete": "削除",
       "workspaceName": "ワークスペース名",
+      "workingFolder": "作業フォルダ",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "ワークスペースのシステムプロンプト",
       "vaultFolders": "ワークスペースのVaultフォルダー",
       "vaultFiles": "ワークスペースのVaultファイル",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "会話を再開",
+      "showAll": "すべてのプロジェクトを表示",
       "empty": "会話はありません",
       "current": "現在のセッション"
     },

@@ -548,6 +548,10 @@
         "switchOpenSession": "Cambiar a la sesión abierta",
         "rename": "Renombrar",
         "noneToResume": "No hay conversaciones que reanudar",
+        "vaultScope": "Todo el vault",
+        "showAll": "Mostrar todo ({count} más)",
+        "showScoped": "Mostrar solo este ámbito",
+        "noneInScope": "Aún no hay chats aquí",
         "titleSourceModel": "Generado automáticamente",
         "titleSourceManual": "Manual"
       },
@@ -1024,6 +1028,8 @@
       "add": "Agregar espacio de trabajo",
       "delete": "Eliminar",
       "workspaceName": "Nombre del espacio de trabajo",
+      "workingFolder": "Carpeta de trabajo",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "Prompt de sistema del espacio",
       "vaultFolders": "Carpetas de la bóveda del espacio",
       "vaultFiles": "Archivos de la bóveda del espacio",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "Reanudar conversación",
+      "showAll": "Mostrar todos los proyectos",
       "empty": "No hay conversaciones",
       "current": "Sesión actual"
     },

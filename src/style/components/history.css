@@ -75,6 +75,38 @@ button.grimoire-history-delete-all {
   cursor: default;
 }
 
+.grimoire-history-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: var(--grimoire-space-8);
+  padding: var(--grimoire-space-4) var(--grimoire-space-12);
+  border-bottom: 1px solid var(--grimoire-line);
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-history-scope-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.grimoire-history-scope-toggle {
+  flex: none;
+  height: auto;
+  padding: var(--grimoire-space-2) var(--grimoire-space-6);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--grimoire-ink-muted);
+  cursor: pointer;
+}
+
+button.grimoire-history-scope-toggle:hover {
+  color: var(--grimoire-ink);
+}
+
 .grimoire-history-search {
   display: flex;
   align-items: center;

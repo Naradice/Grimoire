@@ -191,6 +191,9 @@ export function renderProjectWorkspaceSettings(
     addTextSetting(itemEl, t('settings.projectWorkspaces.workspaceName'), workspace.name, async (value) => {
       await saveWorkspace(workspace.id, { name: value });
     }, t('settings.projectWorkspaces.new'));
+    addTextSetting(itemEl, t('settings.projectWorkspaces.workingFolder'), workspace.workingFolder ?? '', async (value) => {
+      await saveWorkspace(workspace.id, { workingFolder: value });
+    }, t('settings.projectWorkspaces.workingFolderPlaceholder'));
     addTextAreaSetting(itemEl, t('settings.projectWorkspaces.systemPrompt'), workspace.systemPrompt, async (value) => {
       await saveWorkspace(workspace.id, { systemPrompt: value });
     });

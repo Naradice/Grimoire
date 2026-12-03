@@ -103,6 +103,7 @@ describe('GrimoirePlugin', () => {
     mockApp = {
       vault: {
         configDir: '.obsidian',
+        on: jest.fn().mockReturnValue({}),
         adapter: {
           basePath: '/test/vault',
           exists: jest.fn().mockResolvedValue(false),
@@ -1253,6 +1254,36 @@ describe('GrimoirePlugin', () => {
       expect(conv.id).toMatch(/^conv-\d+-[a-z0-9]+$/);
       expect(conv.messages).toEqual([]);
       expect(conv.sessionId).toBeNull();
+    });
+
+    it('puts a new conversation in the selected project, for good', async () => {
+      await plugin.onload();
+      plugin.settings.contextEngine.projectWorkspaces = [{
+        id: 'project-a', name: 'A', workingFolder: 'Projects/A', systemPrompt: '',
+        vaultFolders: [], vaultFiles: [], tags: [], externalContextPaths: [],
+      }];
+      plugin.settings.contextEngine.activeProjectWorkspaceId = 'project-a';
+
+      const inProject = await plugin.createConversation();
+      const outside = await plugin.createConversation({ projectId: null });
+      await plugin.updateConversation(inProject.id, { projectId: 'other', title: 'Renamed' });
+
+      expect(outside.projectId).toBeUndefined();
+      expect(plugin.getConversationList().find(meta => meta.id === inProject.id))
+        .toMatchObject({ projectId: 'project-a', title: 'Renamed' });
+    });
+
+    it('follows the folder of a project when it is renamed', async () => {
+      await plugin.onload();
+      plugin.settings.contextEngine.projectWorkspaces = [{
+        id: 'project-a', name: 'A', workingFolder: 'Projects/A', systemPrompt: '',
+        vaultFolders: [], vaultFiles: [], tags: [], externalContextPaths: [],
+      }];
+      const [, onRename] = mockApp.vault.on.mock.calls.find(([event]: [string]) => event === 'rename');
+
+      onRename({ path: 'Work' }, 'Projects');
+
+      expect(plugin.settings.contextEngine.projectWorkspaces[0].workingFolder).toBe('Work/A');
     });
 
     it('should allow retrieving created conversation by ID', async () => {

@@ -548,6 +548,10 @@
         "switchOpenSession": "切换到已打开的会话",
         "rename": "重命名",
         "noneToResume": "没有可恢复的对话",
+        "vaultScope": "整个库",
+        "showAll": "显示全部（另有 {count} 个）",
+        "showScoped": "仅显示当前范围",
+        "noneInScope": "这里还没有对话",
         "titleSourceModel": "自动生成",
         "titleSourceManual": "手动"
       },
@@ -1024,6 +1028,8 @@
       "add": "添加工作区",
       "delete": "删除",
       "workspaceName": "工作区名称",
+      "workingFolder": "工作文件夹",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "工作区系统提示",
       "vaultFolders": "工作区仓库文件夹",
       "vaultFiles": "工作区仓库文件",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "恢复对话",
+      "showAll": "显示所有项目",
       "empty": "没有对话",
       "current": "当前会话"
     },

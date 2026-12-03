@@ -1229,6 +1229,89 @@ describe('ConversationController', () => {
       });
     });
 
+    describe('history scoped to a project', () => {
+      const conversations = [
+        { id: 'in-a', providerId: 'claude', title: 'Inside A', createdAt: 3000, messageCount: 1, preview: '', projectId: 'a' },
+        { id: 'in-b', providerId: 'claude', title: 'Inside B', createdAt: 2000, messageCount: 1, preview: '', projectId: 'b' },
+        { id: 'loose', providerId: 'claude', title: 'No project', createdAt: 1000, messageCount: 1, preview: '' },
+      ];
+      const select = (id: string) => {
+        (deps.plugin.settings as any).contextEngine = {
+          activeProjectWorkspaceId: id,
+          projectWorkspaces: [
+            { id: 'a', name: 'Project A', workingFolder: 'Projects/A' },
+            { id: 'b', name: 'Project B', workingFolder: 'Projects/B' },
+          ],
+        };
+      };
+      const render = (container: any) => controller.renderHistoryDropdown(container, { onSelectConversation: jest.fn() });
+      const titles = (container: any) => getHistoryItems(container).map(getHistoryTitle);
+      const toggle = (container: any) => container.querySelector('.grimoire-history-scope-toggle');
+      const press = (element: any) => element._eventListeners.get('click')![0]({ stopPropagation: jest.fn() });
+
+      beforeEach(() => {
+        (confirm as jest.Mock).mockClear();
+        (deps.plugin.getConversationList as jest.Mock).mockReturnValue(conversations);
+      });
+
+      it('lists only the selected project', () => {
+        select('a');
+        const container = createMockEl();
+        render(container);
+
+        expect(titles(container)).toEqual(['Inside A']);
+        expect(container.querySelector('.grimoire-history-scope-name').textContent).toBe('Project A');
+        expect(toggle(container).textContent).toBe('Show all (2 more)');
+      });
+
+      it('lists the conversations without a project when none is selected', () => {
+        select('');
+        const container = createMockEl();
+        render(container);
+
+        expect(titles(container)).toEqual(['No project']);
+      });
+
+      it('shows everything on request and keeps that across a redraw until the panel closes', () => {
+        select('a');
+        const container = createMockEl();
+        render(container);
+        press(toggle(container));
+        expect(titles(container)).toHaveLength(3);
+
+        render(container);
+        expect(titles(container)).toHaveLength(3);
+
+        clearHistorySearch(container);
+        render(container);
+        expect(titles(container)).toEqual(['Inside A']);
+      });
+
+      it('draws no scope band when nothing is hidden', () => {
+        const container = createMockEl();
+        (deps.plugin.getConversationList as jest.Mock).mockReturnValue([conversations[2]]);
+        render(container);
+
+        expect(container.querySelector('.grimoire-history-scope')).toBeNull();
+      });
+
+      it('deletes all of what is listed and nothing hidden', async () => {
+        select('a');
+        const container = createMockEl();
+        render(container);
+
+        press(container.querySelector('.grimoire-history-delete-all'));
+        await flushPromises();
+
+        expect(confirm).toHaveBeenCalledWith(
+          deps.plugin.app,
+          'Delete all 1 conversations? This cannot be undone.',
+          'Delete all',
+        );
+        expect((deps.plugin.deleteConversation as jest.Mock).mock.calls).toEqual([['in-a']]);
+      });
+    });
+
     describe('renderHistoryDropdown', () => {
       it('names a provider in ink rather than painting the row its vendor colour', () => {
         const container = createMockEl();

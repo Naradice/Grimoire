@@ -354,3 +354,30 @@ describe('ResumeSessionDropdown', () => {
     });
   });
 });
+
+describe('ResumeSessionDropdown with other projects left out', () => {
+  const press = (dropdown: ResumeSessionDropdown, key: string) => dropdown.handleKeydown(
+    { key, preventDefault: jest.fn() } as unknown as KeyboardEvent,
+  );
+
+  it('offers the rest as a last row the arrow keys can reach', () => {
+    const callbacks = createMockCallbacks({ onShowAll: jest.fn() });
+    const dropdown = new ResumeSessionDropdown(
+      createMockEl(), createMockInput(), [createConversation('a', 'Inside')], null, callbacks,
+    );
+
+    press(dropdown, 'ArrowDown');
+    press(dropdown, 'Enter');
+
+    expect(callbacks.onShowAll).toHaveBeenCalled();
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('still offers it when this scope has no conversation', () => {
+    const callbacks = createMockCallbacks({ onShowAll: jest.fn() });
+    const dropdown = new ResumeSessionDropdown(createMockEl(), createMockInput(), [], null, callbacks);
+
+    expect(press(dropdown, 'Enter')).toBe(true);
+    expect(callbacks.onShowAll).toHaveBeenCalled();
+  });
+});

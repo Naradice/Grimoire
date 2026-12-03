@@ -11,6 +11,7 @@ import {
   isPathInExcludedFolder,
   normalizeExcludedFolders,
 } from '../../../core/context/exclusions';
+import { getActiveProject, isInProjectScope } from '../../../core/context/projectScope';
 import { tokenizeSearchText } from '../../../core/context/text';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import type { VaultSearchService } from '../../../core/context/VaultSearchService';
@@ -2236,17 +2237,22 @@ export class InputController {
     }
   }
 
-  private showResumeDropdown(): void {
+  private showResumeDropdown(showAll = false): void {
     const { plugin, state, conversationController } = this.deps;
 
     // Clean up any existing dropdown
     this.destroyResumeDropdown();
 
-    const conversations = plugin.getConversationList();
-    if (conversations.length === 0) {
+    const everyConversation = plugin.getConversationList();
+    if (everyConversation.length === 0) {
       new Notice(t('chat.ui.history.noneToResume'));
       return;
     }
+
+    const projectId = getActiveProject(plugin.settings.contextEngine)?.id ?? null;
+    const conversations = showAll
+      ? everyConversation
+      : everyConversation.filter(conversation => isInProjectScope(conversation, projectId));
 
     const openConversation = this.deps.openConversation
       ?? ((id: string) => conversationController.switchTo(id));
@@ -2267,6 +2273,9 @@ export class InputController {
         onDismiss: () => {
           this.destroyResumeDropdown();
         },
+        ...(conversations.length < everyConversation.length
+          ? { onShowAll: () => this.showResumeDropdown(true) }
+          : {}),
       }
     );
   }

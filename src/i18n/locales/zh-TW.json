@@ -548,6 +548,10 @@
         "switchOpenSession": "切換至已開啟的工作階段",
         "rename": "重新命名",
         "noneToResume": "沒有可繼續的對話",
+        "vaultScope": "整個儲存庫",
+        "showAll": "顯示全部（另有 {count} 個）",
+        "showScoped": "僅顯示目前範圍",
+        "noneInScope": "這裡還沒有對話",
         "titleSourceModel": "自動生成",
         "titleSourceManual": "手動"
       },
@@ -1024,6 +1028,8 @@
       "add": "新增工作區",
       "delete": "刪除",
       "workspaceName": "工作區名稱",
+      "workingFolder": "工作資料夾",
+      "workingFolderPlaceholder": "Projects/Example",
       "systemPrompt": "工作區系統提示",
       "vaultFolders": "工作區庫存資料夾",
       "vaultFiles": "工作區庫存檔案",
@@ -1650,6 +1656,7 @@
     },
     "resumeConversation": {
       "title": "繼續對話",
+      "showAll": "顯示所有專案",
       "empty": "沒有對話",
       "current": "目前工作階段"
     },

@@ -38,6 +38,8 @@ export interface ProjectWorkspace {
   name: string;
   providerId?: string;
   model?: string;
+  /** Vault-relative folder. A workspace that names one is a project. */
+  workingFolder?: string;
   systemPrompt: string;
   vaultFolders: string[];
   vaultFiles: string[];

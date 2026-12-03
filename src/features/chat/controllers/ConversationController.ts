@@ -1,5 +1,7 @@
 import { Menu, Notice, setIcon, setTooltip } from 'obsidian';
 
+import { getActiveProject, isInProjectScope } from '../../../core/context/projectScope';
+import type { ProjectWorkspace } from '../../../core/context/types';
 import { buildFallbackTitle } from '../../../core/prompt/fallbackTitle';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
@@ -159,10 +161,13 @@ function settleToolCallsLeftRunning(messages: readonly ChatMessage[]): void {
  * controller, so neither the input nor the instance outlives it.
  */
 const historySearchQueries = new WeakMap<HTMLElement, string>();
+/** The panels asked to list every project, kept the same way. */
+const historyPanelsShowingAll = new WeakSet<HTMLElement>();
 
-/** Called when a history panel closes, so it opens on the whole list again. */
+/** Called when a history panel closes, so it opens on its own scope again. */
 export function clearHistorySearch(container: HTMLElement): void {
   historySearchQueries.delete(container);
+  historyPanelsShowingAll.delete(container);
 }
 
 export class ConversationController {
@@ -835,7 +840,13 @@ export class ConversationController {
     const { plugin, state } = this.deps;
 
     container.empty();
-    const allConversations = plugin.getConversationList();
+    const everyConversation = plugin.getConversationList();
+    const project = getActiveProject(plugin.settings.contextEngine);
+    const inScope = everyConversation.filter(conv => isInProjectScope(conv, project?.id ?? null));
+    const hiddenCount = everyConversation.length - inScope.length;
+    const showingAll = historyPanelsShowingAll.has(container);
+    // What is listed, which is also all that "delete all" may reach.
+    const allConversations = showingAll ? everyConversation : inScope;
 
     /*
      * The panel opens on its search band. It used to open on a header saying
@@ -855,6 +866,9 @@ export class ConversationController {
         autocomplete: 'off',
       },
     });
+    if (hiddenCount > 0) {
+      this.renderHistoryScope(container, project, hiddenCount, showingAll, options);
+    }
     this.renderUnreadableConversations(container);
     const list = container.createDiv({ cls: 'grimoire-history-list' });
 
@@ -879,7 +893,10 @@ export class ConversationController {
       list.empty();
 
       if (allConversations.length === 0) {
-        list.createDiv({ cls: 'grimoire-history-empty', text: t('chat.ui.history.empty') });
+        list.createDiv({
+          cls: 'grimoire-history-empty',
+          text: hiddenCount > 0 ? t('chat.ui.history.noneInScope') : t('chat.ui.history.empty'),
+        });
         return;
       }
 
@@ -912,6 +929,39 @@ export class ConversationController {
     const query = historySearchQueries.get(container) ?? '';
     searchInput.value = query;
     renderList(query);
+  }
+
+  /** Says which project is listed, wherever that leaves something out. */
+  private renderHistoryScope(
+    container: HTMLElement,
+    project: ProjectWorkspace | null,
+    hiddenCount: number,
+    showingAll: boolean,
+    options: HistoryRenderOptions,
+  ): void {
+    const band = container.createDiv({ cls: 'grimoire-history-scope' });
+    band.createSpan({
+      cls: 'grimoire-history-scope-name',
+      text: project
+        ? project.name || t('settings.projectWorkspaces.untitled')
+        : t('chat.ui.history.vaultScope'),
+    });
+    const toggle = band.createEl('button', {
+      cls: 'grimoire-history-scope-toggle',
+      text: showingAll
+        ? t('chat.ui.history.showScoped')
+        : t('chat.ui.history.showAll', { count: hiddenCount }),
+      attr: { type: 'button' },
+    });
+    toggle.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (showingAll) {
+        historyPanelsShowingAll.delete(container);
+      } else {
+        historyPanelsShowingAll.add(container);
+      }
+      options.onRerender();
+    });
   }
 
   private async deleteAllHistory(

@@ -679,6 +679,8 @@ describe('GrimoireView orchestrator wiring', () => {
     };
     view.plugin = {
       settings: {},
+      // The orchestrator's conversation, whose project its workers join.
+      getConversationSync: jest.fn(() => ({ id: 'conv-orchestrator', projectId: 'project-a' })),
       createConversation: jest.fn(async () => {
         const id = `conv-worker-${created.length + 1}`;
         created.push(id);
@@ -759,6 +761,7 @@ describe('GrimoireView orchestrator wiring', () => {
     }
 
     expect(created).toEqual(['conv-worker-1', 'conv-worker-2']);
+    expect(view.plugin.createConversation).toHaveBeenCalledWith({ providerId: 'codex', projectId: 'project-a' });
     // **The conversation is created empty and the task is told to the
     // dispatcher**, because a provider composes what a turn persists — three of
     // the nine replace the text outright — so the turn has to write its own

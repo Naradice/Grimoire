@@ -820,6 +820,7 @@ describe('TabManager - Browser-style tab actions', () => {
     expect(createConversation).toHaveBeenCalledWith({
       providerId: 'codex',
       model: 'gpt-5.6',
+      projectId: null,
     });
     expect(updateConversation).toHaveBeenCalledWith(
       'conv-copy',
@@ -3370,7 +3371,29 @@ describe('TabManager - createForkConversation', () => {
       resumeAt: 'asst-codex',
     });
 
-    expect(mockCreateConversation).toHaveBeenCalledWith({ providerId: 'codex' });
+    // `null`, not omitted: a fork of a chat without a project must not join the selected one.
+    expect(mockCreateConversation).toHaveBeenCalledWith({ providerId: 'codex', projectId: null });
+  });
+
+  it('keeps a fork in the project of its source', async () => {
+    const mockCreateConversation = jest.fn().mockResolvedValue({ id: 'fork-conv-a', providerId: 'codex' });
+    const manager = createManager({
+      plugin: createMockPlugin({
+        createConversation: mockCreateConversation,
+        updateConversation: jest.fn().mockResolvedValue(undefined),
+      }),
+    });
+    await manager.createTab();
+
+    await manager.forkToNewTab({
+      messages: [],
+      providerId: 'codex',
+      sourceSessionId: 'session-codex',
+      resumeAt: 'asst-codex',
+      projectId: 'project-a',
+    });
+
+    expect(mockCreateConversation).toHaveBeenCalledWith({ providerId: 'codex', projectId: 'project-a' });
   });
 
   it('should not set title when sourceTitle is undefined', async () => {

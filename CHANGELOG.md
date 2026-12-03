@@ -4,6 +4,10 @@ User-facing changes by release.
 
 ## 2.0.17 - Unreleased
 
+### Added
+
+- Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all. Providers still run at the vault root.
+
 ### Improved
 
 - Ask before deleting a single conversation from history. The history search now stays in place while you delete, and answering a dialog or using a menu no longer closes the panel.

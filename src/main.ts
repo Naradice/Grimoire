@@ -44,6 +44,7 @@ import {
   type ConversationMetadataField,
 } from './core/bootstrap/SessionStorage';
 import type { SharedAppStorage } from './core/bootstrap/storage';
+import { getActiveProject, renameWorkingFolders } from './core/context/projectScope';
 import { ConversationAlreadyExistsError } from './core/conversations/ConversationRepository';
 import { isSessionClaimed } from './core/conversations/sessionClaims';
 import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogService';
@@ -163,9 +164,20 @@ export default class GrimoirePlugin extends Plugin {
    */
   private unreadableConversations: readonly UnreadableConversation[] = [];
 
+  /** A project names its folder by path, so a rename has to be carried across. */
+  private followRenamedProjectFolders(): void {
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      const workspaces = this.settings.contextEngine?.projectWorkspaces;
+      if (workspaces && renameWorkingFolders(workspaces, oldPath, file.path)) {
+        void this.saveSettings();
+      }
+    }));
+  }
+
   async onload() {
     try {
       await this.loadSettings();
+      this.followRenamedProjectFolders();
       await this.startExecutionKernel();
       this.startProviderWorkspaces();
       await this.writeDebugLog({
@@ -1192,12 +1204,18 @@ export default class GrimoirePlugin extends Plugin {
     providerId?: ProviderId;
     sessionId?: string;
     model?: string;
+    /** Omitted: the selected project. `null`: no project. */
+    projectId?: string | null;
   }): Promise<Conversation> {
     const providerId = options?.providerId ?? DEFAULT_CHAT_PROVIDER_ID;
     const sessionId = options?.sessionId;
+    const projectId = options?.projectId !== undefined
+      ? options.projectId
+      : getActiveProject(this.settings.contextEngine)?.id;
     const build = (id: string): Conversation => ({
       id,
       providerId,
+      ...(projectId ? { projectId } : {}),
       title: this.generateDefaultTitle(),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1383,6 +1401,7 @@ export default class GrimoirePlugin extends Plugin {
     // providerId is immutable — strip it from updates to prevent accidental mutation
     const safeUpdates = { ...updates };
     delete safeUpdates.providerId;
+    delete safeUpdates.projectId;
     Object.assign(conversation, safeUpdates, { updatedAt: Date.now() });
     conversation.vaultSearchContexts = collectVaultSearchContexts(conversation.messages);
     conversation.assistantResponseMetadata = collectAssistantResponseMetadata(conversation.messages);
@@ -1469,6 +1488,7 @@ export default class GrimoirePlugin extends Plugin {
     return this.conversations.map(c => ({
       id: c.id,
       providerId: c.providerId,
+      projectId: c.projectId,
       title: c.title,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,

@@ -1,5 +1,6 @@
 import type { ContextEngineSettings } from '../types/settings';
 import type { ProjectWorkspace } from './types';
+import { normalizeWorkingFolder } from './workingFolder';
 
 type ProjectWorkspaceSettingsLike = Pick<
   ContextEngineSettings,
@@ -63,6 +64,7 @@ export class ProjectWorkspaceStore {
   static normalizeWorkspace(input: ProjectWorkspaceInput): ProjectWorkspace {
     const providerId = trimString(input.providerId);
     const model = trimString(input.model);
+    const workingFolder = normalizeWorkingFolder(input.workingFolder);
     const workspace: ProjectWorkspace = {
       id: trimString(input.id) || createWorkspaceId(),
       name: trimString(input.name),
@@ -78,6 +80,9 @@ export class ProjectWorkspaceStore {
     }
     if (model) {
       workspace.model = model;
+    }
+    if (workingFolder) {
+      workspace.workingFolder = workingFolder;
     }
 
     return workspace;
