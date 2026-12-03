@@ -1,0 +1,55 @@
+/*
+ * Which workspace the next conversation starts in. A native select, dressed as
+ * the toolbar's other word-bearing control: quiet at rest, the wash on hover.
+ * It shrinks and truncates before the row is allowed to overflow.
+ */
+.grimoire-container--chat-window .grimoire-project-workspace-selector {
+  flex: 0 1 auto;
+  min-width: 64px;
+}
+
+/* The element is named because the host styles `select` by element. */
+.grimoire-container--chat-window .grimoire-project-workspace-selector select {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 140px;
+  height: var(--grimoire-hit-l);
+  overflow: hidden;
+  padding-block: 0;
+  padding-inline: var(--grimoire-space-6) var(--grimoire-space-20);
+  border: 1px solid transparent;
+  border-radius: var(--grimoire-radius-2);
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--grimoire-workbench-muted);
+  font-family: var(--grimoire-face);
+  font-size: var(--grimoire-text-xs);
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.grimoire-container--chat-window .grimoire-project-workspace-selector select:hover {
+  background-color: var(--grimoire-hover);
+  box-shadow: none;
+  color: var(--grimoire-ink);
+}
+
+.grimoire-container--chat-window .grimoire-project-workspace-selector select:focus-visible {
+  border-color: var(--grimoire-accent-line);
+  box-shadow: none;
+}
+
+@container grimoire-composer (max-width: 380px) {
+  .grimoire-container--chat-window .grimoire-project-workspace-selector select {
+    max-width: 88px;
+  }
+}
+
+/* Below this the arrow's room is worth less than a row that does not overflow. */
+@container grimoire-composer (max-width: 300px) {
+  .grimoire-container--chat-window .grimoire-project-workspace-selector {
+    min-width: 0;
+  }
+}

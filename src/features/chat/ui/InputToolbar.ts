@@ -2519,6 +2519,7 @@ export class ProjectWorkspaceSelector {
   private render(): void {
     this.container.empty();
     this.selectEl = this.container.createEl('select', {
+      cls: 'dropdown',
       attr: { 'aria-label': t('settings.projectWorkspaces.name') },
     });
     this.selectEl.addEventListener('change', () => {

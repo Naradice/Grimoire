@@ -176,4 +176,18 @@ describe('chat toolbar selector CSS', () => {
       expect(css).not.toMatch(/\[data-provider="[a-z]+"\]/);
     }
   });
+
+  it('shows the workspace selector in the composer and dresses it', () => {
+    // The chat view always carries --chat-window, so hiding it there hid it everywhere.
+    const inputCss = readFileSync('src/style/components/input.css', 'utf8');
+    const css = readFileSync('src/style/toolbar/project-workspace-selector.css', 'utf8');
+    const select = getRule(css, '.grimoire-container--chat-window .grimoire-project-workspace-selector select');
+
+    expect(inputCss).not.toContain('.grimoire-project-workspace-selector');
+    expect(readFileSync('src/style/index.css', 'utf8')).toContain('./toolbar/project-workspace-selector.css');
+    expect(select).toContain('height: var(--grimoire-hit-l)');
+    expect(select).toContain('text-overflow: ellipsis');
+    // The host draws the arrow as a background image; the shorthand would erase it.
+    expect(select).not.toMatch(/\bbackground:/);
+  });
 });

@@ -205,6 +205,12 @@ export class GrimoireView extends ItemView {
     return GRIMOIRE_APP_ICON_ID;
   }
 
+  refreshProjectWorkspaceSelectors(): void {
+    for (const tab of this.tabManager?.getAllTabs() ?? []) {
+      tab.ui.projectWorkspaceSelector?.updateDisplay();
+    }
+  }
+
   /** Refreshes model-dependent UI across all tabs (used after settings/env changes). */
   refreshModelSelector(): void {
     for (const tab of this.tabManager?.getAllTabs() ?? []) {

@@ -1527,6 +1527,13 @@ export default class GrimoirePlugin extends Plugin {
     return leaves.map(leaf => leaf.view).filter(isGrimoireView);
   }
 
+  /** The selection and the list are global, so every composer redraws. */
+  refreshProjectWorkspaceSelectors(): void {
+    for (const view of this.getAllViews()) {
+      view.refreshProjectWorkspaceSelectors();
+    }
+  }
+
   findConversationAcrossViews(conversationId: string): { view: GrimoireView; tabId: string } | null {
     for (const view of this.getAllViews()) {
       const tabManager = view.getTabManager();

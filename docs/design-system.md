@@ -390,6 +390,9 @@ the toolbar, because a line inside a box that has one is a second box.
 - **Send** is the one filled action: 28px, accent, `--grimoire-accent-contrast`, a 15px arrow at
   stroke 2.25. **While streaming the same square becomes Stop, in place.** Nothing to send is an
   inert square in `--grimoire-line`, not a dimmed accent.
+- **Workspace** appears only once a workspace exists: a native select beside the icon controls,
+  28px, 11px muted ink, the hover wash, truncated at 140px (88px under 380px). It chooses where the
+  next conversation starts. The drawing does not show it; the project tabs are to replace it.
 - Under 380px the model's name gives way to its mark — the longest string in the toolbar and the one
   whose absence costs least. The breakpoint is a container query on the chat column, because the pane
   is what the reader resizes and the viewport is not.

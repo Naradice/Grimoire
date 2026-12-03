@@ -862,7 +862,7 @@ function initializeInputToolbar(
       }
       plugin.settings.contextEngine.activeProjectWorkspaceId = workspaceId;
       await plugin.saveSettings();
-      tab.ui.projectWorkspaceSelector?.updateDisplay();
+      plugin.refreshProjectWorkspaceSelectors();
     },
     onExternalContextFileSelect: (filePath: string) => {
       dom.inputEl.focus();

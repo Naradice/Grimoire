@@ -2487,6 +2487,8 @@ describe('ProjectWorkspaceSelector', () => {
     new ProjectWorkspaceSelector(parentEl, callbacks);
 
     const select = findByTag(parentEl, 'select') as HTMLSelectElement;
+    // The host draws the arrow that says this is a menu on `.dropdown` only.
+    expect((select as any).hasClass('dropdown')).toBe(true);
     select.value = 'workspace-1';
     select.dispatchEvent(new Event('change'));
     await Promise.resolve();

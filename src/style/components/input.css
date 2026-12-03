@@ -548,8 +548,7 @@ button.grimoire-queue-indicator-icon-action {
   overflow: visible;
 }
 
-.grimoire-container--chat-window .grimoire-input-toolbar .grimoire-context-meter,
-.grimoire-container--chat-window .grimoire-project-workspace-selector {
+.grimoire-container--chat-window .grimoire-input-toolbar .grimoire-context-meter {
   display: none;
 }
 

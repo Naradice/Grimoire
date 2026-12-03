@@ -31,6 +31,7 @@
 @import "./toolbar/permission-toggle.css";
 @import "./toolbar/service-tier-toggle.css";
 @import "./toolbar/orchestrator-toggle.css";
+@import "./toolbar/project-workspace-selector.css";
 @import "./toolbar/external-context.css";
 @import "./toolbar/mcp-selector.css";
 
