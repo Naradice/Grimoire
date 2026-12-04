@@ -89,6 +89,22 @@ describe('application runtime', () => {
     runtime.dispose();
   });
 
+  it('starts accepting work past a control record that was left empty', async () => {
+    const empty = '.grimoire/control/transaction-intents/tx-df42a3f949e640b1bc13f4e5718b8f14.json';
+    const adapter = createDurableInMemoryVaultAdapter({ [empty]: '' });
+    const report = jest.fn();
+    const runtime = createRuntime(report, adapter);
+
+    await runtime.start();
+
+    expect(runtime.kernel.migrationRequirement()).toBeNull();
+    expect(adapter.files.has(empty)).toBe(false);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'execution.emptyRecordsQuarantined',
+    }));
+    runtime.dispose();
+  });
+
   it('finishes an agent control transaction the last process died half-way through', async () => {
     // The kernel recovers its own store when its gate opens. The agent domain
     // has the same machinery and nothing was calling it, so a batch interrupted

@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire 已移出 {count} 個因寫入中斷而為空的控制檔案。位置：{folder}",
     "addPathToChat": "將路徑加入 Grimoire 對話",
     "openRibbon": "開啟 Grimoire",
     "openChatView": "開啟聊天檢視",

@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire hat {count} leere Steuerdatei(en) aus einem unterbrochenen Schreibvorgang beiseitegelegt. Sie liegen in {folder}.",
     "addPathToChat": "Pfad zum Grimoire-Chat hinzufügen",
     "openRibbon": "Grimoire öffnen",
     "openChatView": "Chatansicht öffnen",

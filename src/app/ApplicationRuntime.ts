@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { Notice } from 'obsidian';
+
 import type {
   AgentCancellationRecoveryPort,
   AgentDispatchRecoveryPort,
@@ -15,6 +17,7 @@ import type { ExecutionChatRuntimeAdapter } from '@/core/runtime/execution/Execu
 import type { VaultFileAdapter } from '@/core/storage/VaultFileAdapter';
 import type { ProviderId } from '@/core/types/provider';
 import { resolveSessionIdleTimeoutMs } from '@/core/types/settings';
+import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { AntigravityExecution } from '@/providers/antigravity/execution/AntigravityExecutionComposition';
 import { ClaudeExecution } from '@/providers/claude/execution/ClaudeExecutionComposition';
@@ -40,6 +43,10 @@ import { ChatExecutionComposition } from './chat/ChatExecutionComposition';
 import { StoredChatConversations } from './chat/StoredChatConversations';
 import { ExecutionKernelHost } from './execution/ExecutionKernelHost';
 import { LocalShellExecution } from './execution/local/LocalShellExecution';
+import {
+  CONTROL_QUARANTINE_PATH,
+  quarantineEmptyControlRecords,
+} from './storage/quarantineEmptyControlRecords';
 import { VaultDurableStorage } from './storage/VaultDurableStorage';
 
 /**
@@ -533,6 +540,25 @@ export class ApplicationRuntime {
     }
   }
 
+  private async quarantineEmptyRecords(): Promise<void> {
+    try {
+      const moved = await quarantineEmptyControlRecords(this.options.adapter);
+      if (moved.length === 0) return;
+      this.options.report({
+        event: 'execution.emptyRecordsQuarantined',
+        level: 'warn',
+        scope: 'plugin',
+      });
+      new Notice(t('plugin.emptyControlRecordsQuarantined', {
+        count: moved.length,
+        folder: CONTROL_QUARANTINE_PATH,
+      }), 15000);
+    } catch (error) {
+      // The stores report what they still cannot read; this must not end the load.
+      this.options.report({ error, event: 'execution.quarantine.failed', level: 'warn', scope: 'plugin' });
+    }
+  }
+
   /**
    * Opens the kernel's gate, then does the work that needs it open.
    *
@@ -543,6 +569,8 @@ export class ApplicationRuntime {
    * rather than half-doing it.
    */
   async start(): Promise<void> {
+    // Before either store is read: see the function for why the order matters.
+    await this.quarantineEmptyRecords();
     let kernelStarted = true;
     try {
       await this.kernel.start();

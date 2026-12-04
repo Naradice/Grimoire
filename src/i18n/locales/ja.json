@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire は、書き込みの中断で空になった制御ファイル {count} 件を退避しました。退避先: {folder}",
     "addPathToChat": "Grimoire のチャットにパスを追加",
     "openRibbon": "Grimoire を開く",
     "openChatView": "チャットビューを開く",

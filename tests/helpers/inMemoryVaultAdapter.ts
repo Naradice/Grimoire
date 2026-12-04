@@ -74,5 +74,10 @@ export function createDurableInMemoryVaultAdapter(
     },
     listFilesRecursive: async (path: string) =>
       [...files.keys()].filter(key => key.startsWith(`${path}/`)),
+    stat: async (path: string) => {
+      const content = files.get(path);
+      return content === undefined ? null : { mtime: 0, size: content.length };
+    },
+    ensureFolder: async () => undefined,
   });
 }

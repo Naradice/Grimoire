@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire отложил пустые служебные файлы ({count}), оставшиеся после прерванной записи. Они находятся в {folder}.",
     "addPathToChat": "Добавить путь в чат Grimoire",
     "openRibbon": "Открыть Grimoire",
     "openChatView": "Открыть чат",

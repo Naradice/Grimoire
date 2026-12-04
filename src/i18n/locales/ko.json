@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire가 쓰기 중단으로 비어 있는 제어 파일 {count}개를 따로 옮겼습니다. 위치: {folder}",
     "addPathToChat": "Grimoire 채팅에 경로 추가",
     "openRibbon": "Grimoire 열기",
     "openChatView": "채팅 보기 열기",

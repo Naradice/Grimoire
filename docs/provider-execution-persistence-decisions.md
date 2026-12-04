@@ -89,6 +89,10 @@ Every record carries `schemaVersion`, starting at `1`.
   applies only where there is no envelope: a record that carries one and fails validation stays
   corrupt, because resetting a damaged record to revision 1 is the overwrite the revision exists to
   prevent.
+- A control record file of **zero bytes** is not a record in any version: no writer produces one, so
+  it is a write that never landed. Before the stores are first read it is moved to
+  `.grimoire/control-quarantine/` and reported, so one lost write does not open the whole store
+  read-only. A file with any content is left in place and follows the rules above.
 - Writes are atomic. Multi-record operations write an intent plus a recoverable completion marker,
   so a crash leaves either the old state or the new one, never a mixture.
 

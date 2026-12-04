@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire apartó {count} archivo(s) de control vacío(s) que dejó una escritura interrumpida. Están en {folder}.",
     "addPathToChat": "Añadir ruta al chat de Grimoire",
     "openRibbon": "Abrir Grimoire",
     "openChatView": "Abrir vista de chat",

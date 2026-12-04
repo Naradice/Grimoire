@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "emptyControlRecordsQuarantined": "Grimoire set aside {count} empty control file(s) left by an interrupted write. They are in {folder}.",
     "addPathToChat": "Add path to Grimoire chat",
     "openRibbon": "Open Grimoire",
     "openChatView": "Open chat view",
