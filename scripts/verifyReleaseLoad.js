@@ -43,6 +43,7 @@ class Plugin {
 }
 class PluginSettingTab {}
 class Modal {}
+class FuzzySuggestModal extends Modal {}
 class Notice {}
 class Setting {}
 class TFile {}
@@ -70,6 +71,7 @@ class Component {}
 
 const obsidianStub = {
   Component,
+  FuzzySuggestModal,
   ItemView,
   MarkdownView,
   Menu,

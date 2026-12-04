@@ -2533,8 +2533,15 @@ export class ProjectWorkspaceSelector {
   }
 
   updateDisplay(): void {
-    const workspaces = this.callbacks.getProjectWorkspaces?.() ?? [];
-    this.container.toggleClass('grimoire-hidden', workspaces.length === 0);
+    // Projects have their own tabs; this holds the workspaces that are only
+    // extra context, which belong to the whole vault.
+    const every = this.callbacks.getProjectWorkspaces?.() ?? [];
+    const selectedId = this.callbacks.getActiveProjectWorkspaceId?.() ?? '';
+    const inProject = every.some(workspace => (
+      workspace.id === selectedId && !!workspace.workingFolder && !workspace.closed
+    ));
+    const workspaces = every.filter(workspace => !workspace.workingFolder);
+    this.container.toggleClass('grimoire-hidden', inProject || workspaces.length === 0);
     if (!this.selectEl) {
       return;
     }

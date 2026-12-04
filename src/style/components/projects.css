@@ -1,0 +1,146 @@
+/*
+ * The scope strip: the whole vault and one tab per project, above the
+ * conversation tabs. It is a level up from them, so the active project wears the
+ * wash rather than a second accent underline.
+ */
+.grimoire-project-strip {
+  container-name: grimoire-projects;
+  container-type: inline-size;
+  min-width: 0;
+  height: var(--grimoire-list-row-h);
+  border-bottom: 1px solid var(--grimoire-line);
+  background: var(--grimoire-ground);
+}
+
+.grimoire-project-row {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: var(--grimoire-space-2);
+  padding: 0 var(--grimoire-space-8);
+}
+
+.grimoire-project-tabs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--grimoire-space-2);
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.grimoire-project-tabs::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+button.grimoire-project-tab {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: var(--grimoire-hit-m);
+  max-width: 180px;
+  gap: var(--grimoire-space-6);
+  padding: 0 var(--grimoire-space-10);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: transparent;
+  box-shadow: none;
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.grimoire-project-tab:hover {
+  background: var(--grimoire-hover);
+  box-shadow: none;
+  color: var(--grimoire-ink);
+}
+
+button.grimoire-project-tab:focus-visible {
+  box-shadow: 0 0 0 2px var(--grimoire-focus-ring);
+}
+
+button.grimoire-project-tab.grimoire-project-tab--active {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+  font-weight: var(--grimoire-weight-medium);
+}
+
+/* Clipped for the ellipsis, so it needs the room descenders hang in. */
+.grimoire-project-name {
+  line-height: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grimoire-project-dot {
+  display: none;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--grimoire-radius-circle);
+}
+
+.grimoire-project-tab--streaming .grimoire-project-dot,
+.grimoire-project-tab--attention .grimoire-project-dot {
+  display: block;
+}
+
+.grimoire-project-tab--streaming .grimoire-project-dot {
+  background: var(--grimoire-accent);
+  animation: grimoire-pulse 1.4s ease-in-out infinite;
+}
+
+.grimoire-project-tab--attention .grimoire-project-dot {
+  border: 1px solid var(--grimoire-accent);
+}
+
+/* The menu is the same list for a pane too narrow to hold it as tabs. */
+.grimoire-project-row select.grimoire-project-menu {
+  display: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--grimoire-hit-m);
+  padding-block: 0;
+  font-size: var(--grimoire-text-s);
+  text-overflow: ellipsis;
+}
+
+.grimoire-project-row button.grimoire-project-control {
+  flex: 0 0 auto;
+}
+
+@container grimoire-projects (max-width: 480px) {
+  .grimoire-project-tabs {
+    display: none;
+  }
+
+  .grimoire-project-row select.grimoire-project-menu {
+    display: block;
+  }
+
+  .grimoire-project-row button.grimoire-project-control:first-of-type {
+    margin-inline-start: auto;
+  }
+}
+
+/* The shell gains a row, and the history panel starts below it. */
+.grimoire-chat-window-shell.grimoire-chat-window-shell--projects {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.grimoire-chat-window-shell--projects .grimoire-history-menu {
+  top: calc(var(--grimoire-header-h) + var(--grimoire-list-row-h) + var(--grimoire-space-4));
+  max-height: min(520px, calc(100% - var(--grimoire-header-h) - var(--grimoire-list-row-h) - var(--grimoire-space-24)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grimoire-project-tab--streaming .grimoire-project-dot {
+    animation: none;
+  }
+}

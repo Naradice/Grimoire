@@ -26,6 +26,8 @@ import {
 } from '../../utils/animationFrame';
 import { clearHistorySearch, type HistoryConversationOpenState } from './controllers/ConversationController';
 import { isClickInsideOverlay } from './historyOverlayClick';
+import { ProjectBar } from './projects/ProjectBar';
+import { showAddProject, showProjectActions } from './projects/projectController';
 import {
   InlineOrchestratorPlan,
   type OrchestratorPlanDecision,
@@ -138,6 +140,7 @@ export class GrimoireView extends ItemView {
   // Tab management
   private tabManager: TabManager | null = null;
   private tabBar: TabBar | null = null;
+  private projectBar: ProjectBar | null = null;
   private tabBarContainerEl: HTMLElement | null = null;
   private tabContentEl: HTMLElement | null = null;
   private whatsNewHostEl: HTMLElement | null = null;
@@ -203,12 +206,6 @@ export class GrimoireView extends ItemView {
 
   getIcon(): string {
     return GRIMOIRE_APP_ICON_ID;
-  }
-
-  refreshProjectWorkspaceSelectors(): void {
-    for (const tab of this.tabManager?.getAllTabs() ?? []) {
-      tab.ui.projectWorkspaceSelector?.updateDisplay();
-    }
   }
 
   /** Refreshes model-dependent UI across all tabs (used after settings/env changes). */
@@ -320,6 +317,8 @@ export class GrimoireView extends ItemView {
 
       const shellEl = this.viewContainerEl.createDiv({ cls: 'grimoire-chat-window-shell' });
       this.closeToastHostEl = shellEl.createDiv({ cls: 'grimoire-tab-close-toast-stack' });
+      shellEl.addClass('grimoire-chat-window-shell--projects');
+      this.buildProjectStrip(shellEl);
       this.sessionStripEl = shellEl.createDiv({ cls: 'grimoire-header grimoire-session-strip' });
       this.buildNavRowContent();
       this.tabContentEl = shellEl.createDiv({
@@ -432,6 +431,8 @@ export class GrimoireView extends ItemView {
 
     this.tabBar?.destroy();
     this.tabBar = null;
+    this.projectBar?.destroy();
+    this.projectBar = null;
     this.scope = null;
     this.whatsNewHostEl = null;
     this.sessionStripEl = null;
@@ -458,6 +459,30 @@ export class GrimoireView extends ItemView {
       release,
       onDismiss: () => this.plugin.acknowledgePendingWhatsNew?.(),
     });
+  }
+
+  /** The scope strip above the conversation tabs: the vault and the projects. */
+  private buildProjectStrip(parentEl: HTMLElement): void {
+    this.projectBar = new ProjectBar(parentEl.createDiv({ cls: 'grimoire-project-strip' }), {
+      onSelect: (projectId) => {
+        void this.tabManager?.selectProject(projectId)
+          .catch(() => new Notice(t('settings.projectWorkspaces.changeFailed')));
+      },
+      onAdd: (anchor) => {
+        if (this.tabManager) showAddProject(this.plugin, this.tabManager, anchor);
+      },
+      onActions: (projectId, anchor) => showProjectActions(this.plugin, projectId, anchor),
+    });
+  }
+
+  /** Redraws what depends on the projects, and follows a selection changed elsewhere. */
+  refreshProjects(): void {
+    for (const tab of this.tabManager?.getAllTabs() ?? []) {
+      tab.ui.projectWorkspaceSelector?.updateDisplay();
+    }
+    void this.tabManager?.syncProjectScope()
+      .then(() => this.updateTabBar())
+      .catch(() => new Notice(t('settings.projectWorkspaces.changeFailed')));
   }
 
   /**
@@ -633,7 +658,7 @@ export class GrimoireView extends ItemView {
     const manager = this.tabManager;
     const tab = manager?.getTab(tabId);
     if (!manager || !tab) return;
-    const tabIds = manager.getTabIds();
+    const tabIds = manager.getShownTabIds();
     const index = tabIds.indexOf(tabId);
     const canClose = tabIds.length > 1;
     const hasTabsToRight = index >= 0 && index < tabIds.length - 1;
@@ -780,6 +805,7 @@ export class GrimoireView extends ItemView {
 
       const items = this.tabManager.getTabBarItems();
       this.tabBar.update(items);
+      this.projectBar?.update(this.tabManager.getProjectBarItems());
       this.updateTabBarVisibility();
     }, this.containerEl.ownerDocument.defaultView ?? null);
   }
@@ -1111,7 +1137,7 @@ export class GrimoireView extends ItemView {
       return false;
     });
     this.scope.register(['Mod'], 'w', (e: KeyboardEvent) => {
-      if (!e.isComposing && (this.tabManager?.getTabCount() ?? 0) > 1) {
+      if (!e.isComposing && (this.tabManager?.getShownTabIds().length ?? 0) > 1) {
         const activeTabId = this.tabManager?.getActiveTabId();
         if (activeTabId) void this.requestTabClose(activeTabId);
       }

@@ -61,8 +61,10 @@ export interface AppTabManagerState {
     draftModel?: string | null;
     draftSettings?: Record<string, unknown> | null;
     orchestratorMode?: boolean;
+    projectId?: string;
   }>;
   activeTabId: string | null;
+  lastTabByProject?: Record<string, string>;
 }
 
 /** Provider-neutral session metadata storage. */

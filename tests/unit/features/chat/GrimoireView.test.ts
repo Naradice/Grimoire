@@ -461,7 +461,9 @@ describe('GrimoireView Escape handling', () => {
           },
         },
       }),
-      getTabCount: jest.fn().mockReturnValue(options.tabCount ?? 2),
+      getShownTabIds: jest.fn().mockReturnValue(
+        Array.from({ length: options.tabCount ?? 2 }, (_, index) => `tab-${index}`),
+      ),
       getActiveTabId: jest.fn().mockReturnValue('active-tab'),
     };
     view.requestTabClose = requestTabClose;
@@ -879,7 +881,7 @@ describe('GrimoireView tab context menu auto-rename', () => {
     };
     view.tabManager = {
       getTab: jest.fn().mockReturnValue(tab),
-      getTabIds: jest.fn().mockReturnValue(['tab-1', 'tab-2']),
+      getShownTabIds: jest.fn().mockReturnValue(['tab-1', 'tab-2']),
       canCreateTab: jest.fn().mockReturnValue(true),
       // The heading asks the manager who named the tab. A double that answers
       // nothing is a tab with no recorded source, which is what these cases are.

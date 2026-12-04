@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Toda la bóveda",
+        "label": "Proyectos",
+        "add": "Añadir proyecto",
+        "actions": "Acciones del proyecto",
+        "chooseFolder": "Elegir una carpeta",
+        "reopen": "Reabrir {name}",
+        "edit": "Editar proyecto",
+        "close": "Cerrar la pestaña del proyecto",
+        "busy": "Espera a que terminen los chats del proyecto antes de cerrarlo.",
+        "streaming": "{name}, trabajando",
+        "attention": "{name}, esperándote"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "Máximo de pestañas de chat",
-      "desc": "Número máximo de pestañas de chat simultáneas (1-10). Cada pestaña usa una sesión de Claude separada.",
+      "desc": "Número máximo de pestañas de chat simultáneas (1-10). Toda la bóveda y cada proyecto se cuentan por separado.",
       "warning": "Más de 5 pestañas puede afectar el rendimiento y el uso de memoria."
     },
     "showPanelLabels": {

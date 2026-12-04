@@ -6,11 +6,13 @@ User-facing changes by release.
 
 ### Added
 
+- Add project tabs above the conversation tabs: one for the whole vault and one per project folder, with their own chat tabs and history. Each keeps at least one chat tab and counts the tab limit on its own. A narrow pane shows them as a menu.
 - Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all. Providers still run at the vault root.
 
 ### Fixed
 
-- Show the project workspace selector in the composer, where it had been hidden, and keep it current when workspaces change.
+- Show the selector for workspaces without a folder in the composer, where it had been hidden, and keep it current when workspaces change.
+- Restore every tab that was open after a restart, even after the tab limit is lowered.
 
 ### Improved
 

@@ -7,7 +7,7 @@ import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
 
 type ProjectWorkspaceSettingsContext = {
-  plugin: Pick<GrimoirePlugin, 'settings' | 'saveSettings' | 'refreshProjectWorkspaceSelectors'>;
+  plugin: Pick<GrimoirePlugin, 'settings' | 'saveSettings' | 'refreshProjects'>;
 };
 
 const DEFAULT_CONTEXT_ENGINE_SETTINGS: ContextEngineSettings = {
@@ -182,7 +182,7 @@ export function renderProjectWorkspaceSettings(
       });
       settings.projectWorkspaces[index] = normalized;
     }
-    plugin.refreshProjectWorkspaceSelectors();
+    plugin.refreshProjects();
     await plugin.saveSettings();
   };
 
@@ -225,7 +225,7 @@ export function renderProjectWorkspaceSettings(
           if (settings.activeProjectWorkspaceId === workspace.id) {
             settings.activeProjectWorkspaceId = '';
           }
-          plugin.refreshProjectWorkspaceSelectors();
+          plugin.refreshProjects();
           void plugin.saveSettings();
           itemEl.remove();
         });
@@ -250,7 +250,7 @@ export function renderProjectWorkspaceSettings(
         settings.projectWorkspaces.push(workspace);
         settings.activeProjectWorkspaceId = workspace.id;
         renderWorkspace(workspace);
-        plugin.refreshProjectWorkspaceSelectors();
+        plugin.refreshProjects();
         void plugin.saveSettings();
       });
     });

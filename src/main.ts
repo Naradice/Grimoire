@@ -44,7 +44,7 @@ import {
   type ConversationMetadataField,
 } from './core/bootstrap/SessionStorage';
 import type { SharedAppStorage } from './core/bootstrap/storage';
-import { getActiveProject, renameWorkingFolders } from './core/context/projectScope';
+import { getActiveProject, renameWorkingFolders, resolveProjectScope } from './core/context/projectScope';
 import { ConversationAlreadyExistsError } from './core/conversations/ConversationRepository';
 import { isSessionClaimed } from './core/conversations/sessionClaims';
 import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogService';
@@ -170,6 +170,7 @@ export default class GrimoirePlugin extends Plugin {
       const workspaces = this.settings.contextEngine?.projectWorkspaces;
       if (workspaces && renameWorkingFolders(workspaces, oldPath, file.path)) {
         void this.saveSettings();
+        this.refreshProjects();
       }
     }));
   }
@@ -763,7 +764,7 @@ export default class GrimoirePlugin extends Plugin {
       return false;
     }
 
-    return this.getLastKnownOpenTabCount() < this.getMaxTabsLimit();
+    return this.getLastKnownSelectedScopeTabCount() < this.getMaxTabsLimit();
   }
 
   private async ensureViewOpen(): Promise<GrimoireView | null> {
@@ -1527,10 +1528,10 @@ export default class GrimoirePlugin extends Plugin {
     return leaves.map(leaf => leaf.view).filter(isGrimoireView);
   }
 
-  /** The selection and the list are global, so every composer redraws. */
-  refreshProjectWorkspaceSelectors(): void {
+  /** The selection and the project list are global, so every view catches up. */
+  refreshProjects(): void {
     for (const view of this.getAllViews()) {
-      view.refreshProjectWorkspaceSelectors();
+      view.refreshProjects();
     }
   }
 
@@ -1551,6 +1552,18 @@ export default class GrimoirePlugin extends Plugin {
 
   private getLastKnownOpenTabCount(): number {
     return this.lastKnownTabManagerState?.openTabs.length ?? 0;
+  }
+
+  /** The tab limit is per scope, and a view reopens on the selected one. */
+  private getLastKnownSelectedScopeTabCount(): number {
+    const settings = this.settings.contextEngine;
+    const selected = getActiveProject(settings)?.id ?? null;
+    return (this.lastKnownTabManagerState?.openTabs ?? []).filter(tab => {
+      const projectId = tab.conversationId
+        ? this.getConversationSync(tab.conversationId)?.projectId
+        : tab.projectId;
+      return resolveProjectScope(settings, projectId) === selected;
+    }).length;
   }
 
   private getMaxTabsLimit(): number {

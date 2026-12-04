@@ -390,12 +390,27 @@ the toolbar, because a line inside a box that has one is a second box.
 - **Send** is the one filled action: 28px, accent, `--grimoire-accent-contrast`, a 15px arrow at
   stroke 2.25. **While streaming the same square becomes Stop, in place.** Nothing to send is an
   inert square in `--grimoire-line`, not a dimmed accent.
-- **Workspace** appears only once a workspace exists: a native select beside the icon controls,
-  28px, 11px muted ink, the hover wash, truncated at 140px (88px under 380px). It chooses where the
-  next conversation starts. The drawing does not show it; the project tabs are to replace it.
+- **Workspace** appears only in the whole-vault scope and only for a workspace without a working
+  folder: a native select beside the icon controls, 28px, 11px muted ink, the hover wash, truncated
+  at 140px (88px under 380px). A workspace with a folder is a project and has a tab instead (§11.4a).
+  The drawing does not show it.
 - Under 380px the model's name gives way to its mark — the longest string in the toolbar and the one
   whose absence costs least. The breakpoint is a container query on the chat column, because the pane
   is what the reader resizes and the viewport is not.
+
+### 11.4a Project strip
+
+A 34px row above the conversation tabs with a single rule under it: **Whole vault**, then one tab per
+project, 26px, 12px muted ink, radius 4. The active one wears the hover wash and medium weight, not a
+second accent underline: it is the level above the numbered tabs. Busy and waiting are the
+conversation tab's two dots, repeated in the accessible name. The row scrolls sideways when full.
+Two 26px glyphs follow: add a project, and the active project's actions (edit, close), which a
+right-click on its tab also opens. Under 480px the tabs give way to a native menu of the same list.
+
+A project shows only its own conversation tabs and history; the others keep running. A project with
+nothing open gets a blank tab and keeps at least one tab from then on, and the tab limit counts each
+scope on its own. Closing a project tab keeps its folder, settings and conversations. The drawing
+does not show this strip yet.
 
 ### 11.5 History
 
@@ -416,8 +431,8 @@ document body, and answering the question must not close the panel that asked it
 
 With a project selected the list holds that project's conversations, and with none selected, those
 that belong to no project. Where that leaves any out, a band under the search names the scope and
-offers the rest. "Delete all" reaches only what is listed. The drawing does not show this band yet;
-it moves with the project tabs.
+offers the rest. "Delete all" reaches only what is listed. The drawing does not show this band yet.
+The panel starts below the header, so with the project strip above it the offset includes both.
 
 A 34px search row, then rows of 56px at radius 4 with a hover wash. The open conversation carries a
 1.5px accent leading rule. A row is two lines: the title has the first to itself, full width, and

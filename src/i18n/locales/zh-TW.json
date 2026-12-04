@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "整個儲存庫",
+        "label": "專案",
+        "add": "新增專案",
+        "actions": "專案操作",
+        "chooseFolder": "選擇資料夾",
+        "reopen": "重新開啟 {name}",
+        "edit": "編輯專案",
+        "close": "關閉專案分頁",
+        "busy": "請等專案中的對話結束後再關閉。",
+        "streaming": "{name}，進行中",
+        "attention": "{name}，等待確認"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "最大聊天標籤數",
-      "desc": "同時開啟的最大聊天標籤數（1-10）。每個標籤使用獨立的 Claude 對話。",
+      "desc": "同時開啟的最大聊天標籤數（1-10）。整個儲存庫和每個專案分別計算。",
       "warning": "超過 5 個標籤可能會影響效能和記憶體使用。"
     },
     "showPanelLabels": {

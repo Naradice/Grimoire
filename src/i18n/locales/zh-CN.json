@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "整个仓库",
+        "label": "项目",
+        "add": "添加项目",
+        "actions": "项目操作",
+        "chooseFolder": "选择文件夹",
+        "reopen": "重新打开 {name}",
+        "edit": "编辑项目",
+        "close": "关闭项目标签页",
+        "busy": "请等项目中的对话结束后再关闭。",
+        "streaming": "{name}，进行中",
+        "attention": "{name}，等待确认"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "最大聊天标签数",
-      "desc": "同时开启的最大聊天标签数（1-10）。每个标签使用独立的 Claude 会话。",
+      "desc": "同时开启的最大聊天标签数（1-10）。整个仓库和每个项目分别计算。",
       "warning": "超过 5 个标签可能会影响性能和内存使用。"
     },
     "showPanelLabels": {

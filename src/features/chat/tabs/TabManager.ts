@@ -1,5 +1,12 @@
 import { Notice } from 'obsidian';
 
+import {
+  getActiveProject,
+  getOpenProjects,
+  getProjectLabel,
+  resolveProjectScope,
+  selectProjectScope,
+} from '../../../core/context/projectScope';
 import { truncateTitleOnWordBoundary } from '../../../core/prompt/titleLength';
 import { getOpaqueProviderState } from '../../../core/providers/getOpaqueProviderState';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
@@ -37,6 +44,7 @@ import {
   normalizeMaxTabs,
   type PersistedTabManagerState,
   type PersistedTabState,
+  type ProjectBarItem,
   type TabBarItem,
   type TabData,
   type TabId,
@@ -59,6 +67,8 @@ type CreateTabOptions = {
   draftModel?: string;
   draftSettings?: Record<string, unknown>;
   orchestratorMode?: boolean;
+  /** For a blank tab. Omitted: the selected project. `null`: the whole vault. */
+  projectId?: string | null;
   providerId?: ProviderId;
   titleOverride?: string | null;
 };
@@ -124,6 +134,9 @@ export class TabManager implements TabManagerInterface {
   private providerCommandCache = new Map<TabId, ProviderCommandCacheEntry>();
   private warmRuntimes = new WarmRuntimeLru<ExecutionChatRuntimeAdapter>(MAX_WARM_PROVIDER_RUNTIMES);
   private isRestoringState = false;
+  /** The tab last read in each scope; `''` is the whole vault. */
+  private lastTabByScope = new Map<string, TabId>();
+  private scopeChanges: Promise<unknown> = Promise.resolve();
 
   /** Guard to prevent concurrent tab switches. */
   private isSwitchingTab = false;
@@ -151,12 +164,9 @@ export class TabManager implements TabManagerInterface {
     return normalizeMaxTabs(this.plugin.settings.maxTabs);
   }
 
-  private getUserTabCount(): number {
-    // Every tab is a user tab now. Worker tabs were the exception — they were
-    // spawned per task of an approved plan and bypassed the cap because one
-    // plan owned the fleet — and a worker is a dispatched agent rather than a
-    // tab, so there is nothing left to exclude.
-    return this.tabs.size;
+  /** The limit is per scope, so one project's tabs never use up another's. */
+  private hasRoomForTab(scope: string | null): boolean {
+    return this.getTabsInScope(scope).length < this.getMaxTabs();
   }
 
   private hasStartedConversation(conversation: Conversation | null | undefined): conversation is Conversation {
@@ -224,11 +234,6 @@ export class TabManager implements TabManagerInterface {
     tabId?: TabId,
     options: CreateTabOptions = {},
   ): Promise<TabData | null> {
-    const maxTabs = this.getMaxTabs();
-    if (this.getUserTabCount() >= maxTabs && !options.bypassTabLimit) {
-      return null;
-    }
-
     const {
       activate = true,
       draftModel,
@@ -241,6 +246,13 @@ export class TabManager implements TabManagerInterface {
     const conversation = conversationId
       ? await this.plugin.getConversationById(conversationId)
       : undefined;
+    const projectId = conversation
+      ? conversation.projectId ?? null
+      : options.projectId !== undefined ? options.projectId : this.getSelectedScope();
+    const scope = resolveProjectScope(this.plugin.settings.contextEngine, projectId);
+    if (!options.bypassTabLimit && !this.hasRoomForTab(scope)) {
+      return null;
+    }
 
     // Inherit the active tab's provider so the new blank tab picks up its model
     const activeTab = this.getActiveTab();
@@ -270,6 +282,7 @@ export class TabManager implements TabManagerInterface {
       onConversationIdChanged: (conversationId) => {
         // Sync tab.conversationId when conversation is lazily created
         tab.conversationId = conversationId;
+        this.fileTabUnderConversation(tab, conversationId);
         // The tab is showing a different conversation now, so its projection is
         // a different conversation's. Detaching first is what stops the old
         // one's turn being drawn into the new one's column.
@@ -283,6 +296,7 @@ export class TabManager implements TabManagerInterface {
       },
     });
     tab.titleOverride = titleOverride ?? null;
+    tab.projectId = projectId;
 
     // Initialize UI components with provider catalog
     initializeTabUI(tab, this.plugin, {
@@ -362,6 +376,7 @@ export class TabManager implements TabManagerInterface {
 
       // Activate new tab
       this.activeTabId = tabId;
+      this.followTabScope(tab);
       activateTab(tab);
       refreshRuntimeContextUI(tab, this.plugin);
 
@@ -418,8 +433,9 @@ export class TabManager implements TabManagerInterface {
       return false;
     }
 
-    // Keep one tab open, matching browser-style tab controls.
-    if (this.tabs.size <= 1) {
+    // Keep one tab open in each scope, matching browser-style tab controls.
+    const scope = this.getTabScope(tab);
+    if (this.getTabsInScope(scope).length <= 1) {
       return false;
     }
 
@@ -427,16 +443,10 @@ export class TabManager implements TabManagerInterface {
     await tab.controllers.conversationController?.save();
 
     // Capture tab order BEFORE deletion for fallback calculation
-    const tabIdsBefore = Array.from(this.tabs.keys());
+    const tabIdsBefore = this.getTabsInScope(scope).map(candidate => candidate.id);
     const closingIndex = tabIdsBefore.indexOf(tabId);
 
-    // Destroy tab resources (async for proper cleanup)
-    await destroyTab(tab);
-    this.warmRuntimes.remove(tabId);
-    this.providerCommandWarmups.delete(tabId);
-    this.providerCommandCache.delete(tabId);
-    this.tabs.delete(tabId);
-    this.callbacks.onTabClosed?.(tabId);
+    await this.removeTab(tab);
 
     // If we closed the active tab, switch to another
     if (this.activeTabId === tabId) {
@@ -462,7 +472,7 @@ export class TabManager implements TabManagerInterface {
 
   async closeTabForUndo(tabId: TabId): Promise<ClosedTabSnapshot | null> {
     const tab = this.tabs.get(tabId);
-    if (!tab || this.tabs.size <= 1) return null;
+    if (!tab || this.getTabsInScope(this.getTabScope(tab)).length <= 1) return null;
 
     const tabIds = Array.from(this.tabs.keys());
     const snapshot: ClosedTabSnapshot = {
@@ -475,6 +485,7 @@ export class TabManager implements TabManagerInterface {
       draftSettings: tab.draftSettings ? cloneValue(tab.draftSettings) : null,
       titleOverride: tab.titleOverride ?? null,
       orchestratorMode: tab.orchestratorMode,
+      projectId: tab.projectId ?? null,
       inputValue: tab.dom.inputEl.value,
     };
 
@@ -493,6 +504,7 @@ export class TabManager implements TabManagerInterface {
         draftModel: snapshot.draftModel ?? undefined,
         draftSettings: snapshot.draftSettings ?? undefined,
         orchestratorMode: snapshot.orchestratorMode,
+        projectId: snapshot.projectId,
         titleOverride: snapshot.titleOverride,
       });
       if (!tab) continue;
@@ -537,6 +549,7 @@ export class TabManager implements TabManagerInterface {
         draftModel: source.draftModel ?? undefined,
         draftSettings: source.draftSettings ? cloneValue(source.draftSettings) : undefined,
         orchestratorMode: source.orchestratorMode,
+        projectId: source.projectId ?? null,
         titleOverride: this.buildDuplicateTitle(getTabTitle(source, this.plugin)),
       });
       if (!duplicate) return null;
@@ -639,9 +652,9 @@ export class TabManager implements TabManagerInterface {
     return this.tabs.size;
   }
 
-  /** Checks if more tabs can be created. */
+  /** Checks if the shown scope has room for another tab. */
   canCreateTab(): boolean {
-    return this.getUserTabCount() < this.getMaxTabs();
+    return this.hasRoomForTab(this.getShownScope());
   }
 
   // ============================================
@@ -666,8 +679,9 @@ export class TabManager implements TabManagerInterface {
   getTabBarItems(): TabBarItem[] {
     const items: TabBarItem[] = [];
     let index = 1;
+    const tabs = this.getTabsInScope(this.getShownScope());
 
-    for (const tab of this.tabs.values()) {
+    for (const tab of tabs) {
       items.push({
         id: tab.id,
         index: index++,
@@ -677,11 +691,166 @@ export class TabManager implements TabManagerInterface {
         isActive: tab.id === this.activeTabId,
         isStreaming: tab.state.isStreaming,
         needsAttention: tab.state.needsAttention,
-        canClose: this.tabs.size > 1,
+        canClose: tabs.length > 1,
       });
     }
 
     return items;
+  }
+
+  // ============================================
+  // Projects
+  // ============================================
+
+  private getSelectedScope(): string | null {
+    return getActiveProject(this.plugin.settings.contextEngine)?.id ?? null;
+  }
+
+  private getTabScope(tab: TabData): string | null {
+    return resolveProjectScope(this.plugin.settings.contextEngine, tab.projectId);
+  }
+
+  /** The scope on screen: the active tab's, which the selection follows. */
+  getShownScope(): string | null {
+    const activeTab = this.getActiveTab();
+    return activeTab ? this.getTabScope(activeTab) : this.getSelectedScope();
+  }
+
+  private getTabsInScope(scope: string | null): TabData[] {
+    return this.getAllTabs().filter(tab => this.getTabScope(tab) === scope);
+  }
+
+  /** The tabs on the strip, in order. */
+  getShownTabIds(): TabId[] {
+    return this.getTabsInScope(this.getShownScope()).map(tab => tab.id);
+  }
+
+  getProjectBarItems(): ProjectBarItem[] {
+    const shown = this.getShownScope();
+    const toItem = (id: string | null, label: string, folder: string): ProjectBarItem => {
+      const tabs = this.getTabsInScope(id);
+      return {
+        id,
+        label,
+        folder,
+        isActive: id === shown,
+        isStreaming: tabs.some(tab => tab.state.isStreaming),
+        needsAttention: tabs.some(tab => tab.state.needsAttention),
+      };
+    };
+    return [
+      toItem(null, t('chat.ui.projects.vault'), ''),
+      ...getOpenProjects(this.plugin.settings.contextEngine).map(project => (
+        toItem(project.id, getProjectLabel(project), project.workingFolder ?? '')
+      )),
+    ];
+  }
+
+  /** Selects a project, or the whole vault, and shows its last-read tab. */
+  selectProject(projectId: string | null): Promise<void> {
+    return this.queueScopeChange(async () => {
+      const settings = this.plugin.settings.contextEngine;
+      if (!settings) return;
+      if (selectProjectScope(settings, projectId)) {
+        await this.plugin.saveSettings();
+        this.plugin.refreshProjects();
+      }
+      await this.showScope(this.getSelectedScope());
+    });
+  }
+
+  /** Catches up with a selection or project list changed from outside this manager. */
+  syncProjectScope(): Promise<void> {
+    return this.queueScopeChange(async () => {
+      if (this.isRestoringState || !this.activeTabId) return;
+      await this.showScope(this.getSelectedScope());
+    });
+  }
+
+  isProjectBusy(projectId: string): boolean {
+    return this.getAllTabs().some(tab => (
+      tab.projectId === projectId && (tab.state.isStreaming || tab.state.needsAttention)
+    ));
+  }
+
+  /** Leaves a project that is being closed and lets go of its tabs. */
+  async releaseProject(projectId: string): Promise<void> {
+    if (this.getActiveTab()?.projectId === projectId) {
+      await this.selectProject(null);
+    }
+    for (const tab of this.getAllTabs()) {
+      if (tab.projectId !== projectId || tab.id === this.activeTabId) continue;
+      await tab.controllers.conversationController?.save();
+      await this.removeTab(tab);
+    }
+    this.lastTabByScope.delete(projectId);
+  }
+
+  private queueScopeChange(change: () => Promise<void>): Promise<void> {
+    const run = this.scopeChanges.then(change);
+    this.scopeChanges = run.catch(() => {});
+    return run;
+  }
+
+  private async showScope(scope: string | null): Promise<void> {
+    const activeTab = this.getActiveTab();
+    if (activeTab && this.getTabScope(activeTab) === scope) return;
+
+    const candidates = this.getTabsInScope(scope);
+    const lastTabId = this.lastTabByScope.get(scope ?? '');
+    const next = candidates.find(tab => tab.id === lastTabId) ?? candidates[0];
+    if (next) {
+      await this.switchToTab(next.id);
+      return;
+    }
+    // A scope has to have something to show, and it keeps this tab from then on.
+    await this.createTab(null, undefined, { projectId: scope });
+  }
+
+  /** Brings the selection to the tab being shown, whatever asked for it. */
+  private followTabScope(tab: TabData): void {
+    const scope = this.getTabScope(tab);
+    this.lastTabByScope.set(scope ?? '', tab.id);
+    const settings = this.plugin.settings.contextEngine;
+    if (!settings || !selectProjectScope(settings, scope)) return;
+    void this.plugin.saveSettings();
+    this.plugin.refreshProjects();
+  }
+
+  private fileTabUnderConversation(tab: TabData, conversationId: string | null): void {
+    const conversation = conversationId ? this.plugin.getConversationSync(conversationId) : null;
+    if (!conversation) return;
+    tab.projectId = conversation.projectId ?? null;
+    if (tab.id === this.activeTabId) this.followTabScope(tab);
+  }
+
+  private async removeTab(tab: TabData): Promise<void> {
+    // Out of the map first, so nothing picks a tab that is being torn down.
+    this.tabs.delete(tab.id);
+    this.warmRuntimes.remove(tab.id);
+    this.providerCommandWarmups.delete(tab.id);
+    this.providerCommandCache.delete(tab.id);
+    await destroyTab(tab);
+    this.callbacks.onTabClosed?.(tab.id);
+  }
+
+  /**
+   * Shows the project a conversation belongs to before it is opened, giving a
+   * closed one its tab back.
+   */
+  private async showProjectOfConversation(conversationId: string): Promise<void> {
+    const conversation = this.plugin.getConversationSync(conversationId);
+    const settings = this.plugin.settings.contextEngine;
+    if (!conversation || !settings) return;
+    const project = settings.projectWorkspaces?.find(candidate => candidate.id === conversation.projectId);
+    if (project?.closed) {
+      delete project.closed;
+      await this.plugin.saveSettings();
+    }
+    const scope = resolveProjectScope(settings, conversation.projectId);
+    if (scope !== this.getShownScope()) {
+      await this.selectProject(scope);
+    }
   }
 
   // ============================================
@@ -723,9 +892,14 @@ export class TabManager implements TabManagerInterface {
       return;
     }
 
+    if (activate) {
+      await this.showProjectOfConversation(conversationId);
+    }
+
     // A conversation may only be mounted once. Two tabs bound to the same
     // stored conversation can race while saving and overwrite newer messages.
-    if (preferNewTab && this.canCreateTab()) {
+    const projectId = this.plugin.getConversationSync(conversationId)?.projectId;
+    if (preferNewTab && this.hasRoomForTab(resolveProjectScope(this.plugin.settings.contextEngine, projectId))) {
       await this.createTab(conversationId, undefined, { activate });
       return;
     }
@@ -809,8 +983,8 @@ export class TabManager implements TabManagerInterface {
   }
 
   async forkToNewTab(context: ForkContext): Promise<TabData | null> {
-    const maxTabs = this.getMaxTabs();
-    if (this.tabs.size >= maxTabs) {
+    // The fork stays in the project of the tab it was taken from.
+    if (!this.canCreateTab()) {
       return null;
     }
 
@@ -903,14 +1077,19 @@ export class TabManager implements TabManagerInterface {
         ...(tab.lifecycleState === 'blank' && tab.orchestratorMode
           ? { orchestratorMode: true }
           : {}),
+        ...(!tab.conversationId && tab.projectId ? { projectId: tab.projectId } : {}),
         tabId: tab.id,
         conversationId: tab.conversationId,
       });
     }
 
+    const persisted = new Set(openTabs.map(tab => tab.tabId));
+    const lastTabs = [...this.lastTabByScope].filter(([, tabId]) => persisted.has(tabId));
+
     return {
       openTabs,
       activeTabId: this.activeTabId,
+      ...(lastTabs.some(([scope]) => scope) ? { lastTabByProject: Object.fromEntries(lastTabs) } : {}),
     };
   }
 
@@ -931,10 +1110,13 @@ export class TabManager implements TabManagerInterface {
         try {
           const tab = await this.createTab(tabState.conversationId, tabState.tabId, {
             activate: false,
+            // These tabs were all open, so a limit lowered since must not drop any.
+            bypassTabLimit: true,
             ...(typeof tabState.draftModel === 'string' ? { draftModel: tabState.draftModel } : {}),
             ...(tabState.draftSettings ? { draftSettings: tabState.draftSettings } : {}),
             ...(tabState.titleOverride ? { titleOverride: tabState.titleOverride } : {}),
             ...(tabState.orchestratorMode === true ? { orchestratorMode: true } : {}),
+            projectId: tabState.projectId ?? null,
           });
           if (tab) {
             restoredTabCount++;
@@ -966,6 +1148,8 @@ export class TabManager implements TabManagerInterface {
     const targetTabId = state.activeTabId && this.tabs.has(state.activeTabId)
       ? state.activeTabId
       : fallbackTabId;
+
+    this.lastTabByScope = new Map(Object.entries(state.lastTabByProject ?? {}));
 
     // Switch to the previously active tab after all tabs are restored so background
     // restore does not warm the first restored tab by accident.

@@ -3,7 +3,7 @@ import { Notice, setIcon } from 'obsidian';
 
 import { createObsidianVaultNoteSource } from '@/app/context/ObsidianVaultNoteSource';
 
-import { resolveTurnWorkspace } from '../../../core/context/projectScope';
+import { resolveProjectScope, resolveTurnWorkspace } from '../../../core/context/projectScope';
 import { ProjectWorkspaceStore } from '../../../core/context/ProjectWorkspaceStore';
 import { RelevantNotesService } from '../../../core/context/RelevantNotesService';
 import { VaultSearchService } from '../../../core/context/VaultSearchService';
@@ -862,7 +862,7 @@ function initializeInputToolbar(
       }
       plugin.settings.contextEngine.activeProjectWorkspaceId = workspaceId;
       await plugin.saveSettings();
-      plugin.refreshProjectWorkspaceSelectors();
+      plugin.refreshProjects();
     },
     onExternalContextFileSelect: (filePath: string) => {
       dom.inputEl.focus();
@@ -1323,9 +1323,12 @@ export function initializeTabControllers(
     }
   );
 
+  const getProjectId = () => resolveProjectScope(plugin.settings.contextEngine, tab.projectId);
+
   tab.controllers.conversationController = new ConversationController(
     {
       plugin,
+      getProjectId,
       state,
       renderer: tab.renderer,
       subagentManager: services.subagentManager,
@@ -1427,6 +1430,7 @@ export function initializeTabControllers(
 
   tab.controllers.inputController = new InputController({
     plugin,
+    getProjectId,
     state,
     // Read late: the binding is built after the controllers are, and a tab
     // whose provider is not on the projection path never has one.
@@ -1467,9 +1471,10 @@ export function initializeTabControllers(
     getVaultSearchService: () => services.vaultSearchService,
     getActiveProjectWorkspace: () => {
       const conversationId = tab.state.currentConversationId ?? tab.conversationId;
+      const conversation = conversationId ? plugin.getConversationSync(conversationId) : null;
       return resolveTurnWorkspace(
         plugin.settings.contextEngine,
-        conversationId ? plugin.getConversationSync(conversationId) : null,
+        conversation ?? { projectId: tab.projectId ?? undefined },
       );
     },
     applyProjectWorkspaceRouting: async ({ providerId, model }) => {

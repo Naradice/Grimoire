@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "전체 보관소",
+        "label": "프로젝트",
+        "add": "프로젝트 추가",
+        "actions": "프로젝트 작업",
+        "chooseFolder": "폴더 선택",
+        "reopen": "{name} 다시 열기",
+        "edit": "프로젝트 편집",
+        "close": "프로젝트 탭 닫기",
+        "busy": "프로젝트의 대화가 끝난 뒤에 닫으세요.",
+        "streaming": "{name}, 작업 중",
+        "attention": "{name}, 확인 대기"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "최대 채팅 탭 수",
-      "desc": "동시에 열 수 있는 최대 채팅 탭 수(1-10). 각 탭은 별도의 Claude 세션을 사용합니다.",
+      "desc": "동시에 열 수 있는 최대 채팅 탭 수(1-10). 전체 보관소와 각 프로젝트는 따로 계산합니다.",
       "warning": "5개 탭을 초과하면 성능 및 메모리 사용량에 영향을 줄 수 있습니다."
     },
     "showPanelLabels": {

@@ -2467,6 +2467,26 @@ describe('ProjectWorkspaceSelector', () => {
     expect(selector?.hasClass('grimoire-hidden')).toBe(true);
   });
 
+  it('leaves projects to their tabs', () => {
+    const plain = { id: 'notes', name: 'Notes', systemPrompt: '', vaultFolders: [], vaultFiles: [], tags: [], externalContextPaths: [] };
+    const project = { ...plain, id: 'a', name: 'Alpha', workingFolder: 'Projects/A' };
+    const parentEl = createMockEl();
+    const selectedId = jest.fn().mockReturnValue('');
+    const selector = new ProjectWorkspaceSelector(parentEl, createMockCallbacks({
+      getProjectWorkspaces: jest.fn().mockReturnValue([plain, project]),
+      getActiveProjectWorkspaceId: selectedId,
+    }));
+    const container = parentEl.querySelector('.grimoire-project-workspace-selector')!;
+
+    expect(findByTag(parentEl, 'select')!.children.map((option: any) => option.textContent))
+      .toEqual(['No workspace', 'Notes']);
+    expect(container.hasClass('grimoire-hidden')).toBe(false);
+
+    selectedId.mockReturnValue('a');
+    selector.updateDisplay();
+    expect(container.hasClass('grimoire-hidden')).toBe(true);
+  });
+
   it('saves active workspace changes', async () => {
     const parentEl = createMockEl();
     const callbacks = createMockCallbacks({

@@ -251,6 +251,12 @@ export interface TabData {
   /** Conversation ID bound to this tab (null for new/empty tabs). */
   conversationId: string | null;
 
+  /**
+   * The project this tab is filed under: its conversation's once it has one,
+   * the project it was opened in until then. Absent or `null` is the whole vault.
+   */
+  projectId?: string | null;
+
   /** Optional user-defined title for an unbound tab. */
   titleOverride?: string | null;
 
@@ -319,6 +325,7 @@ export interface PersistedTabState {
   draftSettings?: Record<string, unknown> | null;
   titleOverride?: string | null;
   orchestratorMode?: boolean;
+  projectId?: string;
 }
 
 /** Serializable state required to restore a recently closed tab. */
@@ -332,6 +339,7 @@ export interface ClosedTabSnapshot {
   draftSettings: Record<string, unknown> | null;
   titleOverride: string | null;
   orchestratorMode: boolean;
+  projectId: string | null;
   inputValue: string;
 }
 
@@ -341,6 +349,8 @@ export interface ClosedTabSnapshot {
 export interface PersistedTabManagerState {
   openTabs: PersistedTabState[];
   activeTabId: TabId | null;
+  /** The tab last read in each scope, keyed by project id; `''` is the vault. */
+  lastTabByProject?: Record<string, TabId>;
 }
 
 /**
@@ -386,6 +396,17 @@ export interface TabManagerCallbacks {
 
   /** Called when a tab's orchestrator mode changes. */
   onTabOrchestratorModeChanged?: (tabId: TabId, orchestratorMode: boolean) => void;
+}
+
+/** One project tab. `id` is `null` for the whole vault. */
+export interface ProjectBarItem {
+  id: string | null;
+  label: string;
+  /** The folder, for a tooltip; empty for the whole vault. */
+  folder: string;
+  isActive: boolean;
+  isStreaming: boolean;
+  needsAttention: boolean;
 }
 
 /**

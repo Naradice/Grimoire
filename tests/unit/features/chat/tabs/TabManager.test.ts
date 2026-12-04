@@ -3554,3 +3554,179 @@ describe('TabManager - buildForkTitle', () => {
     expect(updateCall.title).toBe('Fork: My Chat (#1) 4');
   });
 });
+
+describe('TabManager project scopes', () => {
+  const projects = () => ({
+    contextEngine: {
+      activeProjectWorkspaceId: '',
+      projectWorkspaces: [
+        { id: 'a', name: 'Alpha', workingFolder: 'Projects/A' },
+        { id: 'b', name: '', workingFolder: 'Projects/B' },
+      ],
+    },
+  });
+
+  function setup(maxTabs = 5) {
+    const manager: { current?: TabManager } = {};
+    const plugin = createMockPlugin({
+      settings: { maxTabs, ...projects() },
+      saveSettings: jest.fn().mockResolvedValue(undefined),
+      refreshProjects: jest.fn(() => { void manager.current?.syncProjectScope(); }),
+    });
+    manager.current = createManager({ plugin });
+    return { manager: manager.current, plugin };
+  }
+
+  const shownProjects = (manager: TabManager) => manager.getShownTabIds()
+    .map(id => manager.getTab(id)!.projectId);
+
+  it('gives a project a tab of its own and shows only that project', async () => {
+    const { manager, plugin } = setup();
+    await manager.createTab();
+
+    await manager.selectProject('a');
+
+    expect(plugin.settings.contextEngine.activeProjectWorkspaceId).toBe('a');
+    expect(shownProjects(manager)).toEqual(['a']);
+    expect(manager.getTabBarItems()).toHaveLength(1);
+    expect(manager.getTabCount()).toBe(2);
+  });
+
+  it('returns to the tab last read in a project', async () => {
+    const { manager } = setup();
+    await manager.createTab();
+    await manager.selectProject('a');
+    const first = manager.getActiveTabId()!;
+    manager.getTab(first)!.dom.inputEl.value = 'draft';
+    const second = (await manager.createTab())!;
+    await manager.switchToTab(first);
+
+    await manager.selectProject(null);
+    await manager.selectProject('a');
+
+    expect(manager.getActiveTabId()).toBe(first);
+    expect(manager.getShownTabIds()).toEqual([first, second.id]);
+  });
+
+  it('keeps one tab in each project it has shown, across a restart', async () => {
+    const { manager } = setup();
+    await manager.createTab();
+    await manager.selectProject('a');
+    await manager.selectProject('b');
+    await manager.selectProject(null);
+    await manager.selectProject('a');
+
+    expect(manager.getTabCount()).toBe(3);
+    expect(manager.getPersistedState().openTabs.map(tab => tab.projectId ?? null))
+      .toEqual([null, 'a', 'b']);
+  });
+
+  it('counts the tab limit in each project on its own', async () => {
+    const { manager } = setup(3);
+    await manager.createTab();
+    await manager.createTab();
+    await manager.createTab();
+    expect(manager.canCreateTab()).toBe(false);
+
+    await manager.selectProject('a');
+
+    expect(manager.canCreateTab()).toBe(true);
+    await expect(manager.createTab()).resolves.not.toBeNull();
+    await expect(manager.createTab()).resolves.not.toBeNull();
+    await expect(manager.createTab()).resolves.toBeNull();
+    await expect(manager.createTab(null, undefined, { projectId: 'b' })).resolves.not.toBeNull();
+  });
+
+  it('restores every stored tab, even after the limit was lowered', async () => {
+    const { manager } = setup();
+    await manager.createTab();
+    await manager.createTab();
+    await manager.selectProject('a');
+    const state = manager.getPersistedState();
+    const restored = setup(1).manager;
+
+    await restored.restoreState(state);
+
+    expect(restored.getAllTabs().map(tab => tab.id)).toEqual(state.openTabs.map(tab => tab.tabId));
+    expect(restored.getActiveTabId()).toBe(state.activeTabId);
+  });
+
+  it('follows the tab it is asked to show', async () => {
+    const { manager, plugin } = setup();
+    const vault = (await manager.createTab())!;
+    await manager.selectProject('a');
+
+    await manager.switchToTab(vault.id);
+
+    expect(plugin.settings.contextEngine.activeProjectWorkspaceId).toBe('');
+  });
+
+  it('will not close the only tab of a project', async () => {
+    const { manager } = setup();
+    await manager.createTab();
+    await manager.selectProject('a');
+
+    await expect(manager.closeTab(manager.getActiveTabId()!)).resolves.toBe(false);
+  });
+
+  it('follows a selection changed elsewhere', async () => {
+    const { manager, plugin } = setup();
+    await manager.createTab();
+
+    plugin.settings.contextEngine.activeProjectWorkspaceId = 'b';
+    await manager.syncProjectScope();
+
+    expect(shownProjects(manager)).toEqual(['b']);
+  });
+
+  it('opens a conversation under its own project, reopening a closed one', async () => {
+    const { manager, plugin } = setup();
+    await manager.createTab();
+    plugin.settings.contextEngine.projectWorkspaces[0].closed = true;
+    plugin.getConversationSync.mockReturnValue({ id: 'conv', projectId: 'a' });
+
+    await manager.openConversation('conv');
+
+    expect(plugin.settings.contextEngine.projectWorkspaces[0].closed).toBeUndefined();
+    expect(manager.getShownTabIds()).toEqual([manager.getActiveTabId()]);
+    expect(manager.getActiveTab()!.controllers.conversationController!.switchTo).toHaveBeenCalledWith('conv');
+    expect(manager.getActiveTab()!.projectId).toBe('a');
+  });
+
+  it('names the scopes and marks the ones with work waiting', async () => {
+    const { manager } = setup();
+    const vault = (await manager.createTab())!;
+    await manager.selectProject('a');
+    vault.state.isStreaming = true;
+
+    expect(manager.getProjectBarItems()).toEqual([
+      expect.objectContaining({ id: null, isActive: false, isStreaming: true }),
+      expect.objectContaining({ id: 'a', label: 'Alpha', isActive: true, isStreaming: false }),
+      expect.objectContaining({ id: 'b', label: 'B', folder: 'Projects/B' }),
+    ]);
+  });
+
+  it('lets go of a project that is being closed', async () => {
+    const { manager, plugin } = setup();
+    await manager.createTab();
+    await manager.selectProject('a');
+    manager.getActiveTab()!.dom.inputEl.value = 'draft';
+
+    await manager.releaseProject('a');
+
+    expect(manager.getTabCount()).toBe(1);
+    expect(plugin.settings.contextEngine.activeProjectWorkspaceId).toBe('');
+  });
+
+  it('stores which project each unstarted tab and scope belonged to', async () => {
+    const { manager } = setup();
+    const vault = (await manager.createTab())!;
+    await manager.selectProject('a');
+
+    const state = manager.getPersistedState();
+
+    expect(state.openTabs[1]).toEqual(expect.objectContaining({ projectId: 'a' }));
+    expect(state.lastTabByProject).toEqual({ '': vault.id, a: manager.getActiveTabId() });
+  });
+});
+

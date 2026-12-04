@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Whole vault",
+        "label": "Projects",
+        "add": "Add project",
+        "actions": "Project actions",
+        "chooseFolder": "Choose a folder",
+        "reopen": "Reopen {name}",
+        "edit": "Edit project",
+        "close": "Close project tab",
+        "busy": "Wait for the project’s chats to finish before closing it.",
+        "streaming": "{name}, working",
+        "attention": "{name}, waiting for you"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "Maximum chat tabs",
-      "desc": "Maximum number of concurrent chat tabs (1-10).",
+      "desc": "Maximum number of concurrent chat tabs (1-10). The whole vault and each project count separately.",
       "warning": "Higher tab counts may affect performance and memory usage."
     },
     "showPanelLabels": {

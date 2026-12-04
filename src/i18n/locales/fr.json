@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Tout le coffre",
+        "label": "Projets",
+        "add": "Ajouter un projet",
+        "actions": "Actions du projet",
+        "chooseFolder": "Choisir un dossier",
+        "reopen": "Rouvrir {name}",
+        "edit": "Modifier le projet",
+        "close": "Fermer l’onglet du projet",
+        "busy": "Attendez la fin des discussions du projet avant de le fermer.",
+        "streaming": "{name}, en cours",
+        "attention": "{name}, vous attend"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "Maximum d'onglets de chat",
-      "desc": "Nombre maximum d'onglets de chat simultanés (1-10). Chaque onglet utilise une session Claude séparée.",
+      "desc": "Nombre maximum d’onglets de chat simultanés (1-10). Le coffre entier et chaque projet sont comptés séparément.",
       "warning": "Plus de 5 onglets peut affecter les performances et l'utilisation de la mémoire."
     },
     "showPanelLabels": {

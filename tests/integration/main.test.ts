@@ -1135,6 +1135,15 @@ describe('GrimoirePlugin', () => {
       const command = getRegisteredCommand('new-tab');
 
       expect(command.checkCallback(true)).toBe(false);
+
+      // Another scope has a limit of its own.
+      plugin.settings.contextEngine.projectWorkspaces = [{
+        id: 'a', name: 'Alpha', workingFolder: 'Projects/A',
+        systemPrompt: '', vaultFolders: [], vaultFiles: [], tags: [], externalContextPaths: [],
+      }];
+      plugin.settings.contextEngine.activeProjectWorkspaceId = 'a';
+
+      expect(command.checkCallback(true)).toBe(true);
     });
   });
 

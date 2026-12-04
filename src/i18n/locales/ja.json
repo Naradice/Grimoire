@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Vault全体",
+        "label": "プロジェクト",
+        "add": "プロジェクトを追加",
+        "actions": "プロジェクトの操作",
+        "chooseFolder": "フォルダを選択",
+        "reopen": "{name} を再び開く",
+        "edit": "プロジェクトを編集",
+        "close": "プロジェクトタブを閉じる",
+        "busy": "プロジェクトの会話が終わってから閉じてください。",
+        "streaming": "{name}（応答中）",
+        "attention": "{name}（確認待ち）"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "最大チャットタブ数",
-      "desc": "同時に開ける最大チャットタブ数（1-10）。各タブは個別の Claude セッションを使用します。",
+      "desc": "同時に開ける最大チャットタブ数（1-10）。Vault全体と各プロジェクトで別々に数えます。",
       "warning": "5 タブを超えるとパフォーマンスやメモリ使用量に影響する可能性があります。"
     },
     "showPanelLabels": {

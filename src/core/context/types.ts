@@ -40,6 +40,8 @@ export interface ProjectWorkspace {
   model?: string;
   /** Vault-relative folder. A workspace that names one is a project. */
   workingFolder?: string;
+  /** A project whose tab was closed. Its settings and conversations stay. */
+  closed?: boolean;
   systemPrompt: string;
   vaultFolders: string[];
   vaultFiles: string[];

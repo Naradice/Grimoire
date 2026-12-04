@@ -74,7 +74,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin: plugin });
@@ -141,7 +141,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin: plugin });
@@ -183,7 +183,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin: plugin });
@@ -223,7 +223,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin: plugin });
@@ -262,7 +262,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin });
@@ -303,7 +303,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin: plugin });
@@ -336,7 +336,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
     setLocale('de');
 
@@ -376,7 +376,7 @@ describe('renderProjectWorkspaceSettings', () => {
         },
       },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
     setLocale('de');
 
@@ -394,20 +394,20 @@ describe('renderProjectWorkspaceSettings', () => {
     const plugin: any = {
       settings: { contextEngine: { activeProjectWorkspaceId: '', projectWorkspaces: [] } },
       saveSettings: jest.fn().mockResolvedValue(undefined),
-      refreshProjectWorkspaceSelectors: jest.fn(),
+      refreshProjects: jest.fn(),
     };
 
     renderProjectWorkspaceSettings(container, { plugin });
 
     findButtonByText(container as any, 'Add workspace')!.click();
-    expect(plugin.refreshProjectWorkspaceSelectors).toHaveBeenCalledTimes(1);
+    expect(plugin.refreshProjects).toHaveBeenCalledTimes(1);
 
     const nameInput = findByTagAndAttribute(container as any, 'input', 'aria-label', 'Workspace name') as HTMLInputElement;
     nameInput.value = 'Renamed';
     nameInput.dispatchEvent(new Event('change'));
-    expect(plugin.refreshProjectWorkspaceSelectors).toHaveBeenCalledTimes(2);
+    expect(plugin.refreshProjects).toHaveBeenCalledTimes(2);
 
     findButtonByText(container as any, 'Delete')!.click();
-    expect(plugin.refreshProjectWorkspaceSelectors).toHaveBeenCalledTimes(3);
+    expect(plugin.refreshProjects).toHaveBeenCalledTimes(3);
   });
 });

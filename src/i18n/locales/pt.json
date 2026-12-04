@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Cofre inteiro",
+        "label": "Projetos",
+        "add": "Adicionar projeto",
+        "actions": "Ações do projeto",
+        "chooseFolder": "Escolher uma pasta",
+        "reopen": "Reabrir {name}",
+        "edit": "Editar projeto",
+        "close": "Fechar a aba do projeto",
+        "busy": "Aguarde as conversas do projeto terminarem antes de fechá-lo.",
+        "streaming": "{name}, trabalhando",
+        "attention": "{name}, esperando você"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "Máximo de abas de chat",
-      "desc": "Número máximo de abas de chat simultâneas (1-10). Cada aba usa uma sessão Claude separada.",
+      "desc": "Número máximo de abas de chat simultâneas (1-10). O cofre inteiro e cada projeto são contados separadamente.",
       "warning": "Mais de 5 abas pode afetar o desempenho e o uso de memória."
     },
     "showPanelLabels": {

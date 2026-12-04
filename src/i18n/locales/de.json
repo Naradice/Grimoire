@@ -727,6 +727,19 @@
       },
       "responseMetadata": {
         "effort": "{value}"
+      },
+      "projects": {
+        "vault": "Gesamter Vault",
+        "label": "Projekte",
+        "add": "Projekt hinzufügen",
+        "actions": "Projektaktionen",
+        "chooseFolder": "Ordner wählen",
+        "reopen": "{name} wieder öffnen",
+        "edit": "Projekt bearbeiten",
+        "close": "Projekt-Tab schließen",
+        "busy": "Warte, bis die Chats des Projekts fertig sind, bevor du es schließt.",
+        "streaming": "{name}, arbeitet",
+        "attention": "{name}, wartet auf dich"
       }
     }
   },
@@ -970,7 +983,7 @@
     },
     "maxTabs": {
       "name": "Maximale Chat-Tabs",
-      "desc": "Maximale Anzahl gleichzeitiger Chat-Tabs (1-10). Jeder Tab verwendet eine separate Claude-Sitzung.",
+      "desc": "Maximale Anzahl gleichzeitiger Chat-Tabs (1-10). Der gesamte Vault und jedes Projekt zählen getrennt.",
       "warning": "Mehr als 5 Tabs können Leistung und Speichernutzung beeinträchtigen."
     },
     "showPanelLabels": {

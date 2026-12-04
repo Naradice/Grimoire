@@ -446,6 +446,11 @@ export class Modal {
   onClose = jest.fn();
 }
 
+export class FuzzySuggestModal<T> extends Modal {
+  setPlaceholder = jest.fn();
+  getItems(): T[] { return []; }
+}
+
 class MockMenuItem {
   title = '';
   icon = '';

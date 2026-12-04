@@ -1,8 +1,13 @@
 import {
   getActiveProject,
+  getOpenProjects,
+  getProjectLabel,
   isInProjectScope,
+  openProjectForFolder,
   renameWorkingFolders,
+  resolveProjectScope,
   resolveTurnWorkspace,
+  selectProjectScope,
 } from '@/core/context/projectScope';
 import { ProjectWorkspaceStore } from '@/core/context/ProjectWorkspaceStore';
 import { normalizeWorkingFolder } from '@/core/context/workingFolder';
@@ -96,5 +101,53 @@ describe('renameWorkingFolders', () => {
 
   it('reports that nothing moved', () => {
     expect(renameWorkingFolders([workspace('a', 'Projects/A')], 'note.md', 'other.md')).toBe(false);
+  });
+});
+
+describe('project tabs', () => {
+  const withClosed = (active: string) => ({
+    projectWorkspaces: [
+      workspace('a', 'Projects/A'),
+      { ...workspace('b', 'Projects/B'), closed: true },
+      workspace('notes'),
+    ],
+    activeProjectWorkspaceId: active,
+  });
+
+  it('keeps a closed project stored but without a tab or the selection', () => {
+    const state = withClosed('b');
+
+    expect(ProjectWorkspaceStore.normalizeWorkspaceList(state.projectWorkspaces)[1].closed).toBe(true);
+    expect(getOpenProjects(state).map(project => project.id)).toEqual(['a']);
+    expect(getActiveProject(state)).toBeNull();
+  });
+
+  it('files what belongs to a closed or missing project under the whole vault', () => {
+    expect(resolveProjectScope(withClosed(''), 'a')).toBe('a');
+    expect(resolveProjectScope(withClosed(''), 'b')).toBeNull();
+    expect(resolveProjectScope(withClosed(''), 'gone')).toBeNull();
+    expect(resolveProjectScope(withClosed(''), undefined)).toBeNull();
+  });
+
+  it('moves the selection, keeping a plain workspace when going to the vault', () => {
+    const state = withClosed('notes');
+    expect(selectProjectScope(state, null)).toBe(false);
+    expect(state.activeProjectWorkspaceId).toBe('notes');
+
+    expect(selectProjectScope(state, 'a')).toBe(true);
+    expect(selectProjectScope(state, null)).toBe(true);
+    expect(state.activeProjectWorkspaceId).toBe('');
+  });
+
+  it('reopens the project a folder already has instead of adding another', () => {
+    const state = withClosed('');
+
+    expect(openProjectForFolder(state, 'Projects/B/')).toBe('b');
+    expect(getOpenProjects(state).map(project => project.id)).toEqual(['a', 'b']);
+
+    const added = openProjectForFolder(state, 'Projects/C');
+    expect(state.projectWorkspaces).toHaveLength(4);
+    expect(getProjectLabel(getOpenProjects(state).find(project => project.id === added)!)).toBe('C');
+    expect(openProjectForFolder(state, '/')).toBeNull();
   });
 });

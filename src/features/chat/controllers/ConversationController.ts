@@ -52,6 +52,8 @@ export interface ConversationCallbacks {
 
 export interface ConversationControllerDeps {
   plugin: GrimoirePlugin;
+  /** The project a conversation created here belongs to. Absent: the selection decides. */
+  getProjectId?: () => string | null;
   state: ChatState;
   renderer: MessageRenderer;
   subagentManager: SubagentManager;
@@ -629,6 +631,7 @@ export class ConversationController {
       const conversation = await plugin.createConversation({
         providerId: agentService?.providerId,
         sessionId: initialSessionId,
+        ...(this.deps.getProjectId ? { projectId: this.deps.getProjectId() } : {}),
         model: typeof this.deps.getActiveProviderSettings?.().model === 'string'
           ? this.deps.getActiveProviderSettings?.().model as string
           : undefined,

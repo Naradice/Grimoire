@@ -150,12 +150,21 @@ export class SharedStorageService implements SharedAppStorage {
         ...(tabObj.orchestratorMode === true
           ? { orchestratorMode: true }
           : {}),
+        ...(typeof tabObj.projectId === 'string' && tabObj.projectId
+          ? { projectId: tabObj.projectId }
+          : {}),
       });
     }
+
+    const lastTabByProject = Object.fromEntries(
+      Object.entries(isRecord(state.lastTabByProject) ? state.lastTabByProject : {})
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    );
 
     return {
       openTabs: validatedTabs,
       activeTabId: typeof state.activeTabId === 'string' ? state.activeTabId : null,
+      ...(Object.keys(lastTabByProject).length > 0 ? { lastTabByProject } : {}),
     };
   }
 }

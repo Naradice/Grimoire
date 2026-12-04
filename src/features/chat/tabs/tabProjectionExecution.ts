@@ -1,4 +1,5 @@
 import { ChatTabExecution } from '../../../app/chat/ChatTabExecution';
+import { resolveProjectScope } from '../../../core/context/projectScope';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import { describeRunFailure } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
@@ -139,6 +140,9 @@ export function createTabProjectionExecution(
       }
       const conversation = await plugin.createConversation({
         providerId: tab.providerId,
+        ...(tab.projectId !== undefined
+          ? { projectId: resolveProjectScope(plugin.settings.contextEngine, tab.projectId) }
+          : {}),
         ...(tab.service?.getSessionId?.() ? { sessionId: tab.service.getSessionId() as string } : {}),
       });
       tab.conversationId = conversation.id;

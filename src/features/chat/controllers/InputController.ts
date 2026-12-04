@@ -87,6 +87,8 @@ class ProjectWorkspaceRoutingError extends Error {}
 
 export interface InputControllerDeps {
   plugin: GrimoirePlugin;
+  /** The project a conversation created here belongs to. Absent: the selection decides. */
+  getProjectId?: () => string | null;
   state: ChatState;
   renderer: MessageRenderer;
   streamController: StreamController;
@@ -1521,6 +1523,7 @@ export class InputController {
       const conversation = await plugin.createConversation({
         providerId: this.getActiveProviderId(),
         sessionId,
+        ...(this.deps.getProjectId ? { projectId: this.deps.getProjectId() } : {}),
         model: typeof this.deps.getActiveProviderSettings?.().model === 'string'
           ? this.deps.getActiveProviderSettings?.().model as string
           : undefined,

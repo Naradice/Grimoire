@@ -208,7 +208,7 @@ describe('GrimoireSettingTab general tab settings', () => {
 
     const allText = collectText(container);
     expect(allText).toContain('Maximum chat tabs');
-    expect(allText).toContain('Maximum number of concurrent chat tabs (1-10).');
+    expect(allText).toContain('Maximum number of concurrent chat tabs (1-10). The whole vault and each project count separately.');
     expect(container.querySelector('.grimoire-adv')).toBeNull();
     expect(allText).not.toContain('Debug logging');
     expect(allText).not.toContain('Tab bar position');

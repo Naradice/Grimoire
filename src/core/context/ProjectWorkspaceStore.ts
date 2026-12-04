@@ -84,6 +84,9 @@ export class ProjectWorkspaceStore {
     if (workingFolder) {
       workspace.workingFolder = workingFolder;
     }
+    if (input.closed === true) {
+      workspace.closed = true;
+    }
 
     return workspace;
   }
