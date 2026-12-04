@@ -188,6 +188,8 @@ export interface CodexExecutionBackendContext {
    * healthy case, and used to die exactly like a silent one.
    */
   readonly runTimeoutMs?: number;
+  /** Read each time the silence timer is armed; `0` arms none. Wins over the fixed value. */
+  readonly runInactivityTimeoutMs?: () => number;
   /**
    * The ceiling a run cannot pass however alive it stays, or `0` for none.
    *
@@ -1796,7 +1798,7 @@ class CodexExecutionRun implements ExecutionRun {
    *
    * Not past the end of the run: `finish` clears both timers and *then* emits
    * the terminal event, and the emit is what re-arms this one. Without the
-   * guard every finished run left a live ten-minute timer holding it, and the
+   * guard every finished run left a live silence timer holding it, and the
    * completion work after `turn/completed` kept pushing the window out.
    */
   private armInactivityTimeout(): void {
@@ -1805,10 +1807,16 @@ class CodexExecutionRun implements ExecutionRun {
     }
     if (this.runTimeoutHandle !== undefined) {
       this.context.scheduler.clearTimeout(this.runTimeoutHandle);
+      this.runTimeoutHandle = undefined;
+    }
+    const windowMs = this.context.runInactivityTimeoutMs?.()
+      ?? this.context.runTimeoutMs ?? 10 * 60_000;
+    if (windowMs <= 0) {
+      return;
     }
     this.runTimeoutHandle = this.context.scheduler.setTimeout(() => {
       void this.handleTimeout();
-    }, this.context.runTimeoutMs ?? 10 * 60_000);
+    }, windowMs);
   }
 
   private emit(event: ProviderExecutionEvent['event']): void {

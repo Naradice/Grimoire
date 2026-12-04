@@ -1057,6 +1057,28 @@ describe('CodexExecutionBackend', () => {
     expectTerminal(await second, 'succeeded', 'completed');
   });
 
+  it('asks for the silence window each turn, and arms none when it is zero', async () => {
+    let windowMs = 0;
+    const fixture = createFixture({ runInactivityTimeoutMs: () => windowMs });
+    const session = await createSession(fixture.backend, 1);
+    const first = collectEvents(session.createRun(request(RUN_1, 'default')));
+    await fixture.connection.waitForCall('turn/start');
+
+    expect(fixture.scheduler.pending(0)).toEqual([]);
+    expect(fixture.scheduler.pending(30_000)).toEqual([]);
+    expect(fixture.scheduler.pending(30 * 60_000)).toHaveLength(1);
+    fixture.connection.complete('thread-1', 'turn-1', 'first answer');
+    expectTerminal(await first, 'succeeded', 'completed');
+
+    windowMs = 90_000;
+    const second = collectEvents(session.createRun(request(RUN_2, 'default')));
+    await fixture.connection.waitForCalls('turn/start', 2);
+
+    expect(fixture.scheduler.pending(90_000)).toHaveLength(1);
+    fixture.connection.complete('thread-1', 'turn-2', 'second answer');
+    expectTerminal(await second, 'succeeded', 'completed');
+  });
+
   it('arbitrates output-limit, cancellation, and timeout through one interrupt', async () => {
     const interrupt = deferred<Record<string, never>>();
     const fixture = createFixture({
@@ -1314,6 +1336,7 @@ interface FixtureOptions {
   readonly reconciliation?: CodexTurnReconciliationEvidence;
   readonly runTimeoutMs?: number;
   readonly runAbsoluteTimeoutMs?: () => number;
+  readonly runInactivityTimeoutMs?: () => number;
   readonly maxResultBytes?: number;
   readonly connections?: readonly FakeCodexConnection[];
   readonly resultCommitOutcome?: ResultCommitOutcome;
@@ -1402,6 +1425,9 @@ function createFixture(options: FixtureOptions = {}) {
     runTimeoutMs: options.runTimeoutMs ?? 30_000,
     ...(options.runAbsoluteTimeoutMs
       ? { runAbsoluteTimeoutMs: options.runAbsoluteTimeoutMs }
+      : {}),
+    ...(options.runInactivityTimeoutMs
+      ? { runInactivityTimeoutMs: options.runInactivityTimeoutMs }
       : {}),
     maxResultBytes: options.maxResultBytes ?? 1024,
   };

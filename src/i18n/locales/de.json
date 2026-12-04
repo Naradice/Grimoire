@@ -797,9 +797,13 @@
       "desc": "Modell zur automatischen Generierung von Konversationstiteln.",
       "auto": "Automatisch (aktiver Anbieter)"
     },
+    "runInactivityTimeout": {
+      "name": "Zeitlimit ohne Rückmeldung",
+      "desc": "Minuten, die ein Durchlauf ohne jedes Lebenszeichen bleiben darf, bevor er abgebrochen wird. Erhöhen, wenn lange Werkzeugaufrufe abgeschnitten werden, oder 0 setzen, um stille Durchläufe nie abzubrechen; das Laufzeitlimit gilt weiterhin."
+    },
     "runAbsoluteTimeout": {
       "name": "Maximale Dauer eines Zuges",
-      "desc": "Minuten, die ein Zug laufen darf, bevor er gestoppt wird — unabhängig davon, wie aktiv er bleibt. Ein stiller Zug wird früher gestoppt, nach zehn Minuten ohne ein Wort. Für lange agentische Arbeit erhöhen oder 0 setzen, um die Obergrenze aufzuheben."
+      "desc": "Minuten, die ein Zug laufen darf, bevor er gestoppt wird — unabhängig davon, wie aktiv er bleibt. Ein stiller Zug wird früher gestoppt, durch das Zeitlimit ohne Rückmeldung. Für lange agentische Arbeit erhöhen oder 0 setzen, um die Obergrenze aufzuheben."
     },
     "sessionIdleTimeout": {
       "name": "Zeitlimit für inaktive Prozesse",

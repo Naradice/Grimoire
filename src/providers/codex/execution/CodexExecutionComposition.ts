@@ -34,7 +34,7 @@ import type {
   PreparedChatTurn,
 } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
-import { resolveRunAbsoluteTimeoutMs } from '@/core/types/settings';
+import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { createCodexModuleContext } from '@/providers/codex/app/CodexModuleContext';
@@ -224,6 +224,7 @@ export class CodexExecution {
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       interactionIdFactory: () => interactionId(opaqueId('ix')),
       runAbsoluteTimeoutMs: () => resolveRunAbsoluteTimeoutMs(this.plugin.settings),
+      runInactivityTimeoutMs: () => resolveRunInactivityTimeoutMs(this.plugin.settings),
     };
     this.backend = new CodexExecutionBackend(context);
     return this.backend;

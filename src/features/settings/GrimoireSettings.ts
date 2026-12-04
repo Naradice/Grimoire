@@ -32,11 +32,13 @@ import type {
 import {
   type ChatViewPlacement,
   MAX_RUN_ABSOLUTE_TIMEOUT_MINUTES,
+  MAX_RUN_INACTIVITY_TIMEOUT_MINUTES,
   MAX_SESSION_IDLE_TIMEOUT_MINUTES,
   MAX_TABS,
   MIN_TABS,
   normalizeMaxTabs,
   normalizeRunAbsoluteTimeoutMinutes,
+  normalizeRunInactivityTimeoutMinutes,
   normalizeSessionIdleTimeoutMinutes,
 } from '../../core/types/settings';
 import { getAvailableLocales, getLocaleDisplayName, setLocale, t } from '../../i18n/i18n';
@@ -2118,6 +2120,25 @@ export class GrimoireSettingTab extends PluginSettingTab {
             // must never arm a ceiling from whatever was typed.
             const minutes = normalizeRunAbsoluteTimeoutMinutes(Number(rawValue));
             this.plugin.settings.runAbsoluteTimeoutMinutes = minutes;
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(advancedContainer)
+      .setName(t('settings.runInactivityTimeout.name'))
+      .setDesc(t('settings.runInactivityTimeout.desc'))
+      .addText((text) => {
+        text.inputEl.type = 'number';
+        text.inputEl.min = '0';
+        text.inputEl.max = String(MAX_RUN_INACTIVITY_TIMEOUT_MINUTES);
+        text.inputEl.setAttribute('aria-label', t('settings.runInactivityTimeout.name'));
+        text
+          .setValue(String(normalizeRunInactivityTimeoutMinutes(
+            this.plugin.settings.runInactivityTimeoutMinutes,
+          )))
+          .onChange(async (rawValue) => {
+            const minutes = normalizeRunInactivityTimeoutMinutes(Number(rawValue));
+            this.plugin.settings.runInactivityTimeoutMinutes = minutes;
             await this.plugin.saveSettings();
           });
       });

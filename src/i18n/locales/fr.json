@@ -797,9 +797,13 @@
       "desc": "Modèle utilisé pour générer automatiquement les titres de conversation.",
       "auto": "Automatique (fournisseur actif)"
     },
+    "runInactivityTimeout": {
+      "name": "Délai sans réponse",
+      "desc": "Minutes pendant lesquelles un tour peut ne donner aucun signe avant d'être arrêté. Augmentez-le si de longs appels d'outils sont coupés, ou mettez 0 pour ne jamais arrêter un tour silencieux ; la durée maximale d'un tour s'applique toujours."
+    },
     "runAbsoluteTimeout": {
       "name": "Durée maximale d'un tour",
-      "desc": "Minutes pendant lesquelles un tour peut s'exécuter avant d'être arrêté, aussi actif soit-il. Un tour silencieux est arrêté plus tôt, après dix minutes sans un mot. Augmentez cette valeur pour un long travail agentique, ou mettez 0 pour supprimer la limite."
+      "desc": "Minutes pendant lesquelles un tour peut s'exécuter avant d'être arrêté, aussi actif soit-il. Un tour silencieux est arrêté plus tôt, selon le délai sans réponse. Augmentez cette valeur pour un long travail agentique, ou mettez 0 pour supprimer la limite."
     },
     "sessionIdleTimeout": {
       "name": "Délai d'inactivité des processus",

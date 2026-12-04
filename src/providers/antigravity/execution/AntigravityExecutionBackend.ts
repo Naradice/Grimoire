@@ -163,6 +163,8 @@ export interface AntigravityExecutionBackendContext {
    * ceiling below is the backstop for a run that never ends at all.
    */
   readonly inactivityTimeoutMs?: number;
+  /** Read each time the silence timer is armed; `0` arms none. Wins over the fixed value. */
+  readonly runInactivityTimeoutMs?: () => number;
   /** The absolute ceiling for one request, however active it stays. */
   readonly absoluteTimeoutMs?: number;
   readonly gracefulTerminationMs?: number;
@@ -744,10 +746,16 @@ class AntigravityExecutionRun implements ExecutionRun {
     }
     if (this.timeoutHandle !== undefined) {
       this.context.scheduler.clearTimeout(this.timeoutHandle);
+      this.timeoutHandle = undefined;
+    }
+    const windowMs = this.context.runInactivityTimeoutMs?.()
+      ?? this.context.inactivityTimeoutMs ?? ANTIGRAVITY_INACTIVITY_TIMEOUT_MS;
+    if (windowMs <= 0) {
+      return;
     }
     this.timeoutHandle = this.context.scheduler.setTimeout(() => {
       void this.requestTermination('timeout');
-    }, this.context.inactivityTimeoutMs ?? ANTIGRAVITY_INACTIVITY_TIMEOUT_MS);
+    }, windowMs);
   }
 
   private clearTimeout(): void {

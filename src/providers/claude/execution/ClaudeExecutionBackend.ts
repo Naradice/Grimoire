@@ -306,6 +306,8 @@ export interface ClaudeExecutionBackendContext {
    * minutes of work ended exactly like ten minutes of silence.
    */
   readonly runTimeoutMs?: number;
+  /** Read each time the silence timer is armed; `0` arms none. Wins over the fixed value. */
+  readonly runInactivityTimeoutMs?: () => number;
   /**
    * The ceiling a run cannot pass however alive it stays, or `0` for none.
    *
@@ -2431,9 +2433,15 @@ class ClaudeExecutionRun implements ExecutionRun {
     }
     if (this.timeoutHandle !== undefined) {
       this.context.scheduler.clearTimeout(this.timeoutHandle);
+      this.timeoutHandle = undefined;
+    }
+    const windowMs = this.context.runInactivityTimeoutMs?.()
+      ?? this.context.runTimeoutMs ?? 10 * 60_000;
+    if (windowMs <= 0) {
+      return;
     }
     this.timeoutHandle = this.context.scheduler.setTimeout(
-      () => this.onTimeout('inactivity'), this.context.runTimeoutMs ?? 10 * 60_000,
+      () => this.onTimeout('inactivity'), windowMs,
     );
   }
 

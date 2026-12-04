@@ -10,6 +10,7 @@ User-facing changes by release.
 - Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all.
 - Run Claude Code in a project's folder, so the folder's own `CLAUDE.md` and `.claude` settings apply. The vault root's `deny` and `ask` rules are inherited and its `allow` rules are not; root hooks do not run there. "Always allow" is saved to the folder's `.claude/settings.local.json`. A missing folder or a root rule that cannot be applied stops the turn and says why.
 - Run Codex and Antigravity in a project's folder too. The vault root's instructions and skills are still read; reading elsewhere in the vault does not ask. In Plan mode Codex may write only in the folder, and when it may write it records the folder as trusted in `~/.codex/config.toml`. Other providers still run at the vault root.
+- Add a "Silent turn timeout" advanced setting for how long a turn may go without any response before it is stopped, for every provider. It stays at 10 minutes unless you change it; 0 never stops a silent turn. The turn time limit still applies, and Antigravity keeps its fixed 30-minute limit.
 
 ### Fixed
 

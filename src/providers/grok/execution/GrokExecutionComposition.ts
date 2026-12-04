@@ -40,7 +40,7 @@ import type {
   PreparedChatTurn,
 } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
-import { resolveRunAbsoluteTimeoutMs } from '@/core/types/settings';
+import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import type GrimoirePlugin from '@/main';
 import { isAcpSessionGone, JsonRpcErrorResponse } from '@/providers/acp';
 import { acpCancellationEvidence } from '@/providers/acp/execution/acpCancellationEvidence';
@@ -383,7 +383,7 @@ export class GrokExecution {
       ),
       resultCommitTimeoutMs: 2_000,
       recoveryTimeoutMs: 2_000,
-      runTimeoutMs: 10 * 60_000,
+      runInactivityTimeoutMs: () => resolveRunInactivityTimeoutMs(this.plugin.settings),
       runAbsoluteTimeoutMs: () => resolveRunAbsoluteTimeoutMs(this.plugin.settings),
       maxResultBytes: MAX_RESULT_BYTES,
     };

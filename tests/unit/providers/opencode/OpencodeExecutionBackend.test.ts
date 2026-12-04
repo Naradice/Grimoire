@@ -587,6 +587,25 @@ describe('OpencodeExecutionBackend', () => {
     expect(fixture.scheduler.pending(30 * 60_000)).toEqual(absolute);
   });
 
+  it('asks for the silence window at each re-arm, and arms none when it is zero', async () => {
+    let windowMs = 0;
+    const fixture = createFixture({ runInactivityTimeoutMs: () => windowMs });
+    const session = await createSession(fixture.backend);
+    void collectEvents(session.createRun(request('1')));
+    await waitFor(() => fixture.client.promptRequests.length === 1);
+
+    // Zero removes the window, not the ceiling.
+    expect(fixture.scheduler.pending(0)).toEqual([]);
+    expect(fixture.scheduler.pending(60_000)).toEqual([]);
+    expect(fixture.scheduler.pending(30 * 60_000)).toHaveLength(1);
+
+    windowMs = 90_000;
+    fixture.client.emit(agentText('native-session', 'still working'));
+    await flushPromises();
+
+    expect(fixture.scheduler.pending(90_000)).toHaveLength(1);
+  });
+
   it('cancels a permission prepared after its bounded request already failed closed', async () => {
     const preparation = deferred<ManagedAcpPreparedInteraction>();
     const cancel = jest.fn(async () => ({ outcome: { outcome: 'cancelled' as const } }));
@@ -1310,6 +1329,7 @@ function createFixture(options: {
   readonly onReconcile?: (query: RunRecoveryQuery) => RunRecoveryEvidence | null;
   readonly dynamicApply?: () => Promise<void>;
   readonly sessionConfigTimeoutMs?: number;
+  readonly runInactivityTimeoutMs?: () => number;
   readonly interactionPrepare?: () => Promise<ManagedAcpPreparedInteraction>;
   readonly auxiliaryExecute?: (requestRef: string, signal: AbortSignal) => Promise<string>;
   readonly auxiliaryDispose?: () => Promise<void>;
@@ -1372,6 +1392,9 @@ function createFixture(options: {
     resultCommitTimeoutMs: 500,
     recoveryTimeoutMs: 500,
     runTimeoutMs: 60_000,
+    ...(options.runInactivityTimeoutMs
+      ? { runInactivityTimeoutMs: options.runInactivityTimeoutMs }
+      : {}),
     maxResultBytes: options.maxResultBytes ?? 1024,
     ...(options.isMissingSessionError
       ? { isMissingSessionError: options.isMissingSessionError }

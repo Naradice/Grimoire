@@ -797,9 +797,13 @@
       "desc": "Model used for auto-generating conversation titles.",
       "auto": "Auto (active provider)"
     },
+    "runInactivityTimeout": {
+      "name": "Silent turn timeout",
+      "desc": "Minutes a turn may go without any sign of life before it is stopped. Raise this if long tool calls are cut off, or set 0 to never stop a silent turn; the turn time limit still applies."
+    },
     "runAbsoluteTimeout": {
       "name": "Maximum turn duration",
-      "desc": "Minutes one turn may run before it is stopped, however active it stays. A silent turn is stopped sooner, after ten minutes without a word. Raise this for long agentic work, or set 0 to remove the ceiling."
+      "desc": "Minutes one turn may run before it is stopped, however active it stays. A silent turn is stopped sooner, by the silent turn timeout. Raise this for long agentic work, or set 0 to remove the ceiling."
     },
     "sessionIdleTimeout": {
       "name": "Idle process timeout",

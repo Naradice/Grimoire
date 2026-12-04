@@ -1,11 +1,15 @@
 import {
   DEFAULT_RUN_ABSOLUTE_TIMEOUT_MINUTES,
+  DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES,
   DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES,
   MAX_RUN_ABSOLUTE_TIMEOUT_MINUTES,
+  MAX_RUN_INACTIVITY_TIMEOUT_MINUTES,
   MAX_SESSION_IDLE_TIMEOUT_MINUTES,
   normalizeRunAbsoluteTimeoutMinutes,
+  normalizeRunInactivityTimeoutMinutes,
   normalizeSessionIdleTimeoutMinutes,
   resolveRunAbsoluteTimeoutMs,
+  resolveRunInactivityTimeoutMs,
   resolveSessionIdleTimeoutMs,
 } from '@/core/types/settings';
 
@@ -33,6 +37,23 @@ describe('run ceiling settings', () => {
 
   it('answers in the milliseconds a backend arms', () => {
     expect(resolveRunAbsoluteTimeoutMs({ runAbsoluteTimeoutMinutes: 90 })).toBe(90 * 60_000);
+  });
+});
+
+describe('silent run settings', () => {
+  it('keeps the ten minutes a run had before the setting existed', () => {
+    expect(DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES).toBe(10);
+    expect(resolveRunInactivityTimeoutMs({})).toBe(10 * 60_000);
+  });
+
+  it('reads zero as never and bounds a hand-edited value', () => {
+    expect(resolveRunInactivityTimeoutMs({ runInactivityTimeoutMinutes: 0 })).toBe(0);
+    expect(normalizeRunInactivityTimeoutMinutes(-5)).toBe(0);
+    expect(normalizeRunInactivityTimeoutMinutes(25.9)).toBe(25);
+    expect(normalizeRunInactivityTimeoutMinutes('25'))
+      .toBe(DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES);
+    expect(normalizeRunInactivityTimeoutMinutes(10_000))
+      .toBe(MAX_RUN_INACTIVITY_TIMEOUT_MINUTES);
   });
 });
 

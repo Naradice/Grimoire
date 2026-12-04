@@ -8,7 +8,7 @@ import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@
 import type { ProviderCommandDescriptor } from '@/core/providers/ProviderModule';
 import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
 import { type BoundConversation,ExecutionChatRuntimeAdapter } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
-import { resolveRunAbsoluteTimeoutMs } from '@/core/types/settings';
+import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import type GrimoirePlugin from '@/main';
 import { AcpApprovalPresenter } from '@/providers/acp/execution/AcpApprovalPresenter';
 import { acpCancellationEvidence } from '@/providers/acp/execution/acpCancellationEvidence';
@@ -74,7 +74,8 @@ export class PiExecution {
         clearTimeout: handle => window.clearTimeout(handle as number) },
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       interactionIdFactory: () => interactionId(opaqueId('ix')),
-      resultCommitTimeoutMs: 2_000, recoveryTimeoutMs: 2_000, runTimeoutMs: 10 * 60_000,
+      resultCommitTimeoutMs: 2_000, recoveryTimeoutMs: 2_000,
+      runInactivityTimeoutMs: () => resolveRunInactivityTimeoutMs(this.plugin.settings),
       runAbsoluteTimeoutMs: () => resolveRunAbsoluteTimeoutMs(this.plugin.settings), maxResultBytes: 256_000,
     });
     return { backend, interactions: backend, recovery: backend };

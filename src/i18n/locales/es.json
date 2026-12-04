@@ -797,9 +797,13 @@
       "desc": "Modelo utilizado para generar automáticamente títulos de conversación.",
       "auto": "Automático (proveedor activo)"
     },
+    "runInactivityTimeout": {
+      "name": "Tiempo de espera sin respuesta",
+      "desc": "Minutos que un turno puede estar sin dar señales antes de detenerse. Auméntalo si se cortan llamadas largas a herramientas, o pon 0 para no detener nunca un turno silencioso; el límite de duración del turno sigue aplicándose."
+    },
     "runAbsoluteTimeout": {
       "name": "Duración máxima de un turno",
-      "desc": "Minutos que un turno puede ejecutarse antes de detenerse, por muy activo que siga. Un turno en silencio se detiene antes, tras diez minutos sin decir nada. Aumenta este valor para trabajos agénticos largos, o pon 0 para quitar el límite."
+      "desc": "Minutos que un turno puede ejecutarse antes de detenerse, por muy activo que siga. Un turno en silencio se detiene antes, según el tiempo de espera sin respuesta. Aumenta este valor para trabajos agénticos largos, o pon 0 para quitar el límite."
     },
     "sessionIdleTimeout": {
       "name": "Tiempo de espera de procesos inactivos",

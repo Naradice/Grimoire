@@ -533,6 +533,7 @@ describe('AntigravityExecutionBackend', () => {
 });
 
 interface FixtureOptions {
+  readonly runInactivityTimeoutMs?: () => number;
   readonly invocation?: AntigravityInvocation;
   readonly resolve?: (requestRef: string) => Promise<AntigravityInvocation>;
 }
@@ -552,6 +553,9 @@ function createFixture(options: FixtureOptions = {}) {
     sessionInstanceIdFactory: () => sessionInstanceId(`si-${'d'.repeat(32)}`),
     now: () => ++clock,
     inactivityTimeoutMs: 100,
+    ...(options.runInactivityTimeoutMs
+      ? { runInactivityTimeoutMs: options.runInactivityTimeoutMs }
+      : {}),
     gracefulTerminationMs: 10,
     forcedTerminationMs: 10,
     resultCommitTimeoutMs: 10,
@@ -563,6 +567,27 @@ function createFixture(options: FixtureOptions = {}) {
     scheduler,
   };
 }
+
+describe('Antigravity silence window setting', () => {
+  it('asks for the window at each sign of life, and arms none when it is zero', async () => {
+    let windowMs = 0;
+    const fixture = createFixture({ runInactivityTimeoutMs: () => windowMs });
+    fixture.runner.enqueue();
+    const session = await createSession(fixture.backend);
+    void collectEvents(session.createRun(request(RUN_ID)));
+    await waitFor(() => fixture.runner.hooks !== undefined);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // Only the absolute ceiling is left.
+    expect(fixture.scheduler.pending()).toBe(1);
+
+    windowMs = 90_000;
+    fixture.runner.hooks?.onActivity?.();
+
+    expect(fixture.scheduler.pending()).toBe(2);
+    expect(fixture.scheduler.lastDelayMs).toBe(90_000);
+  });
+});
 
 function createSession(backend: AntigravityExecutionBackend): Promise<ExecutionSession> {
   return backend.createSession({
@@ -729,7 +754,10 @@ class FakeResultSink {
 class ManualScheduler implements AntigravityScheduler {
   private readonly callbacks: Array<() => void> = [];
 
-  setTimeout(callback: () => void): unknown {
+  lastDelayMs: number | undefined;
+
+  setTimeout(callback: () => void, delayMs?: number): unknown {
+    this.lastDelayMs = delayMs;
     this.callbacks.push(callback);
     return callback;
   }

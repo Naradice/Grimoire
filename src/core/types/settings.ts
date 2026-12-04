@@ -70,6 +70,29 @@ export function normalizeMaxTabs(value: unknown): number {
   return Math.max(MIN_TABS, Math.min(MAX_TABS, numeric));
 }
 
+export const DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES = 10;
+export const MAX_RUN_INACTIVITY_TIMEOUT_MINUTES = 24 * 60;
+
+/**
+ * How long a run may stay silent, in minutes, as a stored value can be trusted
+ * to be. `0` removes the window, for a CLI that works for a long time without
+ * reporting anything; anything that is not a number gets the default.
+ */
+export function normalizeRunInactivityTimeoutMinutes(value: unknown): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value)
+    ? Math.trunc(value)
+    : DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES;
+
+  return Math.max(0, Math.min(MAX_RUN_INACTIVITY_TIMEOUT_MINUTES, numeric));
+}
+
+/** The same value as the backends arm their silence timer with; `0` arms nothing. */
+export function resolveRunInactivityTimeoutMs(
+  settings: { runInactivityTimeoutMinutes?: unknown },
+): number {
+  return normalizeRunInactivityTimeoutMinutes(settings.runInactivityTimeoutMinutes) * 60_000;
+}
+
 export const DEFAULT_RUN_ABSOLUTE_TIMEOUT_MINUTES = 30;
 export const MAX_RUN_ABSOLUTE_TIMEOUT_MINUTES = 24 * 60;
 
@@ -225,6 +248,8 @@ export interface GrimoireSettings {
    * agentic turn is a legitimate reason to raise it. `0` removes it.
    */
   runAbsoluteTimeoutMinutes: number;
+  /** Minutes a silent run is waited on; `0` waits indefinitely. */
+  runInactivityTimeoutMinutes: number;
   /**
    * How long a conversation with no turn running keeps its provider process.
    *

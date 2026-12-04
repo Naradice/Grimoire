@@ -21,6 +21,7 @@ import {
   normalizeMaxTabs,
   normalizePermissionMode,
   normalizeRunAbsoluteTimeoutMinutes,
+  normalizeRunInactivityTimeoutMinutes,
   normalizeSessionIdleTimeoutMinutes,
   type ProviderConfigMap,
   type TabBarPosition,
@@ -388,6 +389,9 @@ export class GrimoireSettingsStorage {
     const runAbsoluteTimeoutMinutes = normalizeRunAbsoluteTimeoutMinutes(
       stored.runAbsoluteTimeoutMinutes,
     );
+    const runInactivityTimeoutMinutes = normalizeRunInactivityTimeoutMinutes(
+      stored.runInactivityTimeoutMinutes,
+    );
     const sessionIdleTimeoutMinutes = normalizeSessionIdleTimeoutMinutes(
       stored.sessionIdleTimeoutMinutes,
     );
@@ -417,6 +421,7 @@ export class GrimoireSettingsStorage {
       usageIndicatorsEnabled,
       debugLoggingEnabled,
       runAbsoluteTimeoutMinutes,
+      runInactivityTimeoutMinutes,
       sessionIdleTimeoutMinutes,
     };
 

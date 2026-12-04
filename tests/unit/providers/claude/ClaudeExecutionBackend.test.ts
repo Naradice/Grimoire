@@ -1283,6 +1283,24 @@ describe('ClaudeExecutionBackend', () => {
     expect(fixture.scheduler.pending(30 * 60_000)).toEqual(absolute);
   });
 
+  it('asks for the silence window at each re-arm, and arms none when it is zero', async () => {
+    let windowMs = 0;
+    const fixture = createFixture({ runInactivityTimeoutMs: () => windowMs });
+    const session = await createSession(fixture.backend, 'native-session');
+    void collectEvents(session.createRun(request('1', 'default')));
+    await waitFor(() => fixture.query.received.length === 1);
+
+    expect(fixture.scheduler.pending(0)).toEqual([]);
+    expect(fixture.scheduler.pending(60_000)).toEqual([]);
+    expect(fixture.scheduler.pending(30 * 60_000)).toHaveLength(1);
+
+    windowMs = 90_000;
+    fixture.query.emit(textDeltaMessage('still working'));
+    await flushPromises();
+
+    expect(fixture.scheduler.pending(90_000)).toHaveLength(1);
+  });
+
   it('leaves no live timer behind a finished run', async () => {
     const fixture = createFixture();
     const session = await createSession(fixture.backend, 'native-session');
@@ -1351,6 +1369,7 @@ describe('ClaudeExecutionBackend', () => {
 });
 
 function createFixture(options: {
+  readonly runInactivityTimeoutMs?: () => number;
   readonly resolveSteer?: ClaudeExecutionBackendContext['requestResolver']['resolveSteer'];
   readonly invocations?: Readonly<Record<string, ClaudeExecutionInvocation>>;
   readonly taskOutput?: string | null;
@@ -1442,6 +1461,9 @@ function createFixture(options: {
     ),
     now: () => 100,
     runTimeoutMs: 60_000,
+    ...(options.runInactivityTimeoutMs
+      ? { runInactivityTimeoutMs: options.runInactivityTimeoutMs }
+      : {}),
     resultCommitTimeoutMs: 1_000,
     recoveryTimeoutMs: 1_000,
     maxResultBytes: 1024,
