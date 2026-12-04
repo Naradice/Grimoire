@@ -739,7 +739,13 @@
         "close": "Close project tab",
         "busy": "Wait for the project’s chats to finish before closing it.",
         "streaming": "{name}, working",
-        "attention": "{name}, waiting for you"
+        "attention": "{name}, waiting for you",
+        "claudeFolderMissing": "The project folder “{folder}” was not found, so Claude was not started. Restore the folder or edit the project.",
+        "claudeSettingsUnreadable": "Claude was not started: {file} at the vault root could not be read, so its permission rules cannot be applied in this project.",
+        "claudeRuleUnsupported": "Claude was not started: the rule “{rule}” in {file} cannot be applied in a project folder. Rewrite it and try again.",
+        "claudeVaultPath": "Claude was not started: root permission rules cannot be applied from this vault path (a network share, or a path containing * ? [ ]).",
+        "claudeLocalAllow": "{folder}: {count} rule(s) in its .claude/settings.local.json run without asking: {rules}",
+        "claudeHooks": "{folder}: hooks in the vault root settings do not run in project folders."
       }
     }
   },

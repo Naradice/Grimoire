@@ -739,7 +739,13 @@
         "close": "프로젝트 탭 닫기",
         "busy": "프로젝트의 대화가 끝난 뒤에 닫으세요.",
         "streaming": "{name}, 작업 중",
-        "attention": "{name}, 확인 대기"
+        "attention": "{name}, 확인 대기",
+        "claudeFolderMissing": "프로젝트 폴더 “{folder}”를 찾을 수 없어 Claude를 시작하지 않았습니다. 폴더를 복원하거나 프로젝트를 편집하세요.",
+        "claudeSettingsUnreadable": "Claude를 시작하지 않았습니다. 보관소 루트의 {file}을 읽을 수 없어 이 프로젝트에 권한 규칙을 적용할 수 없습니다.",
+        "claudeRuleUnsupported": "Claude를 시작하지 않았습니다. {file}의 규칙 “{rule}”은 프로젝트 폴더에 적용할 수 없습니다. 고친 뒤 다시 시도하세요.",
+        "claudeVaultPath": "Claude를 시작하지 않았습니다. 이 보관소 경로(네트워크 공유 또는 * ? [ ]가 포함된 경로)에서는 루트 권한 규칙을 적용할 수 없습니다.",
+        "claudeLocalAllow": "{folder}: .claude/settings.local.json의 규칙 {count}개는 확인 없이 실행됩니다: {rules}",
+        "claudeHooks": "{folder}: 보관소 루트 설정의 훅은 프로젝트 폴더에서 실행되지 않습니다."
       }
     }
   },

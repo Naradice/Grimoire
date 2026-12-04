@@ -739,7 +739,13 @@
         "close": "Cerrar la pestaña del proyecto",
         "busy": "Espera a que terminen los chats del proyecto antes de cerrarlo.",
         "streaming": "{name}, trabajando",
-        "attention": "{name}, esperándote"
+        "attention": "{name}, esperándote",
+        "claudeFolderMissing": "No se encontró la carpeta del proyecto «{folder}», así que Claude no se inició. Restaura la carpeta o edita el proyecto.",
+        "claudeSettingsUnreadable": "Claude no se inició: no se pudo leer {file} en la raíz de la bóveda, por lo que sus reglas de permisos no se pueden aplicar en este proyecto.",
+        "claudeRuleUnsupported": "Claude no se inició: la regla «{rule}» de {file} no se puede aplicar en una carpeta de proyecto. Reescríbela e inténtalo de nuevo.",
+        "claudeVaultPath": "Claude no se inició: las reglas de la raíz no se pueden aplicar desde esta ruta de bóveda (un recurso de red o una ruta con * ? [ ]).",
+        "claudeLocalAllow": "{folder}: {count} regla(s) de .claude/settings.local.json se ejecutan sin preguntar: {rules}",
+        "claudeHooks": "{folder}: los hooks de la configuración raíz no se ejecutan en carpetas de proyecto."
       }
     }
   },

@@ -28,8 +28,13 @@ export function resolveApprovalRule(
 export function describeApprovalRule(
   rule: PermissionRuleValue,
   destination: PermissionUpdateDestination,
+  projectFolder?: string,
 ): string {
-  const scope = destination === 'session' ? 'for this session' : 'for this project';
+  const scope = destination === 'session'
+    ? 'for this session'
+    : destination === 'localSettings' && projectFolder
+      ? `in ${projectFolder}, saved to its .claude/settings.local.json`
+      : 'for this project';
   return rule.ruleContent
     ? `Allows ${rule.toolName}(${rule.ruleContent}) ${scope}`
     // The case worth spelling out: a rule with no pattern is every use of the
@@ -37,14 +42,24 @@ export function describeApprovalRule(
     : `Allows every ${rule.toolName} call ${scope}`;
 }
 
+/**
+ * Where "Always allow" is written. In a project folder the CLI ignores the
+ * folder's shared settings until the workspace is trusted, and honours its
+ * local ones.
+ */
+export function alwaysAllowDestination(projectFolder?: string): PermissionUpdateDestination {
+  return projectFolder ? 'localSettings' : 'projectSettings';
+}
+
 export function buildPermissionUpdates(
   toolName: string,
   input: Record<string, unknown>,
   decision: 'allow' | 'allow-always',
-  suggestions?: PermissionUpdate[]
+  suggestions?: PermissionUpdate[],
+  projectFolder?: string,
 ): PermissionUpdate[] {
   const destination: PermissionUpdateDestination =
-    decision === 'allow-always' ? 'projectSettings' : 'session';
+    decision === 'allow-always' ? alwaysAllowDestination(projectFolder) : 'session';
   const approved = resolveApprovalRule(toolName, input);
 
   const processed: PermissionUpdate[] = [];

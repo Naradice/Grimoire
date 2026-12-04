@@ -3,6 +3,8 @@ export interface SystemPromptSettings {
   customPrompt?: string;
   vaultPath?: string;
   userName?: string;
+  /** Vault-relative folder the provider runs in, when that is not the root. */
+  workingFolder?: string;
 }
 
 export interface SystemPromptBuildOptions {
@@ -12,12 +14,22 @@ export interface SystemPromptBuildOptions {
 
 const SYSTEM_PROMPT_REVISION = 'main-agent-v3';
 
-function getPathRules(): string {
+function getWorkingDirectoryRules(workingFolder?: string, vaultPath?: string): string {
+  if (!workingFolder) {
+    return `The current working directory is the user's vault root.
+
+- Use vault-relative paths for files inside the vault, for example \`notes/my-note.md\` or \`.\`. Do not add a leading slash or repeat the absolute vault path.`;
+  }
+  return `The current working directory is the project folder \`${workingFolder}\` inside the user's vault. The vault root is \`${vaultPath ?? ''}\`.
+
+- Paths in context blocks, \`@path\` mentions, wikilinks and the media folder are relative to the vault root, not to the working directory. Open them as absolute paths under the vault root.
+- Work in the project folder unless the task names something outside it. Reading or writing outside it may need the user's approval.`;
+}
+
+function getPathRules(workingFolder?: string, vaultPath?: string): string {
   return `## Workspace and Paths
 
-The current working directory is the user's vault root.
-
-- Use vault-relative paths for files inside the vault, for example \`notes/my-note.md\` or \`.\`. Do not add a leading slash or repeat the absolute vault path.
+${getWorkingDirectoryRules(workingFolder, vaultPath)}
 - Use absolute paths only for external contexts explicitly supplied by Grimoire. Path format does not grant access; runtime permissions still apply.
 - Inspect relevant existing content before writing, keep changes scoped to the request, and preserve unrelated material.
 - Modify the vault's Obsidian configuration folder, \`.grimoire/\`, or provider instruction files only when the user's task requires it.`;
@@ -25,12 +37,14 @@ The current working directory is the user's vault root.
 
 function getBaseSystemPrompt(
   userName?: string,
+  workingFolder?: string,
+  vaultPath?: string,
 ): string {
   const trimmedUserName = userName?.trim();
   const userContext = trimmedUserName
     ? `\n\nYou are collaborating with **${trimmedUserName}**.`
     : '';
-  const pathRules = getPathRules();
+  const pathRules = getPathRules(workingFolder, vaultPath);
 
   return `## Role
 
@@ -154,7 +168,7 @@ export function buildSystemPrompt(
   settings: SystemPromptSettings = {},
   options: SystemPromptBuildOptions = {},
 ): string {
-  let prompt = getBaseSystemPrompt(settings.userName);
+  let prompt = getBaseSystemPrompt(settings.userName, settings.workingFolder, settings.vaultPath);
 
   prompt += getImageInstructions(settings.mediaFolder || '');
   prompt += getAppendixSections(options.appendices);
@@ -186,6 +200,10 @@ export function computeSystemPromptKey(
     settings.vaultPath || '',
     (settings.userName || '').trim(),
   ];
+
+  if (settings.workingFolder) {
+    parts.push(`folder:${settings.workingFolder}`);
+  }
 
   if (appendixKey) {
     parts.push(appendixKey);

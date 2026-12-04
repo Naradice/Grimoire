@@ -21,6 +21,7 @@ import {
   resolveEffortLevel,
 } from '../types/models';
 import { CLAUDE_ASK_USER_QUESTION_DIALOG_KIND } from './claudeAskUserQuestion';
+import type { ClaudeProjectLaunch } from './claudeProjectLaunch';
 import { createCustomSpawnFunction } from './customSpawn';
 import {
   DISABLED_BUILTIN_SUBAGENTS,
@@ -38,6 +39,8 @@ export interface QueryOptionsContext {
   mcpManager: McpServerManager;
   pluginManager: AppPluginManager;
   onUserDialog?: Options['onUserDialog'];
+  /** Absent for a turn that runs at the vault root. */
+  project?: ClaudeProjectLaunch;
 }
 
 export interface PersistentQueryContext extends QueryOptionsContext {
@@ -80,6 +83,8 @@ export class QueryOptionsBuilder {
     if (currentConfig.pluginsKey !== newConfig.pluginsKey) return true;
     if (currentConfig.settingSources !== newConfig.settingSources) return true;
     if (currentConfig.claudeCliPath !== newConfig.claudeCliPath) return true;
+    // The working directory and the rules inherited with it are fixed at launch.
+    if (currentConfig.projectKey !== newConfig.projectKey) return true;
 
     // Permission mode is not in this list because it is applied to the live
     // query instead — see `applyPermissionMode` for why that is possible at all.
@@ -101,12 +106,7 @@ export class QueryOptionsBuilder {
     orchestratorMode?: boolean,
   ): PersistentQueryConfig {
     const claudeSettings = getClaudeProviderSettings(ctx.settings);
-    const systemPromptSettings: SystemPromptSettings = {
-      mediaFolder: ctx.settings.mediaFolder,
-      customPrompt: ctx.settings.systemPrompt,
-      vaultPath: ctx.vaultPath,
-      userName: ctx.settings.userName,
-    };
+    const systemPromptSettings = QueryOptionsBuilder.systemPromptSettings(ctx);
 
     const sdkPermissionMode = QueryOptionsBuilder.resolveClaudeSdkPermissionMode(ctx.settings.permissionMode);
 
@@ -133,6 +133,9 @@ export class QueryOptionsBuilder {
       externalContextPaths: externalContextPaths || [],
       settingSources: settingSources.join(','),
       claudeCliPath: ctx.cliPath,
+      projectKey: ctx.project
+        ? JSON.stringify([ctx.project.workingDirectory, ctx.project.deny, ctx.project.ask])
+        : '',
       enableChrome: claudeSettings.enableChrome,
       enableAutoMode: false,
     };
@@ -294,14 +297,9 @@ export class QueryOptionsBuilder {
     orchestratorMode?: boolean,
   ): { options: Options; claudeSettings: ReturnType<typeof getClaudeProviderSettings> } {
     const claudeSettings = getClaudeProviderSettings(ctx.settings);
-    const systemPromptSettings: SystemPromptSettings = {
-      mediaFolder: ctx.settings.mediaFolder,
-      customPrompt: ctx.settings.systemPrompt,
-      vaultPath: ctx.vaultPath,
-      userName: ctx.settings.userName,
-    };
+    const systemPromptSettings = QueryOptionsBuilder.systemPromptSettings(ctx);
     const options: Options = {
-      cwd: ctx.vaultPath,
+      cwd: ctx.project?.workingDirectory ?? ctx.vaultPath,
       systemPrompt: buildSystemPrompt(systemPromptSettings, { orchestratorMode }),
       model,
       abortController,
@@ -317,12 +315,27 @@ export class QueryOptionsBuilder {
       includePartialMessages: true,
     };
 
+    if (ctx.project) {
+      options.settings = {
+        permissions: { deny: [...ctx.project.deny], ask: [...ctx.project.ask] },
+      };
+    }
     if (claudeSettings.enableChrome) {
       options.extraArgs = { ...options.extraArgs, chrome: null };
     }
     options.spawnClaudeCodeProcess = createCustomSpawnFunction(ctx.enhancedPath);
 
     return { options, claudeSettings };
+  }
+
+  private static systemPromptSettings(ctx: QueryOptionsContext): SystemPromptSettings {
+    return {
+      mediaFolder: ctx.settings.mediaFolder,
+      customPrompt: ctx.settings.systemPrompt,
+      vaultPath: ctx.vaultPath,
+      userName: ctx.settings.userName,
+      ...(ctx.project ? { workingFolder: ctx.project.folder } : {}),
+    };
   }
 
   private static applyThinking(

@@ -739,7 +739,13 @@
         "close": "プロジェクトタブを閉じる",
         "busy": "プロジェクトの会話が終わってから閉じてください。",
         "streaming": "{name}（応答中）",
-        "attention": "{name}（確認待ち）"
+        "attention": "{name}（確認待ち）",
+        "claudeFolderMissing": "プロジェクトフォルダ「{folder}」が見つからないため、Claude を起動しませんでした。フォルダを戻すか、プロジェクトを編集してください。",
+        "claudeSettingsUnreadable": "Claude を起動しませんでした。Vaultルートの {file} を読み取れないため、このプロジェクトに権限ルールを適用できません。",
+        "claudeRuleUnsupported": "Claude を起動しませんでした。{file} のルール「{rule}」はプロジェクトフォルダに適用できません。書き直してから再試行してください。",
+        "claudeVaultPath": "Claude を起動しませんでした。このVaultのパス（ネットワーク共有、または * ? [ ] を含むパス）では、ルートの権限ルールを適用できません。",
+        "claudeLocalAllow": "{folder}: .claude/settings.local.json の {count} 件のルールは確認なしで実行されます: {rules}",
+        "claudeHooks": "{folder}: Vaultルート設定のフックは、プロジェクトフォルダでは実行されません。"
       }
     }
   },

@@ -155,6 +155,10 @@ export class ClaudeContentPresenter {
     }
     if (typeof payload === 'object' && payload !== null
       && 'type' in payload && payload.type === 'grimoire_dispatch_error') {
+      if ('refusal' in payload && typeof payload.refusal === 'string') {
+        this.failure = payload.refusal;
+        return [];
+      }
       const phase = 'phase' in payload ? payload.phase : undefined;
       if (typeof phase === 'string' && Object.hasOwn(DISPATCH_PHASE_LABELS, phase)) {
         this.failure = `Claude failed while ${DISPATCH_PHASE_LABELS[phase as ClaudeDispatchPhase]}. `

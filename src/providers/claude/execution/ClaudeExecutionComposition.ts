@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { type Options,query as agentQuery } from '@anthropic-ai/claude-agent-sdk';
+import { Notice } from 'obsidian';
 
 import { delayThroughWindow } from '@/app/execution/hostTimers';
 import { ProviderWorkspaceHolder } from '@/app/execution/ProviderWorkspaceHolder';
@@ -63,7 +64,9 @@ import { claudeChatUIConfig } from '@/providers/claude/ui/ClaudeChatUIConfig';
 import { getEnhancedPath,parseEnvironmentVariables } from '@/utils/env';
 import { getVaultPath } from '@/utils/path';
 
+import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
+import { type ClaudeProjectLaunch, resolveClaudeProjectLaunch } from '../runtime/claudeProjectLaunch';
 
 /** What an auxiliary answer may be, before it is refused as too large. */
 const AUXILIARY_RESULT_BYTE_LIMIT = 64_000;
@@ -90,8 +93,10 @@ const AUXILIARY_RESULT_BYTE_LIMIT = 64_000;
 export class ClaudeExecution {
   private readonly requests = new ClaudeExecutionRequests(
     () => opaqueId('claudereq'),
-    () => this.environment(),
+    projectId => this.environment(projectId),
   );
+  /** Project notices already shown, so each is said once per load. */
+  private readonly announcedProjects = new Set<string>();
 
   /**
    * One bridge per plugin load, and it holds what the kernel must not.
@@ -366,7 +371,7 @@ export class ClaudeExecution {
         request,
         getClaudeWorkspaceServices(this.plugin).mcpManager,
       ),
-      encodeRequestRef: (turn: PreparedChatTurn) => {
+      encodeRequestRef: (turn: PreparedChatTurn, _history, options) => {
         // The turn boundary, and the one place a turn is known to be starting.
         // Without it `sawStreamText` and `sawStreamThinking` stayed true for the
         // life of a conversation, so a later turn whose assistant message
@@ -374,8 +379,10 @@ export class ClaudeExecution {
         // "a turn that streamed nothing still renders" path never ran again
         // after the first turn that did stream. Grok and OpenCode do this here.
         content.beginTurn();
+        const projectId = options?.projectId ?? boundConversation()?.projectId;
         return this.requests.reference({
         prompt: turn.prompt,
+        ...(projectId ? { projectId } : {}),
         ...(turn.request.images?.length ? { images: [...turn.request.images] } : {}),
         // Read at dispatch, not now: a turn queued before another one finishes
         // must resume the session that one created rather than the one this tab
@@ -503,6 +510,28 @@ export class ClaudeExecution {
     return runtime;
   }
 
+  /**
+   * Says what differs in a project folder and cannot be seen from Obsidian:
+   * rules the folder already allows, and root hooks that will not run there.
+   */
+  private announceProject(project: ClaudeProjectLaunch): void {
+    const lines: string[] = [];
+    if (project.localAllow.length > 0) {
+      lines.push(t('chat.ui.projects.claudeLocalAllow', {
+        folder: project.folder,
+        count: project.localAllow.length,
+        rules: project.localAllow.slice(0, 5).join(', '),
+      }));
+    }
+    if (project.skipsRootHooks) {
+      lines.push(t('chat.ui.projects.claudeHooks', { folder: project.folder }));
+    }
+    const message = lines.join('\n');
+    if (!message || this.announcedProjects.has(message)) return;
+    this.announcedProjects.add(message);
+    new Notice(message, 15_000);
+  }
+
   /** Redraws the model and plan indicators of every open view. */
   private refreshSelectors(): void {
     for (const view of this.plugin.getAllViews()) {
@@ -553,7 +582,7 @@ export class ClaudeExecution {
    * The same rule the other two compositions follow: a turn queued before a
    * settings change must start the SDK the user has configured now.
    */
-  private async environment(): Promise<ClaudeInvocationEnvironment> {
+  private async environment(projectId?: string): Promise<ClaudeInvocationEnvironment> {
     const workspace = getClaudeWorkspaceServices(this.plugin);
     const cliPath = this.plugin.getResolvedProviderCliPath('claude');
     if (!cliPath) {
@@ -570,8 +599,17 @@ export class ClaudeExecution {
     const customEnv = parseEnvironmentVariables(
       this.plugin.getActiveEnvironmentVariables('claude'),
     );
+    const project = await resolveClaudeProjectLaunch(
+      this.plugin.settings.contextEngine,
+      projectId,
+      vaultPath,
+    );
+    if (project) {
+      this.announceProject(project);
+    }
     return {
       context: {
+        ...(project ? { project } : {}),
         vaultPath,
         cliPath,
         settings,

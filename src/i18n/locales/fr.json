@@ -739,7 +739,13 @@
         "close": "Fermer l’onglet du projet",
         "busy": "Attendez la fin des discussions du projet avant de le fermer.",
         "streaming": "{name}, en cours",
-        "attention": "{name}, vous attend"
+        "attention": "{name}, vous attend",
+        "claudeFolderMissing": "Le dossier du projet « {folder} » est introuvable ; Claude n’a pas été lancé. Restaurez le dossier ou modifiez le projet.",
+        "claudeSettingsUnreadable": "Claude n’a pas été lancé : {file} à la racine du coffre est illisible, ses règles d’autorisation ne peuvent donc pas être appliquées à ce projet.",
+        "claudeRuleUnsupported": "Claude n’a pas été lancé : la règle « {rule} » de {file} ne peut pas être appliquée dans un dossier de projet. Reformulez-la puis réessayez.",
+        "claudeVaultPath": "Claude n’a pas été lancé : les règles de la racine ne peuvent pas être appliquées depuis ce chemin de coffre (partage réseau ou chemin contenant * ? [ ]).",
+        "claudeLocalAllow": "{folder} : {count} règle(s) de .claude/settings.local.json s’exécutent sans confirmation : {rules}",
+        "claudeHooks": "{folder} : les hooks des réglages racine ne s’exécutent pas dans les dossiers de projet."
       }
     }
   },

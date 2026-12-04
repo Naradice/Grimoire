@@ -7,12 +7,14 @@ User-facing changes by release.
 ### Added
 
 - Add project tabs above the conversation tabs: one for the whole vault and one per project folder, with their own chat tabs and history. Each keeps at least one chat tab and counts the tab limit on its own. A narrow pane shows them as a menu.
-- Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all. Providers still run at the vault root.
+- Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all.
+- Run Claude Code in a project's folder, so the folder's own `CLAUDE.md` and `.claude` settings apply. The vault root's `deny` and `ask` rules are inherited and its `allow` rules are not; root hooks do not run there. "Always allow" is saved to the folder's `.claude/settings.local.json`. A missing folder or a root rule that cannot be applied stops the turn and says why. Other providers still run at the vault root.
 
 ### Fixed
 
 - Show the selector for workspaces without a folder in the composer, where it had been hidden, and keep it current when workspaces change.
 - Restore every tab that was open after a restart, even after the tab limit is lowered.
+- Delete the Claude transcript of a chat that was stored under a different working folder.
 
 ### Improved
 

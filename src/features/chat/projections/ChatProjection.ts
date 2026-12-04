@@ -105,6 +105,8 @@ export interface ChatTurnProjection {
 export interface ChatProjection {
   readonly conversationId: string;
   readonly providerId: ProviderId;
+  /** The project the conversation was started in. Set once, with the record. */
+  readonly projectId?: string;
   readonly title: string;
   readonly conversationRevision: number;
   readonly messages: readonly ChatMessage[];
@@ -170,6 +172,7 @@ export function createChatProjection(
   return {
     conversationId: conversation.id,
     providerId: conversation.providerId,
+    ...(conversation.projectId ? { projectId: conversation.projectId } : {}),
     title: conversation.title,
     conversationRevision: revision,
     messages: [...conversation.messages],
@@ -196,6 +199,7 @@ export function reduceChatProjection(
       return {
         ...projection,
         providerId: event.conversation.providerId,
+        ...(event.conversation.projectId ? { projectId: event.conversation.projectId } : {}),
         title: event.conversation.title,
         conversationRevision: event.revision,
         messages: [...event.conversation.messages],

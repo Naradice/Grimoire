@@ -88,6 +88,8 @@ export interface ChatRuntimeQueryOptions {
   forceColdStart?: boolean;
   externalContextPaths?: string[];
   orchestratorMode?: boolean;
+  /** The project the turn's conversation belongs to, as the vault stores it. */
+  projectId?: string;
 }
 
 export interface ChatRuntimeEnsureReadyOptions {

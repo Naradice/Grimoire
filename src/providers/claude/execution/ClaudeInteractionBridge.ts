@@ -12,6 +12,7 @@ import {
 } from '../../../core/tools/toolNames';
 import type { PermissionMode } from '../../../core/types/settings';
 import {
+  alwaysAllowDestination,
   buildPermissionUpdates,
   describeApprovalRule,
   resolveApprovalRule,
@@ -115,6 +116,7 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
     readonly toolInput: Readonly<Record<string, unknown>>;
     readonly options: ClaudeToolPermissionOptions;
     readonly allowedTools?: readonly string[];
+    readonly projectFolder?: string;
   }): Promise<ClaudePreparedInteraction | ClaudeResolvedPermission> {
     const outsideAllowList = this.refuseOutsideAllowList(input.toolName, input.allowedTools);
     if (outsideAllowList) {
@@ -131,7 +133,7 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
       // and asking now would be a new prompt for behaviour that has not changed.
       return { kind: 'resolved', result: { behavior: 'allow', updatedInput: { ...input.toolInput } } };
     }
-    return this.prepareApproval(input.toolName, input.toolInput, input.options);
+    return this.prepareApproval(input.toolName, input.toolInput, input.options, input.projectFolder);
   }
 
   /** What the surface renders, by the reference the interaction carries. */
@@ -187,6 +189,7 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
     toolName: string,
     toolInput: Readonly<Record<string, unknown>>,
     options: ClaudeToolPermissionOptions,
+    projectFolder?: string,
   ): ClaudePreparedInteraction {
     // Built from the same call the resolution builds its rule from, so the
     // sentence on the button is the grant and not a description of it.
@@ -207,7 +210,7 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
           responseId: ALLOW_ALWAYS,
           label: 'Always allow',
           presentation: 'always',
-          description: describeApprovalRule(granted, 'projectSettings'),
+          description: describeApprovalRule(granted, alwaysAllowDestination(projectFolder), projectFolder),
         },
         { responseId: DENY, label: 'Deny', presentation: 'reject' },
       ],
@@ -236,6 +239,7 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
               { ...toolInput },
               responseId === ALLOW_ALWAYS ? 'allow-always' : 'allow',
               suggestions,
+              projectFolder,
             ),
           };
         }

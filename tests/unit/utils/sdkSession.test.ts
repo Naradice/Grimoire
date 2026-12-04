@@ -178,8 +178,23 @@ describe('sdkSession', () => {
       );
     });
 
+    it('deletes a transcript stored under a project folder', async () => {
+      const stored = path.join(PROJECTS_DIR, `${ENCODED_VAULT}-Projects-A`);
+      mockFsPromises.access.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      mockFsPromises.readdir.mockImplementation((async (directory: string) => (
+        directory === PROJECTS_DIR
+          ? [{ name: path.basename(stored), isFile: () => false, isDirectory: () => true }]
+          : [{ name: 'session-abc.jsonl', isFile: () => true, isDirectory: () => false }]
+      )) as never);
+
+      await deleteSDKSession(VAULT_PATH, 'session-abc');
+
+      expect(mockFsPromises.unlink).toHaveBeenCalledWith(path.join(stored, 'session-abc.jsonl'));
+    });
+
     it('does nothing when session file does not exist', async () => {
-      mockExistsSync.mockReturnValue(false);
+      mockFsPromises.access.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      mockFsPromises.readdir.mockResolvedValue([] as never);
 
       await deleteSDKSession(VAULT_PATH, 'nonexistent');
 

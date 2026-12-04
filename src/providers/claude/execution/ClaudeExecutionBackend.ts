@@ -48,6 +48,7 @@ import {
   CLAUDE_ASK_USER_QUESTION_DIALOG_KIND,
   prepareAskUserQuestionInput,
 } from '../runtime/claudeAskUserQuestion';
+import { ClaudeLaunchRefusedError } from '../runtime/ClaudeLaunchRefusedError';
 import type { EffortLevel } from '../types/models';
 import { ClaudeExecutionMessageChannel } from './ClaudeExecutionMessageChannel';
 
@@ -79,6 +80,8 @@ export interface ClaudeExecutionInvocation {
   readonly message: SDKUserMessage;
   readonly dynamic?: ClaudeDynamicExecutionConfig;
   readonly allowedTools?: readonly string[];
+  /** Vault-relative working folder, when the query does not run at the root. */
+  readonly projectFolder?: string;
 }
 
 export interface ClaudeExecutionRequestResolver {
@@ -574,6 +577,7 @@ ExecutionRecoveryPort {
       readonly toolInput: Record<string, unknown>;
       readonly options: ClaudeToolPermissionOptions;
       readonly allowedTools?: readonly string[];
+      readonly projectFolder?: string;
     },
     run: ClaudeExecutionRun,
   ): Promise<PermissionResult> {
@@ -597,6 +601,7 @@ ExecutionRecoveryPort {
       readonly toolInput: Record<string, unknown>;
       readonly options: ClaudeToolPermissionOptions;
       readonly allowedTools?: readonly string[];
+      readonly projectFolder?: string;
     },
     run: ClaudeExecutionRun,
   ): Promise<PermissionResult> {
@@ -773,6 +778,7 @@ class ClaudeExecutionSession implements ExecutionSession {
         readonly toolInput: Record<string, unknown>;
         readonly options: ClaudeToolPermissionOptions;
         readonly allowedTools?: readonly string[];
+        readonly projectFolder?: string;
       },
       run: ClaudeExecutionRun,
     ) => Promise<PermissionResult>,
@@ -1842,6 +1848,7 @@ class ClaudeExecutionRun implements ExecutionRun {
   private steered = false;
   private completionFailure: RunTerminalReason | undefined;
   private allowedTools: readonly string[] | undefined;
+  private projectFolder: string | undefined;
   private dispatched = false;
   private timeoutTriggered = false;
   private providerCompletionObserved = false;
@@ -1866,6 +1873,7 @@ class ClaudeExecutionRun implements ExecutionRun {
       readonly toolInput: Record<string, unknown>;
       readonly options: ClaudeToolPermissionOptions;
       readonly allowedTools?: readonly string[];
+      readonly projectFolder?: string;
     }) => Promise<PermissionResult>,
     private readonly onTerminal: () => void,
   ) {
@@ -2127,7 +2135,14 @@ class ClaudeExecutionRun implements ExecutionRun {
         message: `Tool "${toolName}" is outside the prepared Claude run policy.`,
       });
     }
-    return this.permissionRequester({ toolName, toolInput, options, allowedTools });
+    const projectFolder = this.projectFolder;
+    return this.permissionRequester({
+      toolName,
+      toolInput,
+      options,
+      allowedTools,
+      ...(projectFolder ? { projectFolder } : {}),
+    });
   }
 
   emitScoped(scope: ExecutionEventScope, event: ExecutionEvent): void {
@@ -2155,10 +2170,15 @@ class ClaudeExecutionRun implements ExecutionRun {
       data: { phase: this.dispatchPhase },
       error,
     });
-    // Only a fixed phase enters the content stream; raw errors stay in sanitized debug logs.
+    // Only a fixed phase enters the content stream; raw errors stay in sanitized
+    // debug logs. A refusal Grimoire worded itself is the exception.
     this.emit({
       kind: 'provider-content',
-      payload: { type: 'grimoire_dispatch_error', phase: this.dispatchPhase },
+      payload: {
+        type: 'grimoire_dispatch_error',
+        phase: this.dispatchPhase,
+        ...(error instanceof ClaudeLaunchRefusedError ? { refusal: error.message } : {}),
+      },
     });
   }
 
@@ -2170,6 +2190,7 @@ class ClaudeExecutionRun implements ExecutionRun {
       this.nativeUserMessageId = invocation.message.uuid;
       this.pendingInputIds.add(invocation.message.uuid!);
       this.allowedTools = invocation.allowedTools ? [...invocation.allowedTools] : undefined;
+      this.projectFolder = invocation.projectFolder;
     } catch (error) {
       if (!this.terminal) {
         if (!this.cancellation) this.reportDispatchFailure(error);

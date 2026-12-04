@@ -18,6 +18,15 @@
 - Forks legitimately return new session IDs. Do not treat the first fork session init as amnesia.
 - SDK session files are tree-structured. Rewind and re-prompt create branches; branch filtering must preserve tool results belonging to retained ancestors.
 
+## Project Folders
+
+- A chat in a project with a working folder runs there (`runtime/claudeProjectLaunch.ts`). Claude Code reads permission settings from the working directory only, so the vault root's `deny` and `ask` rules are passed through the SDK's `settings`, with path rules re-anchored to the root. `allow`, hooks, `env` and modes are not inherited.
+- The CLI accepts a malformed rule in silence. A root settings file or rule that cannot be read or converted must refuse the launch, never be skipped.
+- The folder and inherited rules are part of the restart fingerprint.
+- In a folder, "Always allow" is saved to `localSettings`: the CLI ignores the folder's shared settings until the workspace is trusted.
+- A transcript stays under the directory its session was created in, even when resumed elsewhere. Locate it; do not derive its path from the current folder.
+- Auxiliary queries (titles, inline edit) and runtime probes stay at the vault root.
+
 ## Storage Rules
 
 - `.claude/settings.json` is Claude Code-compatible. Grimoire manages permissions but must preserve Claude CLI-owned fields.

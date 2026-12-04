@@ -125,7 +125,11 @@ export class ChatExecutionComposition {
     const requestRef = command.encoder.encodeRequestRef(
       prepared,
       [...conversation.messages],
-      command.queryOptions,
+      // From the stored conversation rather than the surface: its first turn is
+      // encoded before any runtime has been told which conversation this is.
+      conversation.projectId
+        ? { ...command.queryOptions, projectId: conversation.projectId }
+        : command.queryOptions,
     );
     const userMessage: ChatMessage = {
       ...command.userMessage,

@@ -120,6 +120,7 @@ export type FailurePresenter = (reason: RunTerminalReason) => string | undefined
  */
 export interface BoundConversation {
   readonly id?: string;
+  readonly projectId?: string;
   readonly sessionId?: string | null;
   readonly providerState?: Record<string, unknown>;
 }

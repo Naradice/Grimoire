@@ -2,6 +2,9 @@ import '@/providers';
 
 import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { ExecutionEventEnvelope } from '@/core/execution/ExecutionEvents';
@@ -457,6 +460,97 @@ describe('Claude execution composition', () => {
     expect(terminal?.event).toMatchObject({ terminal: 'succeeded' });
     execution.dispose();
     await host.dispose();
+  });
+
+  describe('a conversation in a project', () => {
+    let vault: string;
+
+    beforeEach(async () => {
+      vault = await fs.mkdtemp(path.join(os.tmpdir(), 'grimoire-vault-'));
+      await fs.mkdir(path.join(vault, 'Projects', 'A'), { recursive: true });
+      await fs.mkdir(path.join(vault, '.claude'));
+      await fs.writeFile(
+        path.join(vault, '.claude', 'settings.json'),
+        JSON.stringify({ permissions: { deny: ['WebSearch'], ask: ['Bash(git push:*)'] } }),
+      );
+    });
+
+    afterEach(async () => {
+      await fs.rm(vault, { recursive: true, force: true });
+    });
+
+    function projectPlugin(): any {
+      const plugin = createPlugin({
+        contextEngine: {
+          projectWorkspaces: [{ id: 'a', name: 'Alpha', workingFolder: 'Projects/A' }],
+        },
+      });
+      plugin.app.vault.adapter.basePath = vault;
+      return plugin;
+    }
+
+    it('runs in its folder under the root rules, and keeps "Always allow" there', async () => {
+      const { execution, host, startedWith, permissions } = await createHarness(projectPlugin(), {
+        askAbout: { toolName: 'Bash', input: { command: 'ls' } },
+      });
+      const runtime = execution.createRuntime();
+      const offered: string[] = [];
+      runtime.installInteractions({ approval: async (_tool, _input, _description, options) => {
+        offered.push(JSON.stringify(options));
+        return 'allow-always';
+      } });
+
+      await drain(runtime.query(runtime.prepareTurn({ text: 'run it' }), [], { projectId: 'a' }));
+
+      expect(startedWith[0]).toMatchObject({
+        cwd: path.join(vault, 'Projects', 'A'),
+        settings: { permissions: { deny: ['WebSearch'], ask: ['Bash(git push:*)'] } },
+      });
+      expect(startedWith[0]?.systemPrompt).toContain('project folder `Projects/A`');
+      expect(offered[0]).toContain('Projects/A');
+      expect(permissions[0]).toMatchObject({
+        updatedPermissions: [expect.objectContaining({ destination: 'localSettings' })],
+      });
+      execution.dispose();
+      await host.dispose();
+    });
+
+    it('starts a new query when the root rules change', async () => {
+      const { execution, host, startedWith } = await createHarness(projectPlugin());
+      const runtime = execution.createRuntime();
+      const send = () => drain(runtime.query(runtime.prepareTurn({ text: 'go' }), [], { projectId: 'a' }));
+
+      await send();
+      await send();
+      expect(startedWith).toHaveLength(1);
+
+      await fs.writeFile(
+        path.join(vault, '.claude', 'settings.json'),
+        JSON.stringify({ permissions: { deny: ['WebSearch', 'WebFetch'] } }),
+      );
+      await send();
+
+      expect(startedWith).toHaveLength(2);
+      execution.dispose();
+      await host.dispose();
+    });
+
+    it('says why instead of running at the root when the folder is gone', async () => {
+      await fs.rm(path.join(vault, 'Projects'), { recursive: true });
+      const { execution, host, startedWith } = await createHarness(projectPlugin());
+      const runtime = execution.createRuntime();
+
+      const chunks = await drain(
+        runtime.query(runtime.prepareTurn({ text: 'go' }), [], { projectId: 'a' }),
+      );
+
+      expect(startedWith).toHaveLength(0);
+      expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([
+        expect.objectContaining({ content: expect.stringContaining('Projects/A') }),
+      ]);
+      execution.dispose();
+      await host.dispose();
+    });
   });
 
   it('refuses a reference it did not mint', async () => {

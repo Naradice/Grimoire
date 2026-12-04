@@ -73,6 +73,7 @@ function createMockPersistentQueryConfig(
     externalContextPaths: [],
     settingSources: 'project,local',
     claudeCliPath: '/mock/claude',
+    projectKey: '',
     enableChrome: false,
     enableAutoMode: false,
     ...overrides,

@@ -39,6 +39,7 @@ function projection(): Pick<SessionStorage, 'toConversation' | 'toSessionMetadat
     toConversation: (metadata, defaultProviderId) => ({
       id: metadata.id,
       providerId: metadata.providerId ?? defaultProviderId,
+      projectId: metadata.projectId,
       title: metadata.title,
       createdAt: metadata.createdAt,
       updatedAt: metadata.updatedAt,
@@ -49,6 +50,7 @@ function projection(): Pick<SessionStorage, 'toConversation' | 'toSessionMetadat
     toSessionMetadata: conversation => ({
       id: conversation.id,
       providerId: conversation.providerId,
+      projectId: conversation.projectId,
       title: conversation.title,
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
@@ -123,7 +125,7 @@ function surface() {
   };
 }
 
-async function createComposition() {
+async function createComposition(projectId?: string) {
   const storage = new TestDurableStorage();
   const now = () => 1_000;
   let ordinal = 0;
@@ -147,6 +149,7 @@ async function createComposition() {
     id: CONVERSATION_ID,
     providerId: 'claude',
     title: 'Tomatoes',
+    ...(projectId ? { projectId } : {}),
     createdAt: 1,
     updatedAt: 1,
     messages: [],
@@ -231,6 +234,25 @@ describe('chat execution composition', () => {
       expect(submitted.userMessage.content).toBe('composed: are tomatoes a fruit?');
       expect(submitted.userMessage.id).toBe('msg-user-1');
       expect(drawn.state.messages.filter(message => message.id === 'msg-user-1')).toHaveLength(1);
+      app.composition.dispose();
+    });
+
+    it('tells the provider which project the stored conversation belongs to', async () => {
+      const app = await createComposition('project-a');
+      const turns = encoder();
+
+      const { ticket } = await app.composition.submitTurn({
+        commandId: 'cmd-1',
+        conversationId: CONVERSATION_ID,
+        backendId: executionBackendId('internal-deterministic-fake'),
+        encoder: turns,
+        request: turnRequest('hello'),
+        userMessage: { id: 'msg-user-1', role: 'user', content: 'hello', timestamp: 1 },
+      });
+      await ticket.started;
+
+      expect((turns as unknown as { encoded: { options: unknown }[] }).encoded[0].options)
+        .toEqual({ projectId: 'project-a' });
       app.composition.dispose();
     });
 

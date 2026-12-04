@@ -32,6 +32,8 @@ export interface ClaudeExecutionRequest {
   readonly allowedTools?: readonly string[];
   readonly orchestratorMode?: boolean;
   readonly externalContextPaths?: readonly string[];
+  /** The conversation's project; decides where the query runs. */
+  readonly projectId?: string;
   /**
    * Whether the tab has a subagent running, asked when the SDK wants to stop.
    *
@@ -76,7 +78,7 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
 
   constructor(
     private readonly nextReference: () => string,
-    private readonly environment: () => Promise<ClaudeInvocationEnvironment>,
+    private readonly environment: (projectId?: string) => Promise<ClaudeInvocationEnvironment>,
     private readonly limit: number = DEFAULT_LIMIT,
   ) {}
 
@@ -90,7 +92,7 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
 
   async resolve(requestRef: string): Promise<ClaudeExecutionInvocation> {
     const request = this.take(requestRef);
-    const environment = await this.environment();
+    const environment = await this.environment(request.projectId);
     const externalContextPaths = request.externalContextPaths
       ? [...request.externalContextPaths]
       : undefined;
@@ -131,6 +133,9 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
         effortLevel: config.effortLevel,
       },
       ...(request.allowedTools ? { allowedTools: [...request.allowedTools] } : {}),
+      ...(environment.context.project
+        ? { projectFolder: environment.context.project.folder }
+        : {}),
     };
   }
 
@@ -226,6 +231,7 @@ function restartFingerprint(config: {
   readonly enableChrome: boolean;
   readonly enableAutoMode: boolean;
   readonly externalContextPaths: readonly string[];
+  readonly projectKey: string;
 }): string {
   return createHash('sha256').update([
     config.systemPromptKey,
@@ -236,6 +242,7 @@ function restartFingerprint(config: {
     String(config.enableChrome),
     String(config.enableAutoMode),
     [...config.externalContextPaths].join('|'),
+    config.projectKey,
   ].join(' ')).digest('hex');
 }
 

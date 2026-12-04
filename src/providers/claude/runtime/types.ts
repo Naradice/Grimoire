@@ -84,6 +84,8 @@ export interface PersistentQueryConfig {
   externalContextPaths: string[];
   settingSources: string;
   claudeCliPath: string;
+  /** Working directory and inherited rules; empty at the vault root. */
+  projectKey: string;
   enableChrome: boolean;
   enableAutoMode: boolean;
 }

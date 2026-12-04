@@ -739,7 +739,13 @@
         "close": "Fechar a aba do projeto",
         "busy": "Aguarde as conversas do projeto terminarem antes de fechá-lo.",
         "streaming": "{name}, trabalhando",
-        "attention": "{name}, esperando você"
+        "attention": "{name}, esperando você",
+        "claudeFolderMissing": "A pasta do projeto “{folder}” não foi encontrada, então o Claude não foi iniciado. Restaure a pasta ou edite o projeto.",
+        "claudeSettingsUnreadable": "O Claude não foi iniciado: não foi possível ler {file} na raiz do cofre, então as regras de permissão não podem ser aplicadas neste projeto.",
+        "claudeRuleUnsupported": "O Claude não foi iniciado: a regra “{rule}” em {file} não pode ser aplicada em uma pasta de projeto. Reescreva-a e tente novamente.",
+        "claudeVaultPath": "O Claude não foi iniciado: as regras da raiz não podem ser aplicadas a partir deste caminho de cofre (compartilhamento de rede ou caminho com * ? [ ]).",
+        "claudeLocalAllow": "{folder}: {count} regra(s) em .claude/settings.local.json são executadas sem perguntar: {rules}",
+        "claudeHooks": "{folder}: os hooks das configurações da raiz não são executados em pastas de projeto."
       }
     }
   },

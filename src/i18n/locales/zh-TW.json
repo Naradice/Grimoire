@@ -739,7 +739,13 @@
         "close": "關閉專案分頁",
         "busy": "請等專案中的對話結束後再關閉。",
         "streaming": "{name}，進行中",
-        "attention": "{name}，等待確認"
+        "attention": "{name}，等待確認",
+        "claudeFolderMissing": "找不到專案資料夾「{folder}」，因此未啟動 Claude。請還原該資料夾或編輯專案。",
+        "claudeSettingsUnreadable": "未啟動 Claude：無法讀取儲存庫根目錄的 {file}，因此無法在此專案套用其權限規則。",
+        "claudeRuleUnsupported": "未啟動 Claude：{file} 中的規則「{rule}」無法套用到專案資料夾。請改寫後再試。",
+        "claudeVaultPath": "未啟動 Claude：無法從此儲存庫路徑（網路共用或包含 * ? [ ] 的路徑）套用根目錄權限規則。",
+        "claudeLocalAllow": "{folder}：其 .claude/settings.local.json 中的 {count} 條規則會直接執行而不詢問：{rules}",
+        "claudeHooks": "{folder}：儲存庫根目錄設定中的掛鉤不會在專案資料夾中執行。"
       }
     }
   },

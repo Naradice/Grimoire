@@ -739,7 +739,13 @@
         "close": "Projekt-Tab schließen",
         "busy": "Warte, bis die Chats des Projekts fertig sind, bevor du es schließt.",
         "streaming": "{name}, arbeitet",
-        "attention": "{name}, wartet auf dich"
+        "attention": "{name}, wartet auf dich",
+        "claudeFolderMissing": "Der Projektordner „{folder}“ wurde nicht gefunden, daher wurde Claude nicht gestartet. Stelle den Ordner wieder her oder bearbeite das Projekt.",
+        "claudeSettingsUnreadable": "Claude wurde nicht gestartet: {file} im Vault-Stamm konnte nicht gelesen werden, daher lassen sich die Berechtigungsregeln in diesem Projekt nicht anwenden.",
+        "claudeRuleUnsupported": "Claude wurde nicht gestartet: Die Regel „{rule}“ in {file} kann in einem Projektordner nicht angewendet werden. Formuliere sie um und versuche es erneut.",
+        "claudeVaultPath": "Claude wurde nicht gestartet: Von diesem Vault-Pfad (Netzwerkfreigabe oder Pfad mit * ? [ ]) aus lassen sich die Stammregeln nicht anwenden.",
+        "claudeLocalAllow": "{folder}: {count} Regel(n) in .claude/settings.local.json laufen ohne Nachfrage: {rules}",
+        "claudeHooks": "{folder}: Hooks aus den Einstellungen im Vault-Stamm laufen in Projektordnern nicht."
       }
     }
   },

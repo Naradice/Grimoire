@@ -739,7 +739,13 @@
         "close": "关闭项目标签页",
         "busy": "请等项目中的对话结束后再关闭。",
         "streaming": "{name}，进行中",
-        "attention": "{name}，等待确认"
+        "attention": "{name}，等待确认",
+        "claudeFolderMissing": "未找到项目文件夹“{folder}”，因此没有启动 Claude。请恢复该文件夹或编辑项目。",
+        "claudeSettingsUnreadable": "没有启动 Claude：无法读取仓库根目录的 {file}，因此无法在此项目中应用其权限规则。",
+        "claudeRuleUnsupported": "没有启动 Claude：{file} 中的规则“{rule}”无法应用于项目文件夹。请改写后重试。",
+        "claudeVaultPath": "没有启动 Claude：无法从此仓库路径（网络共享或包含 * ? [ ] 的路径）应用根目录权限规则。",
+        "claudeLocalAllow": "{folder}：其 .claude/settings.local.json 中的 {count} 条规则会直接执行而不询问：{rules}",
+        "claudeHooks": "{folder}：仓库根目录设置中的钩子不会在项目文件夹中运行。"
       }
     }
   },

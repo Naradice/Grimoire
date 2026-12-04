@@ -157,12 +157,14 @@ export async function deleteSDKSession(
   context?: ClaudeConfigDirContext,
 ): Promise<void> {
   try {
-    const sessionPath = getSDKSessionPath(vaultPath, sessionId, context);
-    if (!existsSync(sessionPath)) {
+    // A chat that ran in a project folder is stored under that folder's name,
+    // so the transcript is looked for rather than assumed.
+    const location = (await locateSDKSessions(vaultPath, [sessionId], context)).get(sessionId);
+    if (!location?.sessionPath) {
       return;
     }
 
-    await fs.unlink(sessionPath);
+    await fs.unlink(location.sessionPath);
   } catch {
     // Best-effort deletion
   }
