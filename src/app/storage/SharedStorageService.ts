@@ -147,6 +147,9 @@ export class SharedStorageService implements SharedAppStorage {
           ? { draftModel: tabObj.draftModel }
           : {}),
         ...(draftSettings ? { draftSettings } : {}),
+        ...(typeof tabObj.titleOverride === 'string' && tabObj.titleOverride
+          ? { titleOverride: tabObj.titleOverride }
+          : {}),
         ...(tabObj.orchestratorMode === true
           ? { orchestratorMode: true }
           : {}),

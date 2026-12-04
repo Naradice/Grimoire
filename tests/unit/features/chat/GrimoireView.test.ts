@@ -347,6 +347,38 @@ describe('GrimoireView tab controls', () => {
     expect(view.syncHeaderContextUsage).toHaveBeenCalled();
   });
 
+  it('persists tab state when a tab is renamed', async () => {
+    const containerEl = createMockEl();
+    const view = Object.create(GrimoireView.prototype);
+
+    containerEl.ownerDocument.createDocumentFragment = jest.fn(() => createMockEl('fragment'));
+    view.containerEl = containerEl;
+    view.contentEl = createMockEl();
+    view.plugin = {
+      settings: {},
+      app: {
+        vault: { on: jest.fn() },
+        workspace: { on: jest.fn() },
+      },
+      findConversationAcrossViews: jest.fn(),
+      saveSettings: jest.fn().mockResolvedValue(undefined),
+    };
+    view.registerDomEvent = jest.fn();
+    view.registerEvent = jest.fn();
+    view.restoreOrCreateTabs = jest.fn().mockResolvedValue(undefined);
+    view.wireEventHandlers = jest.fn();
+
+    await view.onOpen();
+
+    view.updateTabBar = jest.fn();
+    view.updateHistoryDropdown = jest.fn();
+    view.persistTabState = jest.fn();
+
+    view.tabManager.callbacks.onTabTitleChanged('tab-1', 'Research');
+
+    expect(view.persistTabState).toHaveBeenCalled();
+  });
+
   it('does not build the removed quick appearance sheet', async () => {
     const containerEl = createMockEl();
     const contentEl = createMockEl();

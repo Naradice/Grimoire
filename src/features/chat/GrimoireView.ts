@@ -365,6 +365,8 @@ export class GrimoireView extends ItemView {
           onTabTitleChanged: () => {
             this.updateTabBar();
             this.updateHistoryDropdown();
+            // A blank tab's name lives only in the tab state.
+            this.persistTabState();
           },
           onTabAttentionChanged: () => this.updateTabBar(),
           onTabConversationChanged: () => {

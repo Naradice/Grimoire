@@ -15,6 +15,7 @@ User-facing changes by release.
 - Show the selector for workspaces without a folder in the composer, where it had been hidden, and keep it current when workspaces change.
 - Restore every tab that was open after a restart, even after the tab limit is lowered.
 - Delete the Claude transcript of a chat that was stored under a different working folder.
+- Keep the name you give a blank chat tab after restarting Obsidian.
 
 ### Improved
 

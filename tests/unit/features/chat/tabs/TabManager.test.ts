@@ -1217,6 +1217,19 @@ describe('TabManager - Persistence', () => {
       }));
     });
 
+    it('should restore the name a user gave a blank tab', async () => {
+      mockCreateTab.mockImplementation((opts: any) =>
+        createMockTabData({ id: opts.tabId || 'default-tab' })
+      );
+
+      await manager.restoreState({
+        openTabs: [{ tabId: 'restored-blank', conversationId: null, titleOverride: 'Research' }],
+        activeTabId: 'restored-blank',
+      });
+
+      expect(manager.getTab('restored-blank')?.titleOverride).toBe('Research');
+    });
+
     it('should restore draft settings and orchestrator mode for blank tabs', async () => {
       const draftSettings = {
         model: DEFAULT_CODEX_PRIMARY_MODEL,

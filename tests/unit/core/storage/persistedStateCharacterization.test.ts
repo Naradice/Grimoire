@@ -349,6 +349,28 @@ describe('persisted state characterization', () => {
       expect(loaded?.openTabs[0].orchestratorMode).toBe(true);
     });
 
+    it('keeps the name a user gave a tab', async () => {
+      const renamed = {
+        ...parsed,
+        openTabs: [{ ...parsed.openTabs[1], titleOverride: 'Research' }],
+      };
+
+      const loaded = await loadThroughStorage(renamed);
+
+      expect(loaded?.openTabs[0].titleOverride).toBe('Research');
+    });
+
+    it.each([[''], [null], [42]])('drops a title override of %p', async (titleOverride) => {
+      const damaged = {
+        ...parsed,
+        openTabs: [{ ...parsed.openTabs[1], titleOverride }],
+      };
+
+      const loaded = await loadThroughStorage(damaged);
+
+      expect(loaded?.openTabs[0]).not.toHaveProperty('titleOverride');
+    });
+
     it('keeps provider-owned draft settings opaque', async () => {
       const loaded = await loadThroughStorage(parsed);
       const draftSettings = loaded?.openTabs[0].draftSettings as Record<string, unknown>;
