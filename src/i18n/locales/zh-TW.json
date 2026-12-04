@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "addPathToChat": "將路徑加入 Grimoire 對話",
     "openRibbon": "開啟 Grimoire",
     "openChatView": "開啟聊天檢視",
     "inlineEdit": "內嵌編輯",

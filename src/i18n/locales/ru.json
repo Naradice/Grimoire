@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "addPathToChat": "Добавить путь в чат Grimoire",
     "openRibbon": "Открыть Grimoire",
     "openChatView": "Открыть чат",
     "inlineEdit": "Редактировать в строке",

@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "addPathToChat": "Pfad zum Grimoire-Chat hinzufügen",
     "openRibbon": "Grimoire öffnen",
     "openChatView": "Chatansicht öffnen",
     "inlineEdit": "Inline bearbeiten",

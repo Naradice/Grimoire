@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "addPathToChat": "Grimoire 채팅에 경로 추가",
     "openRibbon": "Grimoire 열기",
     "openChatView": "채팅 보기 열기",
     "inlineEdit": "인라인 편집",

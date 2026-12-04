@@ -1652,6 +1652,7 @@
     }
   },
   "plugin": {
+    "addPathToChat": "Grimoire のチャットにパスを追加",
     "openRibbon": "Grimoire を開く",
     "openChatView": "チャットビューを開く",
     "inlineEdit": "インライン編集",

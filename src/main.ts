@@ -83,6 +83,7 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
+import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
 import { type InlineEditContext, InlineEditModal } from './features/inline-edit/ui/InlineEditModal';
 import { GrimoireSettingTab } from './features/settings/GrimoireSettings';
 import { setLocale, t } from './i18n/i18n';
@@ -213,6 +214,16 @@ export default class GrimoirePlugin extends Plugin {
         event: 'ribbon.registered',
         level: 'info',
         scope: 'plugin.onload',
+      });
+
+      registerVaultPathMenu({
+        app: this.app,
+        registerEvent: ref => this.registerEvent(ref),
+        excludedFolders: () => this.settings.excludedFolders ?? [],
+        openChatTab: async () => {
+          await this.activateView();
+          return this.getView()?.getActiveTab() ?? null;
+        },
       });
 
       this.registerShellCommand({
