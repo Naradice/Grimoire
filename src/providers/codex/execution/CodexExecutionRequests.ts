@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { BoundConversation } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatMessage } from '../../../core/types';
 import { buildContextFromHistory } from '../../../utils/session';
+import { ProjectLaunchRefusedError } from '../../shared/projectFolder';
 import type {
   SkillInput,
   SkillMetadata,
@@ -54,6 +55,8 @@ export interface CodexExecutionRequest {
   readonly isCompact: boolean;
   readonly externalContextPaths: readonly string[];
   readonly orchestratorMode: boolean;
+  /** The project the conversation belongs to, if any. */
+  readonly projectId?: string;
   /** The model the send-time selector named, if it named one. */
   readonly model?: string;
   /** Replayed into the prompt only where the thread cannot have it already. */
@@ -128,6 +131,15 @@ export interface CodexAuxiliaryEnvironment {
   readonly model?: string;
 }
 
+/** A project folder, as the daemon's target names it. */
+export interface CodexProjectFolder {
+  /** Vault-relative, for the instructions. */
+  readonly folder: string;
+  readonly targetCwd: string;
+  /** What marks the vault root, so its instructions are still found from the folder. */
+  readonly rootMarker: string;
+}
+
 export interface CodexInvocationEnvironment {
   /** The provider-projected settings snapshot, read at dispatch. */
   readonly settings: Record<string, unknown>;
@@ -138,8 +150,11 @@ export interface CodexInvocationEnvironment {
    * A function of the turn's mode, because the orchestrator rules belong in the
    * base instructions of a thread started for an orchestrator turn.
    */
-  baseInstructions(orchestratorMode: boolean): string;
-  listSkills(): Promise<readonly SkillMetadata[]>;
+  baseInstructions(orchestratorMode: boolean, workingFolder?: string): string;
+  /** The skills seen from the vault root, or from `targetCwd`. */
+  listSkills(targetCwd?: string): Promise<readonly SkillMetadata[]>;
+  /** `null` for a project that runs at the vault root; throws to refuse the turn. */
+  resolveProject?(projectId: string, sandbox: string): Promise<CodexProjectFolder | null>;
   readonly transcriptRootTarget?: string | null;
   readonly memoriesDirTarget?: string | null;
   readonly scratch?: CodexAttachmentScratch;
@@ -270,17 +285,27 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
       settings.serviceTier,
       model ?? DEFAULT_CODEX_PRIMARY_MODEL,
     );
+    const project = await this.projectFolder(requestRef, request, environment, permission.sandbox);
+    // Named for every chat that belongs to a project, including one whose
+    // project is gone: a resumed thread otherwise stays wherever it last ran.
+    const cwd = project?.targetCwd ?? environment.launchSpec.targetCwd;
+    const placement = {
+      ...(request.projectId ? { cwd } : {}),
+      // Codex looks for the project root by `.git`; without this a folder would
+      // lose the vault's own instructions, skills and settings.
+      ...(project ? { config: { project_root_markers: [project.rootMarker] } } : {}),
+    };
     const launchParams = {
       model: model ?? DEFAULT_CODEX_PRIMARY_MODEL,
       approvalPolicy: permission.approvalPolicy,
       sandbox: permission.sandbox,
       serviceTier,
-      baseInstructions: environment.baseInstructions(request.orchestratorMode),
+      baseInstructions: environment.baseInstructions(request.orchestratorMode, project?.folder),
       experimentalRawEvents: true,
       persistExtendedHistory: true,
     };
-    const start: ThreadStartParams = { ...launchParams, cwd: environment.launchSpec.targetCwd };
-    const resume: Omit<ThreadResumeParams, 'threadId'> = launchParams;
+    const start: ThreadStartParams = { ...launchParams, ...placement, cwd };
+    const resume: Omit<ThreadResumeParams, 'threadId'> = { ...launchParams, ...placement };
     const thread = toCodexThreadIntent(binding, { start, resume });
 
     if (request.isCompact) {
@@ -296,7 +321,7 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
     const bundle = buildCodexTurnInput({
       text: replayedPrompt(request, binding),
       images: request.images,
-      skills: await resolveSkillInputs(request.text, environment),
+      skills: await resolveSkillInputs(request.text, environment, project?.targetCwd),
       toTargetPath: hostPath => environment.launchSpec.pathMapper.toTargetPath(hostPath),
       ...(environment.scratch ? { scratch: environment.scratch } : {}),
     });
@@ -316,13 +341,15 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
 
     // Computed once. Called twice it was also *decided* twice, which for a
     // sandbox policy is a question that must have one answer per turn.
-    const sandboxPolicy = sandboxPolicyFor(request, environment, permission.sandbox);
+    const sandboxPolicy = sandboxPolicyFor(request, environment, permission.sandbox, cwd);
     return {
       thread,
       turn: {
         kind: 'start',
         params: {
           input: bundle.input,
+          // On the turn too: a thread this daemon already holds is not resumed.
+          ...(request.projectId ? { cwd } : {}),
           approvalPolicy: permission.approvalPolicy,
           model: parameters.model,
           serviceTier: parameters.serviceTier,
@@ -419,6 +446,23 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
     this.refusals.set(requestRef, message);
   }
 
+  private async projectFolder(
+    requestRef: string,
+    request: CodexExecutionRequest,
+    environment: CodexInvocationEnvironment,
+    sandbox: string,
+  ): Promise<CodexProjectFolder | null> {
+    if (!request.projectId || !environment.resolveProject) return null;
+    try {
+      return await environment.resolveProject(request.projectId, sandbox);
+    } catch (error) {
+      if (error instanceof ProjectLaunchRefusedError) {
+        this.recordRefusal(requestRef, error.message);
+      }
+      throw error;
+    }
+  }
+
   private refuse(requestRef: string, message: string): Error {
     this.recordRefusal(requestRef, message);
     return new Error(message);
@@ -456,6 +500,7 @@ function sandboxPolicyFor(
   request: CodexExecutionRequest,
   environment: CodexInvocationEnvironment,
   sandboxMode: string,
+  workspaceRoot: string,
 ): ReturnType<typeof buildCodexTurnSandboxPolicy> {
   const launchSpec = environment.launchSpec;
   return buildCodexTurnSandboxPolicy({
@@ -464,7 +509,7 @@ function sandboxPolicyFor(
       .filter(value => typeof value === 'string' && value.trim().length > 0))],
     transcriptRootTarget: environment.transcriptRootTarget,
     target: {
-      workspaceRoot: launchSpec.targetCwd,
+      workspaceRoot,
       toTargetPath: hostPath => (hostPath ? launchSpec.pathMapper.toTargetPath(hostPath) : null),
       posixTarget: launchSpec.target.platformFamily === 'unix',
       remoteTarget: launchSpec.target.method === 'wsl',
@@ -510,6 +555,7 @@ function forkCheckpointIndex(history: readonly ChatMessage[], resumeAtTurnId: st
 async function resolveSkillInputs(
   text: string,
   environment: CodexInvocationEnvironment,
+  projectCwd?: string,
 ): Promise<SkillInput[]> {
   const names = extractExplicitCodexSkillNames(text);
   if (names.length === 0) {
@@ -517,7 +563,11 @@ async function resolveSkillInputs(
   }
 
   try {
-    const skills = await environment.listSkills();
+    // A listing from the folder alone does not reach the vault's own skills.
+    const skills = [
+      ...(projectCwd ? await environment.listSkills(projectCwd) : []),
+      ...await environment.listSkills(),
+    ];
     const resolved: SkillInput[] = [];
     for (const name of names) {
       const skill = findPreferredCodexSkillByName([...skills], name);

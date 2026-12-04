@@ -1,6 +1,8 @@
+import { ProjectLaunchRefusedError } from '../../shared/projectFolder';
+
 /**
- * A turn Grimoire will not start, for a reason the person can act on. The
- * message is written for them, so it may reach the chat; any other dispatch
- * error stays in the sanitized debug log.
+ * A Claude turn Grimoire will not start because the vault root's permission
+ * rules cannot be applied. The message is written for the person; any other
+ * dispatch error stays in the sanitized debug log.
  */
-export class ClaudeLaunchRefusedError extends Error {}
+export class ClaudeLaunchRefusedError extends ProjectLaunchRefusedError {}

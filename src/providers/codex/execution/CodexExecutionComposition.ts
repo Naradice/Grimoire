@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
+import { Notice } from 'obsidian';
 
 import { auxiliaryPurposeKey } from '@/app/execution/auxiliaryPurpose';
 import { delayThroughWindow } from '@/app/execution/hostTimers';
@@ -32,6 +35,7 @@ import type {
 } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
 import { resolveRunAbsoluteTimeoutMs } from '@/core/types/settings';
+import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { createCodexModuleContext } from '@/providers/codex/app/CodexModuleContext';
 import { codexPlanUsageStore } from '@/providers/codex/app/CodexPlanUsageStore';
@@ -51,6 +55,7 @@ import {
   type CodexAuxiliaryRequest,
   CodexExecutionRequests,
   type CodexInvocationEnvironment,
+  type CodexProjectFolder,
 } from '@/providers/codex/execution/CodexExecutionRequests';
 import {
   CodexExecutionTurnReconciler,
@@ -66,10 +71,17 @@ import {
 import { encodeCodexTurn } from '@/providers/codex/prompt/encodeCodexTurn';
 import { resolveCodexAppServerLaunchSpec } from '@/providers/codex/runtime/codexAppServerSupport';
 import type { CodexExecutionConnection } from '@/providers/codex/runtime/CodexExecutionConnection';
+import type { CodexLaunchSpec } from '@/providers/codex/runtime/codexLaunchTypes';
 import { createCodexRuntimeContext } from '@/providers/codex/runtime/CodexRuntimeContext';
 import { CodexSkillListingService } from '@/providers/codex/skills/CodexSkillListingService';
 import { DEFAULT_CODEX_PRIMARY_MODEL } from '@/providers/codex/types/models';
 import { codexChatUIConfig } from '@/providers/codex/ui/CodexChatUIConfig';
+import {
+  isDirectory,
+  type ProjectFolder,
+  ProjectLaunchRefusedError,
+  resolveProjectFolder,
+} from '@/providers/shared/projectFolder';
 import { getVaultPath } from '@/utils/path';
 
 /**
@@ -151,6 +163,7 @@ export class CodexExecution {
     () => createCodexModuleContext(this.plugin, () => null),
   );
   private runtimeContext: ReturnType<typeof createCodexRuntimeContext> | undefined;
+  private readonly announcedTrust = new Set<string>();
   private readonly disposers: Array<() => void> = [];
 
   constructor(
@@ -317,8 +330,10 @@ export class CodexExecution {
         history?: ChatMessage[],
         options?: ChatRuntimeQueryOptions,
       ) => {
+        const projectId = options?.projectId ?? boundConversation()?.projectId;
         lastRequestRef = this.requests.reference({
           ...turnRequest(turn, options),
+          ...(projectId ? { projectId } : {}),
           conversation: boundConversation,
           scope,
           ...(history ? { history } : {}),
@@ -606,13 +621,15 @@ export class CodexExecution {
     return {
       settings,
       launchSpec,
-      baseInstructions: orchestratorMode => buildSystemPrompt({
+      resolveProject: (projectId, sandbox) => this.resolveProject(projectId, sandbox, launchSpec),
+      baseInstructions: (orchestratorMode, workingFolder) => buildSystemPrompt({
+        ...(workingFolder ? { workingFolder } : {}),
         mediaFolder: this.plugin.settings.mediaFolder,
         customPrompt: this.plugin.settings.systemPrompt,
         vaultPath: getVaultPath(this.plugin.app) ?? undefined,
         userName: this.plugin.settings.userName,
       }, { orchestratorMode }),
-      listSkills: () => this.skills.listSkills(),
+      listSkills: targetCwd => this.skills.listSkills(targetCwd ? { targetCwd } : undefined),
       // Absent until the first handshake, which is also the first moment it is
       // knowable: the policy then falls back to this machine's home, and says
       // nothing at all for a target that is not this machine. The memories
@@ -622,6 +639,47 @@ export class CodexExecution {
         ? { transcriptRootTarget: this.runtimeContext.sessionsDirTarget }
         : {}),
     };
+  }
+
+  private async resolveProject(
+    projectId: string,
+    sandbox: string,
+    launchSpec: CodexLaunchSpec,
+  ): Promise<CodexProjectFolder | null> {
+    const vaultPath = getVaultPath(this.plugin.app);
+    if (!vaultPath) return null;
+    const project = await resolveProjectFolder(
+      this.plugin.settings.contextEngine,
+      projectId,
+      vaultPath,
+      'Codex',
+    );
+    if (!project) return null;
+    const targetCwd = launchSpec.pathMapper.toTargetPath(project.workingDirectory);
+    if (!targetCwd) {
+      throw new ProjectLaunchRefusedError(
+        t('chat.ui.projects.folderMissing', { folder: project.folder, agent: 'Codex' }),
+      );
+    }
+    if (sandbox !== 'read-only') {
+      await this.announceTrust(project);
+    }
+    return {
+      folder: project.folder,
+      targetCwd,
+      rootMarker: this.plugin.app.vault.configDir,
+    };
+  }
+
+  /**
+   * Codex writes a trust entry for a folder it may write in, and trust is what
+   * makes the folder's own `.codex` settings and rules apply.
+   */
+  private async announceTrust(project: ProjectFolder): Promise<void> {
+    if (this.announcedTrust.has(project.folder)) return;
+    if (!await isDirectory(path.join(project.workingDirectory, '.codex'))) return;
+    this.announcedTrust.add(project.folder);
+    new Notice(t('chat.ui.projects.codexTrust', { folder: project.folder }), 15_000);
   }
 
   /**

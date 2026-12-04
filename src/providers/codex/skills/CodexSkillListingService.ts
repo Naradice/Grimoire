@@ -107,7 +107,15 @@ export class CodexSkillListingService implements CodexSkillListProvider {
     this.now = options.now ?? (() => Date.now());
   }
 
-  async listSkills(options?: { forceReload?: boolean }): Promise<SkillMetadata[]> {
+  async listSkills(
+    options?: { forceReload?: boolean; targetCwd?: string },
+  ): Promise<SkillMetadata[]> {
+    // Another folder's listing is asked for rarely and must not replace the
+    // vault's cached one.
+    if (options?.targetCwd) {
+      return this.fetchSkills(options.forceReload ?? false, options.targetCwd);
+    }
+
     if (options?.forceReload) {
       const skills = await this.fetchSkills(true);
       this.storeCache(skills);
@@ -139,7 +147,7 @@ export class CodexSkillListingService implements CodexSkillListProvider {
     this.cacheExpiresAt = 0;
   }
 
-  private async fetchSkills(forceReload: boolean): Promise<SkillMetadata[]> {
+  private async fetchSkills(forceReload: boolean, targetCwd?: string): Promise<SkillMetadata[]> {
     const launchSpec = resolveCodexAppServerLaunchSpec(this.plugin, 'codex');
     const process = new CodexAppServerProcess(launchSpec);
     process.start();
@@ -151,11 +159,12 @@ export class CodexSkillListingService implements CodexSkillListProvider {
       const initializeResult = await initializeCodexAppServerTransport(transport);
       createCodexRuntimeContext(launchSpec, initializeResult);
       const result = await transport.request<SkillsListResult>('skills/list', {
-        cwds: [launchSpec.targetCwd],
+        cwds: [targetCwd ?? launchSpec.targetCwd],
         ...(forceReload ? { forceReload: true } : {}),
       });
 
-      const entry = result.data.find(candidate => candidate.cwd === launchSpec.targetCwd) ?? result.data[0];
+      const cwd = targetCwd ?? launchSpec.targetCwd;
+      const entry = result.data.find(candidate => candidate.cwd === cwd) ?? result.data[0];
       return (entry?.skills ?? []).map(skill => ({
         ...skill,
         path: launchSpec.pathMapper.toHostPath(skill.path) ?? skill.path,

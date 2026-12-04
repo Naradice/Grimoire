@@ -5,14 +5,23 @@ import type { ManagedAcpClient } from '@/providers/acp/execution/ManagedAcpClien
 import type { ManagedAcpExecutionDynamicApplier, ManagedAcpExecutionInvocation } from '@/providers/acp/execution/ManagedAcpExecutionBackend';
 import type { AcpContentBlock, AcpNewSessionResponse } from '@/providers/acp/types';
 
+import { ProjectLaunchRefusedError } from '../../shared/projectFolder';
 import { buildAntigravityProcessLaunch } from '../runtime/AntigravityProcessLaunch';
 import type { AntigravityRequestStore } from './AntigravityRequestStore';
 
 export interface AntigravityAcpEnvironment {
   readonly command: string;
   readonly cwd: string;
+  /** The vault, added to the workspace of a session started in a project folder. */
+  readonly addDirPath?: string;
+  /** Tells the agent where the paths in a prompt start from. */
+  readonly promptNote?: string;
   readonly environment: NodeJS.ProcessEnv;
   readonly permissionMode: string;
+}
+
+export function withPromptNote(prompt: string, note: string | undefined): string {
+  return note ? `${prompt}\n\n${note}` : prompt;
 }
 
 /** In-memory launch and turn configuration references; never a second transcript. */
@@ -27,18 +36,36 @@ export class AntigravityAcpRequests {
 
   constructor(
     private readonly requests: AntigravityRequestStore,
-    private readonly environment: () => AntigravityAcpEnvironment,
+    private readonly environment: (
+      projectId?: string,
+    ) => AntigravityAcpEnvironment | Promise<AntigravityAcpEnvironment>,
     private readonly expandSkill: (prompt: string) => Promise<string>,
   ) {}
 
   async resolve(requestRef: string): Promise<ManagedAcpExecutionInvocation> {
     const request = this.requests.resolve(requestRef);
-    const environment = this.environment();
-    const arguments_ = environment.permissionMode === 'full_access'
-      ? ['acp', '--dangerously-skip-permissions'] : ['acp'];
+    let environment: AntigravityAcpEnvironment;
+    try {
+      environment = await this.environment(request.projectId);
+    } catch (error) {
+      if (error instanceof ProjectLaunchRefusedError) {
+        this.requests.recordRefusal(requestRef, error.message);
+      }
+      throw error;
+    }
+    const arguments_ = [
+      'acp',
+      ...(environment.permissionMode === 'full_access' ? ['--dangerously-skip-permissions'] : []),
+      ...(environment.addDirPath ? ['--add-dir', environment.addDirPath] : []),
+    ];
     const launch = buildAntigravityProcessLaunch(environment.command, arguments_, environment.environment);
     const prompt: AcpContentBlock[] = [{
-      type: 'text', text: await this.expandSkill(request.acpPrompt ?? request.prompt),
+      type: 'text',
+      // After expansion: a leading `/skill` has to stay leading.
+      text: withPromptNote(
+        await this.expandSkill(request.acpPrompt ?? request.prompt),
+        environment.promptNote,
+      ),
     }];
     this.invocations.set(requestRef, {
       launch: {
@@ -58,6 +85,7 @@ export class AntigravityAcpRequests {
       startupRef: requestRef,
       restartFingerprint: createHash('sha256').update(JSON.stringify({
         command: environment.command, cwd: environment.cwd, environment: environment.environment,
+        addDirPath: environment.addDirPath,
         fullAccess: environment.permissionMode === 'full_access',
       })).digest('hex'),
       cwd: environment.cwd,

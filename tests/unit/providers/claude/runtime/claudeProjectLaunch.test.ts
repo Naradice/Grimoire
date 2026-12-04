@@ -4,6 +4,7 @@ import * as path from 'path';
 
 import { ClaudeLaunchRefusedError } from '@/providers/claude/runtime/ClaudeLaunchRefusedError';
 import { inheritRule, resolveClaudeProjectLaunch } from '@/providers/claude/runtime/claudeProjectLaunch';
+import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 
 const WINDOWS_VAULT = 'C:\\Users\\me\\vault';
 const ROOT = '//c/Users/me/vault';
@@ -116,6 +117,6 @@ describe('resolveClaudeProjectLaunch', () => {
     await fs.rm(path.join(vault, 'Projects'), { recursive: true });
 
     await expect(resolveClaudeProjectLaunch(settings, 'a', vault)).rejects
-      .toThrow(ClaudeLaunchRefusedError);
+      .toThrow(ProjectLaunchRefusedError);
   });
 });

@@ -1,5 +1,7 @@
 import '@/providers';
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
@@ -372,6 +374,111 @@ describe('Codex execution composition', () => {
       .toMatchObject({ threadId: 'thread-existing' });
     expect(runtime.getSessionId()).toBe('thread-existing');
     execution.dispose();
+  });
+
+  describe('a chat in a project folder', () => {
+    let vault: string;
+
+    beforeEach(() => {
+      vault = mkdtempSync(path.join(tmpdir(), 'grimoire-codex-project-'));
+      mkdirSync(path.join(vault, 'Projects', 'A'), { recursive: true });
+    });
+
+    afterEach(() => {
+      rmSync(vault, { recursive: true, force: true });
+    });
+
+    async function harness(overrides: Record<string, unknown> = {}) {
+      const plugin = createPlugin({
+        contextEngine: {
+          projectWorkspaces: [
+            { id: 'a', name: 'A', workingFolder: 'Projects/A' },
+            { id: 'gone', name: 'Gone', workingFolder: 'Projects/Gone' },
+          ],
+        },
+        ...overrides,
+      });
+      plugin.app = { vault: { adapter: { basePath: vault }, configDir: '.obsidian' } };
+      const host = new ExecutionKernelHost({
+        storage: new TestDurableStorage(),
+        scheduler: { setTimeout: () => undefined, clearTimeout: () => undefined },
+      });
+      const execution = new CodexExecution(plugin, host.registry);
+      const connection = new FakeConnection();
+      host.registerBackend(execution.createBackendRegistration({
+        create: () => connection as never,
+      }));
+      await host.start();
+      const runtime = execution.createRuntime();
+      const run = async (projectId: string) => {
+        const turn = runtime.prepareTurn({ text: 'carry on' });
+        return drain(runtime.query(turn, undefined, { projectId }));
+      };
+      const params = (method: string) => connection.calls.find(call => call.method === method)?.params;
+      return { connection, execution, runtime, run, params };
+    }
+
+    it('starts the thread in the folder, with the vault as the project root', async () => {
+      const { execution, run, params } = await harness();
+      const folder = path.join(vault, 'Projects', 'A');
+
+      await run('a');
+
+      expect(params('thread/start')).toMatchObject({
+        cwd: folder,
+        config: { project_root_markers: ['.obsidian'] },
+      });
+      expect(params('thread/start').baseInstructions).toContain('Projects/A');
+      expect(params('turn/start')).toMatchObject({ cwd: folder });
+      execution.dispose();
+    });
+
+    it('moves a thread the conversation already has into the folder', async () => {
+      const { execution, runtime, run, params } = await harness();
+      runtime.syncConversationState?.({ sessionId: 'thread-existing' });
+
+      await run('a');
+
+      expect(params('thread/resume')).toMatchObject({
+        threadId: 'thread-existing',
+        cwd: path.join(vault, 'Projects', 'A'),
+        config: { project_root_markers: ['.obsidian'] },
+      });
+      execution.dispose();
+    });
+
+    it('brings a chat whose project is gone back to the vault root', async () => {
+      const { execution, runtime, run, params } = await harness();
+      runtime.syncConversationState?.({ sessionId: 'thread-existing' });
+
+      await run('deleted');
+
+      expect(params('thread/resume')).toMatchObject({ cwd: vault });
+      expect(params('thread/resume')).not.toHaveProperty('config');
+      expect(params('turn/start')).toMatchObject({ cwd: vault });
+      execution.dispose();
+    });
+
+    it('lets a plan turn write in the folder and not across the vault', async () => {
+      const { execution, run, params } = await harness({ permissionMode: 'plan' });
+
+      await run('a');
+
+      const roots = params('turn/start').sandboxPolicy.writableRoots;
+      expect(roots).toContain(path.join(vault, 'Projects', 'A'));
+      expect(roots).not.toContain(vault);
+      execution.dispose();
+    });
+
+    it('refuses the turn when the folder is missing, and says so', async () => {
+      const { connection, execution, run } = await harness();
+
+      const chunks = await run('gone');
+
+      expect(JSON.stringify(chunks)).toContain('Projects/Gone');
+      expect(connection.calls.filter(call => call.method === 'thread/start')).toEqual([]);
+      execution.dispose();
+    });
   });
 
   it('asks the surface that installed its callback, not one captured before it did', async () => {

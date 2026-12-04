@@ -272,6 +272,8 @@ export interface ThreadStartParams {
   experimentalRawEvents?: boolean;
   persistExtendedHistory?: boolean;
   sandboxPolicy?: SandboxPolicy;
+  /** Per-thread overrides of `config.toml` keys. */
+  config?: Record<string, unknown>;
 }
 
 export interface ThreadStartResult {
@@ -313,6 +315,8 @@ export type SandboxPolicy =
 export interface ThreadResumeParams {
   threadId: string;
   model?: string;
+  cwd?: string;
+  config?: Record<string, unknown>;
   approvalPolicy?: string;
   sandbox?: string;
   serviceTier?: string | null;

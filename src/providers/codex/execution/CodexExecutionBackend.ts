@@ -1923,6 +1923,8 @@ function resumeParams(intent: CodexThreadIntent): Omit<ThreadResumeParams, 'thre
   }
   return {
     model: intent.params.model,
+    cwd: intent.params.cwd,
+    ...(intent.params.config ? { config: intent.params.config } : {}),
     approvalPolicy: intent.params.approvalPolicy,
     sandbox: intent.params.sandbox,
     serviceTier: intent.params.serviceTier,

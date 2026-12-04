@@ -8,7 +8,8 @@ User-facing changes by release.
 
 - Add project tabs above the conversation tabs: one for the whole vault and one per project folder, with their own chat tabs and history. Each keeps at least one chat tab and counts the tab limit on its own. A narrow pane shows them as a menu.
 - Give a project workspace a working folder to group chats under it. History and `/resume` list the selected project's chats, with an option to show all.
-- Run Claude Code in a project's folder, so the folder's own `CLAUDE.md` and `.claude` settings apply. The vault root's `deny` and `ask` rules are inherited and its `allow` rules are not; root hooks do not run there. "Always allow" is saved to the folder's `.claude/settings.local.json`. A missing folder or a root rule that cannot be applied stops the turn and says why. Other providers still run at the vault root.
+- Run Claude Code in a project's folder, so the folder's own `CLAUDE.md` and `.claude` settings apply. The vault root's `deny` and `ask` rules are inherited and its `allow` rules are not; root hooks do not run there. "Always allow" is saved to the folder's `.claude/settings.local.json`. A missing folder or a root rule that cannot be applied stops the turn and says why.
+- Run Codex and Antigravity in a project's folder too. The vault root's instructions and skills are still read; reading elsewhere in the vault does not ask. In Plan mode Codex may write only in the folder, and when it may write it records the folder as trusted in `~/.codex/config.toml`. Other providers still run at the vault root.
 
 ### Fixed
 

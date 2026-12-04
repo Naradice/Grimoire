@@ -18,6 +18,15 @@
 - `serverRequest/resolved` can auto-dismiss approval or ask-user UI without client input.
 - Plan indicators come from account rate-limit notifications and `account/rateLimits/read` through `CodexPlanUsageStore`. Failed refreshes must keep the last good value instead of blanking the UI.
 
+## Project Folders
+
+- A chat in a project with a working folder names that folder as `cwd` on `thread/start`, `thread/resume` and `turn/start`. The turn carries it too because a thread the daemon already holds is not resumed.
+- A chat whose project is gone names the vault root, or its thread would stay in the old folder.
+- The folder is not a Git root, so the thread is given `config.project_root_markers` with the vault's config directory. Without it Codex drops the vault's `AGENTS.md`, skills and `.codex` layers (measured with codex-cli 0.166.0).
+- `skills/list` takes no per-thread config, so a `$skill` mention is resolved from the folder's listing and the vault's. The composer menu lists the vault's only.
+- `thread/start` with a writable sandbox records the folder as trusted in the user's `config.toml`; say so once when the folder has a `.codex` directory.
+- The daemon and auxiliary threads stay at the vault root.
+
 ## Provider-Owned Services
 
 - `CodexSkillListingService` uses a short-lived app-server process for `skills/list`; keep it independent from chat runtime lifecycle.

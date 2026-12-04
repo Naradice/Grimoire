@@ -44,11 +44,11 @@ import {
 } from '@/core/execution/ResultCommit';
 import { isRecord } from '@/utils/records';
 
+import { ProjectLaunchRefusedError } from '../../shared/projectFolder';
 import {
   CLAUDE_ASK_USER_QUESTION_DIALOG_KIND,
   prepareAskUserQuestionInput,
 } from '../runtime/claudeAskUserQuestion';
-import { ClaudeLaunchRefusedError } from '../runtime/ClaudeLaunchRefusedError';
 import type { EffortLevel } from '../types/models';
 import { ClaudeExecutionMessageChannel } from './ClaudeExecutionMessageChannel';
 
@@ -2177,7 +2177,7 @@ class ClaudeExecutionRun implements ExecutionRun {
       payload: {
         type: 'grimoire_dispatch_error',
         phase: this.dispatchPhase,
-        ...(error instanceof ClaudeLaunchRefusedError ? { refusal: error.message } : {}),
+        ...(error instanceof ProjectLaunchRefusedError ? { refusal: error.message } : {}),
       },
     });
   }

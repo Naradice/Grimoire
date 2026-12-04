@@ -12,10 +12,10 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
-import { normalizeWorkingFolder } from '../../../core/context/workingFolder';
 import type { ContextEngineSettings } from '../../../core/types/settings';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
+import { resolveProjectFolder } from '../../shared/projectFolder';
 import { ClaudeLaunchRefusedError } from './ClaudeLaunchRefusedError';
 
 export interface ClaudeProjectLaunch {
@@ -43,18 +43,9 @@ export async function resolveClaudeProjectLaunch(
   projectId: string | null | undefined,
   vaultPath: string,
 ): Promise<ClaudeProjectLaunch | null> {
-  if (!projectId) return null;
-  const configured = settings?.projectWorkspaces?.find(workspace => workspace.id === projectId)
-    ?.workingFolder;
-  if (!configured) return null;
-
-  const folder = normalizeWorkingFolder(configured);
-  const workingDirectory = folder ? path.join(vaultPath, folder) : '';
-  if (!folder || !await isDirectory(workingDirectory)) {
-    throw new ClaudeLaunchRefusedError(
-      t('chat.ui.projects.claudeFolderMissing', { folder: configured }),
-    );
-  }
+  const project = await resolveProjectFolder(settings, projectId, vaultPath, 'Claude');
+  if (!project) return null;
+  const { folder, workingDirectory } = project;
 
   const deny = new Set<string>();
   const ask = new Set<string>();
@@ -137,14 +128,6 @@ function hasBalancedParentheses(spec: string): boolean {
     if (character === ')' && --depth < 0) return false;
   }
   return depth === 0;
-}
-
-async function isDirectory(target: string): Promise<boolean> {
-  try {
-    return (await fs.stat(target)).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function unreadable(file: string): ClaudeLaunchRefusedError {

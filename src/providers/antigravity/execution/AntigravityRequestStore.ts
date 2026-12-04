@@ -14,6 +14,8 @@ export interface AntigravityRequest {
   /** ACP carries history itself after the first native session is bound. */
   readonly acpPrompt?: string;
   readonly model: string | null;
+  /** The project the conversation belongs to, if any. */
+  readonly projectId?: string;
   /**
    * What the user attached, still in memory.
    *
@@ -51,11 +53,32 @@ const DEFAULT_LIMIT = 64;
  */
 export class AntigravityRequestStore {
   private readonly pending = new Map<string, AntigravityRequest>();
+  /** Why a turn was refused before dispatch, in words written for the person. */
+  private readonly refusals = new Map<string, string>();
 
   constructor(
     private readonly nextReference: () => string,
     private readonly limit: number = DEFAULT_LIMIT,
   ) {}
+
+  recordRefusal(reference: string, message: string): void {
+    while (this.refusals.size >= this.limit) {
+      const oldest = this.refusals.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      this.refusals.delete(oldest.value);
+    }
+    this.refusals.set(reference, message);
+  }
+
+  /** Read once, by the terminal that follows the refusal. */
+  refusalFor(reference: string | undefined): string | undefined {
+    if (reference === undefined) return undefined;
+    const message = this.refusals.get(reference);
+    this.refusals.delete(reference);
+    return message;
+  }
 
   /** Holds a request and returns the reference the kernel will carry. */
   reference(request: AntigravityRequest): string {

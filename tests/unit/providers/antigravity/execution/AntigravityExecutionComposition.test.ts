@@ -1,6 +1,8 @@
 import '@/providers';
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
@@ -8,6 +10,7 @@ import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { PreparedChatTurn } from '@/core/runtime/types';
 import type { ChatMessage, StreamChunk } from '@/core/types';
 import type { ImageAttachment } from '@/core/types';
+import { AntigravityAcpRequests } from '@/providers/antigravity/execution/AntigravityAcpRequests';
 import type {
   AntigravityInvocation,
   AntigravityProcessHandle,
@@ -135,6 +138,91 @@ describe('Antigravity execution composition', () => {
     }
     return collected;
   }
+
+  describe('a chat in a project folder', () => {
+    let vault: string;
+
+    beforeEach(() => {
+      vault = mkdtempSync(path.join(tmpdir(), 'grimoire-agy-project-'));
+      mkdirSync(path.join(vault, 'Projects', 'A'), { recursive: true });
+    });
+
+    afterEach(() => {
+      rmSync(vault, { recursive: true, force: true });
+    });
+
+    function projectPlugin(): any {
+      const plugin = createPlugin({
+        contextEngine: {
+          projectWorkspaces: [
+            { id: 'a', name: 'A', workingFolder: 'Projects/A' },
+            { id: 'gone', name: 'Gone', workingFolder: 'Projects/Gone' },
+          ],
+        },
+      });
+      plugin.app = { vault: { adapter: { basePath: vault } } };
+      return plugin;
+    }
+
+    it('runs agy in the folder, keeps the vault in its workspace and says where paths start', async () => {
+      const { execution, runtime, runner } = await createTurnHarness(projectPlugin());
+
+      await drain(runtime.query(turn('summarise the note'), undefined, { projectId: 'a' }));
+
+      expect(runner.invocations[0]).toMatchObject({
+        cwd: path.join(vault, 'Projects', 'A'),
+        addDirPath: vault,
+      });
+      expect(runner.invocations[0].prompt).toContain('summarise the note');
+      expect(runner.invocations[0].prompt).toContain('Projects/A');
+      await execution.dispose();
+    });
+
+    it('says nothing about folders to a chat outside a project', async () => {
+      const { execution, runtime, runner } = await createTurnHarness(projectPlugin());
+
+      await drain(runtime.query(turn('summarise the note')));
+
+      expect(runner.invocations[0].cwd).toBe(vault);
+      expect(runner.invocations[0].prompt).not.toContain('project folder');
+      await execution.dispose();
+    });
+
+    it('refuses the turn when the folder is missing, and says so', async () => {
+      const { execution, runtime, runner } = await createTurnHarness(projectPlugin());
+
+      const chunks = await drain(
+        runtime.query(turn('summarise the note'), undefined, { projectId: 'gone' }),
+      );
+
+      expect(runner.invocations).toEqual([]);
+      expect(JSON.stringify(chunks)).toContain('Projects/Gone');
+      await execution.dispose();
+    });
+
+    it('starts the native session in the folder with the vault added', async () => {
+      const store = new AntigravityRequestStore(() => 'ref-1');
+      const folder = path.join(vault, 'Projects', 'A');
+      const requests = new AntigravityAcpRequests(store, async projectId => ({
+        command: '/usr/local/bin/agy',
+        cwd: projectId ? folder : vault,
+        ...(projectId ? { addDirPath: vault, promptNote: 'NOTE' } : {}),
+        environment: {},
+        permissionMode: 'normal',
+      }), async prompt => prompt);
+
+      const invocation = await requests.resolve(
+        store.reference({ prompt: 'hello', model: null, owner: 'tab', projectId: 'a' }),
+      );
+      const launch = await requests.resolveLaunch(invocation.startupRef);
+
+      expect(invocation.cwd).toBe(folder);
+      expect(launch.cwd).toBe(folder);
+      expect(launch.arguments.join(' ')).toContain('--add-dir');
+      expect(launch.arguments.join(' ')).toContain(vault);
+      expect(invocation.prompt[0]).toMatchObject({ text: 'hello\n\nNOTE' });
+    });
+  });
 
   it('carries a whole turn from the tab to the CLI invocation and back', async () => {
     // The flip path end to end: the runtime stores a request and hands the

@@ -56,6 +56,7 @@ import { buildAntigravityRuntimeEnv } from '@/providers/antigravity/runtime/Anti
 import { expandAntigravityVaultSkillInvocation } from '@/providers/antigravity/runtime/AntigravityVaultSkills';
 import { getAntigravityProviderSettings } from '@/providers/antigravity/settings';
 import { updateAntigravityProviderSettings } from '@/providers/antigravity/settings';
+import { ProjectLaunchRefusedError, resolveProjectFolder } from '@/providers/shared/projectFolder';
 import { getVaultPath } from '@/utils/path';
 
 import {
@@ -63,7 +64,7 @@ import {
   attachAntigravityImages,
 } from '../runtime/AntigravityImageAttachments';
 import { AntigravityAcpContentPresenter } from './AntigravityAcpContentPresenter';
-import { AntigravityAcpRequests } from './AntigravityAcpRequests';
+import { AntigravityAcpRequests, withPromptNote } from './AntigravityAcpRequests';
 
 /** Combined stdout, stderr, and recovered-transcript ceiling for one run. */
 /**
@@ -99,15 +100,22 @@ export class AntigravityExecution {
   private readonly requests = new AntigravityRequestStore(() => opaqueId('agyreq'));
   private readonly acpRequests = new AntigravityAcpRequests(
     this.requests,
-    () => {
+    async projectId => {
       if (!getAntigravityProviderSettings(this.plugin.settings).enabled) {
         throw new Error('Antigravity is disabled.');
       }
       const command = this.plugin.getResolvedProviderCliPath('antigravity') ?? 'agy';
+      const environment = buildAntigravityRuntimeEnv(this.plugin.settings, command);
+      const project = await this.projectPlacement(projectId);
+      const addDir = project
+        ? (await this.probeCapabilities(command, environment)).addDir
+        : false;
       return {
         command,
-        cwd: getVaultPath(this.plugin.app) ?? process.cwd(),
-        environment: buildAntigravityRuntimeEnv(this.plugin.settings, command),
+        cwd: project?.cwd ?? getVaultPath(this.plugin.app) ?? process.cwd(),
+        ...(project && addDir ? { addDirPath: project.vaultPath } : {}),
+        ...(project ? { promptNote: project.promptNote } : {}),
+        environment,
         permissionMode: antigravityPermissionMode(this.plugin),
       };
     },
@@ -337,6 +345,8 @@ export class AntigravityExecution {
     // Control records and the native binding belong to this conversation.
     let conversation: BoundConversation | null = null;
     let sessionDropped = false;
+    // The reference this tab last handed the kernel, so a refusal can be read back.
+    let lastRequestRef: string | undefined;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
     const content = new AntigravityAcpContentPresenter({
       displayModel: () => selectedModel(plugin) ?? undefined,
@@ -368,11 +378,14 @@ export class AntigravityExecution {
       },
       encodeRequestRef: (turn, history?: ChatMessage[], options?: ChatRuntimeQueryOptions) => {
         content.beginTurn();
-        return this.requests.reference({
+        const projectId = options?.projectId ?? conversation?.projectId;
+        lastRequestRef = this.requests.reference({
           ...buildAntigravityRequest(plugin, agyTab, turn, history, options),
+          ...(projectId ? { projectId } : {}),
           acpPrompt: buildAntigravityPrintPrompt(turn.prompt,
             ports.currentSessionId() ? [] : history),
         });
+        return lastRequestRef;
       },
       // The live ACP binding takes precedence over the last persisted one.
       currentSessionId: () => content.lastSessionId() ?? conversation?.sessionId ?? null,
@@ -389,6 +402,8 @@ export class AntigravityExecution {
         });
       },
       describeFailure: reason => {
+        const projectRefusal = this.requests.refusalFor(lastRequestRef);
+        if (projectRefusal) return projectRefusal;
         if (reason === 'provider-failure' || reason === 'pre-dispatch-rejected' || reason === 'spawn-failed') {
           const refusal = content.consumeTurnRefusal();
           if (refusal) return describeAcpSessionOpenFailure('Antigravity', refusal.message, refusal.origin);
@@ -470,6 +485,33 @@ export class AntigravityExecution {
     this.liveAttachments.delete(owner);
   }
 
+  /**
+   * Where a project's turn runs. `agy` reads the instructions and skills of its
+   * workspace, so the vault is added to it beside the folder.
+   */
+  private async projectPlacement(projectId: string | undefined): Promise<{
+    readonly cwd: string;
+    readonly vaultPath: string;
+    readonly promptNote: string;
+  } | null> {
+    const vaultPath = getVaultPath(this.plugin.app);
+    if (!vaultPath) return null;
+    const project = await resolveProjectFolder(
+      this.plugin.settings.contextEngine,
+      projectId,
+      vaultPath,
+      'Antigravity',
+    );
+    if (!project) return null;
+    return {
+      cwd: project.workingDirectory,
+      vaultPath,
+      promptNote: `[The current working directory is the project folder \`${project.folder}\` `
+        + `inside the user's vault, whose root is \`${vaultPath}\`. Paths given for notes and `
+        + 'context files are relative to the vault root.]',
+    };
+  }
+
   private async resolveInvocation(requestRef: string): Promise<AntigravityInvocation> {
     const request = this.requests.resolve(requestRef);
     const plugin = this.plugin;
@@ -479,6 +521,15 @@ export class AntigravityExecution {
     const command = plugin.getResolvedProviderCliPath('antigravity') ?? 'agy';
     const environment = buildAntigravityRuntimeEnv(plugin.settings, command);
     const vaultPath = getVaultPath(plugin.app);
+    let project: Awaited<ReturnType<AntigravityExecution['projectPlacement']>>;
+    try {
+      project = await this.projectPlacement(request.projectId);
+    } catch (error) {
+      if (error instanceof ProjectLaunchRefusedError) {
+        this.requests.recordRefusal(requestRef, error.message);
+      }
+      throw error;
+    }
     // Probed here, with the rest of what a launch reads at dispatch time. The
     // runner cannot: it hands back a handle synchronously, and a probe is a
     // process. Cached per CLI command by the prober, and fail-closed for a
@@ -528,7 +579,7 @@ export class AntigravityExecution {
     return {
       command,
       cliCapabilities,
-      cwd: vaultPath ?? process.cwd(),
+      cwd: project?.cwd ?? vaultPath ?? process.cwd(),
       ...(dropped.length ? { droppedAttachments: dropped } : {}),
       ...(vaultPath ? { addDirPath: vaultPath } : {}),
       environment,
@@ -537,7 +588,7 @@ export class AntigravityExecution {
       // lives, because `agy --print` exposes no approval hook and anything short
       // of full access must be refused before a process exists.
       permissionMode: antigravityPermissionMode(plugin),
-      prompt: attached.prompt,
+      prompt: withPromptNote(attached.prompt, project?.promptNote),
     };
   }
 }
