@@ -50,8 +50,9 @@ body.grimoire-dragging-ns {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: var(--grimoire-input-wrapper-height, auto);
-  min-height: 140px;
+  /* A dragged height is a floor: a fixed one let a longer draft spill out of the
+   * card, and the clipped grid then scrolled the card away to reach the caret. */
+  min-height: var(--grimoire-input-wrapper-height, 140px);
   border: 1px solid var(--grimoire-line);
   border-radius: var(--grimoire-radius-3);
   background: var(--grimoire-ground);
@@ -454,8 +455,7 @@ button.grimoire-queue-indicator-icon-action {
 }
 
 .grimoire-container--chat-window .grimoire-input-wrapper {
-  height: var(--grimoire-input-wrapper-height, auto);
-  min-height: 106px;
+  min-height: var(--grimoire-input-wrapper-height, 106px);
   border: 0;
   border-radius: 0;
   background: transparent;

@@ -19,6 +19,17 @@ describe('input.css', () => {
     expect(rule).toContain('max-height: var(--grimoire-textarea-max-height, none)');
   });
 
+  it('takes a dragged composer height as a floor, so a long draft stays inside the card', () => {
+    const css = readInputCss();
+
+    for (const selector of ['.grimoire-input-wrapper', '.grimoire-container--chat-window .grimoire-input-wrapper']) {
+      const rule = getRule(css, selector);
+
+      expect(rule).toMatch(/min-height: var\(--grimoire-input-wrapper-height, \d+px\)/);
+      expect(rule).not.toMatch(/(^|\n)\s*height:/);
+    }
+  });
+
   it('keeps the compact toolbar on one row until the pane is genuinely narrow', () => {
     const css = readInputCss();
     const actionsRule = getRule(css, '.grimoire-container--chat-window .grimoire-input-toolbar-actions-row');

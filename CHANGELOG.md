@@ -17,6 +17,7 @@ User-facing changes by release.
 ### Fixed
 
 - Start normally when an interrupted write has left an empty file in the execution control store, instead of refusing every turn with "Execution control store requires migration". The empty file is moved to `.grimoire/control-quarantine/` and a notice says so.
+- Keep a long pasted draft inside the composer after its height has been changed by dragging. The dragged height is now a minimum, so the box grows with the text and then scrolls instead of spilling over the chat.
 - Show the selector for workspaces without a folder in the composer, where it had been hidden, and keep it current when workspaces change.
 - Restore every tab that was open after a restart, even after the tab limit is lowered.
 - Delete the Claude transcript of a chat that was stored under a different working folder.
