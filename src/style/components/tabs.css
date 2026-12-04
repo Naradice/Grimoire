@@ -1,10 +1,11 @@
 /*
  * The tab strip.
  *
- * A tab is its number and its state, and the state is a dot: filled and pulsing
- * while the provider streams, a ring while the turn waits on the user, nothing
- * at rest. The active tab is the only one carrying a line, and that line is the
- * accent — which is the whole of what the accent does here.
+ * A tab is its number — its shortened title where the pane is wide enough — and
+ * its state, and the state is a dot: filled and pulsing while the provider
+ * streams, a ring while the turn waits on the user, nothing at rest. The active
+ * tab is the only one carrying a line, and that line is the accent — which is
+ * the whole of what the accent does here.
  */
 .grimoire-tab-bar-container {
   display: flex;
@@ -108,6 +109,54 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Clipped for the ellipsis, so it needs the room descenders hang in. */
+.grimoire-tab-title {
+  display: none;
+  min-width: 0;
+  max-width: 140px;
+  line-height: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * Wide enough for names, at the width where the project strip turns from a menu
+ * into tabs. Tabs shrink together before the strip starts to scroll, and the
+ * one being read keeps its width.
+ */
+@container grimoire-chat (min-width: 481px) {
+  .grimoire-tab-badge {
+    flex: 0 1 auto;
+    min-width: 88px;
+  }
+
+  /* Once the strip scrolls, the add control stays at its end, over the tabs. */
+  .grimoire-tab-badges button.grimoire-new-tab-btn {
+    position: sticky;
+    inset-inline-end: 0;
+    align-self: center;
+    background: var(--grimoire-ground);
+  }
+
+  .grimoire-tab-badges button.grimoire-new-tab-btn:hover,
+  .grimoire-tab-badges button.grimoire-new-tab-btn:focus-visible {
+    background: linear-gradient(var(--grimoire-hover), var(--grimoire-hover)), var(--grimoire-ground);
+  }
+
+  .grimoire-tab-badge-active {
+    flex-shrink: 0;
+  }
+
+  .grimoire-tab-number {
+    display: none;
+  }
+
+  .grimoire-tab-title {
+    display: block;
+  }
 }
 
 .grimoire-tab-close-toast-stack {

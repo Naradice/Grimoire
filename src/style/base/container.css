@@ -29,6 +29,9 @@
   container-type: inline-size;
   isolation: isolate;
   display: grid;
+  /* An implicit column is as wide as its widest content, which a strip of named
+   * tabs can make wider than the pane: it would push the header's actions out. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
   min-height: 0;

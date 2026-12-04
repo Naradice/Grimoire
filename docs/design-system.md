@@ -312,6 +312,12 @@ animated a surface that had just appeared, which is where motion is least welcom
   on the reader shows the same dot opened out to a 1px ring; an idle tab shows nothing and is
   `--grimoire-ink-faint`. The add control ends the strip — it extends the strip, so the strip owns
   it — inset `6px 0` from the header's rule.
+- **Named tabs in a wide pane.** The drawing shows numbers, which is what a sidebar has room for.
+  Above 480px of chat width — the main tab, or a sidebar dragged that wide — a tab shows its title in
+  place of the number, cut with an ellipsis at 140px. Tabs shrink to 88px before the strip scrolls,
+  the active tab does not shrink, and the strip scrolls to keep it in view. A scrolled strip keeps
+  the add control at its end and turns with the mouse wheel. The accessible name and tooltip carry
+  the number and the whole title at either width.
 - **Right**: the context meter, then history, then the tab menu, at `gap: 2px`. The meter is a 14px
   ring with a 2px stroke and a monospace 11px percentage, drawn as a conic gradient with an inner
   disc rather than a radial mask — Obsidian's CSS review rates `css-masks` as partially supported

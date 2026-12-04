@@ -70,6 +70,29 @@ describe('TabBar', () => {
       expect(containerEl._children.length).toBe(4);
     });
 
+    it('should carry both the number and the name, for the stylesheet to choose', () => {
+      const containerEl = createMockEl();
+      const tabBar = new TabBar(containerEl, createMockCallbacks());
+
+      tabBar.update([createTabBarItem({ index: 3, title: 'Quarterly review' })]);
+
+      const badge = containerEl._children[0];
+      expect(badge.querySelector('.grimoire-tab-number')?.textContent).toBe('3');
+      expect(badge.querySelector('.grimoire-tab-title')?.textContent).toBe('Quarterly review');
+    });
+
+    it('should turn an overflowing strip with a mouse wheel', () => {
+      const containerEl = createMockEl();
+      Object.assign(containerEl, { scrollWidth: 900, clientWidth: 400, scrollLeft: 0 });
+      new TabBar(containerEl, createMockCallbacks());
+      const preventDefault = jest.fn();
+
+      containerEl.dispatchEvent('wheel', { deltaX: 0, deltaY: 120, preventDefault });
+
+      expect(containerEl.scrollLeft).toBe(120);
+      expect(preventDefault).toHaveBeenCalled();
+    });
+
     it('should render only the add control when no items', () => {
       const containerEl = createMockEl();
       const callbacks = createMockCallbacks();
