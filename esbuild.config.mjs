@@ -4,14 +4,19 @@ import path from 'path';
 import process from 'process';
 import { gzipSync } from 'node:zlib';
 import {
-  copyFileSync,
   existsSync,
-  mkdirSync,
   promises as fsPromises,
   readFileSync,
   rmSync,
 } from 'fs';
+import obsidianTargetHelpers from './scripts/obsidianTargets.js';
 import rendererSafeUnrefHelpers from './scripts/rendererSafeUnref.js';
+
+const {
+  copyToObsidianVaults,
+  parseEnvFile,
+  resolveObsidianTargets,
+} = obsidianTargetHelpers;
 
 const {
   findUnsafeTimerUnrefSites,
@@ -20,11 +25,9 @@ const {
 
 // Load .env.local if it exists
 if (existsSync('.env.local')) {
-  const envContent = readFileSync('.env.local', 'utf-8');
-  for (const line of envContent.split('\n')) {
-    const match = line.match(/^([^=]+)=["']?(.+?)["']?$/);
-    if (match && !process.env[match[1]]) {
-      process.env[match[1]] = match[2];
+  for (const [name, value] of Object.entries(parseEnvFile(readFileSync('.env.local', 'utf-8')))) {
+    if (!process.env[name]) {
+      process.env[name] = value;
     }
   }
 }
@@ -137,13 +140,11 @@ const patchRendererUnsafeUnref = {
   },
 };
 
-// Obsidian plugin folder path (set via OBSIDIAN_VAULT env var or .env.local)
-const OBSIDIAN_VAULT = process.env.OBSIDIAN_VAULT;
-const OBSIDIAN_PLUGIN_PATH = OBSIDIAN_VAULT && existsSync(OBSIDIAN_VAULT)
-  ? path.join(OBSIDIAN_VAULT, '.obsidian', 'plugins', 'grimoire')
-  : null;
+// Obsidian vaults to copy a local build into (OBSIDIAN_VAULT env var or .env.local,
+// several separated by `;`)
+const obsidianTargets = resolveObsidianTargets(process.env.OBSIDIAN_VAULT);
 
-// Plugin to copy built files to Obsidian plugin folder
+// Plugin to copy built files to each Obsidian plugin folder
 const copyToObsidian = {
   name: 'copy-to-obsidian',
   setup(build) {
@@ -151,22 +152,10 @@ const copyToObsidian = {
       if (result.errors.length > 0) return;
       rmSync(path.join(process.cwd(), '.codex-vendor'), { recursive: true, force: true });
 
-      if (!OBSIDIAN_PLUGIN_PATH) return;
-
-      if (!existsSync(OBSIDIAN_PLUGIN_PATH)) {
-        mkdirSync(OBSIDIAN_PLUGIN_PATH, { recursive: true });
+      for (const vault of obsidianTargets.missing) {
+        console.warn(`Obsidian vault not found, skipped: ${vault}`);
       }
-
-      const files = ['main.js', 'manifest.json', 'styles.css', 'CHANGELOG.md'];
-      for (const file of files) {
-        if (existsSync(file)) {
-          copyFileSync(file, path.join(OBSIDIAN_PLUGIN_PATH, file));
-          console.log(`Copied ${file} to Obsidian plugin folder`);
-        }
-      }
-
-      const pluginVendorRoot = path.join(OBSIDIAN_PLUGIN_PATH, '.codex-vendor');
-      rmSync(pluginVendorRoot, { recursive: true, force: true });
+      copyToObsidianVaults(obsidianTargets.pluginPaths);
     });
   }
 };

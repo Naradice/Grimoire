@@ -229,7 +229,7 @@ The `_grimoire` MCP metadata key and `grimoire-*` internal OpenCode IDs are impl
 - Do not revert unrelated user or generated changes in a dirty worktree.
 - Commit only tracked deliverables unless the user explicitly asks to include temporary `.context/` or `design_handoff_*` files.
 - When work is tied to an issue or ticket, include its identifier in the branch name or commit message. Prefer the commit message when committing directly to an existing branch.
-- Local test Obsidian vault: set `OBSIDIAN_VAULT` in `.env.local` (gitignored) to your vault path so `npm run build` / `npm run build:release` copy artifacts there automatically. When copying a local build for manual testing, install Grimoire into `<vault>/.obsidian/plugins/grimoire`.
+- Local test Obsidian vault: set `OBSIDIAN_VAULT` in `.env.local` (gitignored) to your vault path, or several separated by `;`, so `npm run build` / `npm run build:release` copy artifacts there automatically. When copying a local build for manual testing, install Grimoire into `<vault>/.obsidian/plugins/grimoire`.
 - For provider integrations, inspect real runtime output before normalizing event shapes. Real transcripts and wire traces beat guessed schemas.
 - For future provider work, read `docs/provider-roadmap.md` for the integration path and `docs/provider-execution-adapter-contract.md` for what the execution kernel guarantees a chat surface. A provider implements an execution backend that the kernel drives; its presentation contract is `ExecutionChatRuntimeAdapter`, and there is no other runtime seam to implement.
 

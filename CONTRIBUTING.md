@@ -33,7 +33,7 @@ npm run build:release
 ```
 
 Set `OBSIDIAN_VAULT` in `.env.local` if you want builds copied into a local test
-vault. Do not commit local vault paths, credentials, transcripts, or debug artifacts.
+vault; separate several vault paths with `;`. Do not commit local vault paths, credentials, transcripts, or debug artifacts.
 
 `.gitattributes` pins the working tree to LF, which keeps `npm run build:release`
 byte-reproducible across platforms. It only governs new checkouts, so a clone made
