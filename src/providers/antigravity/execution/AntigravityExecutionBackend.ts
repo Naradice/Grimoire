@@ -40,6 +40,8 @@ export interface AntigravityInvocation {
    * to wherever Obsidian happened to be started from.
    */
   readonly addDirPath?: string | null;
+  /** Folders outside the vault this turn names, admitted by the same flag. */
+  readonly externalDirPaths?: readonly string[];
   /**
    * What this `agy` build advertises, probed once per CLI command.
    *

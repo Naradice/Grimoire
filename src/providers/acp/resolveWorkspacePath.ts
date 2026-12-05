@@ -9,6 +9,8 @@ export interface ResolveWorkspacePathOptions {
    * unrestricted file access.
    */
   allowOutsideWorkspace?: boolean;
+  /** Folders outside the workspace that are contained to just as it is. */
+  additionalRoots?: readonly string[];
   /** Error thrown when a path escapes the workspace and containment is enforced. */
   containmentMessage?: string;
 }
@@ -37,9 +39,9 @@ export function resolveWorkspacePath(
     return resolvedPath;
   }
 
-  const realCwd = resolvePathFollowingSymlinks(cwd);
   const realCandidate = resolvePathFollowingSymlinks(resolvedPath);
-  if (isContainedPath(realCwd, realCandidate)) {
+  if ([cwd, ...(options.additionalRoots ?? [])]
+    .some(root => isContainedPath(resolvePathFollowingSymlinks(root), realCandidate))) {
     return resolvedPath;
   }
 

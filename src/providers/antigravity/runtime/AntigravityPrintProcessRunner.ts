@@ -97,6 +97,7 @@ export class AntigravityPrintProcessRunner implements AntigravityProcessRunner {
     const logFilePath = (this.options.createLogPath ?? createAntigravityPrintLogPath)();
     const spec = {
       ...(invocation.addDirPath ? { addDirPath: invocation.addDirPath } : {}),
+      ...(invocation.externalDirPaths ? { externalDirPaths: invocation.externalDirPaths } : {}),
       ...(invocation.cliCapabilities ? { capabilities: invocation.cliCapabilities } : {}),
       logFilePath,
       model: invocation.model,

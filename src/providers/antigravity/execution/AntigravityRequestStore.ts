@@ -16,6 +16,8 @@ export interface AntigravityRequest {
   readonly model: string | null;
   /** The project the conversation belongs to, if any. */
   readonly projectId?: string;
+  /** Folders outside the vault this turn may work in. */
+  readonly externalDirPaths?: readonly string[];
   /**
    * What the user attached, still in memory.
    *

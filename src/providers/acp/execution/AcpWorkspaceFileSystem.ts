@@ -16,6 +16,8 @@ export interface AcpWorkspaceFileSystemContext {
   resolveSession(sessionId: string): {
     readonly cwd: string;
     readonly allowOutsideWorkspace: boolean;
+    /** Folders outside `cwd` this session was given. */
+    readonly additionalRoots?: readonly string[];
   };
   approveWrite(input: {
     readonly sessionId: string;
@@ -75,6 +77,7 @@ export class AcpWorkspaceFileSystem {
     const session = this.context.resolveSession(sessionId);
     return resolveWorkspacePath(session.cwd, requestPath, {
       allowOutsideWorkspace: session.allowOutsideWorkspace,
+      ...(session.additionalRoots ? { additionalRoots: session.additionalRoots } : {}),
     });
   }
 }

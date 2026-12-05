@@ -68,6 +68,29 @@ describe('AntigravityPrintProcessRunner', () => {
     expect(legacy.specs[0]?.args).not.toContain('--add-dir');
   });
 
+  it('adds the external folders of a turn, only when the CLI knows the flag', async () => {
+    const advertised = new FakeTransport(new FakeManagedChild());
+    const legacy = new FakeTransport(new FakeManagedChild());
+
+    for (const [transport, addDir] of [[advertised, true], [legacy, false]] as const) {
+      const runner = new AntigravityPrintProcessRunner({
+        transport,
+        createLogPath: () => '/tmp/antigravity.log',
+        removeLog: jest.fn().mockResolvedValue(undefined),
+      });
+      const handle = runner.start({
+        ...INVOCATION,
+        externalDirPaths: ['/repo/api', '/repo/web'],
+        cliCapabilities: { addDir, printTimeout: false, streamJson: false },
+      });
+      (transport.child as FakeManagedChild).exit.resolve({ code: 0 });
+      await handle.completed;
+    }
+
+    expect(advertised.specs[0]?.args.join(' ')).toContain('--add-dir /repo/api --add-dir /repo/web');
+    expect(legacy.specs[0]?.args).not.toContain('--add-dir');
+  });
+
   it('sends no vault to add when there is no vault', async () => {
     // `cwd` falls back to the process directory, and a fallback is not a vault:
     // adding it would widen the agent's workspace to wherever Obsidian was

@@ -6,6 +6,7 @@ User-facing changes by release.
 
 ### Added
 
+- Pass external folders to Antigravity (`--add-dir`) and Gemini CLI (`--include-directories`), as Claude Code and Codex already received them. Changing the folders restarts the CLI process. An Antigravity CLI without `--add-dir` gets none, and Gemini cannot be given a folder whose path contains a comma.
 - Show each chat tab's shortened title in place of its number when the pane is wide, such as in a main tab. A narrow sidebar keeps the numbers.
 - Add "Add path to Grimoire chat" to the menu of files and folders in the file explorer. It writes the `@` path into the composer; a folder is named, not expanded into its files.
 - Add project tabs above the conversation tabs: one for the whole vault and one per project folder, with their own chat tabs and history. Each keeps at least one chat tab and counts the tab limit on its own. A narrow pane shows them as a menu.

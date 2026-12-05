@@ -70,6 +70,7 @@ import {
 } from '@/providers/gemini/runtime/buildGeminiPrompt';
 import { buildGeminiRuntimeEnv } from '@/providers/gemini/runtime/GeminiRuntimeEnvironment';
 import { getGeminiState } from '@/providers/gemini/types';
+import { externalDirectories } from '@/providers/shared/externalDirectories';
 import { getVaultPath } from '@/utils/path';
 
 /** What a turn may answer with, before it is refused as too large. */
@@ -131,6 +132,9 @@ export class GeminiExecution {
    * a tab; this is the only thing that knows both.
    */
   private readonly writeApprovers = new Map<string, () => ApprovalCallback | undefined>();
+
+  /** The external folders each ACP session was launched with, read from its tab. */
+  private readonly sessionFolders = new Map<string, () => readonly string[]>();
 
   private readonly presenters = new Set<GeminiInteractionPresenter>();
 
@@ -278,6 +282,7 @@ export class GeminiExecution {
     // from what the conversation carries, because the drop is learned during a
     // dispatch and the tab that draws the notice is usually a later one.
     let sessionDropped = false;
+    let externalFolders: readonly string[] = [];
     const ownedSessions = new Set<string>();
     const boundConversation = (): BoundConversation | null => conversation;
     // Minted once, and only used while no conversation is bound: a fallback
@@ -314,6 +319,7 @@ export class GeminiExecution {
       onSessionOpened: opening => {
         // This tab is the one that answers for a write on this session.
         ownedSessions.add(opening.sessionId);
+        this.sessionFolders.set(opening.sessionId, () => externalFolders);
         this.writeApprovers.set(
           opening.sessionId,
           () => adapter?.interactionCallbacks().approval as ApprovalCallback | undefined,
@@ -366,7 +372,11 @@ export class GeminiExecution {
         // again would say everything twice.
         const bootstrap = ports.currentSessionId() ? [] : history ?? [];
         const dynamic = this.dynamicConfiguration(sessionConfig, options);
+        externalFolders = externalDirectories(
+          turn.request.externalContextPaths ?? options?.externalContextPaths,
+        );
         return this.requests.reference({
+          ...(externalFolders.length ? { externalDirectories: externalFolders } : {}),
           prompt: buildGeminiPromptBlocks(turn.request, [...bootstrap], {
             ...(options?.orchestratorMode ? { orchestratorMode: true } : {}),
           }),
@@ -514,6 +524,7 @@ export class GeminiExecution {
         this.presenters.delete(presenter);
         for (const sessionId of ownedSessions) {
           this.writeApprovers.delete(sessionId);
+          this.sessionFolders.delete(sessionId);
         }
         ownedSessions.clear();
       },
@@ -627,9 +638,10 @@ export class GeminiExecution {
     const fileSystem = new GeminiAcpFileSystem({
       // Full access opts into unrestricted file access; safe and plan modes
       // confine an ACP-delegated read or write to the session workspace.
-      resolveSession: () => ({
+      resolveSession: sessionId => ({
         cwd: getVaultPath(this.plugin.app) ?? process.cwd(),
         allowOutsideWorkspace: this.fullAccess(),
+        additionalRoots: this.sessionFolders.get(sessionId)?.() ?? [],
       }),
       approveWrite: input => this.approveWrite(input),
     });

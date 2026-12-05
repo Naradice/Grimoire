@@ -998,6 +998,21 @@ describe('Gemini execution composition', () => {
     await host.dispose();
   });
 
+  it('launches a tab\'s turn with the external folders it carries', async () => {
+    const { execution, host, startupRefs } = await createHarness();
+    const runtime = execution.createRuntime();
+
+    await drain(runtime.query(runtime.prepareTurn({
+      text: 'read the repository',
+      externalContextPaths: ['/repo'],
+    })));
+
+    const launch = await execution.turnRequests.resolveLaunch(startupRefs[0]);
+    expect(launch.arguments).toEqual(['--acp', '--include-directories', '/repo']);
+    execution.dispose();
+    await host.dispose();
+  });
+
   it('asks its questions in a process bound to no conversation', async () => {
     const plugin = createPlugin();
     const { execution, host, startupRefs } = await createHarness({ plugin });

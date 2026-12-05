@@ -76,7 +76,7 @@ Grimoire stores its own data under:
 
 Grimoire also reads and preserves provider-native vault files such as `.claude/`, `.codex/`, `.opencode/`, and provider-owned `.grimoire/<provider>/` launch artifacts when the corresponding integration uses them. Provider credentials and account configuration remain provider-owned. For example, Qwen Code reads `~/.qwen/settings.json`; Grimoire does not parse, write, or reconcile that file or Qwen MCP configuration.
 
-Users can add external context paths outside the vault. When they do, Grimoire may read those paths to surface files as selectable context for provider turns. Provider CLIs and user-approved shell commands may also access files outside the vault according to the provider's runtime and permission settings.
+Users can add external context paths outside the vault. When they do, Grimoire may read those paths to surface files as selectable context for provider turns, and passes the folders to Claude Code, Codex, Antigravity, and Gemini CLI as additional working directories. Provider CLIs and user-approved shell commands may also access files outside the vault according to the provider's runtime and permission settings.
 
 ## Vault enumeration and clipboard access
 

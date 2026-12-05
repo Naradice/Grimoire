@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -292,6 +292,30 @@ describe('GeminiAcpFileSystem', () => {
         content: 'unapproved',
       })).rejects.toThrow('Gemini file write was not approved.');
       await expect(readFile(join(root, 'notes', 'result.md'), 'utf8')).rejects.toThrow();
+    } finally {
+      await rm(enclosing, { recursive: true, force: true });
+    }
+  });
+
+  it('reads an external folder of the session, and nothing beside it', async () => {
+    const enclosing = await mkdtemp(join(tmpdir(), 'grimoire-gemini-external-'));
+    const root = join(enclosing, 'workspace');
+    const repo = join(enclosing, 'repo');
+    await mkdir(root, { recursive: true });
+    await mkdir(repo, { recursive: true });
+    await writeFile(join(repo, 'api.md'), 'routes', 'utf8');
+    await writeFile(join(enclosing, 'repo-secret.md'), 'no', 'utf8');
+    const fileSystem = new GeminiAcpFileSystem({
+      resolveSession: () => ({ cwd: root, allowOutsideWorkspace: false, additionalRoots: [repo] }),
+      approveWrite: async () => true,
+    });
+    try {
+      await expect(fileSystem.readTextFile({ sessionId: 'session-1', path: join(repo, 'api.md') }))
+        .resolves.toEqual({ content: 'routes' });
+      await expect(fileSystem.readTextFile({
+        sessionId: 'session-1',
+        path: join(repo, '..', 'repo-secret.md'),
+      })).rejects.toThrow('limited to the current workspace');
     } finally {
       await rm(enclosing, { recursive: true, force: true });
     }

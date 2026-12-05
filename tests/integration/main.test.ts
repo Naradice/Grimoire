@@ -129,6 +129,7 @@ describe('GrimoirePlugin', () => {
         }),
         setActiveLeaf: jest.fn(),
         revealLeaf: jest.fn(),
+        on: jest.fn(),
       },
     };
 

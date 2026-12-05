@@ -27,6 +27,8 @@ The runtime launches:
 gemini --acp
 ```
 
+A turn's external folders follow as one `--include-directories <path>` each and are part of the restart fingerprint. The CLI splits a value at commas, so a path containing one is left out. The CLI source applies the flag to ACP sessions too (`acpSessionManager.ts`); this has not been measured against a running CLI. `GeminiAcpFileSystem` admits the same folders for the session that was given them.
+
 Custom CLI paths are stored per host under `providerConfigs.gemini.cliPathsByHost`. If no custom path exists, Grimoire launches `gemini` from PATH.
 
 ## Session resume

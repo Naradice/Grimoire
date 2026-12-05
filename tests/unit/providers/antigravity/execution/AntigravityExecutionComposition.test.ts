@@ -224,6 +224,42 @@ describe('Antigravity execution composition', () => {
     });
   });
 
+  describe('external folders', () => {
+    it('carries a turn\'s folders to the CLI invocation', async () => {
+      const { execution, runtime, runner } = await createTurnHarness(createPlugin());
+      const prepared = turn('read the repository');
+
+      await drain(runtime.query({
+        ...prepared,
+        request: { ...prepared.request, externalContextPaths: ['/repo', '/repo', ' '] },
+      }));
+
+      expect(runner.invocations[0]?.externalDirPaths).toEqual(['/repo']);
+      await execution.dispose();
+    });
+
+    it('adds them to a native session and restarts it when they change', async () => {
+      let next = 0;
+      const store = new AntigravityRequestStore(() => `ref-${++next}`);
+      const requests = new AntigravityAcpRequests(store, async () => ({
+        command: '/usr/local/bin/agy',
+        cwd: '/vault',
+        supportsAddDir: true,
+        environment: {},
+        permissionMode: 'normal',
+      }), async prompt => prompt);
+      const base = { prompt: 'hello', model: null, owner: 'tab' };
+
+      const without = await requests.resolve(store.reference(base));
+      const withRepo = await requests.resolve(store.reference({ ...base, externalDirPaths: ['/repo'] }));
+      const launch = await requests.resolveLaunch(withRepo.startupRef);
+
+      // Windows quotes each argument of a script launcher.
+      expect(launch.arguments.join(' ').replace(/"/g, '')).toContain('--add-dir /repo');
+      expect(withRepo.restartFingerprint).not.toBe(without.restartFingerprint);
+    });
+  });
+
   it('carries a whole turn from the tab to the CLI invocation and back', async () => {
     // The flip path end to end: the runtime stores a request and hands the
     // kernel a reference, the registry dispatches it, the backend resolves it

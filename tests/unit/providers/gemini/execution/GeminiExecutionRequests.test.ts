@@ -75,6 +75,25 @@ describe('GeminiExecutionRequests', () => {
     });
   });
 
+  it('includes a turn\'s external folders in the launch and restarts for them', async () => {
+    const { store } = createStore();
+
+    const without = await store.resolve(store.reference({ prompt }));
+    const withRepo = await store.resolve(store.reference({
+      prompt,
+      // The CLI splits a value at commas, so such a folder cannot be named.
+      externalDirectories: ['/repo/api', '/repo/a,b', '/repo/web'],
+    }));
+    const launch = await store.resolveLaunch(withRepo.startupRef);
+
+    expect(launch.arguments).toEqual([
+      '--acp',
+      '--include-directories', '/repo/api',
+      '--include-directories', '/repo/web',
+    ]);
+    expect(withRepo.restartFingerprint).not.toBe(without.restartFingerprint);
+  });
+
   it('mints no dynamic reference for a turn that configures nothing', async () => {
     const { store } = createStore();
 

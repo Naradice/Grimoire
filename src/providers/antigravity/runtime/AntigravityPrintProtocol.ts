@@ -1,6 +1,8 @@
 export interface AntigravityPrintArgsSpec {
   /** The vault root, when the CLI advertises the flag that admits it. */
   readonly addDirPath?: string | null;
+  /** Folders outside the vault, admitted by the same flag. */
+  readonly externalDirPaths?: readonly string[];
   readonly capabilities?: {
     readonly addDir: boolean;
     readonly printTimeout: boolean;
@@ -46,8 +48,10 @@ export function buildAntigravityPrintArgs(spec: AntigravityPrintArgsSpec): strin
   // build treats an unknown flag as an argument and the run fails on it. The
   // vault has to be added explicitly because `agy` scopes its workspace to what
   // it was told about, not to the directory it was started in (#67).
-  if (spec.capabilities?.addDir && spec.addDirPath) {
-    args.push('--add-dir', spec.addDirPath);
+  if (spec.capabilities?.addDir) {
+    for (const dirPath of [spec.addDirPath, ...(spec.externalDirPaths ?? [])]) {
+      if (dirPath) args.push('--add-dir', dirPath);
+    }
   }
   if (spec.logFilePath) {
     args.push('--log-file', spec.logFilePath);

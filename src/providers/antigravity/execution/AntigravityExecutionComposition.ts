@@ -57,6 +57,7 @@ import { buildAntigravityRuntimeEnv } from '@/providers/antigravity/runtime/Anti
 import { expandAntigravityVaultSkillInvocation } from '@/providers/antigravity/runtime/AntigravityVaultSkills';
 import { getAntigravityProviderSettings } from '@/providers/antigravity/settings';
 import { updateAntigravityProviderSettings } from '@/providers/antigravity/settings';
+import { externalDirectories } from '@/providers/shared/externalDirectories';
 import { ProjectLaunchRefusedError, resolveProjectFolder } from '@/providers/shared/projectFolder';
 import { getVaultPath } from '@/utils/path';
 
@@ -108,13 +109,12 @@ export class AntigravityExecution {
       const command = this.plugin.getResolvedProviderCliPath('antigravity') ?? 'agy';
       const environment = buildAntigravityRuntimeEnv(this.plugin.settings, command);
       const project = await this.projectPlacement(projectId);
-      const addDir = project
-        ? (await this.probeCapabilities(command, environment)).addDir
-        : false;
+      const { addDir } = await this.probeCapabilities(command, environment);
       return {
         command,
         cwd: project?.cwd ?? getVaultPath(this.plugin.app) ?? process.cwd(),
         ...(project && addDir ? { addDirPath: project.vaultPath } : {}),
+        supportsAddDir: addDir,
         ...(project ? { promptNote: project.promptNote } : {}),
         environment,
         permissionMode: antigravityPermissionMode(this.plugin),
@@ -584,6 +584,7 @@ export class AntigravityExecution {
       cwd: project?.cwd ?? vaultPath ?? process.cwd(),
       ...(dropped.length ? { droppedAttachments: dropped } : {}),
       ...(vaultPath ? { addDirPath: vaultPath } : {}),
+      ...(request.externalDirPaths ? { externalDirPaths: request.externalDirPaths } : {}),
       environment,
       model: request.model,
       // Reported as configured, not normalized: the backend is where fail-closed
@@ -653,8 +654,12 @@ export function buildAntigravityRequest(
   history?: ChatMessage[],
   options?: ChatRuntimeQueryOptions,
 ): AntigravityRequest {
+  const externalDirPaths = externalDirectories(
+    turn.request.externalContextPaths ?? options?.externalContextPaths,
+  );
   return {
     owner,
+    ...(externalDirPaths.length ? { externalDirPaths } : {}),
     prompt: buildAntigravityPrintPrompt(turn.prompt, history),
     model: selectedModel(plugin, options),
     ...(turn.request.images?.length ? { images: [...turn.request.images] } : {}),

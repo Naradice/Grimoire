@@ -14,6 +14,8 @@ export interface GeminiExecutionRequest {
   /** The mode and model this turn runs under, applied to the session. */
   readonly dynamic?: GeminiAcpDynamicConfig;
   readonly messageId?: string;
+  /** Folders outside the vault this turn may work in. */
+  readonly externalDirectories?: readonly string[];
 }
 
 /**
@@ -76,11 +78,13 @@ export class GeminiExecutionRequests {
     const environment = await this.environment();
     evict(this.startups, this.limit);
     const startupRef = this.nextReference();
+    // The CLI splits a value at commas, so such a folder cannot be named to it.
+    const included = (request.externalDirectories ?? []).filter(folder => !folder.includes(','));
     this.startups.set(startupRef, {
       executable: environment.executable,
       // A flag rather than a subcommand, which is what separates this wave from
       // the four before it.
-      arguments: ['--acp'],
+      arguments: ['--acp', ...included.flatMap(folder => ['--include-directories', folder])],
       cwd: environment.cwd,
       environment: { ...environment.environment },
     });
@@ -92,7 +96,10 @@ export class GeminiExecutionRequests {
     }
     return {
       startupRef,
-      restartFingerprint: fingerprint(environment.launchKey),
+      // The folders are on the command line, so only a new process learns them.
+      restartFingerprint: fingerprint(included.length
+        ? JSON.stringify([environment.launchKey, included])
+        : environment.launchKey),
       cwd: environment.cwd,
       prompt: [...request.prompt],
       mcpServers: toAcpMcpServers([...environment.mcpServers]),
