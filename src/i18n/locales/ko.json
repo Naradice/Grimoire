@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "{count}일 전",
+        "empty": "이 채팅에서 시작한 하위 에이전트가 없습니다.",
+        "finished": "완료",
+        "hoursAgo": "{count}시간 전",
+        "justNow": "방금",
+        "lastActivity": "마지막 활동 {time}",
+        "latestMessage": "최신 메시지",
+        "loadFailed": "하위 에이전트 기록을 읽을 수 없습니다.",
+        "minutesAgo": "{count}분 전",
+        "noText": "아직 작성된 내용이 없습니다.",
+        "quiet": "최근 활동 없음",
+        "report": "보고",
+        "running": "실행 중",
+        "runningCount": "실행 중 {running} · 전체 {total}",
+        "unnamed": "이름 없는 에이전트",
+        "unreadable": "읽을 수 없는 기록이 {count}개 있습니다."
+      },
       "view": {
+        "agents": "에이전트",
+        "agentsInTab": "이 탭의 하위 에이전트",
         "all": "전체",
         "chat": "채팅",
         "context": "컨텍스트",

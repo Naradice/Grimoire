@@ -10,6 +10,7 @@ const PANEL_ICONS: Record<TabPanelView, string> = {
   chat: 'message-square',
   sources: 'book-open',
   context: 'layers',
+  agents: 'bot',
 };
 
 /**
@@ -58,6 +59,9 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   const chatPanelButtonEl = createPanelButton('chat', t('chat.ui.view.chat'));
   const sourcesPanelButtonEl = createPanelButton('sources', t('chat.ui.view.sources'));
   const contextPanelButtonEl = createPanelButton('context', t('chat.ui.view.context'));
+  const agentsPanelButtonEl = createPanelButton('agents', t('chat.ui.view.agents'));
+  // Offered once the tab's provider turns out to keep a record of child agents.
+  agentsPanelButtonEl.hidden = true;
   /*
    * The other end of the row belongs to whichever view is open: the transcript's
    * jump controls in Chat, the source filters in Sources. They were stacked into
@@ -127,6 +131,16 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   const contextMemoryEl = contextRailEl.createDiv({ cls: 'grimoire-context-memory-panel grimoire-hidden' });
   const contextRuntimeEl = contextRailEl.createDiv({ cls: 'grimoire-context-runtime-panel grimoire-hidden' });
 
+  const agentsRailEl = focusedMainEl.createDiv({
+    cls: 'grimoire-panel-view grimoire-agents-panel',
+    attr: { 'data-panel-view': 'agents' },
+  });
+  agentsRailEl.hidden = true;
+  const agentsHeaderEl = agentsRailEl.createDiv({ cls: 'grimoire-panel-section-heading' });
+  agentsHeaderEl.createSpan({ text: t('chat.ui.view.agentsInTab') });
+  const agentsCountEl = agentsHeaderEl.createSpan({ cls: 'grimoire-panel-section-count' });
+  const agentsListEl = agentsRailEl.createDiv({ cls: 'grimoire-child-agent-stack' });
+
   const composerSurfaceEl = workbenchGridEl.createDiv({ cls: 'grimoire-composer-surface grimoire-composer' });
   const inputContainerEl = composerSurfaceEl.createDiv({
     cls: 'grimoire-input-container grimoire-composer-shell',
@@ -146,11 +160,13 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     chat: chatStageEl,
     sources: sourceRailEl,
     context: contextRailEl,
+    agents: agentsRailEl,
   };
   const panelButtons: Record<TabPanelView, HTMLButtonElement> = {
     chat: chatPanelButtonEl,
     sources: sourcesPanelButtonEl,
     context: contextPanelButtonEl,
+    agents: agentsPanelButtonEl,
   };
   const setPanelView = (view: TabPanelView): void => {
     contentEl.dataset.panelView = view;
@@ -165,6 +181,7 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   chatPanelButtonEl.addEventListener('click', () => setPanelView('chat'));
   sourcesPanelButtonEl.addEventListener('click', () => setPanelView('sources'));
   contextPanelButtonEl.addEventListener('click', () => setPanelView('context'));
+  agentsPanelButtonEl.addEventListener('click', () => setPanelView('agents'));
 
   return {
     contentEl,
@@ -172,6 +189,9 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     panelSwitchEl,
     panelJumpEl,
     contextRailEl,
+    agentsPanelButtonEl,
+    agentsListEl,
+    agentsCountEl,
     contextMemoryEl,
     contextRuntimeEl,
     contextSummaryEl,

@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "{count} d ago",
+        "empty": "This chat has started no sub agents.",
+        "finished": "Finished",
+        "hoursAgo": "{count} h ago",
+        "justNow": "just now",
+        "lastActivity": "last activity {time}",
+        "latestMessage": "Latest message",
+        "loadFailed": "Couldn’t read sub agent records.",
+        "minutesAgo": "{count} min ago",
+        "noText": "Nothing written yet.",
+        "quiet": "No recent activity",
+        "report": "Report",
+        "running": "Running",
+        "runningCount": "{running} running · {total} total",
+        "unnamed": "Unnamed agent",
+        "unreadable": "{count} records couldn’t be read."
+      },
       "view": {
+        "agents": "Agents",
+        "agentsInTab": "Sub agents in tab",
         "all": "All",
         "chat": "Chat",
         "context": "Context",

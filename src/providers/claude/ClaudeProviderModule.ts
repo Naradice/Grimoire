@@ -308,6 +308,9 @@ ClaudeProviderSettings
           hydrate: (conversation, vaultPath) => (
             history.hydrateConversationHistory(conversation, vaultPath)
           ),
+          listSubagents: (conversation, vaultPath) => (
+            history.listSubagents(conversation, vaultPath)
+          ),
         },
         commands: context.commandsPort(),
         runtimeCommands: {

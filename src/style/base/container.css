@@ -124,7 +124,8 @@
  * switch row. The transcript stays unframed because it is the page itself.
  */
 .grimoire-sources-panel,
-.grimoire-context-panel {
+.grimoire-context-panel,
+.grimoire-agents-panel {
   display: grid;
   align-content: start;
   gap: var(--grimoire-space-8);
@@ -203,6 +204,117 @@
   background: none;
   color: var(--grimoire-ink);
   box-shadow: none;
+}
+
+/*
+ * One card per child agent: a head that opens it, a line saying where it stands
+ * and, while it works, the last thing it did. State is an accent dot beside a
+ * word; the dot goes quiet with the agent.
+ */
+.grimoire-child-agent-stack {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.grimoire-child-agent {
+  display: grid;
+  min-width: 0;
+  gap: var(--grimoire-space-4);
+  padding: var(--grimoire-space-10) 0;
+  border-top: 1px solid var(--grimoire-line);
+}
+
+.grimoire-child-agent:first-child {
+  border-top: 0;
+}
+
+.grimoire-child-agent button.grimoire-child-agent-header {
+  appearance: none;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: var(--grimoire-hit-s);
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--grimoire-space-8);
+  padding: 0;
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink);
+  font-family: inherit;
+  font-size: var(--grimoire-text-m);
+  font-weight: var(--grimoire-weight-semibold);
+  text-align: start;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.grimoire-child-agent button.grimoire-child-agent-header:hover {
+  background: var(--grimoire-hover);
+  box-shadow: none;
+}
+
+.grimoire-child-agent-dot {
+  width: var(--grimoire-space-6);
+  height: var(--grimoire-space-6);
+  flex: 0 0 auto;
+  border-radius: var(--grimoire-radius-circle);
+  background: var(--grimoire-ink-ghost);
+}
+
+.grimoire-child-agent[data-state="running"] .grimoire-child-agent-dot {
+  background: var(--grimoire-accent);
+}
+
+.grimoire-child-agent-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grimoire-child-agent-meta,
+.grimoire-child-agent-label,
+.grimoire-child-agent-note {
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-xs);
+}
+
+.grimoire-child-agent-tool {
+  overflow: hidden;
+  color: var(--grimoire-ink-faint);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grimoire-child-agent-tool[hidden],
+.grimoire-child-agent-body[hidden] {
+  display: none;
+}
+
+.grimoire-child-agent-body {
+  display: grid;
+  min-width: 0;
+  gap: var(--grimoire-space-4);
+}
+
+.grimoire-child-agent-text {
+  max-height: 360px;
+  overflow: auto;
+  color: var(--grimoire-ink);
+  font-size: var(--grimoire-text-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.grimoire-child-agent-note {
+  padding: var(--grimoire-space-6) 0;
 }
 
 .grimoire-context-summary {

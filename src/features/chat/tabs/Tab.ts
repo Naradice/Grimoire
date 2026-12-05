@@ -60,6 +60,7 @@ import { InstructionModeManager as InstructionModeManagerClass } from '../ui/Ins
 import { NavigationSidebar } from '../ui/NavigationSidebar';
 import { RelevantNotesView } from '../ui/RelevantNotesView';
 import { StatusPanel } from '../ui/StatusPanel';
+import { SubagentsPanel } from '../ui/SubagentsPanel';
 import { autoResizeTextarea, cancelScheduledTextareaResize, scheduleTextareaResize } from '../ui/textareaResize';
 import { buildAssistantResponseMetadata } from '../utils/assistantResponseMetadata';
 import { resolveContextUsage } from '../utils/usageInfo';
@@ -279,6 +280,7 @@ export function createTab(options: TabCreateOptions): TabData {
       bangBashModeManager: null,
       contextUsageMeter: null,
       runtimeContextActivity: null,
+      subagentsPanel: null,
       statusPanel: null,
       navigationSidebar: null,
       relevantNotesView: null,
@@ -538,6 +540,32 @@ function isBangBashEnabledForProvider(
   providerId: ProviderId,
 ): boolean {
   return providerCatalog().declarations(providerId).chatUI.bangBashEnabled(settings);
+}
+
+function createSubagentsPanel(tab: TabData, plugin: GrimoirePlugin): SubagentsPanel {
+  const { dom } = tab;
+  return new SubagentsPanel({
+    listEl: dom.agentsListEl,
+    countEl: dom.agentsCountEl,
+    resolveReader: () => plugin.resolveSubagentReader(
+      getTabProviderId(tab, plugin),
+      tab.conversationId,
+    ),
+    onSupportChange: (supported) => {
+      dom.agentsPanelButtonEl.hidden = !supported;
+      // A tab moved to a provider with no records must not be left on a view
+      // whose way back out has gone.
+      if (!supported && dom.contentEl.dataset.panelView === 'agents') {
+        dom.chatPanelButtonEl.click();
+      }
+    },
+    isSelected: () => dom.contentEl.dataset.panelView === 'agents',
+    isShowing: () => dom.contentEl.dataset.panelView === 'agents'
+      && dom.contentEl.isShown?.() !== false,
+    renderMarkdown: async (el, markdown) => {
+      await tab.renderer?.renderContent(el, markdown);
+    },
+  });
 }
 
 function getModelCatalogProviderIds(
@@ -927,6 +955,9 @@ function initializeInputToolbar(
     },
   );
   tab.ui.runtimeContextActivity = new RuntimeContextActivityView(dom.contextRuntimeEl);
+  tab.ui.subagentsPanel = createSubagentsPanel(tab, plugin);
+  void tab.ui.subagentsPanel.refresh();
+  dom.agentsPanelButtonEl.addEventListener('click', () => void tab.ui.subagentsPanel?.refresh());
 
   tab.ui.mcpServerSelector.setMcpManager(getProviderMcpManager(getTabProviderId(tab, plugin), plugin));
 
@@ -1828,6 +1859,8 @@ export async function destroyTab(tab: TabData): Promise<void> {
   tab.ui.imageContextManager?.destroy();
   tab.ui.relevantNotesView?.destroy();
   tab.ui.relevantNotesView = null;
+  tab.ui.subagentsPanel?.destroy();
+  tab.ui.subagentsPanel = null;
   tab.ui.slashCommandDropdown?.destroy();
   tab.ui.slashCommandDropdown = null;
   tab.ui.instructionModeManager?.destroy();

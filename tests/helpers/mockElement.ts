@@ -366,7 +366,11 @@ export function createMockEl(tag = 'div'): any {
       element.empty();
       for (const node of nodes) adopt(node);
     },
-    insertBefore(el: MockElement, _ref: MockElement | null) { adopt(el, 0); },
+    insertBefore(el: MockElement, ref: MockElement | null) {
+      // A reference that is not a child keeps the old answer, the front.
+      el?.remove?.();
+      adopt(el, Math.max(0, ref ? children.indexOf(ref) : 0));
+    },
     get firstChild() { return children[0] || null; },
     remove() {
       const parent = parentEl;

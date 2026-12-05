@@ -281,6 +281,35 @@ export interface ProviderTranscriptPort {
   /** Loads a conversation's transcript from the provider, and says what happened. */
   hydrate(conversation: Conversation, vaultPath: string | null): Promise<ProviderHistoryHydration>;
   deleteSession(conversation: Conversation, vaultPath: string | null): Promise<void>;
+  /**
+   * The child agents the conversation's sessions recorded, read from what the
+   * provider keeps rather than from a running turn, so it still answers after
+   * the reply that started them has ended. Absent where the provider keeps no
+   * record Grimoire can read.
+   */
+  listSubagents?(
+    conversation: Conversation,
+    vaultPath: string | null,
+  ): Promise<ProviderSubagentListing>;
+}
+
+export interface ProviderSubagentRecord {
+  readonly id: string;
+  readonly description: string | null;
+  readonly agentType: string | null;
+  /** True only where the provider wrote that it ended; false is not proof it is running. */
+  readonly finished: boolean;
+  readonly startedAt: number | null;
+  readonly lastActivityAt: number;
+  readonly lastTool: { readonly name: string; readonly input: Readonly<Record<string, unknown>> } | null;
+  /** The newest text it wrote: its report once finished. */
+  readonly lastText: string | null;
+}
+
+export interface ProviderSubagentListing {
+  readonly records: readonly ProviderSubagentRecord[];
+  /** Records that are there but could not be read. */
+  readonly unreadable: number;
 }
 
 /**

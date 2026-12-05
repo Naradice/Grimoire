@@ -59,7 +59,10 @@ import {
   getRuntimeEnvironmentText,
   setEnvironmentVariablesForScope,
 } from './core/providers/providerEnvironment';
-import type { ProviderHistoryHydration } from './core/providers/ProviderModule';
+import type {
+  ProviderHistoryHydration,
+  ProviderSubagentListing,
+} from './core/providers/ProviderModule';
 import { ProviderSettingsCoordinator } from './core/providers/ProviderSettingsCoordinator';
 import { ProviderWorkspaceManager } from './core/providers/ProviderWorkspaceManager';
 import type {
@@ -485,6 +488,27 @@ export default class GrimoirePlugin extends Plugin {
    * running, and a caller that only wants to record something in passing should
    * skip it rather than throw. The getters below that must have it still throw.
    */
+  /**
+   * What reads the child agents of a conversation, or null where its provider
+   * keeps no record of them. A tab with no conversation yet reads an empty list.
+   */
+  async resolveSubagentReader(
+    providerId: ProviderId,
+    conversationId: string | null,
+  ): Promise<(() => Promise<ProviderSubagentListing>) | null> {
+    const transcripts = (
+      await this.getApplicationRuntimeOrNull()?.workspaceFor(providerId)
+    )?.transcripts;
+    const listSubagents = transcripts?.listSubagents?.bind(transcripts);
+    if (!listSubagents) return null;
+    return async () => {
+      const conversation = conversationId ? this.getConversationSync(conversationId) : null;
+      return conversation
+        ? listSubagents(conversation, getVaultPath(this.app))
+        : { records: [], unreadable: 0 };
+    };
+  }
+
   getApplicationRuntimeOrNull(): ApplicationRuntime | null {
     return this.applicationRuntime;
   }

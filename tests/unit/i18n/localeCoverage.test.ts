@@ -108,6 +108,7 @@ const VERIFIED_IDENTICAL: Readonly<Record<typeof LOCALES[number], readonly strin
     'settings.tabs.general',
   ],
   fr: [
+    'chat.ui.view.agents',
     'chat.greetings.general.version.name',
     'chat.ui.ask.option',
     'chat.ui.ask.optional',

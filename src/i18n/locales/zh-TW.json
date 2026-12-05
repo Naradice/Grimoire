@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "{count} 天前",
+        "empty": "此聊天尚未啟動任何子代理。",
+        "finished": "已完成",
+        "hoursAgo": "{count} 小時前",
+        "justNow": "剛剛",
+        "lastActivity": "最後活動 {time}",
+        "latestMessage": "最新訊息",
+        "loadFailed": "無法讀取子代理紀錄。",
+        "minutesAgo": "{count} 分鐘前",
+        "noText": "尚未寫入任何內容。",
+        "quiet": "近期無活動",
+        "report": "報告",
+        "running": "執行中",
+        "runningCount": "執行中 {running} · 共 {total}",
+        "unnamed": "未命名代理",
+        "unreadable": "有 {count} 筆紀錄無法讀取。"
+      },
       "view": {
+        "agents": "代理",
+        "agentsInTab": "此分頁的子代理",
         "all": "全部",
         "chat": "聊天",
         "context": "脈絡",

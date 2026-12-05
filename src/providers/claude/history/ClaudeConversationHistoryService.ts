@@ -1,4 +1,7 @@
-import type { ProviderHistoryHydration } from '../../../core/providers/ProviderModule';
+import type {
+  ProviderHistoryHydration,
+  ProviderSubagentListing,
+} from '../../../core/providers/ProviderModule';
 import type { ProviderConversationHistoryService } from '../../../core/providers/types';
 import { isSubagentToolName, TOOL_TASK } from '../../../core/tools/toolNames';
 import type {
@@ -17,6 +20,7 @@ import {
   loadSubagentToolCalls,
   locateSDKSessions,
 } from './ClaudeHistoryStore';
+import { ClaudeSubagentRecordReader } from './sdkSubagentRecords';
 
 function chooseRicherResult(sdkResult?: string, cachedResult?: string): string | undefined {
   const sdkText = typeof sdkResult === 'string' ? sdkResult.trim() : '';
@@ -354,6 +358,7 @@ function sanitizeProviderState(
 
 export class ClaudeConversationHistoryService implements ProviderConversationHistoryService {
   private hydratedConversationIds = new Set<string>();
+  private readonly subagentRecords = new ClaudeSubagentRecordReader();
 
   /**
    * Where Claude keeps its transcripts, when the host knows.
@@ -535,6 +540,23 @@ export class ClaudeConversationHistoryService implements ProviderConversationHis
       return { outcome: 'partial', reason: 'someSessionsUnavailable' };
     }
     return { outcome: 'complete' };
+  }
+
+  async listSubagents(
+    conversation: Conversation,
+    vaultPath: string | null,
+  ): Promise<ProviderSubagentListing> {
+    // A fork that has not run yet shares its source's sessions, whose agents
+    // are not its own.
+    if (!vaultPath || this.isPendingForkConversation(conversation)) {
+      return { records: [], unreadable: 0 };
+    }
+    const state = getClaudeState(conversation.providerState);
+    const sessionIds = [
+      ...(state.previousProviderSessionIds || []),
+      state.providerSessionId ?? conversation.sessionId,
+    ].filter((id): id is string => !!id);
+    return this.subagentRecords.list(vaultPath, sessionIds, this.configDirContext(vaultPath));
   }
 
   async deleteConversationSession(

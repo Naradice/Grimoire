@@ -310,6 +310,9 @@ export function prepareModelMetadataInBackground(
  * Called after toolbar initialization and on provider switches.
  */
 export function applyProviderUIGating(tab: TabData, plugin: GrimoirePlugin): void {
+  // Whether sub agent records exist is the provider's answer.
+  void tab.ui.subagentsPanel?.refresh();
+
   const capabilities = getTabCapabilities(tab, plugin);
   const chatUI = getTabChatUIConfig(tab, plugin);
   const mcpManager = capabilities.supportsMcpTools

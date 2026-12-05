@@ -640,6 +640,24 @@ constraint worked around. The gate refuses any `.setting-item` selector not scop
 
 ---
 
+### The Agents panel
+
+A fourth segment on the panel switch, offered only where the tab's provider keeps a record of the
+sub agents a chat started (Claude today). It is framed like Sources and Context: a section heading
+with a running and total count, then one card per agent, separated by a rule. A card is a head that
+opens it — an accent dot while running, a ghost dot otherwise, and the agent's description — over a
+line that says the state **in words** and when the agent last wrote, and, while unfinished, the last
+tool it used in mono. Opening it shows the newest text it wrote: its report once finished.
+
+"Running" is claimed only for an unfinished agent that wrote within ten minutes. After that the card
+says "No recent activity", because a missing finish record cannot tell a long command from a process
+that died.
+
+**Not in the drawing.** `Grimoire Nordic.html` draws three segments. The fourth was added without
+redrawing its screens; this section is its description until they are.
+
+---
+
 ## 12 · Responsive
 
 520px is the reference width — a typical Obsidian right sidebar — and every surface must survive

@@ -42,6 +42,7 @@ import type { InstructionModeManager } from '../ui/InstructionModeManager';
 import type { NavigationSidebar } from '../ui/NavigationSidebar';
 import type { RelevantNotesView } from '../ui/RelevantNotesView';
 import type { StatusPanel } from '../ui/StatusPanel';
+import type { SubagentsPanel } from '../ui/SubagentsPanel';
 
 export { normalizeMaxTabs } from '../../../core/types/settings';
 
@@ -79,7 +80,7 @@ export type TabId = string;
 /** Keeps custom tab names readable in menus, toasts, and persisted state. */
 export const MAX_TAB_TITLE_LENGTH = MAX_TITLE_LENGTH;
 
-export type TabPanelView = 'chat' | 'sources' | 'context';
+export type TabPanelView = 'chat' | 'sources' | 'context' | 'agents';
 
 /** Generates a unique tab ID. */
 export function generateTabId(): TabId {
@@ -143,6 +144,7 @@ export interface TabUIComponents {
   bangBashModeManager: BangBashModeManager | null;
   contextUsageMeter: ContextUsageMeter | null;
   runtimeContextActivity: RuntimeContextActivityView | null;
+  subagentsPanel: SubagentsPanel | null;
   statusPanel: StatusPanel | null;
   navigationSidebar: NavigationSidebar | null;
   relevantNotesView: RelevantNotesView | null;
@@ -157,6 +159,9 @@ export interface TabDOMElements {
   /** Final chat-window structural handles. */
   workbenchGridEl: HTMLElement;
   contextRailEl: HTMLElement;
+  agentsPanelButtonEl: HTMLButtonElement;
+  agentsListEl: HTMLElement;
+  agentsCountEl: HTMLElement;
   contextMemoryEl: HTMLElement;
   contextRuntimeEl: HTMLElement;
   contextSummaryEl: HTMLElement;

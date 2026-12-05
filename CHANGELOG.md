@@ -6,6 +6,7 @@ User-facing changes by release.
 
 ### Added
 
+- An Agents view beside Chat, Sources and Context lists the sub agents a Claude chat has started: whether each is running or finished, when it last wrote, what it is doing, and its report. It reads Claude Code's own records, so it still answers after the reply that started them has ended, and after a reload.
 - Pass external folders to Antigravity (`--add-dir`) and Gemini CLI (`--include-directories`), as Claude Code and Codex already received them. Changing the folders restarts the CLI process. An Antigravity CLI without `--add-dir` gets none, and Gemini cannot be given a folder whose path contains a comma.
 - Show each chat tab's shortened title in place of its number when the pane is wide, such as in a main tab. A narrow sidebar keeps the numbers.
 - Add "Add path to Grimoire chat" to the menu of files and folders in the file explorer. It writes the `@` path into the composer; a folder is named, not expanded into its files.

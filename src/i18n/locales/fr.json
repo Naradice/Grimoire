@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "il y a {count} j",
+        "empty": "Ce chat n’a lancé aucun sous-agent.",
+        "finished": "Terminé",
+        "hoursAgo": "il y a {count} h",
+        "justNow": "à l’instant",
+        "lastActivity": "dernière activité {time}",
+        "latestMessage": "Dernier message",
+        "loadFailed": "Impossible de lire les journaux des sous-agents.",
+        "minutesAgo": "il y a {count} min",
+        "noText": "Rien d’écrit pour l’instant.",
+        "quiet": "Aucune activité récente",
+        "report": "Rapport",
+        "running": "En cours",
+        "runningCount": "{running} en cours · {total} au total",
+        "unnamed": "Agent sans nom",
+        "unreadable": "{count} journaux n’ont pas pu être lus."
+      },
       "view": {
+        "agents": "Agents",
+        "agentsInTab": "Sous-agents de l’onglet",
         "all": "Tout",
         "chat": "Chat",
         "context": "Contexte",

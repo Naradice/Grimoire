@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "{count}日前",
+        "empty": "このチャットではサブエージェントを起動していません。",
+        "finished": "完了",
+        "hoursAgo": "{count}時間前",
+        "justNow": "たった今",
+        "lastActivity": "最後の活動 {time}",
+        "latestMessage": "最新のメッセージ",
+        "loadFailed": "サブエージェントの記録を読めませんでした。",
+        "minutesAgo": "{count}分前",
+        "noText": "まだ何も書かれていません。",
+        "quiet": "最近の活動なし",
+        "report": "報告",
+        "running": "実行中",
+        "runningCount": "実行中 {running} · 全 {total}",
+        "unnamed": "名前のないエージェント",
+        "unreadable": "読めない記録が {count} 件あります。"
+      },
       "view": {
+        "agents": "エージェント",
+        "agentsInTab": "このタブのサブエージェント",
         "all": "すべて",
         "chat": "チャット",
         "context": "コンテキスト",

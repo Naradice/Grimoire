@@ -43,7 +43,9 @@ describe('chat window tab DOM', () => {
 
     expect(dom.contentEl.classList.contains('grimoire-tab-chat-window')).toBe(true);
     expect(dom.contentEl.dataset.panelView).toBe('chat');
-    expect(dom.panelTabsEl.querySelectorAll('.grimoire-panel-tab')).toHaveLength(3);
+    expect(dom.panelTabsEl.querySelectorAll('.grimoire-panel-tab')).toHaveLength(4);
+    // Offered only once the provider turns out to keep sub agent records.
+    expect(dom.agentsPanelButtonEl.hidden).toBe(true);
     expect(dom.focusedMainEl.contains(dom.focusedChatPanelEl)).toBe(true);
     expect(dom.focusedMainEl.contains(dom.focusedSourcesPanelEl)).toBe(true);
     expect(dom.focusedMainEl.contains(dom.focusedContextPanelEl)).toBe(true);

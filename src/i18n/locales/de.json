@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "vor {count} T.",
+        "empty": "Dieser Chat hat keine Unteragenten gestartet.",
+        "finished": "Beendet",
+        "hoursAgo": "vor {count} Std.",
+        "justNow": "gerade eben",
+        "lastActivity": "letzte Aktivität {time}",
+        "latestMessage": "Letzte Nachricht",
+        "loadFailed": "Aufzeichnungen der Unteragenten konnten nicht gelesen werden.",
+        "minutesAgo": "vor {count} Min.",
+        "noText": "Noch nichts geschrieben.",
+        "quiet": "Keine neue Aktivität",
+        "report": "Bericht",
+        "running": "Läuft",
+        "runningCount": "{running} laufen · {total} insgesamt",
+        "unnamed": "Unbenannter Agent",
+        "unreadable": "{count} Aufzeichnungen konnten nicht gelesen werden."
+      },
       "view": {
+        "agents": "Agenten",
+        "agentsInTab": "Unteragenten in diesem Tab",
         "all": "Alle",
         "chat": "Chat",
         "context": "Kontext",

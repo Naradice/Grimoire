@@ -285,6 +285,10 @@ button.grimoire-tab-close-toast-undo:focus-visible {
   transition: color var(--grimoire-duration) var(--grimoire-ease), background var(--grimoire-duration) var(--grimoire-ease);
 }
 
+.grimoire-panel-tabs button.grimoire-panel-tab[hidden] {
+  display: none;
+}
+
 .grimoire-panel-tabs button.grimoire-panel-tab:hover {
   background: var(--grimoire-hover);
   color: var(--grimoire-ink);

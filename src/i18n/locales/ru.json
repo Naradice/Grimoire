@@ -237,7 +237,27 @@
       }
     },
     "ui": {
+      "agents": {
+        "daysAgo": "{count} дн. назад",
+        "empty": "В этом чате субагенты не запускались.",
+        "finished": "Завершён",
+        "hoursAgo": "{count} ч назад",
+        "justNow": "только что",
+        "lastActivity": "последняя активность {time}",
+        "latestMessage": "Последнее сообщение",
+        "loadFailed": "Не удалось прочитать записи субагентов.",
+        "minutesAgo": "{count} мин назад",
+        "noText": "Пока ничего не написано.",
+        "quiet": "Нет недавней активности",
+        "report": "Отчёт",
+        "running": "Работает",
+        "runningCount": "работают: {running} · всего: {total}",
+        "unnamed": "Агент без имени",
+        "unreadable": "Не удалось прочитать записей: {count}."
+      },
       "view": {
+        "agents": "Агенты",
+        "agentsInTab": "Субагенты вкладки",
         "all": "Все",
         "chat": "Чат",
         "context": "Контекст",
