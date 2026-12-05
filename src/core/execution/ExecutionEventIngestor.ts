@@ -15,16 +15,16 @@ import type {
  * How many singly-delivered transient ids to hold as a backstop.
  *
  * Not the mechanism — a transient id is forgotten the moment its twin arrives,
- * so in the ordinary case this set holds only what has been delivered once and
- * drains as the second stream catches up. The bound exists for a backend that
- * delivers on one stream only, where nothing ever arrives to retire an id.
+ * so this holds only what has been delivered once and drains as the second
+ * stream catches up. The bound exists for a backend that delivers on one stream
+ * only, where nothing ever arrives to retire an id.
  *
- * It is far above any burst because the first version of it was not: sixty-four
- * ids, sized for a twin that "arrives one event later", which is true only when
- * the streams take turns. They do not during a synchronous burst — see the
- * comment on `seenTransientIds`.
+ * It counts ids still awaiting a twin, and is far above what a long turn
+ * streams, because the second stream can trail by most of one. Every id evicted
+ * while its twin was still coming is content applied twice: a bound of 1,024
+ * deliveries, retired or not, replayed tool calls into the middle of an answer.
  */
-const MAX_REMEMBERED_TRANSIENT_IDS = 1_024;
+const MAX_AWAITED_TRANSIENT_IDS = 65_536;
 
 export interface ExecutionEventIngestorOptions {
   readonly backendId: ExecutionBackendId;
@@ -102,7 +102,6 @@ export class ExecutionEventIngestor {
    * because a turn's worth of token-rate traffic would otherwise evict them.
    */
   private readonly seenTransientIds = new Set<string>();
-  private readonly seenTransientOrder: string[] = [];
   private readonly pendingDeliveryIds = new Set<string>();
   private readonly causalStreams = new Map<string, CausalStreamState>();
 
@@ -372,16 +371,13 @@ export class ExecutionEventIngestor {
   }
 
   private rememberTransientId(deliveryId: string): void {
-    if (this.seenTransientIds.has(deliveryId)) {
-      return;
-    }
     this.seenTransientIds.add(deliveryId);
-    this.seenTransientOrder.push(deliveryId);
-    while (this.seenTransientOrder.length > MAX_REMEMBERED_TRANSIENT_IDS) {
-      const evicted = this.seenTransientOrder.shift();
-      if (evicted !== undefined) {
-        this.seenTransientIds.delete(evicted);
+    // A set iterates in insertion order, so its first member has waited longest.
+    for (const oldest of this.seenTransientIds) {
+      if (this.seenTransientIds.size <= MAX_AWAITED_TRANSIENT_IDS) {
+        break;
       }
+      this.seenTransientIds.delete(oldest);
     }
   }
 

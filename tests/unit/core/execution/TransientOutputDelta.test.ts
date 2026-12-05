@@ -163,6 +163,28 @@ describe('transient output deltas', () => {
       // fill the set without it growing without end.
       expect(accepted(ingestor.ingest(delivery('delta-old', delta)))).toHaveLength(1);
     });
+
+    it('does not let twins that already arrived crowd out one still awaited', () => {
+      const ingestor = createIngestor();
+      accepted(ingestor.ingest(delivery('delta-old', delta)));
+      for (let index = 0; index < 2_000; index += 1) {
+        accepted(ingestor.ingest(delivery(`delta-${index}`, delta)));
+        ingestor.ingest(delivery(`delta-${index}`, delta));
+      }
+
+      expect(ingestor.ingest(delivery('delta-old', delta))).toEqual({ kind: 'duplicate' });
+    });
+
+    it('recognises a twin thousands of deliveries late', () => {
+      // One stream can trail the other by most of a long turn.
+      const ingestor = createIngestor();
+      accepted(ingestor.ingest(delivery('delta-old', delta)));
+      for (let index = 0; index < 10_000; index += 1) {
+        accepted(ingestor.ingest(delivery(`delta-${index}`, delta)));
+      }
+
+      expect(ingestor.ingest(delivery('delta-old', delta))).toEqual({ kind: 'duplicate' });
+    });
   });
 
   it('changes nothing in the run projection', () => {
@@ -257,6 +279,44 @@ describe('transient output deltas', () => {
 
       expect(seen).toEqual(emitted);
     });
+
+    it('delivers once what streams in while control writes are slow', async () => {
+      // The run stream used to be read one event per write, so it fell further
+      // behind the session stream the longer a turn ran, past every window that
+      // recognises the second copy.
+      const { registry, storage, backend } = await createRegistry();
+      const seen: string[] = [];
+      registry.observe(SESSION_ID, envelope => seen.push(envelope.eventId));
+      await registry.startRun(SESSION_ID, {
+        runId: RUN_ID,
+        owner: { kind: 'conversation', ownerId: 'transient-delta' },
+        resultExpectation: 'optional',
+        requestRef: 'opaque-request',
+      });
+      const swap = storage.compareAndSwap.bind(storage);
+      storage.compareAndSwap = async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return swap(...args);
+      };
+
+      const emitted: string[] = [];
+      for (let index = 0; index < 400; index += 1) {
+        emitted.push(`fact-${index}`);
+        backend.emit(RUN_ID, { kind: 'thinking-activity' }, {
+          deliveryId: `fact-${index}`,
+          destination: 'both',
+        });
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      let previous = -1;
+      while (previous !== seen.length) {
+        previous = seen.length;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      await registry.waitForIdle();
+
+      expect(seen.filter(id => id.startsWith('fact-'))).toEqual(emitted);
+    }, 60_000);
 
     it('reaches observers in order with the facts around it', async () => {
       const { registry, backend } = await createRegistry();

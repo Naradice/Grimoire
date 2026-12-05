@@ -1847,13 +1847,24 @@ export class ExecutionLifecycleRegistry {
     run: RunEntry,
     executionRun: ExecutionRun,
   ): Promise<void> {
+    let latest: Promise<unknown> = Promise.resolve();
+    let failed = false;
     try {
       for await (const event of executionRun.events) {
-        await this.ingest(event);
+        if (failed) {
+          break;
+        }
+        // Queued as it arrives, beside the session stream's copy. Waiting for
+        // each ingest let this stream take one event per control write, so it
+        // trailed further the longer a turn ran, past what recognises a twin.
+        latest = this.ingest(event).catch(() => {
+          failed = true;
+        });
       }
     } catch {
       // Iterator failures are transport evidence, not a terminal outcome.
     } finally {
+      await latest;
       await this.handleRunStreamEnd(session, run);
     }
   }
