@@ -292,7 +292,38 @@
   white-space: nowrap;
 }
 
+.grimoire-child-agent-tools {
+  color: var(--grimoire-ink-faint);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.grimoire-child-agent-stack button.grimoire-child-agent-older {
+  appearance: none;
+  align-self: flex-start;
+  height: var(--grimoire-hit-s);
+  padding: 0 var(--grimoire-space-8);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  font-family: inherit;
+  font-size: var(--grimoire-text-s);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.grimoire-child-agent-stack button.grimoire-child-agent-older:hover {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+  box-shadow: none;
+}
+
 .grimoire-child-agent-tool[hidden],
+.grimoire-child-agent-tools[hidden],
 .grimoire-child-agent-body[hidden] {
   display: none;
 }

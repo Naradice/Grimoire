@@ -1,3 +1,4 @@
+import type { OwnedAgentSummary } from '../../../core/agents/AgentCoordinator';
 import type { SubagentInfo } from '../../../core/types';
 import type GrimoirePlugin from '../../../main';
 import { toBackgroundAgentCards } from './tabBackgroundAgents';
@@ -112,15 +113,14 @@ export async function durableAgentsRunning(
     return false;
   }
   const owner = { kind: 'conversation' as const, ownerId: conversationId };
-  const cached = runtime.agents.runningOwnedAgents(owner);
-  if (cached !== undefined) {
-    return cached;
+  // Only a "no" can be taken from the copy as it stands. A "yes" may be an
+  // agent that ended with no turn to report it to, and unknown means this
+  // process has not read this owner's agents: both are settled by reading.
+  if (runtime.agents.runningOwnedAgents(owner) === false) {
+    return false;
   }
-  // Unknown means this process has not read this owner's agents. Reading them
-  // is what makes the negative answer sayable, and it is asked once per
-  // conversation — every write afterwards keeps the copy current.
   try {
-    return (await runtime.agents.listOwnedAgents(owner)).some(agent => !agent.terminal);
+    return (await listSettledAgents(tab, plugin, conversationId)).some(agent => !agent.terminal);
   } catch {
     // A vault that cannot be read cannot prove a turn is safe to end. The hook
     // reads a thrown answer as "still running", and so does this.
@@ -128,14 +128,62 @@ export async function durableAgentsRunning(
   }
 }
 
+/** The conversation's agents, after ending those the provider says are over. */
+async function listSettledAgents(
+  tab: TabData,
+  plugin: GrimoirePlugin,
+  conversationId: string,
+): Promise<readonly OwnedAgentSummary[]> {
+  const agents = plugin.getApplicationRuntimeOrNull()!.agents;
+  const owner = { kind: 'conversation' as const, ownerId: conversationId };
+  const listed = await agents.listOwnedAgents(owner);
+  return await finishAgentsTheProviderHasEnded(tab, plugin, conversationId, listed)
+    ? agents.listOwnedAgents(owner)
+    : listed;
+}
+
 /**
- * Redraws the card from what the vault holds for this conversation.
+ * Ends the records of agents the provider says are over, and answers whether
+ * there was one.
  *
- * **Read every time rather than kept**, because the point is the records: an
- * agent this tab never saw — started in a tab that has since closed, or before
- * a reload — is in no live map anywhere, and reading is the only way it appears
- * at all.
+ * An agent that finishes after the reply which started it has ended is reported
+ * to no turn, so its record stayed running: Claude's `Stop` hook went on
+ * refusing to end turns for it, and the next load wrote it off as failed. A
+ * read that fails changes nothing, which leaves the answer on the safe side.
  */
+export async function finishAgentsTheProviderHasEnded(
+  tab: TabData,
+  plugin: GrimoirePlugin,
+  conversationId: string,
+  agents: readonly OwnedAgentSummary[],
+): Promise<boolean> {
+  const runtime = plugin.getApplicationRuntimeOrNull?.();
+  const running = agents.filter(agent => !agent.terminal && agent.nativeAgentRef);
+  if (!runtime || running.length === 0) return false;
+  let ended = false;
+  try {
+    const reader = await plugin.resolveSubagentReader?.(tab.providerId, conversationId);
+    if (!reader) return false;
+    const finished = new Map((await reader()).records
+      .filter(record => record.finished)
+      .map(record => [record.id, record]));
+    for (const agent of running) {
+      const record = finished.get(agent.nativeAgentRef!);
+      if (!record) continue;
+      await runtime.agentRecorder.finish({
+        conversationId,
+        nativeAgentRef: record.id,
+        providerId: tab.providerId,
+        ...(record.lastText ? { resultText: record.lastText } : {}),
+      });
+      ended = true;
+    }
+  } catch {
+    // The records stand as they were.
+  }
+  return ended;
+}
+
 /**
  * Refreshes in flight or queued, per tab.
  *
@@ -148,6 +196,14 @@ export async function durableAgentsRunning(
  */
 const refreshing = new WeakMap<TabData, { running: Promise<void>; queued: boolean }>();
 
+/**
+ * Redraws the card from what the vault holds for this conversation.
+ *
+ * **Read every time rather than kept**, because the point is the records: an
+ * agent this tab never saw — started in a tab that has since closed, or before
+ * a reload — is in no live map anywhere, and reading is the only way it appears
+ * at all.
+ */
 export function refreshBackgroundAgentCard(
   tab: TabData,
   plugin: GrimoirePlugin,
@@ -182,10 +238,7 @@ async function readBackgroundAgents(
     return;
   }
   try {
-    const agents = await runtime.agents.listOwnedAgents({
-      kind: 'conversation',
-      ownerId: conversationId,
-    });
+    const agents = await listSettledAgents(tab, plugin, conversationId);
     // **Re-read after the await, both of them.** The read is several file
     // reads, and in that window a tab can be closed or moved to another
     // conversation: the panel captured before it may be detached, and the list

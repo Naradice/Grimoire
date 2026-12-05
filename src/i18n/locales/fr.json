@@ -44,6 +44,7 @@
       "runningCount": "{count} en arrière-plan",
       "finished": "Travail en arrière-plan",
       "finishedOne": "terminé",
+      "unknownOne": "Résultat inconnu",
       "failedOne": "en échec",
       "runningOne": "en cours",
       "unobservable": "en cours, progression non communiquée"
@@ -238,6 +239,9 @@
     },
     "ui": {
       "agents": {
+        "toolCount": "{count} appels d’outils",
+        "showOlder": "Afficher {count} plus anciens",
+        "hideOlder": "Masquer les anciens",
         "daysAgo": "il y a {count} j",
         "empty": "Ce chat n’a lancé aucun sous-agent.",
         "finished": "Terminé",

@@ -76,3 +76,26 @@ describe('chat window tab DOM', () => {
     expect(container.querySelector('.grimoire-tab-badges')).toBeNull();
   });
 });
+
+describe('the transcript across view switches', () => {
+  it('comes back to where it was left, or to the end it was following', () => {
+    const tab = createTab({ plugin: createPluginHarness(), containerEl: createMockEl() });
+    const dom = tab.dom as any;
+    const scroller = dom.chatScrollEl;
+    scroller.clientHeight = 600;
+    scroller.scrollHeight = 5000;
+
+    scroller.scrollTop = 1200;
+    dom.sourcesPanelButtonEl.click();
+    expect(scroller.scrollTop).toBe(0);
+    dom.contextPanelButtonEl.click();
+    dom.chatPanelButtonEl.click();
+    expect(scroller.scrollTop).toBe(1200);
+
+    scroller.scrollTop = 4400;
+    dom.sourcesPanelButtonEl.click();
+    scroller.scrollHeight = 5800;
+    dom.chatPanelButtonEl.click();
+    expect(scroller.scrollTop).toBe(5800);
+  });
+});

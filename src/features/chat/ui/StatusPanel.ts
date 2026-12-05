@@ -29,7 +29,7 @@ export interface BackgroundAgentCard {
   readonly label: string;
   /** How it is going, in the provider's own terms of what is observable. */
   readonly detail: string;
-  readonly state: 'running' | 'succeeded' | 'failed';
+  readonly state: 'running' | 'succeeded' | 'failed' | 'unknown';
 }
 
 /**
@@ -249,7 +249,7 @@ export class StatusPanel {
       const icon = card.createSpan({ cls: 'grimoire-agent-card-icon' });
       setIcon(icon, agent.state === 'running' ? 'loader' : agent.state === 'succeeded'
         ? 'check'
-        : 'alert-circle');
+        : agent.state === 'unknown' ? 'circle-help' : 'alert-circle');
       card.createSpan({ cls: 'grimoire-agent-card-label', text: agent.label });
       // **What the provider lets anyone see, said out loud.** A card that
       // implied progress for a provider reporting none would be promising

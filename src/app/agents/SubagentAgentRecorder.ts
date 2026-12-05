@@ -88,6 +88,19 @@ export class SubagentAgentRecorder {
     }
   }
 
+  /**
+   * Ends an agent that was recorded as running, for a caller that learned from
+   * the provider's own records that it is over and has nothing but its id.
+   * Never throws, for the reason `observe` does not.
+   */
+  async finish(observation: Omit<SubagentObservation, 'goal' | 'status'>): Promise<void> {
+    try {
+      await this.appendTerminal({ ...observation, status: 'completed' });
+    } catch (error) {
+      this.options.report(error);
+    }
+  }
+
   private async record(observation: SubagentObservation): Promise<void> {
     // **Every id here is derived, and nothing is remembered.** A first version
     // minted the run id and cached it on this object, which failed in exactly
@@ -98,7 +111,6 @@ export class SubagentAgentRecorder {
     // because the cache is cleared when a run ends.
     const identity = this.identity(observation);
     const adoptionKey = nativeAgentAdoptionKey(`nad-${identity}`);
-    const instanceId = adoptedAgentInstanceId(adoptionKey);
     const runId = agentRunId(`agr-${identity}`);
 
     await this.options.coordinator.adoptNativeAgent({
@@ -123,6 +135,15 @@ export class SubagentAgentRecorder {
     if (observation.status === 'running') {
       return;
     }
+    await this.appendTerminal({ ...observation, status: observation.status });
+  }
+
+  private async appendTerminal(
+    observation: Omit<SubagentObservation, 'goal' | 'status'> & { status: 'completed' | 'error' },
+  ): Promise<void> {
+    const identity = this.identity(observation);
+    const instanceId = adoptedAgentInstanceId(nativeAgentAdoptionKey(`nad-${identity}`));
+    const runId = agentRunId(`agr-${identity}`);
     const completedAt = (this.options.now ?? Date.now)();
     await this.options.coordinator.appendResult({
       // Derived too, so a second terminal observation of the same agent writes
@@ -171,7 +192,9 @@ export class SubagentAgentRecorder {
    * collision is permanent: the coordinator refuses the mismatched adoption and
    * that agent is never recorded at all.
    */
-  private identity(observation: SubagentObservation): string {
+  private identity(
+    observation: Pick<SubagentObservation, 'providerId' | 'conversationId' | 'nativeAgentRef'>,
+  ): string {
     return createHash('sha256')
       .update(`${observation.providerId}\u0000${observation.conversationId}\u0000${observation.nativeAgentRef}`)
       .digest('hex')

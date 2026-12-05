@@ -31,10 +31,17 @@ function cardState(agent: OwnedAgentSummary): BackgroundAgentCard['state'] {
   if (!agent.terminal) {
     return 'running';
   }
+  if (agent.terminal.kind === 'indeterminate') {
+    return 'unknown';
+  }
   return agent.terminal.kind === 'succeeded' ? 'succeeded' : 'failed';
 }
 
 function describe(agent: OwnedAgentSummary): string {
+  // Nobody saw how it ended, which is not the same as seeing it fail.
+  if (agent.terminal?.kind === 'indeterminate') {
+    return t('chat.agents.unknownOne');
+  }
   if (agent.terminal) {
     return agent.terminal.kind === 'succeeded'
       ? t('chat.agents.finishedOne')

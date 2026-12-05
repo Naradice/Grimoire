@@ -12,6 +12,8 @@ import { getToolLabel } from '../rendering/ToolCallRenderer';
  */
 const QUIET_AFTER_MS = 10 * 60 * 1000;
 const REFRESH_MS = 3000;
+/** Ended agents shown before the rest are folded away; running ones always show. */
+const SHOWN_ENDED = 5;
 
 export type SubagentRecordReader = () => Promise<ProviderSubagentListing>;
 export type SubagentCardState = 'running' | 'quiet' | 'finished';
@@ -37,6 +39,7 @@ interface Card {
   readonly metaEl: HTMLElement;
   readonly toolEl: HTMLElement;
   readonly bodyEl: HTMLElement;
+  readonly toolsEl: HTMLElement;
   readonly labelEl: HTMLElement;
   readonly textEl: HTMLElement;
   expanded: boolean;
@@ -71,6 +74,9 @@ const STATE_LABELS = {
 export class SubagentsPanel {
   private readonly cards = new Map<string, Card>();
   private noteEl: HTMLElement | null = null;
+  private olderEl: HTMLButtonElement | null = null;
+  private showOlder = false;
+  private listing: ProviderSubagentListing | null = null;
   private timer: number | null = null;
   private refreshing: Promise<void> | null = null;
   private destroyed = false;
@@ -130,7 +136,14 @@ export class SubagentsPanel {
     const running = records.filter(record => subagentCardState(record, now) === 'running').length;
     this.deps.countEl.setText(t('chat.ui.agents.runningCount', { running, total: records.length }));
 
-    const present = new Set(records.map(record => record.id));
+    this.listing = listing;
+    let ended = 0;
+    const shown = records.filter(record => (
+      subagentCardState(record, now) === 'running' || this.showOlder || ++ended <= SHOWN_ENDED
+    ));
+    const folded = records.length - running - Math.min(SHOWN_ENDED, records.length - running);
+
+    const present = new Set(shown.map(record => record.id));
     for (const [id, card] of this.cards) {
       if (!present.has(id)) {
         card.el.remove();
@@ -138,7 +151,7 @@ export class SubagentsPanel {
       }
     }
 
-    records.forEach((record, index) => {
+    shown.forEach((record, index) => {
       const card = this.cards.get(record.id) ?? this.createCard(record);
       card.record = record;
       // Moved only where it is out of place: a node that is re-inserted drops focus.
@@ -151,6 +164,7 @@ export class SubagentsPanel {
       this.updateCard(card, now);
     });
 
+    this.setOlder(folded);
     this.setNote(listing.unreadable > 0
       ? t('chat.ui.agents.unreadable', { count: listing.unreadable })
       : records.length === 0 ? t('chat.ui.agents.empty') : null);
@@ -168,10 +182,11 @@ export class SubagentsPanel {
     const toolEl = el.createDiv({ cls: 'grimoire-child-agent-tool' });
     const bodyEl = el.createDiv({ cls: 'grimoire-child-agent-body' });
     bodyEl.hidden = true;
+    const toolsEl = bodyEl.createDiv({ cls: 'grimoire-child-agent-tools' });
     const labelEl = bodyEl.createDiv({ cls: 'grimoire-child-agent-label' });
     const textEl = bodyEl.createDiv({ cls: 'grimoire-child-agent-text' });
     const card: Card = {
-      el, headerEl, titleEl, metaEl, toolEl, bodyEl, labelEl, textEl,
+      el, headerEl, titleEl, metaEl, toolEl, bodyEl, toolsEl, labelEl, textEl,
       expanded: false,
       record,
       renderedText: null,
@@ -192,19 +207,30 @@ export class SubagentsPanel {
     card.metaEl.setText([
       t(STATE_LABELS[state]),
       t('chat.ui.agents.lastActivity', { time: elapsed(record.lastActivityAt, now) }),
+      t('chat.ui.agents.toolCount', { count: record.toolCount }),
       record.agentType,
     ].filter(Boolean).join(' · '));
 
-    const tool = state === 'finished' ? null : record.lastTool;
-    card.toolEl.setText(tool ? getToolLabel(tool.name, { ...tool.input }) : '');
-    card.toolEl.hidden = !tool;
+    // Closed, the newest tool; open, the last few, which is what shows movement
+    // in an agent that works for minutes without writing a sentence.
+    const tools = state === 'finished'
+      ? []
+      : record.recentTools.map(tool => getToolLabel(tool.name, { ...tool.input }));
+    const newest = card.expanded ? undefined : tools.at(-1);
+    card.toolEl.setText(newest ?? '');
+    card.toolEl.hidden = !newest;
 
     card.headerEl.setAttribute('aria-expanded', String(card.expanded));
     card.bodyEl.hidden = !card.expanded;
     if (!card.expanded) return;
+    card.toolsEl.setText(tools.join('\n'));
+    card.toolsEl.hidden = tools.length === 0;
     card.labelEl.setText(state === 'finished'
       ? t('chat.ui.agents.report')
-      : t('chat.ui.agents.latestMessage'));
+      : [
+        t('chat.ui.agents.latestMessage'),
+        record.lastTextAt === null ? null : elapsed(record.lastTextAt, now),
+      ].filter(Boolean).join(' · '));
     const text = record.lastText ?? t('chat.ui.agents.noText');
     if (card.renderedText !== text) {
       card.renderedText = text;
@@ -215,6 +241,31 @@ export class SubagentsPanel {
   private clearCards(): void {
     for (const card of this.cards.values()) card.el.remove();
     this.cards.clear();
+    this.olderEl?.remove();
+    this.olderEl = null;
+  }
+
+  private setOlder(folded: number): void {
+    if (folded <= 0) {
+      this.olderEl?.remove();
+      this.olderEl = null;
+      return;
+    }
+    if (!this.olderEl) {
+      this.olderEl = this.deps.listEl.createEl('button', {
+        cls: 'grimoire-child-agent-older',
+        attr: { type: 'button' },
+      });
+      this.olderEl.addEventListener('click', () => {
+        this.showOlder = !this.showOlder;
+        if (this.listing) this.render(this.listing);
+      });
+    }
+    this.olderEl.setText(this.showOlder
+      ? t('chat.ui.agents.hideOlder')
+      : t('chat.ui.agents.showOlder', { count: folded }));
+    this.olderEl.setAttribute('aria-expanded', String(this.showOlder));
+    this.deps.listEl.appendChild(this.olderEl);
   }
 
   /** The line under the list: empty, partly unreadable, or not readable at all. */

@@ -1,6 +1,7 @@
 import type { SubagentInfo } from '@/core/types';
 import {
   durableAgentsRunning,
+  finishAgentsTheProviderHasEnded,
   recordDurableSubagent,
   refreshBackgroundAgentCard,
 } from '@/features/chat/tabs/tabDurableSubagents';
@@ -301,5 +302,48 @@ describe('recording a durable subagent', () => {
     );
 
     expect(observed).toEqual([]);
+  });
+});
+
+describe('agents that ended after their turn', () => {
+  function harness(records: unknown[]) {
+    const finish = jest.fn(async () => {});
+    const tab = { providerId: 'claude' as const, state: { currentConversationId: 'conv-1' } };
+    const plugin = {
+      getApplicationRuntimeOrNull: () => ({
+        agentRecorder: { finish },
+      }),
+      resolveSubagentReader: async () => async () => ({ records, unreadable: 0 }),
+    };
+    const agents = [
+      { nativeAgentRef: 'done' },
+      { nativeAgentRef: 'busy' },
+      { nativeAgentRef: 'ended-already', terminal: { kind: 'succeeded' } },
+    ] as never;
+    return { agents, finish, plugin, tab };
+  }
+
+  it('ends only the running records the provider says are over', async () => {
+    const { agents, finish, plugin, tab } = harness([
+      { id: 'done', finished: true, lastText: 'Passed.' },
+      { id: 'busy', finished: false, lastText: 'Working.' },
+      { id: 'ended-already', finished: true, lastText: 'Old.' },
+    ]);
+
+    await expect(finishAgentsTheProviderHasEnded(tab as never, plugin as never, 'conv-1', agents))
+      .resolves.toBe(true);
+
+    expect(finish.mock.calls).toEqual([[{
+      conversationId: 'conv-1', nativeAgentRef: 'done', providerId: 'claude', resultText: 'Passed.',
+    }]]);
+  });
+
+  it('changes nothing where the provider cannot be read', async () => {
+    const { agents, finish, plugin, tab } = harness([]);
+    plugin.resolveSubagentReader = async () => async () => { throw new Error('EACCES'); };
+
+    await expect(finishAgentsTheProviderHasEnded(tab as never, plugin as never, 'conv-1', agents))
+      .resolves.toBe(false);
+    expect(finish).not.toHaveBeenCalled();
   });
 });

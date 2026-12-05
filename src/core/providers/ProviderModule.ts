@@ -301,9 +301,17 @@ export interface ProviderSubagentRecord {
   readonly finished: boolean;
   readonly startedAt: number | null;
   readonly lastActivityAt: number;
-  readonly lastTool: { readonly name: string; readonly input: Readonly<Record<string, unknown>> } | null;
+  readonly toolCount: number;
+  /** The last few tools it used, oldest first. */
+  readonly recentTools: readonly ProviderSubagentToolUse[];
   /** The newest text it wrote: its report once finished. */
   readonly lastText: string | null;
+  readonly lastTextAt: number | null;
+}
+
+export interface ProviderSubagentToolUse {
+  readonly name: string;
+  readonly input: Readonly<Record<string, unknown>>;
 }
 
 export interface ProviderSubagentListing {

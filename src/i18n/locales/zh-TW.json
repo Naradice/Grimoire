@@ -44,6 +44,7 @@
       "runningCount": "{count} 個在背景執行",
       "finished": "背景工作",
       "finishedOne": "已完成",
+      "unknownOne": "結果未知",
       "failedOne": "已失敗",
       "runningOne": "執行中",
       "unobservable": "執行中，未回報進度"
@@ -238,6 +239,9 @@
     },
     "ui": {
       "agents": {
+        "toolCount": "{count} 次工具呼叫",
+        "showOlder": "顯示更早的 {count} 個",
+        "hideOlder": "隱藏更早的",
         "daysAgo": "{count} 天前",
         "empty": "此聊天尚未啟動任何子代理。",
         "finished": "已完成",

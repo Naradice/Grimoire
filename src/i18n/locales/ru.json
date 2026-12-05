@@ -44,6 +44,7 @@
       "runningCount": "{count} выполняется в фоне",
       "finished": "Фоновая работа",
       "finishedOne": "завершено",
+      "unknownOne": "Исход неизвестен",
       "failedOne": "ошибка",
       "runningOne": "выполняется",
       "unobservable": "выполняется, прогресс не сообщается"
@@ -238,6 +239,9 @@
     },
     "ui": {
       "agents": {
+        "toolCount": "вызовов инструментов: {count}",
+        "showOlder": "Показать более ранние: {count}",
+        "hideOlder": "Скрыть более ранние",
         "daysAgo": "{count} дн. назад",
         "empty": "В этом чате субагенты не запускались.",
         "finished": "Завершён",

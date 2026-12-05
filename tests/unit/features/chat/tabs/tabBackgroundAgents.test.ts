@@ -79,3 +79,23 @@ describe('background agent cards', () => {
     expect(toBackgroundAgentCards([summary({ state: 'waiting' })])[0]?.state).toBe('running');
   });
 });
+
+describe('an agent whose end nobody saw', () => {
+  it('is not drawn as a failure', () => {
+    const [card] = toBackgroundAgentCards([{
+      agentInstanceId: 'agi-1' as never,
+      agentRunId: 'agr-1' as never,
+      providerId: 'claude',
+      goalRef: 'developer-ab12cd34',
+      state: 'indeterminate',
+      attempt: 1,
+      observation: 'terminal-only',
+      startedAt: 1,
+      updatedAt: 2,
+      terminal: { kind: 'indeterminate', reason: 'effects-unknown', occurredAt: 3 },
+    }]);
+
+    expect(card?.state).toBe('unknown');
+    expect(card?.detail).toBe('Outcome unknown');
+  });
+});

@@ -44,6 +44,7 @@
       "runningCount": "バックグラウンドで {count} 件実行中",
       "finished": "バックグラウンド処理",
       "finishedOne": "完了",
+      "unknownOne": "結果不明",
       "failedOne": "失敗",
       "runningOne": "実行中",
       "unobservable": "実行中、進捗は報告されません"
@@ -238,6 +239,9 @@
     },
     "ui": {
       "agents": {
+        "toolCount": "ツール {count} 回",
+        "showOlder": "以前の {count} 件を表示",
+        "hideOlder": "以前のものを隠す",
         "daysAgo": "{count}日前",
         "empty": "このチャットではサブエージェントを起動していません。",
         "finished": "完了",

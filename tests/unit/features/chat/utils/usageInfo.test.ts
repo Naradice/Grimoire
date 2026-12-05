@@ -1,4 +1,4 @@
-import { calculateUsagePercentage, recalculateUsageForModel } from '@/features/chat/utils/usageInfo';
+import { calculateUsagePercentage, carryReportedContextWindow, recalculateUsageForModel } from '@/features/chat/utils/usageInfo';
 import { DEFAULT_CODEX_PRIMARY_MODEL } from '@/providers/codex/types/models';
 
 describe('usageInfo', () => {
@@ -52,5 +52,25 @@ describe('usageInfo', () => {
         percentage: 50,
       });
     });
+  });
+});
+
+describe('carryReportedContextWindow', () => {
+  const reported = {
+    model: 'default', inputTokens: 1, contextTokens: 188_000, contextWindow: 1_000_000,
+    contextWindowIsAuthoritative: true, percentage: 19,
+  };
+  const guessed = { model: 'default', inputTokens: 1, contextTokens: 190_000, contextWindow: 200_000, percentage: 95 };
+
+  it('keeps the window the provider reported for the next turn of that model', () => {
+    expect(carryReportedContextWindow(reported, guessed))
+      .toMatchObject({ contextWindow: 1_000_000, contextWindowIsAuthoritative: true, percentage: 19 });
+  });
+
+  it('lets another model, or a newly reported window, speak for itself', () => {
+    expect(carryReportedContextWindow(reported, { ...guessed, model: 'haiku' })).toMatchObject({ contextWindow: 200_000 });
+    expect(carryReportedContextWindow(reported, { ...guessed, contextWindowIsAuthoritative: true }))
+      .toMatchObject({ contextWindow: 200_000 });
+    expect(carryReportedContextWindow(null, guessed)).toBe(guessed);
   });
 });

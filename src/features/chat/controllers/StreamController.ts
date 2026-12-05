@@ -91,7 +91,7 @@ import {
 } from '../services/TurnFeedbackMetrics';
 import type { ChatState } from '../state/ChatState';
 import type { FileContextManager } from '../ui/FileContext';
-import { resolveContextUsage } from '../utils/usageInfo';
+import { carryReportedContextWindow, resolveContextUsage } from '../utils/usageInfo';
 
 export interface StreamControllerDeps {
   plugin: GrimoirePlugin;
@@ -321,9 +321,12 @@ export class StreamController {
         }
         if (!state.ignoreUsageUpdates) {
           const activeModel = this.getActiveProviderModel(msg);
-          state.usage = activeModel && !chunk.usage.model
-            ? { ...chunk.usage, model: activeModel }
-            : chunk.usage;
+          state.usage = carryReportedContextWindow(
+            state.usage,
+            activeModel && !chunk.usage.model
+              ? { ...chunk.usage, model: activeModel }
+              : chunk.usage,
+          );
           const providerId = this.deps.getAgentService?.()?.providerId;
           if (providerId && activeModel) {
             const settings = this.deps.getActiveProviderSettings?.()

@@ -1748,6 +1748,10 @@ export function wireTabInputEvents(tab: TabData, plugin: GrimoirePlugin): void {
   const isAutoScrollAllowed = (): boolean => plugin.settings.enableAutoScroll ?? true;
 
   const scrollHandler = () => {
+    // Another view scrolling is not the reader leaving the transcript's end.
+    const view = dom.contentEl.dataset.panelView;
+    if (view && view !== 'chat') return;
+
     if (!isAutoScrollAllowed()) {
       if (reEnableTimeout) {
         window.clearTimeout(reEnableTimeout);

@@ -647,7 +647,11 @@ sub agents a chat started (Claude today). It is framed like Sources and Context:
 with a running and total count, then one card per agent, separated by a rule. A card is a head that
 opens it — an accent dot while running, a ghost dot otherwise, and the agent's description — over a
 line that says the state **in words** and when the agent last wrote, and, while unfinished, the last
-tool it used in mono. Opening it shows the newest text it wrote: its report once finished.
+tool it used in mono. Opening it shows the last few tools while it works and the newest text it wrote:
+its report once finished.
+
+Running agents always show. Of the ended ones the newest five do, and a text button under the list
+opens the rest: a conversation that delegates all day would otherwise bury the ones at work.
 
 "Running" is claimed only for an unfinished agent that wrote within ten minutes. After that the card
 says "No recent activity", because a missing finish record cannot tell a long command from a process

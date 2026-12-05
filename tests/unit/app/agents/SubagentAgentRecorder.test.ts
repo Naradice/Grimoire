@@ -51,6 +51,21 @@ describe('subagent agent recorder', () => {
     };
   }
 
+  it('ends an agent known to be over by its id alone', async () => {
+    const { coordinator, recorder, reported } = createRecorder();
+    await recorder.observe(running());
+
+    await recorder.finish({
+      nativeAgentRef: 'agent_abc123', conversationId: 'conv-1', providerId: 'claude', resultText: 'Done.',
+    });
+
+    expect(reported).toEqual([]);
+    await expect(coordinator.listOwnedAgents({ kind: 'conversation', ownerId: 'conv-1' }))
+      .resolves.toEqual([expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'succeeded' }),
+      })]);
+  });
+
   it('records a provider-launched agent as one the conversation owns', async () => {
     const { coordinator, recorder, reported } = createRecorder();
 

@@ -3,6 +3,7 @@ import { setIcon } from 'obsidian';
 import { t } from '../../../i18n/i18n';
 import { markDecorative } from '../../../shared/components/activatable';
 import { createInputResizeHandle } from '../ui/inputResizeHandle';
+import { AUTO_SCROLL_BOTTOM_THRESHOLD_PX } from './tabScroll';
 import type { TabDOMElements, TabPanelView } from './types';
 
 /** The glyph each panel is recognised by, before its word is read. */
@@ -168,7 +169,21 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     context: contextPanelButtonEl,
     agents: agentsPanelButtonEl,
   };
+  /*
+   * The views share one scroller, so the transcript's place is kept while
+   * another is open. Without it, coming back landed on the first message.
+   */
+  let transcriptPlace = { top: 0, atBottom: true };
   const setPanelView = (view: TabPanelView): void => {
+    const previous = contentEl.dataset.panelView;
+    if (view === previous) return;
+    if (previous === 'chat') {
+      const { scrollTop, scrollHeight, clientHeight } = chatScrollEl;
+      transcriptPlace = {
+        top: scrollTop,
+        atBottom: scrollHeight - scrollTop - clientHeight <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX,
+      };
+    }
     contentEl.dataset.panelView = view;
     for (const [name, panelEl] of Object.entries(panelViews) as [TabPanelView, HTMLElement][]) {
       const isActive = name === view;
@@ -177,6 +192,10 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
       panelButtons[name].toggleClass('is-active', isActive);
       panelButtons[name].setAttribute('aria-pressed', String(isActive));
     }
+    // A transcript that was following its end goes to the end it has now.
+    chatScrollEl.scrollTop = view !== 'chat'
+      ? 0
+      : transcriptPlace.atBottom ? chatScrollEl.scrollHeight : transcriptPlace.top;
   };
   chatPanelButtonEl.addEventListener('click', () => setPanelView('chat'));
   sourcesPanelButtonEl.addEventListener('click', () => setPanelView('sources'));

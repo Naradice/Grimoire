@@ -21,9 +21,13 @@ const TRANSCRIPT_NAME = /^agent-([a-zA-Z0-9_-]{1,128})\.(jsonl|meta\.json)$/;
 interface TranscriptSummary {
   readonly startedAt: number | null;
   readonly lastAt: number | null;
-  readonly lastTool: ProviderSubagentRecord['lastTool'];
+  readonly toolCount: number;
+  readonly recentTools: ProviderSubagentRecord['recentTools'];
   readonly lastText: string | null;
+  readonly lastTextAt: number | null;
 }
+
+const RECENT_TOOLS = 5;
 
 interface CachedTranscript {
   readonly mtimeMs: number;
@@ -54,8 +58,10 @@ function summarizeTranscript(content: string): TranscriptSummary | null {
   let entries = 0;
   let startedAt: number | null = null;
   let lastAt: number | null = null;
-  let lastTool: TranscriptSummary['lastTool'] = null;
+  let toolCount = 0;
+  const recentTools: ProviderSubagentRecord['recentTools'][number][] = [];
   let lastText: string | null = null;
+  let lastTextAt: number | null = null;
 
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
@@ -81,14 +87,22 @@ function summarizeTranscript(content: string): TranscriptSummary | null {
     for (const block of blocks) {
       if (!isRecord(block)) continue;
       if (block.type === 'text') {
-        lastText = text(block.text) ?? lastText;
+        const said = text(block.text);
+        if (said) {
+          lastText = said;
+          lastTextAt = Number.isNaN(at) ? null : at;
+        }
       } else if (block.type === 'tool_use' && typeof block.name === 'string') {
-        lastTool = { name: block.name, input: isRecord(block.input) ? block.input : {} };
+        toolCount += 1;
+        recentTools.push({ name: block.name, input: isRecord(block.input) ? block.input : {} });
+        if (recentTools.length > RECENT_TOOLS) recentTools.shift();
       }
     }
   }
 
-  return entries === 0 && content.trim() ? null : { startedAt, lastAt, lastTool, lastText };
+  return entries === 0 && content.trim()
+    ? null
+    : { startedAt, lastAt, toolCount, recentTools, lastText, lastTextAt };
 }
 
 export class ClaudeSubagentRecordReader {
@@ -185,8 +199,10 @@ export class ClaudeSubagentRecordReader {
       finished: meta?.finished ?? false,
       startedAt: summary.startedAt,
       lastActivityAt: summary.lastAt ?? mtimeMs,
-      lastTool: summary.lastTool,
+      toolCount: summary.toolCount,
+      recentTools: summary.recentTools,
       lastText: summary.lastText,
+      lastTextAt: summary.lastTextAt,
     };
   }
 

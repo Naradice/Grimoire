@@ -13,8 +13,10 @@ function record(overrides: Partial<ProviderSubagentRecord>): ProviderSubagentRec
     finished: false,
     startedAt: NOW - 600_000,
     lastActivityAt: NOW - 60_000,
-    lastTool: null,
+    toolCount: 0,
+    recentTools: [],
     lastText: 'Working on it.',
+    lastTextAt: NOW - 120_000,
     ...overrides,
   };
 }
@@ -60,6 +62,44 @@ describe('SubagentsPanel', () => {
     records = [records[0]];
     await view.panel.refresh();
     expect(view.titles()).toEqual(['QA']);
+  });
+
+  it('folds away ended agents past the newest five, never a running one', async () => {
+    const records = [
+      ...Array.from({ length: 8 }, (_, index) => record({
+        id: `done-${index}`, description: `Done ${index}`, finished: true, startedAt: NOW - index * 1000,
+      })),
+      record({ id: 'live', description: 'Live', startedAt: NOW - 900_000 }),
+    ];
+    const view = setup(() => ({ records, unreadable: 0 }));
+
+    await view.panel.refresh();
+    expect(view.titles()).toEqual(['Live', 'Done 0', 'Done 1', 'Done 2', 'Done 3', 'Done 4']);
+
+    view.listEl.querySelector('.grimoire-child-agent-older').click();
+    expect(view.titles()).toHaveLength(9);
+
+    view.listEl.querySelector('.grimoire-child-agent-older').click();
+    expect(view.titles()).toHaveLength(6);
+  });
+
+  it('shows the last tools of an agent that has written nothing for a while', async () => {
+    const view = setup(() => ({
+      records: [record({
+        toolCount: 36,
+        recentTools: [
+          { name: 'Bash', input: { command: 'git status' } },
+          { name: 'Bash', input: { command: 'npm test' } },
+        ],
+      })],
+      unreadable: 0,
+    }));
+    await view.panel.refresh();
+    expect(view.listEl.querySelector('.grimoire-child-agent-tool').textContent).toBe('Bash: npm test');
+
+    view.listEl.querySelector('.grimoire-child-agent-header').click();
+    expect(view.listEl.querySelector('.grimoire-child-agent-tools').textContent)
+      .toBe(['Bash: git status', 'Bash: npm test'].join('\n'));
   });
 
   it('draws the report only once a card is opened, and not again until it changes', async () => {

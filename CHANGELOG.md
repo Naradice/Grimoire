@@ -6,7 +6,7 @@ User-facing changes by release.
 
 ### Added
 
-- An Agents view beside Chat, Sources and Context lists the sub agents a Claude chat has started: whether each is running or finished, when it last wrote, what it is doing, and its report. It reads Claude Code's own records, so it still answers after the reply that started them has ended, and after a reload.
+- An Agents view beside Chat, Sources and Context lists the sub agents a Claude chat has started: whether each is running or finished, when it last wrote, what it is doing, and its report. Older ones fold away behind a button. It reads Claude Code's own records, so it still answers after the reply that started them has ended, and after a reload.
 - Pass external folders to Antigravity (`--add-dir`) and Gemini CLI (`--include-directories`), as Claude Code and Codex already received them. Changing the folders restarts the CLI process. An Antigravity CLI without `--add-dir` gets none, and Gemini cannot be given a folder whose path contains a comma.
 - Show each chat tab's shortened title in place of its number when the pane is wide, such as in a main tab. A narrow sidebar keeps the numbers.
 - Add "Add path to Grimoire chat" to the menu of files and folders in the file explorer. It writes the `@` path into the composer; a folder is named, not expanded into its files.
@@ -18,6 +18,9 @@ User-facing changes by release.
 
 ### Fixed
 
+- A background sub agent that finished after the reply which started it no longer stays recorded as running, which kept Claude from ending later turns and showed it as failed after a reload. An agent whose end nobody saw now reads as outcome unknown.
+- Coming back to Chat from another view keeps your place in the conversation instead of landing on the first message.
+- The context gauge keeps the window Claude reported while the next reply is written, rather than falling back to a smaller guess and reading near full.
 - A Claude answer that starts on its own, after a background command or subagent finishes, is now kept in the conversation. Before, it was dropped, and one that was being written while you sent a message ended your turn, so the reply to your message never appeared.
 - Apply each streamed event once when writing control records is slow, such as in a synced folder. Earlier tool calls and thoughts could be applied again during an answer, which broke its text into fragments.
 - Wait and retry when another program, such as a sync client or a virus scanner, briefly holds one of Grimoire's vault files, instead of failing with `EBUSY`. A leftover backup that stays held no longer fails a write that was saved.

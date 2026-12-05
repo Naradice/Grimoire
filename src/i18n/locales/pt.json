@@ -44,6 +44,7 @@
       "runningCount": "{count} em segundo plano",
       "finished": "Trabalho em segundo plano",
       "finishedOne": "concluído",
+      "unknownOne": "Resultado desconhecido",
       "failedOne": "com erro",
       "runningOne": "em execução",
       "unobservable": "em execução, sem relato de progresso"
@@ -238,6 +239,9 @@
     },
     "ui": {
       "agents": {
+        "toolCount": "{count} usos de ferramentas",
+        "showOlder": "Mostrar {count} anteriores",
+        "hideOlder": "Ocultar anteriores",
         "daysAgo": "há {count} d",
         "empty": "Este chat não iniciou subagentes.",
         "finished": "Concluído",

@@ -58,8 +58,10 @@ describe('Claude sub agent records', () => {
           finished: true,
           startedAt: Date.parse('2026-12-05T13:00:01.000Z'),
           lastActivityAt: Date.parse('2026-12-05T13:00:02.000Z'),
-          lastTool: { name: 'Bash', input: { command: 'git status' } },
+          toolCount: 1,
+          recentTools: [{ name: 'Bash', input: { command: 'git status' } }],
           lastText: 'Passed.',
+          lastTextAt: Date.parse('2026-12-05T13:00:02.000Z'),
         }],
       });
   });
