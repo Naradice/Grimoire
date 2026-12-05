@@ -157,7 +157,7 @@ export class DeterministicFakeBackend implements ExecutionBackend, InteractionPo
   emitSession(
     executionSessionId: ExecutionSessionId,
     event: Extract<ExecutionEvent, {
-      readonly kind: 'connection-lost' | 'recovery-started' | 'recovered';
+      readonly kind: 'connection-lost' | 'recovery-started' | 'recovered' | 'background-turn';
     }>,
     options: Omit<FakeDeliveryOptions, 'scope'> = {},
   ): ProviderExecutionEvent {

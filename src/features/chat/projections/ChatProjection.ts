@@ -358,7 +358,8 @@ function reduceLiveContent(
 ): readonly ChatLiveItem[] {
   if (turn.run.terminal
     || envelope.scope.kind !== 'run'
-    || !isTransientExecutionEvent(envelope.event)) {
+    || !isTransientExecutionEvent(envelope.event)
+    || envelope.event.kind === 'background-turn') {
     return turn.live;
   }
   const event = envelope.event;

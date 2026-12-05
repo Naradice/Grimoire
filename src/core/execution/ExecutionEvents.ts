@@ -61,6 +61,22 @@ export type ExecutionEvent =
    * flip renders four things that are not one.
    */
   | { readonly kind: 'provider-content'; readonly payload: unknown }
+  /**
+   * An answer the provider wrote with no run of ours waiting for it.
+   *
+   * A CLI can start a turn on its own - a background command or subagent
+   * finishing wakes the model - and no run exists to carry what it says. It is
+   * published at session scope, whole, once that turn is over, and the
+   * conversation keeps it as an answer of its own. Transient like the other
+   * content: the control store keeps no transcript, and the conversation is
+   * where the words live.
+   */
+  | {
+    readonly kind: 'background-turn';
+    readonly text: string;
+    /** The answer in the provider's own terms, for a rewind or a fork. */
+    readonly providerMessageId?: string;
+  }
   | { readonly kind: 'thinking-activity' }
   | { readonly kind: 'tool-activity'; readonly toolCallId: string }
   | {
@@ -130,13 +146,15 @@ export type ExecutionEvent =
  */
 export type TransientExecutionEvent = Extract<
 ExecutionEvent,
-{ kind: 'output-delta' | 'provider-content' }
+{ kind: 'output-delta' | 'provider-content' | 'background-turn' }
 >;
 
 export function isTransientExecutionEvent(
   event: ExecutionEvent,
 ): event is TransientExecutionEvent {
-  return event.kind === 'output-delta' || event.kind === 'provider-content';
+  return event.kind === 'output-delta'
+    || event.kind === 'provider-content'
+    || event.kind === 'background-turn';
 }
 
 /** Adapter-owned normalized event before core sequence assignment. */

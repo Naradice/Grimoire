@@ -18,6 +18,7 @@ import type {
   ExecutionSessionRecord,
 } from '../../../core/execution/ExecutionControlRecords';
 import type {
+  ExecutionEvent,
   ExecutionEventEnvelope,
   ExecutionEventScope,
 } from '../../../core/execution/ExecutionEvents';
@@ -324,6 +325,8 @@ interface ConversationEntry {
   unobserve?: () => void;
   unobserveReconciliations?: () => void;
   active?: ActiveTurn;
+  /** Answers the provider gave unasked, written one at a time in arrival order. */
+  backgroundWrites?: Promise<void>;
   readonly queue: PendingTurn[];
   readonly listeners: Set<(projection: ChatProjection) => void>;
 }
@@ -1014,12 +1017,51 @@ export class ChatExecutionCoordinator {
     if (this.disposed) {
       return;
     }
+    if (envelope.event.kind === 'background-turn') {
+      this.saveBackgroundTurn(entry, envelope.eventId, envelope.occurredAt, envelope.event);
+      return;
+    }
     const active = entry.active;
     if (active && !active.dispatched) {
       active.buffered.push(envelope);
       return;
     }
     this.acceptEnvelope(entry, envelope);
+  }
+
+  /**
+   * Keeps an answer no turn of ours asked for.
+   *
+   * It belongs to the conversation rather than to a run, so it is stored as a
+   * message directly: there is no turn to project it into and no barrier that
+   * would otherwise write it. A turn that is running is left alone.
+   */
+  private saveBackgroundTurn(
+    entry: ConversationEntry,
+    eventId: string,
+    occurredAt: number,
+    event: Extract<ExecutionEvent, { readonly kind: 'background-turn' }>,
+  ): void {
+    const conversationId = entry.projection.conversationId;
+    const message = createAssistantMessage(
+      `assistant-${eventId}`, event.providerMessageId, event.text, occurredAt,
+    );
+    if (!message) return;
+    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+      const saved = await this.conversations.apply(
+        conversationId,
+        current => completeConversation(current, message, undefined, occurredAt),
+      );
+      if (this.disposed) return;
+      this.apply(entry, {
+        kind: 'conversation-loaded',
+        conversation: saved.conversation,
+        revision: saved.revision,
+      });
+    }).catch(() => {
+      // The provider's own transcript still holds it. Raising here would reach
+      // nobody, and must not stop the answers that follow.
+    });
   }
 
   private acceptEnvelope(entry: ConversationEntry, envelope: ExecutionEventEnvelope): void {

@@ -2092,3 +2092,144 @@ describe('Claude steering lifecycle', () => {
     await fixture.backend.dispose();
   });
 });
+
+describe('Claude turns the CLI starts on its own', () => {
+  function setup() {
+    return createFixture({
+      invocations: { first: invocation('message-1'), second: invocation('message-2') },
+    });
+  }
+
+  function cliInit(uuid: string, userMessageIds: readonly string[] = []): SDKMessage {
+    return {
+      ...initMessage('native-session'),
+      uuid,
+      ...(userMessageIds.length ? { user_message_uuids: userMessageIds } : {}),
+    } as unknown as SDKMessage;
+  }
+
+  function said(text: string, uuid: string, userMessageId?: string): SDKMessage {
+    return {
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text }] },
+      ...(userMessageId ? { user_message_uuid: userMessageId } : {}),
+      uuid,
+      session_id: 'native-session',
+    } as unknown as SDKMessage;
+  }
+
+  function notificationResult(text: string, uuid: string, userMessageId?: string): SDKMessage {
+    return {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: text,
+      origin: { kind: 'task-notification' },
+      ...(userMessageId ? { user_message_uuid: userMessageId } : {}),
+      uuid,
+      session_id: 'native-session',
+    } as unknown as SDKMessage;
+  }
+
+  function backgroundTurns(observed: readonly ProviderExecutionEvent[]) {
+    return observed.flatMap(({ event, scope }) => (
+      event.kind === 'background-turn'
+        ? [{ scope: scope.kind, text: event.text, providerMessageId: event.providerMessageId }]
+        : []
+    ));
+  }
+
+  async function afterFirstTurn() {
+    const fixture = setup();
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const first = collectEvents(session.createRun(request('1', 'first')));
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(resultMessage('message-1', 'started', 'result-1'));
+    await first;
+    return { fixture, session, observed };
+  }
+
+  it('reports a turn that arrives when no message is waiting', async () => {
+    const { fixture, session, observed } = await afterFirstTurn();
+    fixture.query.emit(cliInit('init-auto'));
+    fixture.query.emit(said('The background work finished.', 'assistant-auto'));
+    await flushPromises(30);
+    try {
+      // Its process must survive until the turn it is writing is over.
+      expect(await session.suspend?.()).toBe(false);
+      fixture.query.emit(notificationResult('The background work finished.', 'result-auto'));
+      await flushPromises(30);
+      expect(backgroundTurns(observed)).toEqual([{
+        scope: 'session', text: 'The background work finished.', providerMessageId: 'assistant-auto',
+      }]);
+      expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('does not end a waiting message with the result of a turn nobody asked for', async () => {
+    const fixture = setup();
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const events = collectEvents(session.createRun(request('1', 'first')));
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(said('A notification arrived.', 'assistant-auto'));
+    fixture.query.emit(notificationResult('A notification arrived.', 'result-auto'));
+    await flushPromises(30);
+    try {
+      expect(observed.some(event => event.event.kind === 'terminal')).toBe(false);
+      fixture.query.emit(resultMessage('message-1', 'your answer', 'result-1'));
+      expectTerminal(await events, 'succeeded', 'completed');
+      expect(fixture.stored.map(entry => entry.output)).toEqual(['your answer']);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('keeps a turn already running apart from a message sent during it', async () => {
+    const { fixture, session, observed } = await afterFirstTurn();
+    fixture.query.emit(cliInit('init-auto'));
+    fixture.query.emit(textDeltaMessage('The plan'));
+    await flushPromises(30);
+    const second = collectEvents(session.createRun(request('2', 'second')));
+    await waitFor(() => fixture.query.received.length === 2);
+    fixture.query.emit(said('The plan was approved.', 'assistant-auto'));
+    fixture.query.emit(notificationResult('The plan was approved.', 'result-auto'));
+    fixture.query.emit(cliInit('init-second', ['message-2']));
+    fixture.query.emit(said('Developer launched.', 'assistant-second', 'message-2'));
+    fixture.query.emit(resultMessage('message-2', 'Developer launched.', 'result-2'));
+    try {
+      const events = await second;
+      expectTerminal(events, 'succeeded', 'completed');
+      expect(backgroundTurns(observed).map(turn => turn.text)).toEqual(['The plan was approved.']);
+      expect(JSON.stringify(events)).not.toContain('The plan was approved.');
+      expect(JSON.stringify(events)).toContain('Developer launched.');
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('gives a running turn to the message folded into it', async () => {
+    const { fixture, session, observed } = await afterFirstTurn();
+    fixture.query.emit(cliInit('init-auto'));
+    fixture.query.emit(said('Checking the review.', 'assistant-auto'));
+    await flushPromises(30);
+    const second = collectEvents(session.createRun(request('2', 'second')));
+    await waitFor(() => fixture.query.received.length === 2);
+    fixture.query.emit(said('Checked, and answering you.', 'assistant-folded', 'message-2'));
+    fixture.query.emit(notificationResult('Checked, and answering you.', 'result-folded', 'message-2'));
+    try {
+      const events = await second;
+      expectTerminal(events, 'succeeded', 'completed');
+      expect(JSON.stringify(events)).toContain('Checking the review.');
+      expect(backgroundTurns(observed)).toEqual([]);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+});

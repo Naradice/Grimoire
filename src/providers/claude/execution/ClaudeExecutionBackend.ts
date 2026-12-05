@@ -753,6 +753,14 @@ class ClaudeExecutionSession implements ExecutionSession {
   private readonly taskFinalizations = new Map<string, NativeTaskFinalization>();
   private activeRun: ClaudeExecutionRun | undefined;
   private preparingRun: ClaudeExecutionRun | undefined;
+  /**
+   * What a turn that began with no message of ours waiting has said so far.
+   *
+   * The CLI wakes the model by itself when a background command or subagent
+   * finishes. A message sent while that turn is being written is answered by the
+   * turn after it, so its words are held here rather than given to the new run.
+   */
+  private heldTurn: SDKMessage[] | undefined;
   private nativeSessionRef: string | undefined;
   private query: ClaudeExecutionQuery | undefined;
   private messageChannel: ClaudeExecutionMessageChannel | undefined;
@@ -1088,7 +1096,7 @@ class ClaudeExecutionSession implements ExecutionSession {
    */
   async suspend(): Promise<boolean> {
     if (this.disposed) return true;
-    if (this.activeRun || this.preparingRun || this.controlTask
+    if (this.activeRun || this.preparingRun || this.controlTask || this.heldTurn
       || this.hasLiveNativeTasks()) {
       return false;
     }
@@ -1450,7 +1458,13 @@ class ClaudeExecutionSession implements ExecutionSession {
         this.seenResultMessageIds.add(messageId);
         trimOldestSetEntries(this.seenResultMessageIds, 2048);
       }
+      if (this.heldTurn && this.closeHeldTurn(message)) {
+        return;
+      }
       this.activeRun?.handleResult(message);
+      return;
+    }
+    if (this.holdMessage(message)) {
       return;
     }
     // Before anything is read out of it, and before the branches below start
@@ -1501,6 +1515,97 @@ class ClaudeExecutionSession implements ExecutionSession {
       return;
     }
     this.activeRun?.handleMessage(message);
+  }
+
+  /** Takes a main-thread message of a held turn; false where it should flow on. */
+  private holdMessage(message: SDKMessage): boolean {
+    if (message.type !== 'assistant' && message.type !== 'user' && message.type !== 'stream_event') {
+      return false;
+    }
+    if (message.parent_tool_use_id) {
+      return false;
+    }
+    if (!this.heldTurn) {
+      // Only the model speaking begins one, and only while no sent message is
+      // waiting: that is a turn the CLI started by itself.
+      if (message.type === 'user' || this.activeRun?.dispatchStarted) {
+        return false;
+      }
+      this.heldTurn = [];
+    }
+    if (this.activeRun?.isAnsweredBy(message)) {
+      // The waiting message was folded into this turn, so the turn is its own.
+      this.releaseHeldTurn();
+      return false;
+    }
+    this.heldTurn.push(message);
+    this.activeRun?.noteActivity();
+    return true;
+  }
+
+  private releaseHeldTurn(): void {
+    const held = this.heldTurn ?? [];
+    this.heldTurn = undefined;
+    for (const message of held) {
+      this.activeRun?.presentMessage(message);
+      this.activeRun?.handleMessage(message);
+    }
+  }
+
+  /** True where the held turn was nobody's, and has been published as such. */
+  private closeHeldTurn(result: Extract<SDKMessage, { type: 'result' }>): boolean {
+    if (this.activeRun?.isAnsweredBy(result)
+      || (!isSelfStartedResult(result) && correlatedUserMessageIds(result).length === 0)) {
+      // It was the waiting run's turn after all, or an older CLI that cannot
+      // say whose it was: nothing is lost, only late.
+      this.releaseHeldTurn();
+      return false;
+    }
+    if (!isSelfStartedResult(result)) {
+      // The tail of a turn that was given up on. It is neither this run's nor news.
+      this.heldTurn = undefined;
+      return false;
+    }
+    const held = this.heldTurn ?? [];
+    this.heldTurn = undefined;
+    this.publishBackgroundTurn(held, result);
+    return true;
+  }
+
+  private publishBackgroundTurn(
+    held: readonly SDKMessage[],
+    result: Extract<SDKMessage, { type: 'result' }>,
+  ): void {
+    const texts: string[] = [];
+    let providerMessageId: string | undefined;
+    for (const message of held) {
+      if (message.type !== 'assistant' || message.error) continue;
+      for (const block of message.message.content) {
+        if (block.type === 'text' && block.text.trim()) {
+          texts.push(block.text.trim());
+          providerMessageId = message.uuid;
+        }
+      }
+    }
+    const text = texts.join('\n\n')
+      || (result.subtype === 'success' && !result.is_error ? result.result.trim() : '');
+    if (!text) return;
+    this.publish({
+      backendId: CLAUDE_EXECUTION_DESCRIPTOR.backendId,
+      backendGeneration: this.config.backendGeneration,
+      executionSessionId: this.config.executionSessionId,
+      sessionInstanceId: this.sessionInstanceId,
+      // The result's own id: the conversation keys the saved answer on this, and
+      // a counter would repeat itself after a reload.
+      deliveryId: `background:${result.uuid}`,
+      occurredAt: (this.context.now ?? Date.now)(),
+      scope: { kind: 'session' },
+      event: {
+        kind: 'background-turn',
+        text,
+        ...(providerMessageId ? { providerMessageId } : {}),
+      },
+    });
   }
 
   private async captureNativeSession(sessionId: string): Promise<boolean> {
@@ -1806,6 +1911,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.messageChannel?.close();
     this.messageChannel = undefined;
     this.restartFingerprint = undefined;
+    this.heldTurn = undefined;
     this.backgroundTaskLevelIds.clear();
     query.close();
     this.activeRun?.handleConnectionLost();
@@ -1820,6 +1926,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.querySessionIntent = undefined;
     this.queryObservedSessionRef = undefined;
     this.appliedDynamic = {};
+    this.heldTurn = undefined;
     this.backgroundTaskLevelIds.clear();
     this.messageChannel?.close();
     this.messageChannel = undefined;
@@ -1831,6 +1938,21 @@ class ClaudeExecutionSession implements ExecutionSession {
   private isCurrentQuery(query: ClaudeExecutionQuery, generation: number): boolean {
     return this.query === query && this.queryGeneration === generation;
   }
+}
+
+/** Whether a result closes a turn that no person's message began. */
+function isSelfStartedResult(message: Extract<SDKMessage, { type: 'result' }>): boolean {
+  return message.origin !== undefined && message.origin.kind !== 'human';
+}
+
+/** The ids of the sends a frame says it answers; older CLIs name none. */
+function correlatedUserMessageIds(message: SDKMessage): string[] {
+  const frame = message as { user_message_uuid?: unknown; user_message_uuids?: unknown };
+  const single = typeof frame.user_message_uuid === 'string' ? frame.user_message_uuid.trim() : '';
+  const many = Array.isArray(frame.user_message_uuids)
+    ? frame.user_message_uuids.filter((id): id is string => typeof id === 'string')
+    : [];
+  return [...(single ? [single] : []), ...many];
 }
 
 class ClaudeExecutionRun implements ExecutionRun {
@@ -2032,18 +2154,32 @@ class ClaudeExecutionRun implements ExecutionRun {
     }
   }
 
+  /** Whether a frame says it is answering input this run sent. */
+  isAnsweredBy(message: SDKMessage): boolean {
+    return correlatedUserMessageIds(message).some(id => this.pendingInputIds.has(id));
+  }
+
+  /** The process is working, even though none of it is this run's to show. */
+  noteActivity(): void {
+    if (this.dispatched && !this.terminal && !this.providerCompletionObserved
+      && !this.cancellation && !this.timeoutTriggered) {
+      this.armInactivityTimeout();
+    }
+  }
+
   handleResult(message: Extract<SDKMessage, { type: 'result' }>): void {
     if (this.terminal || this.completionTask || this.cancellation || this.timeoutTriggered) {
       return;
     }
-    const userMessageId = 'user_message_uuid' in message
-      && typeof message.user_message_uuid === 'string'
-      ? message.user_message_uuid.trim()
-      : '';
-    const ids = new Set([
-      ...(userMessageId ? [userMessageId] : []),
-      ...(message.user_message_uuids ?? []),
-    ]);
+    const ids = new Set(correlatedUserMessageIds(message));
+    if (ids.size === 0 && isSelfStartedResult(message)) {
+      // The end of a turn the CLI began by itself, drawn into this run's column
+      // because it started after the message was sent. The answer is still due.
+      this.emit({ kind: 'provider-content', payload: { type: 'grimoire_turn_boundary' } });
+      this.emit({ kind: 'output-delta', channel: 'assistant', text: '\n\n' });
+      this.noteActivity();
+      return;
+    }
     if (ids.size === 0) {
       this.presentMessage(message);
       this.handleUncorrelatedResult();

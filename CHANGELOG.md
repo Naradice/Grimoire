@@ -17,6 +17,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- A Claude answer that starts on its own, after a background command or subagent finishes, is now kept in the conversation. Before, it was dropped, and one that was being written while you sent a message ended your turn, so the reply to your message never appeared.
 - Apply each streamed event once when writing control records is slow, such as in a synced folder. Earlier tool calls and thoughts could be applied again during an answer, which broke its text into fragments.
 - Wait and retry when another program, such as a sync client or a virus scanner, briefly holds one of Grimoire's vault files, instead of failing with `EBUSY`. A leftover backup that stays held no longer fails a write that was saved.
 - Start normally when an interrupted write has left an empty file in the execution control store, instead of refusing every turn with "Execution control store requires migration". The empty file is moved to `.grimoire/control-quarantine/` and a notice says so.

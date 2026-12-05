@@ -86,6 +86,35 @@ describe('chat execution coordinator', () => {
     ]);
   });
 
+  it('saves a turn the provider started by itself as its own answer', async () => {
+    const harness = await createHarness();
+    const seen: string[][] = [];
+    await harness.coordinator.attach(CONVERSATION_ID, projection => {
+      seen.push(projection.messages.map(message => message.content));
+    });
+    const ticket = await harness.coordinator.submitTurn(turnCommand());
+    const started = await ticket.started;
+    harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: 'Started.' });
+    harness.backend.emit(started.runId, { kind: 'terminal', terminal: 'succeeded', reason: 'completed' });
+    await ticket.completion;
+
+    harness.backend.emitSession(started.executionSessionId, {
+      kind: 'background-turn', text: 'The background work finished.', providerMessageId: 'native-auto',
+    });
+    await waitUntil(
+      () => seen.at(-1)?.includes('The background work finished.') === true,
+      'background turn in the projection',
+    );
+
+    await expect(storedMessages(harness)).resolves.toEqual([
+      expect.objectContaining({ role: 'user' }),
+      expect.objectContaining({ role: 'assistant', content: 'Started.' }),
+      expect.objectContaining({
+        role: 'assistant', content: 'The background work finished.', assistantMessageId: 'native-auto',
+      }),
+    ]);
+  });
+
   it('is satisfied by the registry it was written against', () => {
     // The port is narrow on purpose, and narrow contracts drift: a method
     // renamed on the registry would leave this coordinator compiling against a

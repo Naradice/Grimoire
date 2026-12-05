@@ -1623,7 +1623,11 @@ export function classifyForPresentation(kind: ExecutionEvent['kind']): Execution
     case 'native-agent-result':
     case 'native-agent-activity':
     case 'native-agent-status':
-      // Facts, not content. Tool and native-agent rendering needs the provider
+    case 'background-turn':
+      // `background-turn` is content, but of no run this adapter follows: the
+      // chat coordinator stores it into the conversation itself.
+      //
+      // The rest are facts, not content. Tool and native-agent rendering needs the provider
       // payload the kernel deliberately does not carry, so those surfaces move
       // with the chat projections at M5 rather than being guessed at here.
       return 'ignored';
