@@ -6,6 +6,7 @@ User-facing changes by release.
 
 ### Added
 
+- With the main area split, a note opened from a chat in one of the panes now opens in another pane, in the tab already showing it or a new one, instead of covering the conversation. A chat in a sidebar, or a main area without a second pane, opens notes as before.
 - An Agents view beside Chat, Sources and Context lists the sub agents a Claude chat has started: whether each is running or finished, when it last wrote, what it is doing, and its report. Older ones fold away behind a button. It reads Claude Code's own records, so it still answers after the reply that started them has ended, and after a reload.
 - Pass external folders to Antigravity (`--add-dir`) and Gemini CLI (`--include-directories`), as Claude Code and Codex already received them. Changing the folders restarts the CLI process. An Antigravity CLI without `--add-dir` gets none, and Gemini cannot be given a folder whose path contains a comma.
 - Show each chat tab's shortened title in place of its number when the pane is wide, such as in a main tab. A narrow sidebar keeps the numbers.

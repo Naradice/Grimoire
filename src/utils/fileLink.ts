@@ -8,6 +8,7 @@
 import type { App, Component } from 'obsidian';
 
 import { createDetachedEl } from './dom';
+import { openFileBesideChat } from './noteLeaf';
 import { getVaultFileByPath } from './obsidianCompat';
 
 /**
@@ -152,6 +153,22 @@ function repairEmptyInternalLink(app: App, link: HTMLAnchorElement): void {
 }
 
 /**
+ * Opens a link from the chat in a pane beside it where there is one. A link to a
+ * note that does not exist yet is left to Obsidian, which creates it.
+ */
+function openChatLink(app: App, linkTarget: string): void {
+  const linkPath = extractLinkPathFromTarget(linkTarget);
+  const file = app.metadataCache?.getFirstLinkpathDest(linkPath, '') ?? null;
+  const subpath = linkTarget.slice(linkPath.length);
+  const beside = file ? openFileBesideChat(app, file, subpath || undefined) : null;
+  if (!beside) {
+    void app.workspace.openLinkText(linkTarget, '', 'tab');
+    return;
+  }
+  void beside.catch(() => app.workspace.openLinkText(linkTarget, '', 'tab'));
+}
+
+/**
  * Registers a delegated click handler for file links on a container.
  * Should be called once on the messages container.
  * Handles both our custom .grimoire-file-link and Obsidian's .internal-link.
@@ -170,7 +187,7 @@ export function registerFileLinkHandler(
       event.preventDefault();
       const linkTarget = link.dataset.href || link.getAttribute('href');
       if (linkTarget) {
-        void app.workspace.openLinkText(linkTarget, '', 'tab');
+        openChatLink(app, linkTarget);
       }
     }
   });

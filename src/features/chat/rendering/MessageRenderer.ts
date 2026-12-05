@@ -25,6 +25,7 @@ import {
   escapeMathDelimitersForStreaming,
   normalizeLatexDelimiters,
 } from '../../../utils/markdownMath';
+import { openFileBesideChat } from '../../../utils/noteLeaf';
 import { findRewindContext } from '../rewind';
 import { closeTopmostImageViewer, registerOpenImageViewer } from '../ui/imageViewerStack';
 import { renderVaultSearchSources } from '../ui/VaultSearchSources';
@@ -576,7 +577,7 @@ export class MessageRenderer {
 
     runRendererAction(async () => {
       try {
-        await this.app.workspace.getLeaf().openFile(file);
+        await (openFileBesideChat(this.app, file) ?? this.app.workspace.getLeaf().openFile(file));
       } catch (error) {
         new Notice(t('chat.ui.errors.openFileFailed', {
           error: error instanceof Error ? error.message : String(error),

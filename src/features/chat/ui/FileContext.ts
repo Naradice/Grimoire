@@ -14,6 +14,7 @@ import {
 import { createDetachedEl } from '../../../utils/dom';
 import { buildExternalContextDisplayEntries } from '../../../utils/externalContext';
 import { externalContextScanner } from '../../../utils/externalContextScanner';
+import { openFileBesideChat } from '../../../utils/noteLeaf';
 import { getVaultPath, normalizePathForVault as normalizePathForVaultUtil } from '../../../utils/path';
 import type { ProviderMcpServerView } from '../tabs/tabSettings';
 import { FileContextState } from './file-context/state/FileContextState';
@@ -352,7 +353,7 @@ export class FileContextManager {
           return;
         }
         try {
-          await this.app.workspace.getLeaf().openFile(file);
+          await (openFileBesideChat(this.app, file) ?? this.app.workspace.getLeaf().openFile(file));
         } catch (error) {
           new Notice(t('chat.ui.errors.openFileFailed', {
             error: error instanceof Error ? error.message : String(error),
