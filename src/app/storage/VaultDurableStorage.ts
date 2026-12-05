@@ -1,4 +1,14 @@
 import type { DurableStorage } from '../../core/persistence/DurableStorage';
+import { delayThroughWindow } from '../execution/hostTimers';
+
+/**
+ * How long to wait before each new attempt at a file another process holds.
+ * A sync client or a scanner opens a file the moment it changes and lets go
+ * within a second or so.
+ */
+const LOCK_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
+
+const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
 const backingStoreQueues = new WeakMap<object, Map<string, Promise<void>>>();
 
@@ -20,8 +30,13 @@ export interface AtomicTextFileAdapter {
  */
 export class VaultDurableStorage implements DurableStorage {
   private readonly queues: Map<string, Promise<void>>;
+  private readonly wait: (milliseconds: number) => Promise<void>;
 
-  constructor(private readonly adapter: AtomicTextFileAdapter) {
+  constructor(
+    private readonly adapter: AtomicTextFileAdapter,
+    options: { readonly wait?: (milliseconds: number) => Promise<void> } = {},
+  ) {
+    this.wait = options.wait ?? delayThroughWindow;
     const existingQueues = backingStoreQueues.get(adapter.coordinationKey);
     if (existingQueues) {
       this.queues = existingQueues;
@@ -109,35 +124,73 @@ export class VaultDurableStorage implements DurableStorage {
     const pendingPath = getPendingPath(path);
     const backupPath = getBackupPath(path);
     if (await this.adapter.exists(path)) {
-      await this.adapter.delete(pendingPath);
-      await this.adapter.delete(backupPath);
+      await this.discardLeftover(pendingPath);
+      await this.discardLeftover(backupPath);
       return;
     }
     if (await this.adapter.exists(backupPath)) {
-      await this.adapter.rename(backupPath, path);
-      await this.adapter.delete(pendingPath);
+      await this.rename(backupPath, path);
+      await this.discardLeftover(pendingPath);
       return;
     }
     if (await this.adapter.exists(pendingPath)) {
-      await this.adapter.rename(pendingPath, path);
+      await this.rename(pendingPath, path);
     }
   }
 
   private async writeAtomicUnlocked(path: string, content: string): Promise<void> {
     const pendingPath = getPendingPath(path);
     const backupPath = getBackupPath(path);
-    await this.adapter.write(pendingPath, content);
+    await this.retryWhileLocked(() => this.adapter.write(pendingPath, content));
     if (await this.adapter.exists(path)) {
-      await this.adapter.rename(path, backupPath);
+      await this.rename(path, backupPath);
     }
-    await this.adapter.rename(pendingPath, path);
-    await this.adapter.delete(backupPath);
+    await this.rename(pendingPath, path);
+    await this.discardLeftover(backupPath);
   }
 
   private async removeUnlocked(path: string): Promise<void> {
-    await this.adapter.delete(path);
-    await this.adapter.delete(getPendingPath(path));
-    await this.adapter.delete(getBackupPath(path));
+    // The record goes last: a sibling that outlived it would be recovered as it.
+    await this.delete(getPendingPath(path));
+    await this.delete(getBackupPath(path));
+    await this.delete(path);
+  }
+
+  /**
+   * Removes a sibling the record no longer needs. One still held is left for
+   * the next recovery: the value is already where it belongs, so failing here
+   * would report as lost something that was saved.
+   */
+  private async discardLeftover(path: string): Promise<void> {
+    try {
+      await this.delete(path);
+    } catch (error) {
+      if (!isLockError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  private delete(path: string): Promise<void> {
+    return this.retryWhileLocked(() => this.adapter.delete(path));
+  }
+
+  private rename(oldPath: string, newPath: string): Promise<void> {
+    return this.retryWhileLocked(() => this.adapter.rename(oldPath, newPath));
+  }
+
+  private async retryWhileLocked(operation: () => Promise<void>): Promise<void> {
+    for (const delay of LOCK_RETRY_DELAYS_MS) {
+      try {
+        return await operation();
+      } catch (error) {
+        if (!isLockError(error)) {
+          throw error;
+        }
+        await this.wait(delay);
+      }
+    }
+    return operation();
   }
 
   private enqueue<TResult>(path: string, task: () => Promise<TResult>): Promise<TResult> {
@@ -151,6 +204,11 @@ export class VaultDurableStorage implements DurableStorage {
       }
     });
   }
+}
+
+function isLockError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && LOCK_ERROR_CODES.has(code);
 }
 
 function getPendingPath(path: string): string {

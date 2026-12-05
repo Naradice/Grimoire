@@ -17,6 +17,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- Wait and retry when another program, such as a sync client or a virus scanner, briefly holds one of Grimoire's vault files, instead of failing with `EBUSY`. A leftover backup that stays held no longer fails a write that was saved.
 - Start normally when an interrupted write has left an empty file in the execution control store, instead of refusing every turn with "Execution control store requires migration". The empty file is moved to `.grimoire/control-quarantine/` and a notice says so.
 - Keep a long pasted draft inside the composer after its height has been changed by dragging. The dragged height is now a minimum, so the box grows with the text and then scrolls instead of spilling over the chat.
 - Show the selector for workspaces without a folder in the composer, where it had been hidden, and keep it current when workspaces change.
