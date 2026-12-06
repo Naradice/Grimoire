@@ -1,6 +1,7 @@
 import type { CursorContext } from '../../utils/editor';
 import type { ConversationListing } from '../bootstrap/SessionStorage';
 import type { ConversationMetadataField } from '../bootstrap/SessionStorage';
+import type { ThreadRole } from '../context/threadRole';
 import type { ConversationRepository } from '../conversations/ConversationRepository';
 import type { ExecutionChatRuntimeAdapter } from '../runtime/execution/ExecutionChatRuntimeAdapter';
 import type {
@@ -62,6 +63,7 @@ export interface AppTabManagerState {
     draftSettings?: Record<string, unknown> | null;
     titleOverride?: string | null;
     orchestratorMode?: boolean;
+    role?: ThreadRole;
     projectId?: string;
   }>;
   activeTabId: string | null;

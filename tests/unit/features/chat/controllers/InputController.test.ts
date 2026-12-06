@@ -1340,6 +1340,25 @@ describe('InputController - Message Queue', () => {
       });
     });
 
+    it('sends the thread role with a turn and notes that it was answered', async () => {
+      deps = createSendableDeps();
+      const markThreadRoleDelivered = jest.fn();
+      deps.getThreadRole = () => ({ instructions: 'Act as QA.' });
+      deps.markThreadRoleDelivered = markThreadRoleDelivered;
+      (deps as any).mockAgentService.query = jest.fn().mockImplementation(
+        () => createMockStream([{ type: 'done' }]),
+      );
+      inputEl = deps.getInputEl();
+      inputEl.value = 'check it';
+      controller = new InputController(deps);
+
+      await controller.sendMessage();
+
+      const request = ((deps as any).mockAgentService.prepareTurn as jest.Mock).mock.calls[0][0];
+      expect(request.threadRoleContext).toMatchObject({ body: 'Act as QA.' });
+      expect(markThreadRoleDelivered).toHaveBeenCalledWith(request.threadRoleContext.revision);
+    });
+
     it('passes the active project workspace model as a query override', async () => {
       deps = createSendableDeps();
       const workspace = {

@@ -6,6 +6,8 @@ User-facing changes by release.
 
 ### Added
 
+- Give a thread a role from its tab's menu: a note in the vault that describes it, additional instructions, or both. The role goes with the next message in full, and again after it changes; later messages only name it. It stays with the conversation, is copied to duplicates and forks, and a role note that cannot be found stops the message.
+- Editing a project from its tab now offers the same fields as the settings page, including its working folder, vault folders and external paths.
 - With the main area split, a note opened from a chat in one of the panes now opens in another pane, in the tab already showing it or a new one, instead of covering the conversation. A chat in a sidebar, or a main area without a second pane, opens notes as before.
 - An Agents view beside Chat, Sources and Context lists the sub agents a Claude chat has started: whether each is running or finished, when it last wrote, what it is doing, and its report. Older ones fold away behind a button. It reads Claude Code's own records, so it still answers after the reply that started them has ended, and after a reload.
 - Pass external folders to Antigravity (`--add-dir`) and Gemini CLI (`--include-directories`), as Claude Code and Codex already received them. Changing the folders restarts the CLI process. An Antigravity CLI without `--add-dir` gets none, and Gemini cannot be given a folder whose path contains a comma.
@@ -21,10 +23,10 @@ User-facing changes by release.
 
 ### Fixed
 
-- A background sub agent that finished after the reply which started it no longer stays recorded as running, which kept Claude from ending later turns and showed it as failed after a reload. An agent whose end nobody saw now reads as outcome unknown.
-- Coming back to Chat from another view keeps your place in the conversation instead of landing on the first message.
 - The notice about a project folder's own allow rules is shorter, naming two rules cut to a line each, and appears once per folder instead of each time the rules change.
 - A new chat now keeps its provider session once its first reply is saved, rather than only after a restart. Without it a Claude chat could not see that its sub agents had finished, refused to end its turns until the CLI gave up with "The provider ended the turn without producing a result", and listed no sub agents.
+- A background sub agent that finished after the reply which started it no longer stays recorded as running, which kept Claude from ending later turns and showed it as failed after a reload. An agent whose end nobody saw now reads as outcome unknown.
+- Coming back to Chat from another view keeps your place in the conversation instead of landing on the first message.
 - The context gauge keeps the window Claude reported while the next reply is written, rather than falling back to a smaller guess and reading near full.
 - A Claude answer that starts on its own, after a background command or subagent finishes, is now kept in the conversation. Before, it was dropped, and one that was being written while you sent a message ended your turn, so the reply to your message never appeared.
 - Apply each streamed event once when writing control records is slow, such as in a synced folder. Earlier tool calls and thoughts could be applied again during an answer, which broke its text into fragments.

@@ -8,6 +8,7 @@ import {
   appendCurrentNote,
   appendExcludedFoldersContext,
   appendProjectWorkspaceContext,
+  appendThreadRoleContext,
   appendVaultSearchContext,
 } from '../../../utils/context';
 import { appendEditorContext } from '../../../utils/editor';
@@ -53,6 +54,10 @@ export function buildReasonixPromptText(
 
   if (request.projectWorkspaceContext) {
     prompt = appendProjectWorkspaceContext(prompt, request.projectWorkspaceContext);
+  }
+
+  if (request.threadRoleContext) {
+    prompt = appendThreadRoleContext(prompt, request.threadRoleContext);
   }
 
   if (request.editorSelection) {

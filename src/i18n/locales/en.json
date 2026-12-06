@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "Thread role…",
+        "menuNamed": "Role: {name}…",
+        "title": "Thread role",
+        "desc": "What this thread is there to do. It is sent in full with the next message and again after any change; later messages only name it. Removing a role does not make the agent forget it.",
+        "note": "Role note",
+        "noNote": "No note",
+        "chooseNote": "Choose a note",
+        "removeNote": "Remove",
+        "instructions": "Additional instructions",
+        "noteMissing": "The role note “{note}” was not found, so the message was not sent. Edit the thread role from the tab’s menu.",
+        "saveFailed": "The thread role could not be saved.",
+        "tabLabel": "{title}, role {role}"
+      },
       "projects": {
         "vault": "Whole vault",
         "label": "Projects",
@@ -765,6 +779,7 @@
         "streaming": "{name}, working",
         "attention": "{name}, waiting for you",
         "folderMissing": "The project folder “{folder}” was not found, so {agent} was not started. Restore the folder or edit the project.",
+        "folderRequired": "Choose an existing folder in the vault as the working folder. To stop using this project, close its tab.",
         "codexTrust": "{folder}: Codex records this folder as trusted in ~/.codex/config.toml, so the settings and rules in its .codex folder apply.",
         "geminiRootRules": "The vault root restricts Gemini CLI ({rules}), and that would not apply in a project folder, so Gemini was not started. Move the restrictions to your user settings, or use a chat outside the project.",
         "geminiVaultComma": "Gemini cannot be given a vault whose path contains a comma, so it was not started in the project folder.",

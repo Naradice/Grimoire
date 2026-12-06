@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "對話串角色…",
+        "menuNamed": "角色：{name}…",
+        "title": "對話串角色",
+        "desc": "指定此對話串的職責。下一則訊息以及每次修改後的訊息會傳送完整內容，之後只提及角色。移除角色並不會讓代理忘記它。",
+        "note": "角色筆記",
+        "noNote": "沒有筆記",
+        "chooseNote": "選擇筆記",
+        "removeNote": "移除",
+        "instructions": "附加指示",
+        "noteMissing": "找不到角色筆記「{note}」，訊息未傳送。請從分頁選單編輯對話串角色。",
+        "saveFailed": "無法儲存對話串角色。",
+        "tabLabel": "{title}，角色 {role}"
+      },
       "projects": {
         "vault": "整個儲存庫",
         "label": "專案",
@@ -765,6 +779,7 @@
         "streaming": "{name}，進行中",
         "attention": "{name}，等待確認",
         "folderMissing": "找不到專案資料夾「{folder}」，因此未啟動 {agent}。請還原資料夾或編輯專案。",
+        "folderRequired": "請將儲存庫中已有的資料夾設為工作資料夾。若不再使用此專案，請關閉它的分頁。",
         "codexTrust": "{folder}：Codex 會在 ~/.codex/config.toml 中將此資料夾記錄為受信任，其 .codex 資料夾中的設定與規則隨之生效。",
         "geminiRootRules": "儲存庫根目錄限制了 Gemini CLI（{rules}），這些限制在專案資料夾中不會生效，因此未啟動 Gemini。請將限制移到使用者設定，或在專案外的對話中使用。",
         "geminiVaultComma": "無法將路徑包含逗號的儲存庫傳給 Gemini，因此未在專案資料夾中啟動。",

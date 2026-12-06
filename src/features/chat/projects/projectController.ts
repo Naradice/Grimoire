@@ -5,7 +5,7 @@ import { ProjectWorkspaceStore } from '../../../core/context/ProjectWorkspaceSto
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
 import type { TabManager } from '../tabs/TabManager';
-import { editProjectDetails, pickProjectFolder } from './ProjectModals';
+import { editProject, pickProjectFolder } from './ProjectModals';
 
 /** Gives a folder a project tab and goes to it. */
 export async function addProject(
@@ -89,11 +89,11 @@ export function showProjectActions(plugin: GrimoirePlugin, projectId: string, an
   menu.addItem(item => item.setTitle(t('chat.ui.projects.edit')).onClick(() => {
     const project = find();
     if (!project) return;
-    editProjectDetails(plugin.app, project, (details) => {
-      const current = find();
-      if (!current) return;
-      current.name = details.name.trim();
-      current.systemPrompt = details.systemPrompt.trim();
+    editProject(plugin.app, project, (next) => {
+      const settings = plugin.settings.contextEngine;
+      const index = settings?.projectWorkspaces.findIndex(candidate => candidate.id === projectId) ?? -1;
+      if (!settings || index < 0) return;
+      settings.projectWorkspaces[index] = { ...next, id: projectId };
       plugin.refreshProjects();
       report(plugin.saveSettings());
     });

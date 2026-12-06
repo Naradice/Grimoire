@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "线程角色…",
+        "menuNamed": "角色：{name}…",
+        "title": "线程角色",
+        "desc": "指定此线程的职责。下一条消息以及每次修改后的消息会发送完整内容，之后只提及角色。移除角色并不会让智能体忘记它。",
+        "note": "角色笔记",
+        "noNote": "无笔记",
+        "chooseNote": "选择笔记",
+        "removeNote": "移除",
+        "instructions": "附加指示",
+        "noteMissing": "找不到角色笔记“{note}”，消息未发送。请在标签页菜单中编辑线程角色。",
+        "saveFailed": "无法保存线程角色。",
+        "tabLabel": "{title}，角色 {role}"
+      },
       "projects": {
         "vault": "整个仓库",
         "label": "项目",
@@ -765,6 +779,7 @@
         "streaming": "{name}，进行中",
         "attention": "{name}，等待确认",
         "folderMissing": "找不到项目文件夹“{folder}”，因此未启动 {agent}。请恢复该文件夹或编辑项目。",
+        "folderRequired": "请将仓库中已有的文件夹设为工作文件夹。如不再使用该项目，请关闭它的标签页。",
         "codexTrust": "{folder}：Codex 会在 ~/.codex/config.toml 中将此文件夹记录为受信任，其 .codex 文件夹中的设置和规则随之生效。",
         "geminiRootRules": "仓库根目录限制了 Gemini CLI（{rules}），这些限制在项目文件夹中不会生效，因此未启动 Gemini。请将限制移到用户设置，或在项目外的对话中使用。",
         "geminiVaultComma": "无法将路径包含逗号的仓库传给 Gemini，因此未在项目文件夹中启动。",

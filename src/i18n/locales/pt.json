@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "Função da conversa…",
+        "menuNamed": "Função: {name}…",
+        "title": "Função da conversa",
+        "desc": "Para que serve esta conversa. A função vai completa na próxima mensagem e novamente após qualquer mudança; as seguintes apenas a citam. Remover a função não faz o agente esquecê-la.",
+        "note": "Nota da função",
+        "noNote": "Sem nota",
+        "chooseNote": "Escolher uma nota",
+        "removeNote": "Remover",
+        "instructions": "Instruções adicionais",
+        "noteMissing": "A nota da função “{note}” não foi encontrada, então a mensagem não foi enviada. Edite a função no menu da aba.",
+        "saveFailed": "Não foi possível salvar a função da conversa.",
+        "tabLabel": "{title}, função {role}"
+      },
       "projects": {
         "vault": "Cofre inteiro",
         "label": "Projetos",
@@ -765,6 +779,7 @@
         "streaming": "{name}, trabalhando",
         "attention": "{name}, esperando você",
         "folderMissing": "A pasta do projeto “{folder}” não foi encontrada, então o {agent} não foi iniciado. Restaure a pasta ou edite o projeto.",
+        "folderRequired": "Escolha como pasta de trabalho uma pasta existente do cofre. Para deixar de usar o projeto, feche a aba dele.",
         "codexTrust": "{folder}: o Codex registra esta pasta como confiável em ~/.codex/config.toml, então as configurações e regras da pasta .codex são aplicadas.",
         "geminiRootRules": "A raiz do cofre restringe o Gemini CLI ({rules}), e isso não valeria em uma pasta de projeto, por isso o Gemini não foi iniciado. Mova as restrições para as suas configurações de usuário ou use um chat fora do projeto.",
         "geminiVaultComma": "Um cofre cujo caminho contém uma vírgula não pode ser passado ao Gemini, por isso ele não foi iniciado na pasta do projeto.",

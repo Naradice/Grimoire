@@ -9,6 +9,7 @@ import {
   agentInstanceId,
   agentRunId,
 } from '../../core/agents/AgentIds';
+import { getThreadRoleName } from '../../core/context/threadRole';
 import { truncateTitleOnWordBoundary } from '../../core/prompt/titleLength';
 import { getHiddenProviderCommandSet } from '../../core/providers/commands/hiddenCommands';
 import { providerCatalog } from '../../core/providers/ProviderCatalog';
@@ -33,6 +34,7 @@ import {
   type OrchestratorPlanDecision,
 } from './rendering/InlineOrchestratorPlan';
 import type { OrchestratorPlan } from './rendering/orchestratorPlanParser';
+import { editThreadRole } from './roles/ThreadRoleModal';
 import { getTabProviderId, getTabSettingsSnapshot, getTabTitle, onProviderAvailabilityChanged, updatePlanModeUI } from './tabs/Tab';
 import { TabBar } from './tabs/TabBar';
 import { applyPanelLabels } from './tabs/tabDOM';
@@ -703,6 +705,20 @@ export class GrimoireView extends ItemView {
           });
         }));
     }
+    menu.addItem(item => item
+      .setTitle(tab.role?.notePath
+        ? t('chat.ui.roles.menuNamed', { name: getThreadRoleName(tab.role) })
+        : t('chat.ui.roles.menu'))
+      .onClick(() => {
+        editThreadRole(this.app, tab.role, (role) => {
+          void manager.setTabRole(tabId, role)
+            .then(() => {
+              this.updateTabBar();
+              this.persistTabState();
+            })
+            .catch(() => new Notice(t('chat.ui.roles.saveFailed')));
+        });
+      }));
     menu.addItem(item => item
       .setTitle(t('chat.ui.tabs.duplicate'))
       .setDisabled(!manager.canCreateTab())

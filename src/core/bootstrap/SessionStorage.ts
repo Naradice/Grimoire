@@ -1,3 +1,4 @@
+import { normalizeThreadRole } from '../context/threadRole';
 import { ConversationRepository } from '../conversations/ConversationRepository';
 import type { DurableStorage } from '../persistence/DurableStorage';
 import { providerCatalog } from '../providers/ProviderCatalog';
@@ -356,6 +357,7 @@ export const CONVERSATION_METADATA_FIELDS = [
   'externalContextPaths',
   'enabledMcpServers',
   'orchestratorMode',
+  'role',
   'usage',
   'resumeAtMessageId',
 ] as const;
@@ -668,6 +670,7 @@ export class SessionStorage {
       externalContextPaths: metadata.externalContextPaths,
       enabledMcpServers: metadata.enabledMcpServers,
       orchestratorMode: metadata.orchestratorMode,
+      role: normalizeThreadRole(metadata.role),
       usage: metadata.usage,
       /*
        * A generation runs in the session that started it and nowhere else, so
@@ -707,6 +710,7 @@ export class SessionStorage {
       externalContextPaths: conversation.externalContextPaths,
       enabledMcpServers: conversation.enabledMcpServers,
       orchestratorMode: conversation.orchestratorMode === true ? true : undefined,
+      role: normalizeThreadRole(conversation.role),
       usage: conversation.usage,
       resumeAtMessageId: conversation.resumeAtMessageId,
       vaultSearchContexts: collectVaultSearchContexts(conversation.messages),
@@ -796,6 +800,9 @@ function projectConversationFields(
         // The same narrowing `toSessionMetadata` does: `false` is the absence of
         // the mode rather than a value worth writing.
         fields.orchestratorMode = conversation.orchestratorMode === true ? true : undefined;
+        break;
+      case 'role':
+        fields.role = normalizeThreadRole(conversation.role);
         break;
       default:
         fields[field] = conversation[field] as never;

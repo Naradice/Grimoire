@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "Rôle du fil…",
+        "menuNamed": "Rôle : {name}…",
+        "title": "Rôle du fil",
+        "desc": "À quoi sert ce fil. Le rôle est envoyé en entier avec le prochain message, puis après chaque modification ; les messages suivants ne font que le nommer. Le retirer ne le fait pas oublier à l’agent.",
+        "note": "Note du rôle",
+        "noNote": "Aucune note",
+        "chooseNote": "Choisir une note",
+        "removeNote": "Retirer",
+        "instructions": "Instructions supplémentaires",
+        "noteMissing": "La note de rôle « {note} » est introuvable : le message n’a pas été envoyé. Modifiez le rôle depuis le menu de l’onglet.",
+        "saveFailed": "Impossible d’enregistrer le rôle du fil.",
+        "tabLabel": "{title}, rôle {role}"
+      },
       "projects": {
         "vault": "Tout le coffre",
         "label": "Projets",
@@ -765,6 +779,7 @@
         "streaming": "{name}, en cours",
         "attention": "{name}, vous attend",
         "folderMissing": "Le dossier du projet « {folder} » est introuvable : {agent} n’a pas été démarré. Restaurez le dossier ou modifiez le projet.",
+        "folderRequired": "Choisissez comme dossier de travail un dossier existant du coffre. Pour ne plus utiliser ce projet, fermez son onglet.",
         "codexTrust": "{folder} : Codex enregistre ce dossier comme fiable dans ~/.codex/config.toml ; les réglages et règles de son dossier .codex s’appliquent donc.",
         "geminiRootRules": "La racine du coffre restreint Gemini CLI ({rules}), ce qui ne s’appliquerait pas dans un dossier de projet : Gemini n’a donc pas été lancé. Déplacez ces restrictions dans vos réglages utilisateur ou utilisez une discussion hors du projet.",
         "geminiVaultComma": "Un coffre dont le chemin contient une virgule ne peut pas être transmis à Gemini, qui n’a donc pas été lancé dans le dossier du projet.",

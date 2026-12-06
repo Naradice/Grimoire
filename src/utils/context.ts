@@ -5,6 +5,7 @@
  */
 
 import { escapeXmlAttribute, escapeXmlText } from '../core/context/text';
+import type { ThreadRoleTurnContext } from '../core/context/threadRole';
 import type { ContextSnippet, ProjectWorkspace } from '../core/context/types';
 
 // Matches <current_note> at the START of prompt (legacy format)
@@ -16,9 +17,9 @@ const CURRENT_NOTE_SUFFIX_REGEX = /\n\n<current_note>\n[\s\S]*?<\/current_note>$
  * Pattern to match XML context tags appended to prompts.
  * Providers may serialize the separator as one or more newlines.
  * Matches: current_note, editor_selection (with attributes), editor_cursor (with attributes),
- * context_files, excluded_folders, canvas_selection, browser_selection, vault_search, project_workspace
+ * context_files, excluded_folders, canvas_selection, browser_selection, vault_search, project_workspace, thread_role
  */
-export const XML_CONTEXT_PATTERN = /\n+<(?:current_note|editor_selection|editor_cursor|context_files|excluded_folders|canvas_selection|browser_selection|vault_search|project_workspace)[\s>]/;
+export const XML_CONTEXT_PATTERN = /\n+<(?:current_note|editor_selection|editor_cursor|context_files|excluded_folders|canvas_selection|browser_selection|vault_search|project_workspace|thread_role)[\s>]/;
 
 const CURRENT_NOTE_DEFAULT_TARGET_HINT = 'Default target: If the user asks to edit, rewrite, update, or apply instructions without naming another target file, use this note as the target file.';
 
@@ -119,6 +120,7 @@ export function extractUserQuery(prompt: string): string {
     .replace(/<browser_selection[\s\S]*?<\/browser_selection>\s*/g, '')
     .replace(/<vault_search[\s\S]*?<\/vault_search>\s*/g, '')
     .replace(/<project_workspace[\s\S]*?<\/project_workspace>\s*/g, '')
+    .replace(/<thread_role[\s\S]*?<\/thread_role>\s*/g, '')
     .trim();
 }
 
@@ -192,6 +194,22 @@ export function appendVaultSearchContext(
   lines.push('</vault_search>');
 
   return `${prompt}\n\n${lines.join('\n')}`;
+}
+
+export function appendThreadRoleContext(prompt: string, role: ThreadRoleTurnContext): string {
+  const attributes = [
+    role.name ? ` name="${escapeXmlAttribute(role.name)}"` : '',
+    role.notePath ? ` note="${escapeXmlAttribute(role.notePath)}"` : '',
+  ].join('');
+  // The note is Markdown the person wrote, often with `<placeholders>` in it,
+  // so only the tag that would end the block early is broken.
+  const text = role.body === undefined
+    ? 'The role given earlier in this conversation still applies. '
+      + `If you no longer have it${role.notePath ? ', read the note' : ', say so'}.`
+    : 'This conversation has the role below. Follow it for the whole conversation. '
+      + `Paths in it are relative to the vault root.\n\n${role.body.replace(/<\/(?=thread_role)/gi, '<\\/')}`;
+
+  return `${prompt}\n\n<thread_role${attributes}>\n${text}\n</thread_role>`;
 }
 
 export function appendProjectWorkspaceContext(

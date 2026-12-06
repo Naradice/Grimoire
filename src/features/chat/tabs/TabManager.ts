@@ -7,6 +7,7 @@ import {
   resolveProjectScope,
   selectProjectScope,
 } from '../../../core/context/projectScope';
+import { getThreadRoleName, type ThreadRole } from '../../../core/context/threadRole';
 import { truncateTitleOnWordBoundary } from '../../../core/prompt/titleLength';
 import { getOpaqueProviderState } from '../../../core/providers/getOpaqueProviderState';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
@@ -67,6 +68,8 @@ type CreateTabOptions = {
   draftModel?: string;
   draftSettings?: Record<string, unknown>;
   orchestratorMode?: boolean;
+  /** For a blank tab. */
+  role?: ThreadRole;
   /** For a blank tab. Omitted: the selected project. `null`: the whole vault. */
   projectId?: string | null;
   providerId?: ProviderId;
@@ -239,6 +242,7 @@ export class TabManager implements TabManagerInterface {
       draftModel,
       draftSettings,
       orchestratorMode,
+      role,
       providerId,
       titleOverride,
     } = options;
@@ -268,6 +272,7 @@ export class TabManager implements TabManagerInterface {
       ...(typeof draftModel === 'string' ? { draftModel } : {}),
       ...(draftSettings && typeof draftSettings === 'object' ? { draftSettings } : {}),
       ...(orchestratorMode === true ? { orchestratorMode } : {}),
+      ...(role ? { role } : {}),
       defaultProviderId,
       onStreamingChanged: (isStreaming) => {
         this.callbacks.onTabStreamingChanged?.(tab.id, isStreaming);
@@ -485,6 +490,7 @@ export class TabManager implements TabManagerInterface {
       draftSettings: tab.draftSettings ? cloneValue(tab.draftSettings) : null,
       titleOverride: tab.titleOverride ?? null,
       orchestratorMode: tab.orchestratorMode,
+      ...(tab.role ? { role: tab.role } : {}),
       projectId: tab.projectId ?? null,
       inputValue: tab.dom.inputEl.value,
     };
@@ -504,6 +510,7 @@ export class TabManager implements TabManagerInterface {
         draftModel: snapshot.draftModel ?? undefined,
         draftSettings: snapshot.draftSettings ?? undefined,
         orchestratorMode: snapshot.orchestratorMode,
+        role: snapshot.role,
         projectId: snapshot.projectId,
         titleOverride: snapshot.titleOverride,
       });
@@ -539,6 +546,16 @@ export class TabManager implements TabManagerInterface {
     this.callbacks.onTabTitleChanged?.(tab.id, getTabTitle(tab, this.plugin));
   }
 
+  /** Gives a thread its role, or takes it away. The next message carries it. */
+  async setTabRole(tabId: TabId, role: ThreadRole | undefined): Promise<void> {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    tab.role = role;
+    if (tab.conversationId) {
+      await this.plugin.updateConversation(tab.conversationId, { role });
+    }
+  }
+
   async duplicateTab(tabId: TabId): Promise<TabData | null> {
     const source = this.tabs.get(tabId);
     if (!source || !this.canCreateTab()) return null;
@@ -549,6 +566,7 @@ export class TabManager implements TabManagerInterface {
         draftModel: source.draftModel ?? undefined,
         draftSettings: source.draftSettings ? cloneValue(source.draftSettings) : undefined,
         orchestratorMode: source.orchestratorMode,
+        role: source.role,
         projectId: source.projectId ?? null,
         titleOverride: this.buildDuplicateTitle(getTabTitle(source, this.plugin)),
       });
@@ -576,6 +594,7 @@ export class TabManager implements TabManagerInterface {
         usage: original.usage,
         enabledMcpServers: original.enabledMcpServers,
         orchestratorMode: original.orchestratorMode,
+        role: original.role,
         model: original.model,
       });
       const duplicate = await this.createTab(duplicateConversation.id);
@@ -692,6 +711,7 @@ export class TabManager implements TabManagerInterface {
         isStreaming: tab.state.isStreaming,
         needsAttention: tab.state.needsAttention,
         canClose: tabs.length > 1,
+        ...(tab.role?.notePath ? { roleName: getThreadRoleName(tab.role) } : {}),
       });
     }
 
@@ -1033,6 +1053,7 @@ export class TabManager implements TabManagerInterface {
     await this.plugin.updateConversation(conversation.id, {
       messages: context.messages,
       providerState: forkProviderState,
+      ...(context.role && { role: context.role }),
       ...(title && { title }),
       ...(context.currentNote && { currentNote: context.currentNote }),
     });
@@ -1077,6 +1098,7 @@ export class TabManager implements TabManagerInterface {
         ...(tab.lifecycleState === 'blank' && tab.orchestratorMode
           ? { orchestratorMode: true }
           : {}),
+        ...(!tab.conversationId && tab.role ? { role: tab.role } : {}),
         ...(!tab.conversationId && tab.projectId ? { projectId: tab.projectId } : {}),
         tabId: tab.id,
         conversationId: tab.conversationId,
@@ -1116,6 +1138,7 @@ export class TabManager implements TabManagerInterface {
             ...(tabState.draftSettings ? { draftSettings: tabState.draftSettings } : {}),
             ...(tabState.titleOverride ? { titleOverride: tabState.titleOverride } : {}),
             ...(tabState.orchestratorMode === true ? { orchestratorMode: true } : {}),
+            ...(tabState.role ? { role: tabState.role } : {}),
             projectId: tabState.projectId ?? null,
           });
           if (tab) {

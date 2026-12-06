@@ -3,6 +3,7 @@ import type { Component, WorkspaceLeaf } from 'obsidian';
 import type { ChatTabExecution } from '../../../app/chat/ChatTabExecution';
 import type { ProviderAgentMentionService } from '../../../app/mentions/ProviderAgentMentionService';
 import type { RelevantNotesService } from '../../../core/context/RelevantNotesService';
+import type { ThreadRole } from '../../../core/context/threadRole';
 import type { VaultSearchService } from '../../../core/context/VaultSearchService';
 import type { VaultTextIndex } from '../../../core/context/VaultTextIndex';
 import { MAX_TITLE_LENGTH } from '../../../core/prompt/titleLength';
@@ -303,6 +304,9 @@ export interface TabData {
   /** Whether this tab should ask the provider to produce parallel-worker plans. */
   orchestratorMode: boolean;
 
+  /** What this thread is there to do. */
+  role?: ThreadRole;
+
   /** Monotonic guard for overlapping bound-session model selections. */
   modelSelectionGeneration?: number;
 
@@ -330,6 +334,8 @@ export interface PersistedTabState {
   draftSettings?: Record<string, unknown> | null;
   titleOverride?: string | null;
   orchestratorMode?: boolean;
+  /** For a blank tab; a conversation keeps its own. */
+  role?: ThreadRole;
   projectId?: string;
 }
 
@@ -344,6 +350,7 @@ export interface ClosedTabSnapshot {
   draftSettings: Record<string, unknown> | null;
   titleOverride: string | null;
   orchestratorMode: boolean;
+  role?: ThreadRole;
   projectId: string | null;
   inputValue: string;
 }
@@ -429,4 +436,6 @@ export interface TabBarItem {
   isStreaming: boolean;
   needsAttention: boolean;
   canClose: boolean;
+  /** The name of the thread's role note, where it has one. */
+  roleName?: string;
 }

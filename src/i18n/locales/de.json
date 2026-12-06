@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "Thread-Rolle…",
+        "menuNamed": "Rolle: {name}…",
+        "title": "Thread-Rolle",
+        "desc": "Wofür dieser Thread da ist. Die Rolle wird mit der nächsten Nachricht vollständig gesendet und nach jeder Änderung erneut; spätere Nachrichten nennen sie nur. Entfernt man die Rolle, vergisst der Agent sie nicht.",
+        "note": "Rollennotiz",
+        "noNote": "Keine Notiz",
+        "chooseNote": "Notiz wählen",
+        "removeNote": "Entfernen",
+        "instructions": "Zusätzliche Anweisungen",
+        "noteMissing": "Die Rollennotiz „{note}“ wurde nicht gefunden, daher wurde die Nachricht nicht gesendet. Bearbeite die Thread-Rolle im Menü des Tabs.",
+        "saveFailed": "Die Thread-Rolle konnte nicht gespeichert werden.",
+        "tabLabel": "{title}, Rolle {role}"
+      },
       "projects": {
         "vault": "Gesamter Vault",
         "label": "Projekte",
@@ -765,6 +779,7 @@
         "streaming": "{name}, arbeitet",
         "attention": "{name}, wartet auf dich",
         "folderMissing": "Der Projektordner „{folder}“ wurde nicht gefunden, daher wurde {agent} nicht gestartet. Stelle den Ordner wieder her oder bearbeite das Projekt.",
+        "folderRequired": "Wähle als Arbeitsordner einen vorhandenen Ordner im Vault. Um das Projekt nicht mehr zu nutzen, schließe seinen Tab.",
         "codexTrust": "{folder}: Codex vermerkt diesen Ordner in ~/.codex/config.toml als vertrauenswürdig, sodass die Einstellungen und Regeln in seinem .codex-Ordner gelten.",
         "geminiRootRules": "Das Vault-Stammverzeichnis schränkt Gemini CLI ein ({rules}). Das würde in einem Projektordner nicht gelten, daher wurde Gemini nicht gestartet. Verschiebe die Einschränkungen in deine Benutzereinstellungen oder nutze einen Chat außerhalb des Projekts.",
         "geminiVaultComma": "Ein Vault, dessen Pfad ein Komma enthält, kann Gemini nicht übergeben werden. Es wurde daher nicht im Projektordner gestartet.",

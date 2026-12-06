@@ -349,6 +349,15 @@ describe('persisted state characterization', () => {
       expect(loaded?.openTabs[0].orchestratorMode).toBe(true);
     });
 
+    it('keeps the role of a tab that has no conversation yet', async () => {
+      const loaded = await loadThroughStorage({
+        ...parsed,
+        openTabs: [{ ...parsed.openTabs[1], role: { notePath: 'Roles/PM.md' } }],
+      });
+
+      expect(loaded?.openTabs[0].role).toEqual({ notePath: 'Roles/PM.md' });
+    });
+
     it('keeps the name a user gave a tab', async () => {
       const renamed = {
         ...parsed,

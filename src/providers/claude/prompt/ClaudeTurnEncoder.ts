@@ -7,6 +7,7 @@ import {
   appendCurrentNote,
   appendExcludedFoldersContext,
   appendProjectWorkspaceContext,
+  appendThreadRoleContext,
   appendVaultSearchContext,
 } from '../../../utils/context';
 import { appendEditorContext } from '../../../utils/editor';
@@ -41,6 +42,10 @@ export function encodeClaudeTurn(
 
     if (request.projectWorkspaceContext) {
       persistedContent = appendProjectWorkspaceContext(persistedContent, request.projectWorkspaceContext);
+    }
+
+    if (request.threadRoleContext) {
+      persistedContent = appendThreadRoleContext(persistedContent, request.threadRoleContext);
     }
 
     if (request.editorSelection) {

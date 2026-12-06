@@ -6,6 +6,7 @@ import { createObsidianVaultNoteSource } from '@/app/context/ObsidianVaultNoteSo
 import { resolveProjectScope, resolveTurnWorkspace } from '../../../core/context/projectScope';
 import { ProjectWorkspaceStore } from '../../../core/context/ProjectWorkspaceStore';
 import { RelevantNotesService } from '../../../core/context/RelevantNotesService';
+import type { ThreadRole } from '../../../core/context/threadRole';
 import { VaultSearchService } from '../../../core/context/VaultSearchService';
 import { VaultTextIndex } from '../../../core/context/VaultTextIndex';
 import type { ProviderCommandDropdownConfig } from '../../../core/providers/commands/ProviderCommandCatalog';
@@ -152,6 +153,8 @@ export interface TabCreateOptions {
   draftSettings?: Record<string, unknown> | null;
   /** Restored tab-scoped orchestrator mode for blank tabs. */
   orchestratorMode?: boolean;
+  /** Restored role for blank tabs. */
+  role?: ThreadRole;
   /** Provider to inherit for blank tabs (e.g. from the active tab). */
   defaultProviderId?: ProviderId;
   onStreamingChanged?: (isStreaming: boolean) => void;
@@ -291,6 +294,7 @@ export function createTab(options: TabCreateOptions): TabData {
     execution: null,
     orchestratorMode: conversation?.orchestratorMode === true
       || (!isBound && options.orchestratorMode === true),
+    role: conversation ? conversation.role : options.role,
   };
 
   return tab;
@@ -1095,6 +1099,8 @@ export interface ForkContext {
   currentNote?: string;
   /** The source conversation's project; a fork stays in it. */
   projectId?: string;
+  /** The source thread's role; a fork keeps it. */
+  role?: ThreadRole;
 }
 
 function deepCloneMessages(messages: ChatMessage[]): ChatMessage[] {
@@ -1120,6 +1126,7 @@ interface ForkSource {
   sourceTitle?: string;
   currentNote?: string;
   projectId?: string;
+  role?: ThreadRole;
   model?: string;
 }
 
@@ -1153,6 +1160,7 @@ function resolveForkSource(tab: TabData, plugin: GrimoirePlugin): ForkSource | n
     sourceTitle: conversation?.title,
     currentNote: conversation?.currentNote,
     projectId: conversation?.projectId,
+    role: tab.role,
     model: resolveTabModel(tab, plugin, conversation),
   };
 }
@@ -1206,6 +1214,7 @@ async function handleForkRequest(
     forkAtUserMessage: countUserMessagesForForkTitle(msgs.slice(0, userIdx + 1)),
     currentNote: source.currentNote,
     projectId: source.projectId,
+    role: source.role,
     model: source.model,
   });
 }
@@ -1259,6 +1268,7 @@ async function handleForkAll(
     forkAtUserMessage: countUserMessagesForForkTitle(msgs) + 1,
     currentNote: source.currentNote,
     projectId: source.projectId,
+    role: source.role,
     model: source.model,
   });
 }
@@ -1387,6 +1397,7 @@ export function initializeTabControllers(
       getBoundConversationId: () => tab.conversationId ?? tab.state.currentConversationId ?? null,
       getActiveProviderSettings: () => getTabSettingsSnapshot(tab, plugin),
       getOrchestratorMode: () => tab.orchestratorMode,
+      getThreadRole: () => tab.role,
       dismissPendingInlinePrompts: () => tab.controllers.inputController?.dismissPendingApproval(),
       clearRuntimeContextActivity: () => tab.ui.runtimeContextActivity?.clear(),
       hydrateRuntimeContextFromMessages: (providerId, messages) => {
@@ -1407,6 +1418,7 @@ export function initializeTabControllers(
           tab.modelSelectionGeneration = (tab.modelSelectionGeneration ?? 0) + 1;
         }
         tab.orchestratorMode = conversation?.orchestratorMode === true;
+        tab.role = conversation?.role;
         tab.draftModel = null;
         tab.draftSettings = null;
         tab.conversationId = conversation?.id ?? null;
@@ -1433,6 +1445,7 @@ export function initializeTabControllers(
         tab.draftSettings = null;
         tab.conversationId = null;
         tab.orchestratorMode = false;
+        tab.role = undefined;
         tab.providerId = getTabProviderId(tab, plugin);
         if (tab.providerId !== previousProviderId) {
           syncTabProviderServices(tab, plugin);
@@ -1550,6 +1563,10 @@ export function initializeTabControllers(
     },
     getTabProviderId: () => getTabProviderId(tab, plugin),
     getOrchestratorMode: () => tab.orchestratorMode,
+    getThreadRole: () => tab.role,
+    markThreadRoleDelivered: (revision) => {
+      if (tab.role) tab.role = { ...tab.role, delivered: revision };
+    },
     ensureServiceInitialized: async () => {
       if (tab.serviceInitialized && tab.lifecycleState === 'bound_active') {
         return true;

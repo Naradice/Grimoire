@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "スレッドの役割…",
+        "menuNamed": "役割: {name}…",
+        "title": "スレッドの役割",
+        "desc": "このスレッドの担当を指定します。次のメッセージと、変更した直後のメッセージで全文を送り、それ以降は役割の名前だけを知らせます。役割を外しても、エージェントは忘れません。",
+        "note": "役割ノート",
+        "noNote": "ノートなし",
+        "chooseNote": "ノートを選ぶ",
+        "removeNote": "外す",
+        "instructions": "追加の指示",
+        "noteMissing": "役割ノート「{note}」が見つからないため、送信しませんでした。タブのメニューからスレッドの役割を編集してください。",
+        "saveFailed": "スレッドの役割を保存できませんでした。",
+        "tabLabel": "{title}、役割 {role}"
+      },
       "projects": {
         "vault": "Vault全体",
         "label": "プロジェクト",
@@ -765,6 +779,7 @@
         "streaming": "{name}（応答中）",
         "attention": "{name}（確認待ち）",
         "folderMissing": "プロジェクトフォルダ「{folder}」が見つからないため、{agent}を起動しませんでした。フォルダを戻すか、プロジェクトを編集してください。",
+        "folderRequired": "作業フォルダには Vault 内の既存のフォルダを指定してください。プロジェクトを使わない場合は、タブを閉じてください。",
         "codexTrust": "{folder}: Codex はこのフォルダを ~/.codex/config.toml に信頼済みとして記録するため、フォルダ内の .codex の設定とルールが有効になります。",
         "geminiRootRules": "Vault ルートに Gemini CLI の制限（{rules}）があり、プロジェクトフォルダでは効かないため、Gemini を起動しませんでした。制限をユーザー設定に移すか、プロジェクト外のチャットを使ってください。",
         "geminiVaultComma": "パスにカンマを含む Vault は Gemini に渡せないため、プロジェクトフォルダでは起動しませんでした。",

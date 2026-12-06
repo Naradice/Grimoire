@@ -1,6 +1,7 @@
 import { Menu, Notice, setIcon, setTooltip } from 'obsidian';
 
 import { getActiveProject, isInProjectScope } from '../../../core/context/projectScope';
+import type { ThreadRole } from '../../../core/context/threadRole';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import { buildFallbackTitle } from '../../../core/prompt/fallbackTitle';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
@@ -93,6 +94,7 @@ export interface ConversationControllerDeps {
   getBoundConversationId?: () => string | null;
   getActiveProviderSettings?: () => Record<string, unknown>;
   getOrchestratorMode?: () => boolean;
+  getThreadRole?: () => ThreadRole | undefined;
   ensureServiceForConversation?: (conversation: Conversation | null) => Promise<void>;
   dismissPendingInlinePrompts?: () => void;
   clearRuntimeContextActivity?: () => void;
@@ -660,6 +662,7 @@ export class ConversationController {
       usage: state.usage ?? undefined,
       enabledMcpServers: enabledMcpServers.length > 0 ? enabledMcpServers : undefined,
       orchestratorMode: this.deps.getOrchestratorMode?.() === true ? true : undefined,
+      ...(this.deps.getThreadRole ? { role: this.deps.getThreadRole() } : {}),
       model: typeof this.deps.getActiveProviderSettings?.().model === 'string'
         ? this.deps.getActiveProviderSettings?.().model as string
         : undefined,

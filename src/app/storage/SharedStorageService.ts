@@ -5,6 +5,7 @@ import { AttachmentStore } from '../../core/attachments/AttachmentStore';
 import { SESSIONS_PATH, SessionStorage } from '../../core/bootstrap/SessionStorage';
 import type { SharedAppStorage } from '../../core/bootstrap/storage';
 import { GRIMOIRE_STORAGE_PATH } from '../../core/bootstrap/StoragePaths';
+import { normalizeThreadRole, type ThreadRole } from '../../core/context/threadRole';
 import { VaultFileAdapter } from '../../core/storage/VaultFileAdapter';
 import { t } from '../../i18n/i18n';
 import { isRecord } from '../../utils/records';
@@ -17,6 +18,7 @@ type PersistedTabState = {
   draftModel?: string | null;
   draftSettings?: Record<string, unknown> | null;
   orchestratorMode?: boolean;
+  role?: ThreadRole;
 };
 
 type PersistedTabManagerState = {
@@ -140,6 +142,7 @@ export class SharedStorageService implements SharedAppStorage {
       }
 
       const draftSettings = normalizeDraftSettings(tabObj.draftSettings);
+      const role = normalizeThreadRole(tabObj.role);
       validatedTabs.push({
         tabId: tabObj.tabId,
         conversationId: typeof tabObj.conversationId === 'string' ? tabObj.conversationId : null,
@@ -153,6 +156,7 @@ export class SharedStorageService implements SharedAppStorage {
         ...(tabObj.orchestratorMode === true
           ? { orchestratorMode: true }
           : {}),
+        ...(role ? { role } : {}),
         ...(typeof tabObj.projectId === 'string' && tabObj.projectId
           ? { projectId: tabObj.projectId }
           : {}),

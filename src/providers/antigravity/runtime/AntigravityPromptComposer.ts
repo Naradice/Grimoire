@@ -7,6 +7,7 @@ import {
   appendCurrentNote,
   appendExcludedFoldersContext,
   appendProjectWorkspaceContext,
+  appendThreadRoleContext,
   appendVaultSearchContext,
   formatCurrentNote,
 } from '../../../utils/context';
@@ -37,6 +38,10 @@ export function buildAntigravityPromptText(request: ChatTurnRequest): string {
 
   if (request.projectWorkspaceContext) {
     prompt = appendProjectWorkspaceContext(prompt, request.projectWorkspaceContext);
+  }
+
+  if (request.threadRoleContext) {
+    prompt = appendThreadRoleContext(prompt, request.threadRoleContext);
   }
 
   if (request.editorSelection) {

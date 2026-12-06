@@ -1,3 +1,4 @@
+import type { ThreadRole } from '../context/threadRole';
 import type { VaultSearchTurnContext } from '../runtime/types';
 import type { SDKToolUseResult } from './diff';
 import type { ProviderId } from './provider';
@@ -157,6 +158,8 @@ export interface Conversation {
   enabledMcpServers?: string[];
   /** Whether this conversation asks providers for an approved parallel-worker plan. */
   orchestratorMode?: boolean;
+  /** What this thread is there to do. */
+  role?: ThreadRole;
   /** Assistant checkpoint identifier for resumeAtMessageId after rewind. */
   resumeAtMessageId?: string;
   /** UI metadata restored after provider-native history hydration. */
@@ -229,6 +232,8 @@ export interface SessionMetadata {
   externalContextPaths?: string[];
   enabledMcpServers?: string[];
   orchestratorMode?: boolean;
+  /** What this thread is there to do. */
+  role?: ThreadRole;
   usage?: UsageInfo;
   /** Assistant checkpoint identifier for resumeAtMessageId after rewind. */
   resumeAtMessageId?: string;

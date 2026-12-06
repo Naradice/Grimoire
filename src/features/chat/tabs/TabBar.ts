@@ -156,9 +156,12 @@ export class TabBar {
     // this is an `aria-label`, so it is a string with no DOM to colour, and a
     // screen reader cannot see a colour anyway. Only the placeholder is called
     // out — a title the model or the user wrote needs no announcing.
-    const title = item.titleSource === 'fallback'
+    const named = item.titleSource === 'fallback'
       ? `${t('chat.ui.tabs.titleSourceFallbackPrefix')} · ${item.title}`
       : item.title;
+    const title = item.roleName
+      ? t('chat.ui.roles.tabLabel', { title: named, role: item.roleName })
+      : named;
     return t('chat.ui.tabs.tabLabel', { index: item.index, title });
   }
 

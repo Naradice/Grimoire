@@ -13,6 +13,7 @@ import {
 } from '../../../core/context/exclusions';
 import { getActiveProject, isInProjectScope } from '../../../core/context/projectScope';
 import { tokenizeSearchText } from '../../../core/context/text';
+import type { ThreadRole } from '../../../core/context/threadRole';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import type { VaultSearchService } from '../../../core/context/VaultSearchService';
 import { resolveProviderForModel } from '../../../core/providers/modelRouting';
@@ -57,6 +58,7 @@ import { InlinePermissionRequest } from '../rendering/InlinePermissionRequest';
 import { InlinePlanApproval,type PlanApprovalDecision } from '../rendering/InlinePlanApproval';
 import type { MessageRenderer } from '../rendering/MessageRenderer';
 import { getToolSummary } from '../rendering/ToolCallRenderer';
+import { resolveThreadRole, ThreadRoleUnavailableError } from '../roles/resolveThreadRole';
 import type { SubagentManager } from '../services/SubagentManager';
 import type { ChatState } from '../state/ChatState';
 import type { QueuedMessage } from '../state/types';
@@ -89,6 +91,9 @@ export interface InputControllerDeps {
   plugin: GrimoirePlugin;
   /** The project a conversation created here belongs to. Absent: the selection decides. */
   getProjectId?: () => string | null;
+  getThreadRole?: () => ThreadRole | undefined;
+  /** The agent has answered a turn that carried this revision of the role. */
+  markThreadRoleDelivered?: (revision: string) => void;
   state: ChatState;
   renderer: MessageRenderer;
   streamController: StreamController;
@@ -496,6 +501,16 @@ export class InputController {
       turnSubmission = turnSubmissionResult instanceof Promise
         ? await turnSubmissionResult
         : turnSubmissionResult;
+      // Read as the turn goes out, so one that waited in the queue carries the
+      // role as it is now.
+      const role = isCompact ? undefined : this.deps.getThreadRole?.();
+      const threadRoleContext = role
+        ? await resolveThreadRole(plugin.app, role, state.messages.some(m => m.role === 'assistant'))
+        : undefined;
+      turnSubmission = {
+        ...turnSubmission,
+        turnRequest: { ...turnSubmission.turnRequest, threadRoleContext },
+      };
       const queryOptionsResult = this.resolveProjectWorkspaceQueryOptions(turnSubmission.turnRequest);
       const workspaceQueryOptions = queryOptionsResult instanceof Promise
         ? await queryOptionsResult
@@ -507,7 +522,8 @@ export class InputController {
       };
     } catch (error) {
       restoreUnsent();
-      if (error instanceof ProjectWorkspaceRoutingError || error instanceof ImageAttachmentUnavailableError) {
+      if (error instanceof ProjectWorkspaceRoutingError || error instanceof ThreadRoleUnavailableError
+        || error instanceof ImageAttachmentUnavailableError) {
         new Notice(error.message);
         return;
       }
@@ -670,6 +686,10 @@ export class InputController {
       wasInterrupted = completed.terminal.kind === 'cancelled' || completed.terminal.kind === 'interrupted';
       turnFailed = completed.terminal.kind !== 'succeeded' && !wasInterrupted;
       planCompleted = completed.planCompleted === true;
+      if (completed.terminal.kind === 'succeeded' && turnRequest.threadRoleContext?.body !== undefined
+        && state.streamGeneration === streamGeneration) {
+        this.deps.markThreadRoleDelivered?.(turnRequest.threadRoleContext.revision);
+      }
       // The messages the projection drew and the barrier stored are the ones
       // everything after a turn writes to: the native identities a rewind
       // addresses, the completion time, the duration footer. Written to the
@@ -1529,6 +1549,9 @@ export class InputController {
           : undefined,
       });
       state.currentConversationId = conversation.id;
+      // Written at once, so a reload during the first turn keeps it.
+      const role = this.deps.getThreadRole?.();
+      if (role) await plugin.updateConversation(conversation.id, { role });
     }
 
     // Find first user message by role (not by index)

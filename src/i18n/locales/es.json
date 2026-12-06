@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "Rol del hilo…",
+        "menuNamed": "Rol: {name}…",
+        "title": "Rol del hilo",
+        "desc": "Para qué está este hilo. Se envía completo con el siguiente mensaje y de nuevo tras cualquier cambio; los mensajes posteriores solo lo nombran. Quitar el rol no hace que el agente lo olvide.",
+        "note": "Nota del rol",
+        "noNote": "Sin nota",
+        "chooseNote": "Elegir una nota",
+        "removeNote": "Quitar",
+        "instructions": "Instrucciones adicionales",
+        "noteMissing": "No se encontró la nota del rol «{note}», así que el mensaje no se envió. Edita el rol desde el menú de la pestaña.",
+        "saveFailed": "No se pudo guardar el rol del hilo.",
+        "tabLabel": "{title}, rol {role}"
+      },
       "projects": {
         "vault": "Toda la bóveda",
         "label": "Proyectos",
@@ -765,6 +779,7 @@
         "streaming": "{name}, trabajando",
         "attention": "{name}, esperándote",
         "folderMissing": "No se encontró la carpeta del proyecto «{folder}», así que {agent} no se inició. Restaura la carpeta o edita el proyecto.",
+        "folderRequired": "Elige como carpeta de trabajo una carpeta existente de la bóveda. Para dejar de usar el proyecto, cierra su pestaña.",
         "codexTrust": "{folder}: Codex registra esta carpeta como de confianza en ~/.codex/config.toml, por lo que se aplican los ajustes y reglas de su carpeta .codex.",
         "geminiRootRules": "La raíz del vault restringe Gemini CLI ({rules}) y eso no se aplicaría en una carpeta de proyecto, así que Gemini no se inició. Mueve las restricciones a tu configuración de usuario o usa un chat fuera del proyecto.",
         "geminiVaultComma": "No se puede pasar a Gemini un vault cuya ruta contiene una coma, así que no se inició en la carpeta del proyecto.",

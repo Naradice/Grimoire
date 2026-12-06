@@ -6,6 +6,7 @@ import {
   appendCurrentNote,
   appendExcludedFoldersContext,
   appendProjectWorkspaceContext,
+  appendThreadRoleContext,
   appendVaultSearchContext,
 } from '../../../utils/context';
 import { appendEditorContext } from '../../../utils/editor';
@@ -48,6 +49,10 @@ export function encodeCodexTurn(request: ChatTurnRequest): PreparedChatTurn {
 
   if (request.projectWorkspaceContext) {
     sections.push(`\n${appendProjectWorkspaceContext('', request.projectWorkspaceContext).trim()}`);
+  }
+
+  if (request.threadRoleContext) {
+    sections.push(`\n${appendThreadRoleContext('', request.threadRoleContext).trim()}`);
   }
 
   if (request.editorSelection?.selectedText) {

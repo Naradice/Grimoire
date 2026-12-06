@@ -5,6 +5,7 @@ import type { ProjectWorkspace } from '../../core/context/types';
 import type { ContextEngineSettings } from '../../core/types/settings';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
+import { renderProjectWorkspaceFields } from '../../shared/components/projectWorkspaceFields';
 
 type ProjectWorkspaceSettingsContext = {
   plugin: Pick<GrimoirePlugin, 'settings' | 'saveSettings' | 'refreshProjects'>;
@@ -34,13 +35,6 @@ function ensureContextEngineSettings(plugin: ProjectWorkspaceSettingsContext['pl
     activeProjectWorkspaceId: existing.activeProjectWorkspaceId ?? '',
   };
   return plugin.settings.contextEngine;
-}
-
-function parseList(value: string): string[] {
-  return value
-    .split(/[,\n]/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
 }
 
 function parseBoundedInteger(value: string, fallback: number, min: number, max: number): number {
@@ -86,43 +80,6 @@ function addNumberSetting(
       });
     });
   setting.settingEl.addClass('grimoire-context-engine-number-setting');
-}
-
-function addTextSetting(
-  container: HTMLElement,
-  label: string,
-  value: string,
-  onChange: (value: string) => void | Promise<void>,
-  placeholder = '',
-): void {
-  new Setting(container)
-    .setName(label)
-    .addText((text) => {
-      text.inputEl.setAttribute('aria-label', label);
-      text.setValue(value);
-      if (placeholder) {
-        text.setPlaceholder(placeholder);
-      }
-      text.onChange(onChange);
-    });
-}
-
-function addTextAreaSetting(
-  container: HTMLElement,
-  label: string,
-  value: string,
-  onChange: (value: string) => void | Promise<void>,
-  description?: string,
-): void {
-  const setting = new Setting(container)
-    .setName(label)
-    .addTextArea((textArea) => {
-      textArea.inputEl.setAttribute('aria-label', label);
-      textArea.inputEl.rows = 3;
-      textArea.setValue(value).onChange(onChange);
-    });
-  if (description) setting.setDesc(description);
-  setting.settingEl.addClass('grimoire-settings-textarea-row');
 }
 
 function renderContextEngineControls(
@@ -191,33 +148,7 @@ export function renderProjectWorkspaceSettings(
   const renderWorkspace = (workspace: ProjectWorkspace): void => {
     const itemEl = listEl.createDiv({ cls: 'grimoire-project-workspace-item' });
 
-    addTextSetting(itemEl, t('settings.projectWorkspaces.workspaceName'), workspace.name, async (value) => {
-      await saveWorkspace(workspace.id, { name: value });
-    }, t('settings.projectWorkspaces.new'));
-    addTextSetting(itemEl, t('settings.projectWorkspaces.workingFolder'), workspace.workingFolder ?? '', async (value) => {
-      await saveWorkspace(workspace.id, { workingFolder: value });
-    }, t('settings.projectWorkspaces.workingFolderPlaceholder'));
-    addTextAreaSetting(itemEl, t('settings.projectWorkspaces.systemPrompt'), workspace.systemPrompt, async (value) => {
-      await saveWorkspace(workspace.id, { systemPrompt: value });
-    });
-    addTextAreaSetting(itemEl, t('settings.projectWorkspaces.vaultFolders'), workspace.vaultFolders.join('\n'), async (value) => {
-      await saveWorkspace(workspace.id, { vaultFolders: parseList(value) });
-    }, t('settings.projectWorkspaces.vaultFoldersDesc'));
-    addTextAreaSetting(itemEl, t('settings.projectWorkspaces.vaultFiles'), workspace.vaultFiles.join('\n'), async (value) => {
-      await saveWorkspace(workspace.id, { vaultFiles: parseList(value) });
-    });
-    addTextAreaSetting(itemEl, t('settings.projectWorkspaces.tags'), workspace.tags.join('\n'), async (value) => {
-      await saveWorkspace(workspace.id, { tags: parseList(value) });
-    });
-    addTextAreaSetting(itemEl, t('settings.projectWorkspaces.externalPaths'), workspace.externalContextPaths.join('\n'), async (value) => {
-      await saveWorkspace(workspace.id, { externalContextPaths: parseList(value) });
-    });
-    addTextSetting(itemEl, t('settings.projectWorkspaces.provider'), workspace.providerId ?? '', async (value) => {
-      await saveWorkspace(workspace.id, { providerId: value });
-    });
-    addTextSetting(itemEl, t('settings.projectWorkspaces.model'), workspace.model ?? '', async (value) => {
-      await saveWorkspace(workspace.id, { model: value });
-    });
+    renderProjectWorkspaceFields(itemEl, workspace, (patch) => saveWorkspace(workspace.id, patch));
 
     const deleteSetting = new Setting(itemEl)
       .setName(workspace.name || t('settings.projectWorkspaces.untitled'))

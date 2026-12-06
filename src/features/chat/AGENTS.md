@@ -54,6 +54,12 @@ the command exist is that with two files attached there was no way in at all.
 Costs are estimates by construction (`stat.size / 4`) and every surface labels them "est.". An
 unknown cost is an em dash, never zero.
 
+## Thread Roles
+
+A thread's role (`core/context/threadRole.ts`) is a vault note, extra instructions, or both. It lives on the tab and its conversation, like orchestrator mode. `InputController` reads it as each turn goes out, so a queued message carries the current one. The whole text goes until the agent has answered a turn that carried that revision; after that only its name and path. Removing a role sends nothing: the agent still has the earlier text. Every provider prompt builder that appends `projectWorkspaceContext` appends `threadRoleContext` beside it.
+
+A project is edited with the same fields (`shared/components/projectWorkspaceFields.ts`) in settings and from its tab.
+
 ## Auto-Scroll
 
 - Auto-scroll is per-tab.

@@ -1,6 +1,9 @@
-import { type App, FuzzySuggestModal, Modal, Setting, type TFolder } from 'obsidian';
+import { type App, FuzzySuggestModal, Modal, Notice, Setting, type TFolder } from 'obsidian';
 
+import { ProjectWorkspaceStore } from '../../../core/context/ProjectWorkspaceStore';
+import type { ProjectWorkspace } from '../../../core/context/types';
 import { t } from '../../../i18n/i18n';
+import { renderProjectWorkspaceFields } from '../../../shared/components/projectWorkspaceFields';
 
 class ProjectFolderPicker extends FuzzySuggestModal<TFolder> {
   constructor(app: App, private readonly onPick: (folder: string) => void) {
@@ -25,38 +28,35 @@ export function pickProjectFolder(app: App, onPick: (folder: string) => void): v
   new ProjectFolderPicker(app, onPick).open();
 }
 
-export interface ProjectDetails {
-  name: string;
-  systemPrompt: string;
-}
-
-class ProjectEditModal extends Modal {
+/** Everything about one project, kept as a draft until it is saved. */
+export class ProjectEditModal extends Modal {
   constructor(
     app: App,
-    private readonly details: ProjectDetails,
-    private readonly onSave: (details: ProjectDetails) => void,
+    private readonly project: ProjectWorkspace,
+    private readonly onSave: (project: ProjectWorkspace) => void,
   ) {
     super(app);
   }
 
   onOpen(): void {
     this.setTitle(t('chat.ui.projects.edit'));
-    const draft = { ...this.details };
-
-    new Setting(this.contentEl)
-      .setName(t('settings.projectWorkspaces.workspaceName'))
-      .addText(text => text.setValue(draft.name).onChange(value => { draft.name = value; }));
-    new Setting(this.contentEl)
-      .setName(t('settings.projectWorkspaces.systemPrompt'))
-      .addTextArea(area => {
-        area.inputEl.rows = 6;
-        area.setValue(draft.systemPrompt).onChange(value => { draft.systemPrompt = value; });
-      })
-      .settingEl.addClass('grimoire-settings-textarea-row');
+    let draft: ProjectWorkspace = { ...this.project };
+    // The same classes as the settings page, so the fields look and stack alike.
+    const fieldsEl = this.contentEl.createDiv({ cls: 'grimoire-settings grimoire-project-workspace-item' });
+    renderProjectWorkspaceFields(fieldsEl, draft, (patch) => {
+      draft = { ...draft, ...patch };
+    });
     new Setting(this.contentEl)
       .addButton(button => button.setButtonText(t('common.cancel')).onClick(() => this.close()))
       .addButton(button => button.setButtonText(t('common.save')).setCta().onClick(() => {
-        this.onSave(draft);
+        const next = ProjectWorkspaceStore.normalizeWorkspace(draft);
+        // Without a folder it would stop being a project, and its tab would go
+        // from under whoever is editing it.
+        if (!next.workingFolder || !this.app.vault.getFolderByPath(next.workingFolder)) {
+          new Notice(t('chat.ui.projects.folderRequired'));
+          return;
+        }
+        this.onSave(next);
         this.close();
       }));
   }
@@ -66,10 +66,10 @@ class ProjectEditModal extends Modal {
   }
 }
 
-export function editProjectDetails(
+export function editProject(
   app: App,
-  details: ProjectDetails,
-  onSave: (details: ProjectDetails) => void,
+  project: ProjectWorkspace,
+  onSave: (project: ProjectWorkspace) => void,
 ): void {
-  new ProjectEditModal(app, details, onSave).open();
+  new ProjectEditModal(app, project, onSave).open();
 }

@@ -752,6 +752,20 @@
       "responseMetadata": {
         "effort": "{value}"
       },
+      "roles": {
+        "menu": "스레드 역할…",
+        "menuNamed": "역할: {name}…",
+        "title": "스레드 역할",
+        "desc": "이 스레드가 맡는 일입니다. 다음 메시지와 변경 직후의 메시지에 전문을 보내고, 이후에는 이름만 알립니다. 역할을 제거해도 에이전트가 잊지는 않습니다.",
+        "note": "역할 노트",
+        "noNote": "노트 없음",
+        "chooseNote": "노트 선택",
+        "removeNote": "제거",
+        "instructions": "추가 지시",
+        "noteMissing": "역할 노트 “{note}”을(를) 찾을 수 없어 메시지를 보내지 않았습니다. 탭 메뉴에서 스레드 역할을 편집하세요.",
+        "saveFailed": "스레드 역할을 저장할 수 없습니다.",
+        "tabLabel": "{title}, 역할 {role}"
+      },
       "projects": {
         "vault": "전체 보관소",
         "label": "프로젝트",
@@ -765,6 +779,7 @@
         "streaming": "{name}, 작업 중",
         "attention": "{name}, 확인 대기",
         "folderMissing": "프로젝트 폴더 “{folder}”을(를) 찾을 수 없어 {agent}을(를) 시작하지 않았습니다. 폴더를 복원하거나 프로젝트를 편집하세요.",
+        "folderRequired": "작업 폴더에는 보관함의 기존 폴더를 지정하세요. 프로젝트를 쓰지 않으려면 탭을 닫으세요.",
         "codexTrust": "{folder}: Codex가 이 폴더를 ~/.codex/config.toml에 신뢰함으로 기록하므로 해당 폴더의 .codex 설정과 규칙이 적용됩니다.",
         "geminiRootRules": "Vault 루트에 Gemini CLI 제한({rules})이 있으며 프로젝트 폴더에서는 적용되지 않으므로 Gemini를 시작하지 않았습니다. 제한을 사용자 설정으로 옮기거나 프로젝트 밖의 채팅을 사용하세요.",
         "geminiVaultComma": "경로에 쉼표가 있는 Vault는 Gemini에 전달할 수 없어 프로젝트 폴더에서 시작하지 않았습니다.",

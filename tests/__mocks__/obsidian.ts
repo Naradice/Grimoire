@@ -213,6 +213,11 @@ export class ButtonComponent {
     return this;
   }
 
+  setCta(): this {
+    this.buttonEl?.addClass?.('mod-cta');
+    return this;
+  }
+
   setDisabled(disabled: boolean): this {
     if (this.buttonEl) {
       this.buttonEl.disabled = disabled;

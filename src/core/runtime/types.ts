@@ -1,6 +1,7 @@
 import type { BrowserSelectionContext } from '../../utils/browser';
 import type { CanvasSelectionContext } from '../../utils/canvas';
 import type { EditorSelectionContext } from '../../utils/editor';
+import type { ThreadRoleTurnContext } from '../context/threadRole';
 import type { ContextSnippet, ProjectWorkspace } from '../context/types';
 import type {
   ApprovalDecision,
@@ -68,6 +69,8 @@ export interface ChatTurnRequest {
   excludedFolders?: string[];
   vaultSearchContext?: VaultSearchTurnContext;
   projectWorkspaceContext?: ProjectWorkspaceTurnContext;
+  /** What the thread is there to do. */
+  threadRoleContext?: ThreadRoleTurnContext;
   enabledMcpServers?: Set<string>;
   orchestratorMode?: boolean;
 }
