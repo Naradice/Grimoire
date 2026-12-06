@@ -1,0 +1,54 @@
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+
+import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
+import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
+import {
+  ASK_HUMAN_TOOL,
+  askHumanTool,
+  INBOX_STATUS_TOOL,
+  inboxStatusTool,
+  WITHDRAW_HUMAN_REQUEST_TOOL,
+  withdrawHumanRequestTool,
+} from './inboxTools';
+import { START_THREAD_TOOL, startThreadTool, THREAD_TOOL_SERVER_NAME } from './threadTools';
+
+/** What the thread may do on the plugin's in-process server, one capability per port. */
+export interface GrimoireToolCapabilities {
+  readonly threadSpawner?: ThreadSpawner;
+  readonly humanAsker?: HumanAsker;
+  readonly childInboxReader?: ChildInboxReader;
+}
+
+/**
+ * The `grimoire` server with the tools whose capability is present, or null
+ * when there are none. Each tool is there because its port is: a thread with no
+ * role gets `ask_human` and no `start_thread` (`docs/inbox-design.md` §4.1).
+ */
+export function createGrimoireToolServer(
+  capabilities: GrimoireToolCapabilities,
+): McpSdkServerConfigWithInstance | null {
+  const tools = [
+    ...(capabilities.threadSpawner ? [startThreadTool(capabilities.threadSpawner)] : []),
+    ...(capabilities.humanAsker
+      ? [askHumanTool(capabilities.humanAsker), withdrawHumanRequestTool(capabilities.humanAsker)]
+      : []),
+    ...(capabilities.childInboxReader ? [inboxStatusTool(capabilities.childInboxReader)] : []),
+  ];
+  if (tools.length === 0) return null;
+  return createSdkMcpServer({ name: THREAD_TOOL_SERVER_NAME, tools });
+}
+
+/**
+ * The names to allow outright. None of these acts outside Grimoire: starting a
+ * thread is limited by its role, and registering or reading an inbox item only
+ * writes `.grimoire/inbox/` — a permission prompt on either would put a person
+ * back in the loop the tool exists to take them out of.
+ */
+export function grimoireAllowedTools(capabilities: GrimoireToolCapabilities): string[] {
+  return [
+    ...(capabilities.threadSpawner ? [START_THREAD_TOOL] : []),
+    ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL] : []),
+    ...(capabilities.childInboxReader ? [INBOX_STATUS_TOOL] : []),
+  ];
+}

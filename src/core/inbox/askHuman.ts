@@ -1,0 +1,60 @@
+/**
+ * The neutral ports behind the inbox tools, the way `threadSpawn.ts` is behind
+ * `start_thread`: a provider's tool adapter calls these and knows nothing of
+ * the plugin, the tab or the store.
+ */
+
+/** What a thread passes to `ask_human` (§4.2). Checked by `validateAskHumanArgs`. */
+export interface AskHumanArgs {
+  readonly kind: string;
+  readonly question: string;
+  readonly detail?: string;
+  readonly options?: readonly {
+    readonly label: string;
+    readonly description?: string;
+    readonly recommended?: boolean;
+  }[];
+  readonly allowFreeform?: boolean;
+  readonly links?: readonly string[];
+  /** `YYYY-MM-DD`, not in the past. */
+  readonly due?: string;
+  readonly title?: string;
+}
+
+/** §4.4. A duplicate is not a refusal: it returns the item already open. */
+export type AskHumanRefusal = 'invalid' | 'limit-thread' | 'limit-vault' | 'unavailable';
+
+export type AskHumanOutcome =
+  | {
+    readonly ok: true;
+    readonly id: string;
+    readonly title: string;
+    /** True when the same question was already open from this conversation. */
+    readonly duplicate: boolean;
+    readonly options: readonly { readonly id: string; readonly label: string }[];
+  }
+  | { readonly ok: false; readonly reason: AskHumanRefusal; readonly message: string };
+
+export type WithdrawHumanRequestRefusal = 'not-found' | 'not-yours' | 'not-open' | 'unavailable';
+
+export type WithdrawHumanRequestOutcome =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly reason: WithdrawHumanRequestRefusal; readonly message: string };
+
+/** Registers and retracts items for the thread that is calling. */
+export interface HumanAsker {
+  ask(args: AskHumanArgs): Promise<AskHumanOutcome>;
+  withdraw(id: string): Promise<WithdrawHumanRequestOutcome>;
+}
+
+/** What `inbox_status` returns: compact lines, and the cursor for the next call (§4.5b). */
+export interface InboxStatusOutcome {
+  readonly text: string;
+  readonly cursor: number;
+}
+
+/**
+ * Reads what the calling thread's direct children asked and were answered,
+ * changed after `since`. Has no effect on any item.
+ */
+export type ChildInboxReader = (since: number | undefined) => Promise<InboxStatusOutcome>;

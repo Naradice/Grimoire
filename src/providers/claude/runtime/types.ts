@@ -90,6 +90,10 @@ export interface PersistentQueryConfig {
   enableAutoMode: boolean;
   /** Whether the thread-starting tool is offered; the query has to restart to gain or lose it. */
   threadTools?: boolean;
+  /** Whether `ask_human` and `withdraw_human_request` are offered; same reason. */
+  humanTools?: boolean;
+  /** Whether `inbox_status` is offered; same reason. */
+  inboxStatusTool?: boolean;
 }
 
 export const UNSUPPORTED_SDK_TOOLS = [] as const;

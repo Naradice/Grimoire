@@ -15,6 +15,7 @@ import type {
   RunId,
 } from '../../execution/ExecutionIds';
 import type { ExecutionLifecycleRegistry } from '../../execution/ExecutionLifecycleRegistry';
+import type { ChildInboxReader, HumanAsker } from '../../inbox/askHuman';
 import { toLegacyCapabilities } from '../../providers/legacyCapabilities';
 import type {
   ProviderCapabilityDescriptor,
@@ -1489,6 +1490,17 @@ export interface ExecutionInteractionCallbacks {
    * Asked as each turn is prepared, because a role can be given between turns.
    */
   readonly threadSpawner?: () => ThreadSpawner | null;
+  /**
+   * What registers and withdraws human inbox items for this tab's
+   * conversation, or null while the inbox is off. Asked per turn like the
+   * spawner: the setting can change between turns.
+   */
+  readonly humanAsker?: () => HumanAsker | null;
+  /**
+   * What reads the inbox items of this tab's children, or null where the tab
+   * may start none (no role note) or the inbox is off.
+   */
+  readonly childInboxReader?: () => ChildInboxReader | null;
 }
 
 /** The same names, writable, for the one object that owns them. */

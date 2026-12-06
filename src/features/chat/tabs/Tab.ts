@@ -48,6 +48,7 @@ import { InputController } from '../controllers/InputController';
 import { NavigationController } from '../controllers/NavigationController';
 import { SelectionController } from '../controllers/SelectionController';
 import { StreamController } from '../controllers/StreamController';
+import { childInboxReaderFor, humanAskerFor } from '../inbox/registerInboxItem';
 import { MessageRenderer } from '../rendering/MessageRenderer';
 import { cleanupThinkingBlock } from '../rendering/ThinkingBlockRenderer';
 import { findRewindContext } from '../rewind';
@@ -2004,6 +2005,11 @@ export function setupServiceCallbacks(tab: TabData, plugin: GrimoirePlugin): voi
     threadSpawner: () => tab.role?.notePath
       ? args => spawnChildThread(plugin, tab, args)
       : null,
+
+    // Every thread may ask a person, while the inbox is on; only one that may
+    // start others reads its children's items (docs/inbox-design.md §4.1).
+    humanAsker: () => humanAskerFor(plugin, tab),
+    childInboxReader: () => childInboxReaderFor(plugin, tab),
 
     question: async (input, signal) =>
       await tab.controllers.inputController?.handleAskUserQuestion(input, signal) ?? null,

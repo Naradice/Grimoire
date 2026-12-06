@@ -4,6 +4,7 @@ import type {
   PermissionMode as SDKPermissionMode,
 } from '@anthropic-ai/claude-agent-sdk';
 
+import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
 import type { McpServerManager } from '../../../core/mcp/McpServerManager';
 import {
   buildSystemPrompt,
@@ -18,11 +19,8 @@ import {
   getClaudeProviderSettings,
   resolveClaudeSettingSources,
 } from '../settings';
-import {
-  createThreadToolServer,
-  START_THREAD_TOOL,
-  THREAD_TOOL_SERVER_NAME,
-} from '../tools/threadTools';
+import { createGrimoireToolServer, grimoireAllowedTools } from '../tools/grimoireTools';
+import { THREAD_TOOL_SERVER_NAME } from '../tools/threadTools';
 import {
   resolveEffortLevel,
 } from '../types/models';
@@ -49,6 +47,10 @@ export interface QueryOptionsContext {
   project?: ClaudeProjectLaunch;
   /** Present where the thread may start others; offered to the model as a tool. */
   threadSpawner?: ThreadSpawner;
+  /** Present while the human inbox is on: `ask_human` and `withdraw_human_request`. */
+  humanAsker?: HumanAsker;
+  /** Present where the thread may start others and the inbox is on: `inbox_status`. */
+  childInboxReader?: ChildInboxReader;
 }
 
 export interface PersistentQueryContext extends QueryOptionsContext {
@@ -99,6 +101,9 @@ export class QueryOptionsBuilder {
 
     if (currentConfig.enableChrome !== newConfig.enableChrome) return true;
     if (currentConfig.enableAutoMode !== newConfig.enableAutoMode) return true;
+    // The in-process tools are fixed when the query starts.
+    if ((currentConfig.humanTools === true) !== (newConfig.humanTools === true)) return true;
+    if ((currentConfig.inboxStatusTool === true) !== (newConfig.inboxStatusTool === true)) return true;
 
     // External context paths require restart (additionalDirectories can't be updated dynamically)
     if (QueryOptionsBuilder.pathsChanged(currentConfig.externalContextPaths, newConfig.externalContextPaths)) {
@@ -150,6 +155,8 @@ export class QueryOptionsBuilder {
       enableChrome: claudeSettings.enableChrome,
       enableAutoMode: false,
       threadTools: ctx.threadSpawner !== undefined,
+      humanTools: ctx.humanAsker !== undefined,
+      inboxStatusTool: ctx.childInboxReader !== undefined,
     };
   }
 
@@ -167,15 +174,22 @@ export class QueryOptionsBuilder {
       ...DISABLED_BUILTIN_SUBAGENTS,
     ];
     options.allowedTools = [...OPT_IN_BUILTIN_TOOLS];
-    if (ctx.threadSpawner) {
-      // Allowed outright: the role's own limits decide whether a call starts
-      // anything, and a prompt on every start would put a person back in the
-      // loop the role was written to take them out of.
+    // One server, with the tools whose capability this thread has. Allowed
+    // outright: the role's own limits decide whether a start goes ahead, and an
+    // inbox item only writes Grimoire's own records — a prompt on either would
+    // put a person back in the loop the tool was written to take them out of.
+    const capabilities = {
+      ...(ctx.threadSpawner ? { threadSpawner: ctx.threadSpawner } : {}),
+      ...(ctx.humanAsker ? { humanAsker: ctx.humanAsker } : {}),
+      ...(ctx.childInboxReader ? { childInboxReader: ctx.childInboxReader } : {}),
+    };
+    const grimoireServer = createGrimoireToolServer(capabilities);
+    if (grimoireServer) {
       options.mcpServers = {
         ...options.mcpServers,
-        [THREAD_TOOL_SERVER_NAME]: createThreadToolServer(ctx.threadSpawner),
+        [THREAD_TOOL_SERVER_NAME]: grimoireServer,
       };
-      options.allowedTools.push(START_THREAD_TOOL);
+      options.allowedTools.push(...grimoireAllowedTools(capabilities));
     }
 
     QueryOptionsBuilder.applyPermissionMode(
