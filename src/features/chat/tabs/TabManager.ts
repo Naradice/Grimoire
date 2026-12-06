@@ -23,7 +23,7 @@ import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
 import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
-import { notifyParentOfFinishedChild } from '../roles/notifyParentThread';
+import { notifyAfterTurnEnded, notifyParentOfFinishedChild } from '../roles/notifyParentThread';
 import type { ThreadListItem } from '../ui/ThreadsPanel';
 import { getTabProviderId } from './providerResolution';
 import {
@@ -286,6 +286,7 @@ export class TabManager implements TabManagerInterface {
         } else if (this.streamedTabs.delete(tab.id)) {
           if (tab.id !== this.activeTabId) tab.hasUnread = true;
           notifyParentOfFinishedChild(this.plugin, tab);
+          notifyAfterTurnEnded(this.plugin, tab);
         }
         this.refreshThreadsPanel();
       },
