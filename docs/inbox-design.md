@@ -12,6 +12,10 @@ statement about *current* code was read from the tree at commit `0b39c871` and n
 > （2026-12-06 の決定。ノートへの書き出しは作らない。§8）。戻せない操作（削除・push・お金）の承認は
 > 最初のスコープに入れず、実験計画だけ §10 に置く。決定済みの点と残りは §12。
 >
+> 追記（2026-12-07）：PM は Developer への回答を**押し込みでは受け取らず**、読み取りツール
+> `inbox_status`（前回からの差分だけ）で必要なときに確認する（§4.5b）。回答のたびに PM が起きる
+> コストを避けるため。見逃しが多ければ、まとめて 1 通送る方式を後から足す。
+>
 > 改訂（2026-12-06）：人の回答を反映した。上限は 1 スレッド 10 件、回答メッセージは「ユーザーの
 > 回答/選択」と明記、`人のTodo.md` への書き出しは廃止、一覧はプロジェクトごとのスイムレーン、
 > 再開は `plugin.activateView()` の規則に従う。
@@ -149,7 +153,8 @@ records use, so the existing atomic-write, revision and quarantine rules apply u
       "providerId": "claude",
       "projectId": "…",                  // may be absent: the vault's own scope
       "threadTitle": "PM · agent-bridge", // snapshot for display when the tab is closed
-      "roleNotePath": "Development/Process/Role PM.md"
+      "roleNotePath": "Development/Process/Role PM.md",
+      "parentConversationId": "…"        // the thread that started the origin (role.parent), when one did; a snapshot at registration
     },
     "answer": {                          // present once answered
       "optionId": "a",                   // decision: chosen option, if any
@@ -258,14 +263,17 @@ Plumbing mirrors the spawner, with a neutral port:
 
 ```
 core/inbox/askHuman.ts       AskHumanArgs, AskHumanOutcome, HumanAsker   (like threadSpawn.ts)
+                             ChildInboxReader (the port behind inbox_status, §4.5b)
 Tab.ts interactionCallbacks  humanAsker: () => args => registerInboxItem(plugin, tab, args)
+                             childInboxReader: () => tab.role?.notePath ? since => readChildInbox(plugin, tab, since) : null
 ExecutionChatRuntimeAdapter  interactionCallbacks().humanAsker?
 ClaudeExecutionComposition   humanAskerFor(adapter)           (like threadSpawnerFor)
 ClaudeExecutionRequests      request.humanAsker
 ClaudeQueryOptionsBuilder    ctx.humanAsker → server + allowedTools + fingerprint flag
 ```
 
-The fingerprint must include `humanTools: ctx.humanAsker !== undefined`, otherwise enabling the
+`childInboxReader` follows the same chain under the same gate as `threadSpawner` (a role note).
+The fingerprint must include `humanTools: ctx.humanAsker !== undefined` and the reader's presence, otherwise enabling the
 inbox would not reach a warm session until something else restarted it.
 
 ### 4.2 Arguments
@@ -309,6 +317,37 @@ reply.
 A thread that finds it no longer needs an answer retracts with `withdraw_human_request({ id })`:
 the same server, part of step 1 (decided). It only works on an item of the calling conversation
 that is still `open`; otherwise it says so and changes nothing.
+
+### 4.5b `inbox_status` — how a parent learns what its children asked (decided 2026-12-07)
+
+A PM must know what its Developers asked and what the person answered, **without** being woken by
+every answer and without re-reading a note. So the parent **pulls** a compact delta; nothing is
+pushed to it.
+
+| | |
+|---|---|
+| Name | `mcp__grimoire__inbox_status`, read-only, same `grimoire` server |
+| Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
+| Arguments | `since` (optional number: the `cursor` the previous call returned; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
+| Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
+| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`. At most 30 lines, then "N more; call again with this cursor". No `detail`, no links, no option descriptions: the child that asked has those. |
+| Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
+| Effects | None. It does not mark anything read, does not deliver, does not touch the item. |
+
+Intended use: the PM calls it once each time it wakes for its own reasons (its watch cycle, a child's
+finish notice), passes back the cursor it kept, and acts on the delta. The PM keeps the cursor in its
+own working notes or context; losing it only costs a larger first reply.
+
+**Why a pull and not a push.** Every message sent into an idle thread starts a turn, and a thread left
+idle for a while may reload its whole context for it. Telling a parent about each answer would turn
+N answers into N parent turns. A pull costs the parent nothing until it is awake anyway.
+
+**What can be missed.** A PM that does not wake while a child waits on the person sees the item only at
+its next wake. That is the accepted cost of the first scope. If misses turn out to be common, add one
+batched push: a single message to the parent, through the route `notifyParentThread.ts` uses, when
+every open item under that parent has been settled or after a quiet period of N minutes — never one
+per answer. It needs a per-parent timer held in memory (lost at restart, which is safe because the
+pull still works). Not built now; revisit with real use. §12.
 
 ### 4.6 What the thread's prompt says
 
@@ -499,6 +538,12 @@ Other guards:
 - The provider is disabled in settings: `createTab` cannot bind; delivery `failed` with the reason
   shown ("Claude is turned off"). The answer waits on the item.
 
+### 6.4b What the parent is told
+
+Nothing, by push. A Developer's item is answered to the Developer (§6.2); the PM reads what changed
+with `inbox_status` (§4.5b) when it next wakes. Delivery to the Developer sends no copy, notice or
+digest to the PM, so an answer costs exactly one turn — the one that has to act on it.
+
 ### 6.5 Failure surface
 
 Every failure ends as a visible row state with a reason in words and one action (`Retry`), never as a
@@ -575,13 +620,18 @@ behaviour the failing test is written first.
 
 - `src/core/inbox/` types, schema, transitions; `InboxStore` with atomic write, revision check,
   quarantine, retention sweep at start.
-- `ask_human` (and, if kept, `withdraw_human_request`) in the `grimoire` server; `humanAsker` port
-  through the chain in §4.1; the fingerprint flag.
+- `ask_human`, `withdraw_human_request` and `inbox_status` in the `grimoire` server; `humanAsker`
+  and `childInboxReader` ports through the chain in §4.1; the fingerprint flag. `inbox_status` is
+  offered under the same condition as `start_thread`, so a thread with no `spawn:` list pays nothing
+  for it.
 - `registerInboxItem` host function: validation, limits, duplicate rule.
 - No UI yet: items are visible as files.
 
 Check: unit tests for validation, each refusal in §4.4, limits, duplicate, revision conflicts, future
-version read-only, zero-byte quarantine, retention. Integration: a Claude tab with the inbox enabled
+version read-only, zero-byte quarantine, retention; for `inbox_status`: selects only the caller's
+direct children's items, `since` returns only newer changes, an unchanged call returns the one-line
+"no change", the 30-line cap and its continuation cursor, `parentConversationId` is recorded from
+`role.parent` and absent when there is none. Integration: a Claude tab with the inbox enabled
 exposes `mcp__grimoire__ask_human` and not `start_thread` without a role; toggling the setting
 restarts the query (fingerprint). Manual: in a dev vault ask a thread to register an item and see
 `.grimoire/inbox/<id>.json`.
@@ -658,7 +708,7 @@ would leave the throwaway sandbox.
 
 | Concern | Location | Why |
 |---|---|---|
-| Item types, schema, validation, status and delivery transitions, `InboxStore` contract, `HumanAsker` port and its argument/outcome types | `src/core/inbox/` | Needed by features and by every provider that will offer the tool; names no provider, imports no plugin type. Mirrors `src/core/threads/threadSpawn.ts`. |
+| Item types, schema, validation, status and delivery transitions, `InboxStore` contract, `HumanAsker` and `ChildInboxReader` ports and their argument/outcome types | `src/core/inbox/` | Needed by features and by every provider that will offer the tool; names no provider, imports no plugin type. Mirrors `src/core/threads/threadSpawn.ts`. |
 | Store implementation over the generic filesystem adapter | `src/core/inbox/` (or `src/core/storage/` helpers) | Storage is Grimoire's, not a provider's. |
 | `ask_human` tool definition, `createSdkMcpServer` wiring, `allowedTools` entry, tool-name constant | `src/providers/claude/tools/` and `ClaudeQueryOptionsBuilder` | The in-process SDK server is a Claude SDK mechanism. Same split as `start_thread`. |
 | The plugin-aware host function (`registerInboxItem`) and the neutral callback on `interactionCallbacks()` | `src/features/chat/inbox/` and `Tab.ts` | It needs the plugin and the tab (origin, project). Providers receive only the neutral `HumanAsker`. |
@@ -688,6 +738,7 @@ Answered by the person on 2026-12-06; each line is now part of the design above.
 | 5 | Tick or edit a Todo line after answering | Not applicable: the Todo notes are no longer written (§8). |
 | 6 | "Not needed" action that tells the thread | Yes (§3.2, §5.3). |
 | 7 | `withdraw_human_request` tool | Yes, in step 1 (§4.5). |
+| 15 | How a PM learns what its Developers asked and were answered | Answers go to the Developer only. The PM **pulls** a delta with `inbox_status` (§4.5b); no push to the PM. A batched push is held back until pull proves to miss too much. (Decided 2026-12-07.) |
 | 8 | Time estimate | None. Optional argument later if wanted. |
 | 9 | Automatic due date | None. `due` is only what a thread says. |
 | 10 | Per-project Todo note | No notes. The project split is a swimlane in the view (§5.2). |
@@ -707,6 +758,8 @@ Answered by the person on 2026-12-06; each line is now part of the design above.
 
 ### Still open
 
+0. **Revisit the batched push** after real use if PMs miss waiting items (§4.5b). The trigger to
+   measure is "a PM learned of an answered item more than one watch cycle late".
 1. **Updating the role notes** (§8.1) is a vault edit outside this repository; it is the person's.
 2. **Irreversible-action approvals** wait for the §10 experiment.
 
