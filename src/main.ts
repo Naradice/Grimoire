@@ -811,6 +811,21 @@ export default class GrimoirePlugin extends Plugin {
     if (leaf) await revealWorkspaceLeaf(workspace, leaf);
   }
 
+  private readonly backgroundWork = new Map<string, number>();
+
+  /** How much work a conversation still has going after its turn ended; 0 where none. */
+  getBackgroundWork(conversationId: string | null | undefined): number {
+    return conversationId ? this.backgroundWork.get(conversationId) ?? 0 : 0;
+  }
+
+  setBackgroundWork(conversationId: string, count: number): void {
+    if (count > 0) this.backgroundWork.set(conversationId, count);
+    else this.backgroundWork.delete(conversationId);
+    for (const view of this.getAllViews()) {
+      view.getTabManager()?.backgroundWorkChanged(conversationId, count);
+    }
+  }
+
   /** Redraws the list of chats wherever it is open. */
   refreshThreadsViews(): void {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)) {

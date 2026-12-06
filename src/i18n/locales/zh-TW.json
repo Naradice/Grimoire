@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "所有專案",
         "attention": "需要你",
+        "background": "背景工作中",
         "close": "關閉 {title}",
         "count": "{active} 個活躍 · 共 {total} 個",
         "empty": "沒有正在工作或未讀的執行緒。",

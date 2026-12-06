@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "Todos os projetos",
         "attention": "Precisa de você",
+        "background": "Trabalhando em segundo plano",
         "close": "Fechar {title}",
         "count": "{active} ativas · {total} no total",
         "empty": "Nenhuma thread está trabalhando ou não lida.",

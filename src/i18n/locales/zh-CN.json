@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "所有项目",
         "attention": "需要你",
+        "background": "后台工作中",
         "close": "关闭 {title}",
         "count": "{active} 个活跃 · 共 {total} 个",
         "empty": "没有正在工作或未读的线程。",

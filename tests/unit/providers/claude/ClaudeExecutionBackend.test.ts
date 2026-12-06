@@ -1105,6 +1105,28 @@ describe('ClaudeExecutionBackend', () => {
     ]).toEqual(trace.cases.restartConfiguration);
   });
 
+  it('reports what a session still has going once its turn is over, and when it is gone', async () => {
+    const fixture = createFixture();
+    const session = await createSession(fixture.backend, 'native-session');
+    const turn = collectEvents(session.createRun(request('1', 'default')));
+    await waitFor(() => fixture.query.received.length === 1);
+
+    fixture.query.emit(backgroundTasksChanged(['tests-running']));
+    await flushPromises();
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(
+      { kind: 'conversation', ownerId: 'claude-tests' }, 1,
+    );
+    fixture.query.emit(resultMessage('message-1', 'started them', 'result-1'));
+    await turn;
+    expect(fixture.reportBackgroundWork).toHaveBeenCalledTimes(1);
+
+    fixture.query.emit(backgroundTasksChanged([]));
+    await flushPromises();
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(
+      { kind: 'conversation', ownerId: 'claude-tests' }, 0,
+    );
+  });
+
   it('exposes targetable native task cancellation only for an owned live task', async () => {
     const fixture = createFixture();
     const session = await createSession(fixture.backend, 'native-session');
@@ -1394,8 +1416,10 @@ function createFixture(options: {
   const invocations = options.invocations ?? { default: invocation('message-1') };
   const scheduler = new FakeScheduler();
   const recordDebugLog = jest.fn();
+  const reportBackgroundWork = jest.fn();
   const backend = new ClaudeExecutionBackend({
     recordDebugLog,
+    reportBackgroundWork,
     queryFactory: factory,
     requestResolver: {
       resolve: async requestRef => {
@@ -1477,6 +1501,7 @@ function createFixture(options: {
     taskLoads,
     auxiliaryRefs,
     recordDebugLog,
+    reportBackgroundWork,
     scheduler,
   };
 }

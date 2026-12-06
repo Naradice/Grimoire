@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "Todos los proyectos",
         "attention": "Te necesita",
+        "background": "Trabajando en segundo plano",
         "close": "Cerrar {title}",
         "count": "{active} activos · {total} en total",
         "empty": "Ningún hilo está trabajando ni sin leer.",

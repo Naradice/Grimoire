@@ -135,6 +135,8 @@ export class TabManager implements TabManagerInterface {
   private tabs: Map<TabId, TabData> = new Map();
   /** Tabs that have started working, so only a turn ending is told to the parent. */
   private readonly streamedTabs = new Set<TabId>();
+  /** Tabs whose turn ended while work they started in the background was still going. */
+  private readonly awaitingBackground = new Set<TabId>();
   private activeTabId: TabId | null = null;
   private callbacks: TabManagerCallbacks;
   private providerCommandWarmups = new Map<TabId, ProviderCommandWarmupEntry>();
@@ -283,10 +285,15 @@ export class TabManager implements TabManagerInterface {
         this.touchWarmRuntime(tab);
         if (isStreaming) {
           this.streamedTabs.add(tab.id);
+          this.awaitingBackground.delete(tab.id);
         } else if (this.streamedTabs.delete(tab.id)) {
-          if (tab.id !== this.activeTabId) tab.hasUnread = true;
-          notifyParentOfFinishedChild(this.plugin, tab);
-          notifyAfterTurnEnded(this.plugin, tab);
+          if ((this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0) {
+            // Its tests are still running: it has not finished, and is told of
+            // when the work ends (`backgroundWorkChanged`).
+            this.awaitingBackground.add(tab.id);
+          } else {
+            this.finishedTurn(tab);
+          }
         }
         this.refreshThreadsPanel();
       },
@@ -712,6 +719,31 @@ export class TabManager implements TabManagerInterface {
     return this.plugin.getConversationSync(tab.conversationId)?.titleSource;
   }
 
+  private conversationOf(tab: TabData): string | null {
+    return tab.state.currentConversationId ?? tab.conversationId;
+  }
+
+  /** A tab has finished: it is unread if nobody is looking, and the thread that started it is told. */
+  private finishedTurn(tab: TabData): void {
+    if (tab.id !== this.activeTabId) tab.hasUnread = true;
+    notifyParentOfFinishedChild(this.plugin, tab);
+    notifyAfterTurnEnded(this.plugin, tab);
+  }
+
+  /**
+   * A conversation's session reports the work it still has going. A tab that was
+   * waiting on it is finished once it is gone, and the list of threads redraws
+   * either way.
+   */
+  backgroundWorkChanged(conversationId: string, count: number): void {
+    const tab = this.getAllTabs().find(candidate => this.conversationOf(candidate) === conversationId);
+    if (!tab) return;
+    if (count === 0 && !tab.state.isStreaming && this.awaitingBackground.delete(tab.id)) {
+      this.finishedTurn(tab);
+    }
+    this.refreshThreadsPanel();
+  }
+
   /** Every open chat, for the list of threads. */
   getThreadItems(): ThreadListItem[] {
     const tabs = this.getAllTabs();
@@ -720,6 +752,7 @@ export class TabManager implements TabManagerInterface {
     ));
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
+      const background = (this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0;
       const parentOwner = parentId ? ownerOfConversation(parentId) : undefined;
       const parentTitle = parentOwner ? getTabTitle(parentOwner, this.plugin) : undefined;
       const project = getOpenProjects(this.plugin.settings.contextEngine)
@@ -728,12 +761,13 @@ export class TabManager implements TabManagerInterface {
         id: tab.id,
         title: getTabTitle(tab, this.plugin),
         projectId: this.getTabScope(tab),
-        canClose: !tab.state.isStreaming && this.getTabsInScope(this.getTabScope(tab)).length > 1,
+        canClose: !tab.state.isStreaming && !background && this.getTabsInScope(this.getTabScope(tab)).length > 1,
         ...(parentOwner ? { parentId: parentOwner.id } : {}),
         projectLabel: project ? getProjectLabel(project) : t('chat.ui.projects.vault'),
         state: tab.state.needsAttention ? 'attention'
           : tab.hasUnread ? 'unread'
-            : tab.state.isStreaming ? 'working' : 'idle',
+            : tab.state.isStreaming || background ? 'working' : 'idle',
+        ...(background && !tab.state.isStreaming ? { background: true } : {}),
         isActive: tab.id === this.activeTabId,
         ...(tab.role?.notePath ? { roleName: getThreadRoleName(tab.role) } : {}),
         ...(parentTitle ? { parentTitle } : {}),

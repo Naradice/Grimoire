@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "すべてのプロジェクト",
         "attention": "確認待ち",
+        "background": "背景で作業中",
         "close": "{title} を閉じる",
         "count": "動作中・未読 {active} 件 · 全 {total} 件",
         "empty": "作業中や未読のスレッドはありません。",

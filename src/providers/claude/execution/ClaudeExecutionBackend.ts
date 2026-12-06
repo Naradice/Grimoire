@@ -15,6 +15,7 @@ import {
   type CancellationReason,
   type ExecutionBackend,
   ExecutionDispatchError,
+  type ExecutionOwner,
   type ExecutionRecoveryPort,
   type ExecutionRequest,
   type ExecutionRun,
@@ -287,6 +288,12 @@ export interface ClaudeExecutionBackendContext {
    * cannot take another turn at all.
    */
   readonly onSessionUnusable?: (executionSessionId: string) => void;
+  /**
+   * How much work a conversation's session still has going once its turn has
+   * ended. Zero means nothing is left; the host reads a thread that still has
+   * some as working.
+   */
+  readonly reportBackgroundWork?: (owner: ExecutionOwner, count: number) => void;
   /**
    * Why the SDK connection went away, for the debug log and nothing else.
    *
@@ -748,6 +755,7 @@ class ClaudeExecutionSession implements ExecutionSession {
   private readonly pendingTaskParents = new Map<string, string>();
   private readonly liveTaskIds = new Set<string>();
   private readonly backgroundTaskLevelIds = new Set<string>();
+  private reportedBackgroundWork = 0;
   private readonly completedTaskIds = new Set<string>();
   private readonly seenResultMessageIds = new Set<string>();
   private readonly taskFinalizations = new Map<string, NativeTaskFinalization>();
@@ -1532,6 +1540,7 @@ class ClaudeExecutionSession implements ExecutionSession {
         return false;
       }
       this.heldTurn = [];
+      this.syncBackgroundWork();
     }
     if (this.activeRun?.isAnsweredBy(message)) {
       // The waiting message was folded into this turn, so the turn is its own.
@@ -1546,6 +1555,7 @@ class ClaudeExecutionSession implements ExecutionSession {
   private releaseHeldTurn(): void {
     const held = this.heldTurn ?? [];
     this.heldTurn = undefined;
+    this.syncBackgroundWork();
     for (const message of held) {
       this.activeRun?.presentMessage(message);
       this.activeRun?.handleMessage(message);
@@ -1564,10 +1574,12 @@ class ClaudeExecutionSession implements ExecutionSession {
     if (!isSelfStartedResult(result)) {
       // The tail of a turn that was given up on. It is neither this run's nor news.
       this.heldTurn = undefined;
+      this.syncBackgroundWork();
       return false;
     }
     const held = this.heldTurn ?? [];
     this.heldTurn = undefined;
+    this.syncBackgroundWork();
     this.publishBackgroundTurn(held, result);
     return true;
   }
@@ -1670,6 +1682,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     };
     this.tasks.set(message.task_id, owner);
     this.liveTaskIds.add(message.task_id);
+    this.syncBackgroundWork();
     if (message.tool_use_id) {
       this.toolUseToTask.set(message.tool_use_id, message.task_id);
     }
@@ -1727,6 +1740,20 @@ class ClaudeExecutionSession implements ExecutionSession {
     for (const task of message.tasks) {
       this.backgroundTaskLevelIds.add(task.task_id);
     }
+    this.syncBackgroundWork();
+  }
+
+  /**
+   * Tells the host how much work this session still has going after its turn
+   * ended: background commands and subagents, and a turn the CLI began by
+   * itself that has not been published yet. Only changes are reported.
+   */
+  private syncBackgroundWork(): void {
+    const count = new Set([...this.liveTaskIds, ...this.backgroundTaskLevelIds]).size
+      + (this.heldTurn ? 1 : 0);
+    if (count === this.reportedBackgroundWork) return;
+    this.reportedBackgroundWork = count;
+    this.context.reportBackgroundWork?.(this.config.owner, count);
   }
 
   private hasLiveNativeTasks(): boolean {
@@ -1751,6 +1778,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     trimOldestSetEntries(this.completedTaskIds, 2048);
     this.liveTaskIds.delete(message.task_id);
     this.backgroundTaskLevelIds.delete(message.task_id);
+    this.syncBackgroundWork();
     for (const [toolUseId, taskId] of this.toolUseToTask) {
       if (taskId === message.task_id) {
         this.toolUseToTask.delete(toolUseId);
@@ -1913,6 +1941,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.restartFingerprint = undefined;
     this.heldTurn = undefined;
     this.backgroundTaskLevelIds.clear();
+    this.syncBackgroundWork();
     query.close();
     this.activeRun?.handleConnectionLost();
   }
@@ -1928,6 +1957,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.appliedDynamic = {};
     this.heldTurn = undefined;
     this.backgroundTaskLevelIds.clear();
+    this.syncBackgroundWork();
     this.messageChannel?.close();
     this.messageChannel = undefined;
     if (query) {

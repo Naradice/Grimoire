@@ -2584,6 +2584,51 @@ describe('TabManager - Callback Wiring', () => {
       expect(onTabStreamingChanged).toHaveBeenCalledWith('test-tab', true);
     });
 
+    describe('a thread whose tests are still running', () => {
+      async function setup() {
+        let captured: any;
+        mockCreateTab.mockImplementation((opts: any) => {
+          captured = opts;
+          return createMockTabData({
+            id: 'qa-tab',
+            conversationId: 'conv-qa',
+            role: { notePath: 'Roles/QA.md', parent: { conversationId: 'conv-pm' } },
+          });
+        });
+        const background = new Map<string, number>([['conv-qa', 1]]);
+        const plugin = createMockPlugin();
+        plugin.getBackgroundWork = (id: string) => background.get(id) ?? 0;
+        plugin.getAllViews = () => [];
+        const manager = new TabManager(plugin, createMockMcpManager(), createMockEl(), createMockView(), {});
+        await manager.createTab();
+        return { captured, manager, background };
+      }
+
+      it('is listed as working in the background, and not as finished', async () => {
+        const { captured, manager } = await setup();
+        captured.onStreamingChanged(true);
+        captured.onStreamingChanged(false);
+
+        const [item] = manager.getThreadItems();
+
+        expect(item).toMatchObject({ state: 'working', background: true, canClose: false });
+        expect(manager.getAllTabs()[0].hasUnread).not.toBe(true);
+      });
+
+      it('is finished once the work is gone', async () => {
+        const { captured, manager, background } = await setup();
+        captured.onStreamingChanged(true);
+        captured.onStreamingChanged(false);
+
+        background.delete('conv-qa');
+        manager.backgroundWorkChanged('conv-qa', 0);
+
+        // The open tab, so there is nobody to be told it is unread.
+        expect(manager.getThreadItems()[0]).toMatchObject({ state: 'idle', canClose: false });
+        expect(manager.getThreadItems()[0].background).toBeUndefined();
+      });
+    });
+
     it('should wire onTitleChanged callback to TabManager callbacks', async () => {
       const onTabTitleChanged = jest.fn();
       const callbacks: TabManagerCallbacks = { onTabTitleChanged };

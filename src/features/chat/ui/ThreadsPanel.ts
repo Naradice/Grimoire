@@ -22,6 +22,8 @@ export interface ThreadListItem {
   /** The title of the thread that started it, when one did and is still open. */
   readonly parentTitle?: string;
   readonly isActive: boolean;
+  /** Working although no turn is running: something it started is still going. */
+  readonly background?: true;
   /** Whether closing it from here would be allowed: not working, not the last in its project. */
   readonly canClose?: boolean;
 }
@@ -191,7 +193,7 @@ export class ThreadsPanel {
     }
 
     const meta = [
-      t(STATE_LABELS[item.state]),
+      t(item.background && item.state === 'working' ? 'chat.ui.threads.background' : STATE_LABELS[item.state]),
       ...(item.projectLabel ? [item.projectLabel] : []),
       ...(item.roleName ? [item.roleName] : []),
       ...(depth === 0 && item.parentTitle

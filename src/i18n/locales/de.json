@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "Alle Projekte",
         "attention": "Braucht dich",
+        "background": "Arbeitet im Hintergrund",
         "close": "{title} schließen",
         "count": "{active} aktiv · {total} gesamt",
         "empty": "Kein Thread arbeitet oder ist ungelesen.",

@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "Tous les projets",
         "attention": "Vous attend",
+        "background": "Travaille en arrière-plan",
         "close": "Fermer {title}",
         "count": "{active} actifs · {total} au total",
         "empty": "Aucun fil n’est en cours ou non lu.",

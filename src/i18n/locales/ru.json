@@ -792,6 +792,7 @@
       "threads": {
         "allProjects": "Все проекты",
         "attention": "Ждёт вас",
+        "background": "Работает в фоне",
         "close": "Закрыть «{title}»",
         "count": "активных: {active} · всего: {total}",
         "empty": "Нет работающих или непрочитанных потоков.",
