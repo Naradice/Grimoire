@@ -32,12 +32,17 @@ export function createThreadToolServer(spawn: ThreadSpawner): McpSdkServerConfig
           ),
           message: z.string().describe('The new thread\'s first message.'),
           title: z.string().optional().describe('A short tab title for the new thread.'),
+          folder: z.string().optional().describe(
+            'Vault-relative folder of an open project tab to start the thread in, for example '
+            + '"Development/finance". Without it, the new thread is in this thread\'s project.',
+          ),
         },
         async (args) => {
           const outcome = await spawn({
             role: args.role,
             message: args.message,
             ...(args.title ? { title: args.title } : {}),
+            ...(args.folder ? { folder: args.folder } : {}),
           });
           return outcome.ok
             ? {

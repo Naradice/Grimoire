@@ -27,6 +27,12 @@ function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
   const createTab = jest.fn(async () => child);
   const manager = { getAllTabs: () => [parent, working], createTab };
   const plugin = {
+    settings: {
+      contextEngine: {
+        activeProjectWorkspaceId: null,
+        projectWorkspaces: [{ id: 'project-fin', workingFolder: 'Development/finance' }],
+      },
+    },
     app: {
       vault: {
         getFileByPath: (path: string) => (files.has(path) ? { path } : null),
@@ -55,6 +61,31 @@ describe('starting a thread below another', () => {
       role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
     }));
     expect(sendMessage).toHaveBeenCalledWith({ content: 'Build it' });
+  });
+
+  it('starts the thread in the project of the folder it is given', async () => {
+    const { plugin, parent, createTab } = setup();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer.md', message: 'Go', folder: 'Development\\finance',
+    });
+
+    expect(outcome).toMatchObject({ ok: true });
+    expect(createTab).toHaveBeenCalledWith(null, undefined, expect.objectContaining({
+      projectId: 'project-fin',
+    }));
+  });
+
+  it('refuses a folder that has no project tab, naming those that do', async () => {
+    const { plugin, parent, createTab } = setup();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer.md', message: 'Go', folder: 'Development/other',
+    });
+
+    expect(outcome).toMatchObject({ ok: false, reason: 'unavailable' });
+    expect(outcome.ok === false && outcome.message).toContain('Development/finance');
+    expect(createTab).not.toHaveBeenCalled();
   });
 
   it('refuses at the role\'s limit without opening anything', async () => {

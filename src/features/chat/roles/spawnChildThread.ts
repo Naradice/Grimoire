@@ -1,4 +1,6 @@
+import { getOpenProjects } from '../../../core/context/projectScope';
 import { getThreadRoleName } from '../../../core/context/threadRole';
+import { normalizeWorkingFolder } from '../../../core/context/workingFolder';
 import {
   checkThreadSpawn,
   normalizeRolePath,
@@ -85,6 +87,23 @@ export async function spawnChildThread(
     return { ok: false, reason: 'role-missing', message: `The role note ${rolePath} does not exist.` };
   }
 
+  let projectId = parent.projectId ?? null;
+  if (args.folder?.trim()) {
+    const folder = normalizeWorkingFolder(args.folder);
+    const open = getOpenProjects(plugin.settings.contextEngine);
+    const project = folder ? open.find(candidate => candidate.workingFolder === folder) : undefined;
+    if (!project) {
+      const known = open.map(candidate => candidate.workingFolder).join(', ');
+      return {
+        ok: false,
+        reason: 'unavailable',
+        message: `No project tab is open for the folder "${args.folder.trim()}". `
+          + (known ? `Open project folders: ${known}.` : 'No project tab is open.'),
+      };
+    }
+    projectId = project.id;
+  }
+
   const manager = managers.find(candidate => candidate.getAllTabs().some(tab => tab.id === parent.id));
   if (!manager) {
     return { ok: false, reason: 'unavailable', message: 'The chat that asked is no longer open.' };
@@ -97,7 +116,7 @@ export async function spawnChildThread(
       // A thread that was asked for is not refused for lack of room, which
       // would leave the parent with a limit only the person can see.
       bypassTabLimit: true,
-      projectId: parent.projectId ?? null,
+      projectId,
       providerId: parent.providerId,
       role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
       ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),

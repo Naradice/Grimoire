@@ -32,6 +32,11 @@ export interface ThreadSpawnArgs {
   /** The child's first message. A child knows nothing of the conversation above it. */
   readonly message: string;
   readonly title?: string;
+  /**
+   * Vault-relative folder of an open project to start the thread in. Left out,
+   * the thread is filed where the one that started it is.
+   */
+  readonly folder?: string;
 }
 
 export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'role-missing' | 'unavailable';

@@ -21,6 +21,15 @@ describe('the start_thread tool', () => {
     expect(result.content[0].text).toContain('conv-9');
   });
 
+  it('passes the project folder on', async () => {
+    const spawn = jest.fn(async () => ({ ok: true as const, threadId: 'c', title: 'PM' }));
+    const server = createThreadToolServer(spawn) as unknown as FakeServer;
+
+    await server.tools[0].handler({ role: 'R.md', message: 'Go', folder: 'Development/finance' });
+
+    expect(spawn).toHaveBeenCalledWith({ role: 'R.md', message: 'Go', folder: 'Development/finance' });
+  });
+
   it('hands a refusal back as an error the model can act on', async () => {
     const server = createThreadToolServer(async () => ({
       ok: false as const, reason: 'limit' as const, message: 'Two are already working.',
