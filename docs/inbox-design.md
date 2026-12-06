@@ -696,18 +696,19 @@ Answered by the person on 2026-12-06; each line is now part of the design above.
 | 13 | Where the unanswered count shows | In the sidebar view (a TODO list) and on a chat-header button (§5.2). |
 | 14 | Which view a resumed tab opens in | `plugin.activateView()`: the open chat view if there is one, else the placement in settings; it is revealed (§6.2). |
 
+### Settled after the second pass
+
+- **"Make it active"** means revealing the chat view with the resumed tab opened unfocused (§6.2).
+- **The thread shows a waiting line.** After `ask_human` registers an item, the thread's column draws
+  one line ("Waiting for the person: <question>") so a tab left open shows why it went quiet. It
+  is a presentation of the item, cleared when the item is answered or withdrawn, and is built in
+  step 2 with the view.
+- **Vault limit of 50** stands for now. It is one constant and changing it later touches no records.
+
 ### Still open
 
-1. **Does "make it Active" mean the view or the resumed tab?** The memo reveals the chat view and opens
-   the tab unfocused, so the person's current tab does not change. Bringing the resumed tab to the
-   front is `activate: true`. Recommendation: keep the quieter reading.
-2. **Vault limit of 50.** Not asked. Recommendation: keep it; revisit with real use.
-3. **Where `ask_human` shows its question inside the thread.** The tool result says it was
-   registered; whether the thread also draws a small "waiting for the person" line in the chat is
-   not decided. Recommendation: yes, one line in the column, so a tab left open shows why its thread
-   went quiet.
-4. **Updating the role notes** (§8.1) is a vault edit outside this repository; it is the person's.
-5. **Irreversible-action approvals** wait for the §10 experiment.
+1. **Updating the role notes** (§8.1) is a vault edit outside this repository; it is the person's.
+2. **Irreversible-action approvals** wait for the §10 experiment.
 
 Not decided here: the wording of translated strings (written with the view in step 2, English first),
 and any non-Claude tool adapter.
