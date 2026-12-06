@@ -27,6 +27,12 @@ export interface ThreadRoleTurnContext {
   revision: string;
   /** Absent once the agent has been given this revision. */
   body?: string;
+  /**
+   * The local date and time as the turn goes out. An agent has the date and no
+   * clock, so it guesses the hour, and a turn that runs for a long time makes the
+   * guess worse; it is given with every turn, and the role has already been given.
+   */
+  now?: string;
 }
 
 function trimmed(value: unknown): string {

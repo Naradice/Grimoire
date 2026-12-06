@@ -17,6 +17,16 @@ export function getTodayDate(): string {
   return `${readable} (${iso})`;
 }
 
+/** The local date, time and offset, such as `2026-12-06 20:22 (UTC+09:00)`. */
+export function formatLocalDateTime(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const offset = `${pad(Math.floor(Math.abs(offsetMinutes) / 60))}:${pad(Math.abs(offsetMinutes) % 60)}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())} (UTC${sign}${offset})`;
+}
+
 /** Formats a duration in seconds as "1m 23s" or "45s". */
 export function formatDurationMmSs(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) {

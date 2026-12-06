@@ -1,4 +1,4 @@
-import { formatDurationMmSs, getTodayDate } from '../../../src/utils/date';
+import { formatDurationMmSs, formatLocalDateTime, getTodayDate } from '../../../src/utils/date';
 
 describe('getTodayDate', () => {
   it('returns readable date with ISO suffix', () => {
@@ -23,6 +23,14 @@ describe('getTodayDate', () => {
     expect(isoMatch).not.toBeNull();
     const today = new Date().toISOString().split('T')[0];
     expect(isoMatch![1]).toBe(today);
+  });
+});
+
+describe('formatLocalDateTime', () => {
+  it('writes the local date, minute and offset', () => {
+    const text = formatLocalDateTime(new Date(2026, 11, 6, 20, 22, 59));
+
+    expect(text).toMatch(/^2026-12-06 20:22 \(UTC[+-]\d{2}:\d{2}\)$/);
   });
 });
 

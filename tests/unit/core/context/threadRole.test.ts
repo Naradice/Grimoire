@@ -56,6 +56,19 @@ describe('thread roles', () => {
     expect(extractUserQuery(prompt)).toBe('hello');
   });
 
+  it('gives the time with every turn, also one that only names the role', () => {
+    const delivered = buildThreadRoleContext(role, NOTE, false).revision;
+    const context = {
+      ...buildThreadRoleContext({ ...role, delivered }, NOTE, true),
+      now: '2026-12-06 20:22 (UTC+09:00)',
+    };
+    const prompt = appendThreadRoleContext('next', context);
+
+    expect(prompt).toContain('<current_time>2026-12-06 20:22 (UTC+09:00)</current_time>');
+    expect(prompt).not.toContain('status.md');
+    expect(extractUserQuery(prompt)).toBe('next');
+  });
+
   it('only names a role the agent has already been given', () => {
     const delivered = buildThreadRoleContext(role, NOTE, false).revision;
     const prompt = appendThreadRoleContext(
