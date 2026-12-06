@@ -8,9 +8,13 @@ statement about *current* code was read from the tree at commit `0b39c871` and n
 > 回答が登録したスレッドへ通常のユーザーメッセージとして届く仕組みの設計メモ。AI 側は内蔵ツール
 > `ask_human`（登録してすぐ返る。待たない）、人側は Threads ビューと同じ流儀の右サイドバーの
 > 受信箱ビュー。保存は `.grimoire/inbox/<id>.json`（1 件 1 ファイル）。スレッドのタブが閉じていても
-> 会話を自動で再開して届ける。受信箱から vault の `人のTodo.md` へ一方向に書き出し、AI がノートを
-> 読み直す手間をなくす。戻せない操作（削除・push・お金）の承認は最初のスコープに入れず、
-> 実験計画だけ §10 に置く。人が決める点は §12 にまとめた（推奨つき）。
+> 会話を自動で再開して届ける。**受信箱ができたら、人のTodoをノートに書かせること自体をやめる**
+> （2026-12-06 の決定。ノートへの書き出しは作らない。§8）。戻せない操作（削除・push・お金）の承認は
+> 最初のスコープに入れず、実験計画だけ §10 に置く。決定済みの点と残りは §12。
+>
+> 改訂（2026-12-06）：人の回答を反映した。上限は 1 スレッド 10 件、回答メッセージは「ユーザーの
+> 回答/選択」と明記、`人のTodo.md` への書き出しは廃止、一覧はプロジェクトごとのスイムレーン、
+> 再開は `plugin.activateView()` の規則に従う。
 
 ## 1. Purpose, non-goals, terms
 
@@ -29,8 +33,8 @@ The inbox is a **durable queue of questions that only a person can answer**, wit
 2. the person sees it in the Inbox view, grouped by project and ordered by due date, and answers;
 3. the answer is delivered to the registering thread as an ordinary user message — reopening the
    conversation if its tab is closed;
-4. optionally, the item is also appended to the project's `人のTodo.md`, so the existing routine
-   keeps working without anybody re-reading anything.
+4. the inbox **replaces** the Todo notes: once it works, threads stop writing `人のTodo.md` lines
+   at all (§8). The notes already written stay as they are.
 
 ### Non-goals (first scope)
 
@@ -42,7 +46,7 @@ The inbox is a **durable queue of questions that only a person can answer**, wit
   provider's and Grimoire's own session record.
 - Notifications outside Obsidian, mobile, or cross-vault sync.
 - An external MCP server. The storage format is chosen so one can be added (§3.5), nothing more.
-- Two-way sync with the Todo note. Writing is one-way (§8).
+- Any sync with, or writing to, the vault's Todo notes. Decided against (§8).
 - Non-Claude providers. The ports are neutral (§11), the first tool is Claude's.
 
 ### Terms
@@ -159,8 +163,7 @@ records use, so the existing atomic-write, revision and quarantine rules apply u
       "lastError": "…",                  // a short code or sentence, never a transcript
       "deliveredAt": 0
     },
-    "withdrawn": { "at": 0, "by": "thread" },     // by: "thread" | "person"
-    "export": { "target": "…/agent-bridge 人のTodo.md", "at": 0 }   // the one-way write ledger, §8
+    "withdrawn": { "at": 0, "by": "thread" }      // by: "thread" | "person"
   }
 }
 ```
@@ -192,8 +195,8 @@ Rules:
 (3.3) so that a person can answer while the origin is unreachable and the answer waits.
 
 `dismiss` is an explicit person action ("not needed / not going to"), distinct from answering. A
-dismissed item is delivered to the thread as a *dismissal* notice (so the thread does not wait for
-ever), with the same delivery machine. Open question 6.
+dismissed item is `withdrawn` with `by: "person"` and is delivered to the thread as a *dismissal*
+notice (so the thread does not wait for ever), with the same delivery machine. Decided.
 
 ### 3.3 Delivery state
 
@@ -204,7 +207,7 @@ pending ──▶ delivering ──▶ delivered
    └──── skipped (origin gone: the answer stays on the item, nothing is sent)
 ```
 
-Only `answered` and dismissed items have a delivery. `delivering` is persisted **before** the send
+Only `answered` items and items the person dismissed have a delivery. `delivering` is persisted **before** the send
 (§6.3), which is what makes the restart case decidable.
 
 ### 3.4 Schema version and migration
@@ -232,7 +235,7 @@ each other: `revision` is checked on write.
   unanswered question that vanishes is a silent decision.
 - `answered` / `withdrawn`, delivery `delivered` or `skipped`: kept **30 days**, then deleted at the
   next plugin start. (Recommendation; open question 4.) Long enough for the person to look back and
-  for the Todo export to be reconciled; short enough that the folder does not become a second
+  for the person to look back; short enough that the folder does not become a second
   archive.
 - Delivery `failed`: never auto-deleted. A failed delivery is something a person must see.
 - Deleting a conversation marks its open items `orphaned` in the same operation and deletes
@@ -248,7 +251,7 @@ each other: `revision` is checked on write.
 Added to the **same** in-process server as `start_thread` (`grimoire`), so the model sees
 `mcp__grimoire__ask_human`. Server creation and the `allowedTools` push move from "if a spawner
 exists" to "per capability present": a thread without a role still gets `ask_human` and no
-`start_thread`. Allowed outright, like `start_thread`: registering a question has no effect outside
+`start_thread`. **Every Claude thread gets it** (decided), behind a setting `Human inbox`, default on. Allowed outright, like `start_thread`: registering a question has no effect outside
 Grimoire, and a permission prompt on it would defeat the point.
 
 Plumbing mirrors the spawner, with a neutral port:
@@ -293,7 +296,7 @@ with work that does not depend on it.` — and the structured `{ id }`.
 | Reason | When | Message gist |
 |---|---|---|
 | `invalid` | Argument rules above broken | Names the field and the rule. |
-| `limit-thread` | The conversation already has **5 open** items | Wait for answers; withdraw one you no longer need. |
+| `limit-thread` | The conversation already has **10 open** items (decided; 5 was too few in use) | Wait for answers; withdraw one you no longer need. |
 | `limit-vault` | **50 open** items in the vault | The inbox is full; tell the person in your reply instead. |
 | `duplicate` | Same `question` text (normalised) already open from this conversation | Returns the existing id, not an error object the thread must handle twice. |
 | `unavailable` | Inbox store not ready or opened read-only | Try again later; mention it in your reply. |
@@ -303,9 +306,9 @@ reply.
 
 ### 4.5 A companion `withdraw_human_request` tool?
 
-A thread that finds it no longer needs an answer should be able to retract. It is the same server
-and a three-line tool. Recommended as part of step 1, but cut-able: without it only the person can
-dismiss. Open question 7.
+A thread that finds it no longer needs an answer retracts with `withdraw_human_request({ id })`:
+the same server, part of step 1 (decided). It only works on an item of the calling conversation
+that is still `open`; otherwise it says so and changes nothing.
 
 ### 4.6 What the thread's prompt says
 
@@ -325,21 +328,25 @@ of its own, not a panel of the chat: items outlive tabs, so its source is `Inbox
 
 ### 5.2 List
 
-- Grouped by project (`origin.projectId` → the label `getProjectLabel` gives; items without a project
-  under the vault's name, as `getThreadItems` does).
+- It is the person's **TODO list**, living in the sidebar (decided): the view is opened in the right
+  sidebar by default and is what replaces the Todo notes. It does not need the chat view open.
+- Split into **swimlanes by project** (`origin.projectId` → the label `getProjectLabel` gives; items
+  without a project in a lane named for the vault, as `getThreadItems` does). A lane is a heading
+  with its own open count, not a column: the sidebar is narrow, so lanes stack vertically. A lane
+  with nothing open collapses.
 - Inside a group: open items first, due date ascending (overdue marked, no due date last), then by
   `createdAt`. Answered and withdrawn items collapse behind one "N answered" button per view, the way
   Threads hides quiet chats behind "Show all".
 - A row: state dot, `question`, a meta line `kind · thread title · due`. Decisions and tasks differ
   by glyph **and** word (`Decision`, `Task`), never by colour alone.
-- **Unanswered count** appears (a) in the view heading, as the Threads view shows `active/total`;
+- **Unanswered count** appears (a) in the sidebar view itself — the heading, and each lane's heading;
   (b) as a count on an `Inbox` button in the chat header area, hidden at zero, which also opens the
-  view — the way into it from the chat; (c) in the view's tab title via `getDisplayText`. A count of
-  *unanswered* items; unread (never opened) is a dot on the row, held in memory only, like
-  `hasUnread`.
+  view — the way into it from the chat. The count is of *unanswered* items; unread (never opened) is
+  a dot on the row, held in memory only, like `hasUnread`. Obsidian offers no badge on a sidebar tab
+  icon, so (b) and the in-view headings are the places; a badge on the leaf's tab is not promised.
 - A new item while the view is not visible raises one non-blocking `Notice` ("A thread asked you
-  something") only when the setting is on; default off, because a notice per item from a fleet of
-  threads is the noise the Threads view exists to avoid.
+  something") only when the setting is on; **default off** (decided), because a notice per item from
+  a fleet of threads is the noise the Threads view exists to avoid.
 
 ### 5.3 Answering
 
@@ -396,18 +403,20 @@ The answer is an ordinary user message through `inputController.sendMessage`, th
 readable by the model and findable in the transcript:
 
 ```
-[Grimoire inbox <id>] You asked: "<question>".
-Answer from the person: <option label> — <typed text>
-(This is the person's own reply.)
+[Grimoire inbox <id>] User's answer/choice to your question "<question>":
+Chosen: <option label>
+Written: <typed text>
 ```
 
-For a task: `The person says the task is done.` plus the optional note. For a dismissal:
-`The person says this is not needed.` The text states the facts and does not instruct; what the
-thread does next is its own role's business.
+The label is **"User's answer/choice"** (decided): it says whose reply this is, in words, so the
+thread does not mistake it for a tool result or a note it read. `Chosen:` and `Written:` lines
+appear only when there is one. For a task: `User's report: the task is done.` plus the optional note.
+For a dismissal: `User's reply: this is not needed. You may stop waiting for it.` The text states
+the facts and does not instruct; what the thread does next is its own role's business.
 
-The parenthetical "this is the person's own reply" is the one claim in the message that matters
-for §10, and it is true only because the Inbox view is a person's UI. Nothing else may produce a
-message with that line.
+The label is the one claim in the message that matters for §10, and it is true only because the
+Inbox view is a person's UI. Nothing else may produce a message with that line. It is not, by itself,
+authority for an irreversible action (§10).
 
 ### 6.2 Finding where to deliver
 
@@ -419,11 +428,20 @@ message with that line.
    takes a turn.
 2. **Open in another view.** `plugin.findConversationAcrossViews(id)` — the existing guard that a
    conversation is mounted once. Use that view's manager.
-3. **Closed: resume.** Pick the manager of the view that shows the item's project scope (fall back to
-   the first view). Check the conversation exists: `plugin.getConversationById(id)`; if `null`, the
-   conversation was deleted → delivery `skipped`, item `orphaned`, no error shown beyond the row.
-   Otherwise `manager.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true })`
-   then `sendMessage`. This is the one new piece of behaviour; everything it calls exists.
+3. **Closed: resume.** Check the conversation exists: `plugin.getConversationById(id)`; if `null`,
+   the conversation was deleted → delivery `skipped`, item `orphaned`, no error shown beyond the row.
+   Otherwise call `plugin.activateView()` and use the manager of the view it reveals, then
+   `manager.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true })` and
+   `sendMessage`. This is the one new piece of behaviour; everything it calls exists.
+
+   **Which view** (decided: "if Grimoire is not open, the view the settings say; if it is open, make
+   that one active"). `plugin.activateView()` already does exactly this
+   (`main.ts:780`): it reuses the first open chat view, and only when none is open creates one at the
+   placement in `settings.chatViewPlacement`; either way it reveals the leaf. So resume needs no new
+   rule and no new setting — it calls `activateView()` first. Revealing the chat view is the "make it
+   active" part; the *resumed tab* is still opened with `activate: false`, so the person's current
+   tab does not change. (If the person meant the resumed tab itself should come to the front, that
+   is `activate: true` and one word in the code; the memo took the quieter reading.)
 
 Properties of step 3, each from the code in §2:
 
@@ -433,8 +451,9 @@ Properties of step 3, each from the code in §2:
   a conversation is passed. The provider's process is relaunched and resumes its native session on the
   first turn, as it does after a reload or the idle suspend.
 - **Which project:** the conversation's `projectId`; the tab is filed there.
-- **Not stealing focus:** `activate: false`. The person was reading something else; the tab appears
-  in the tab bar, working. It is reachable from the Threads view.
+- **Not stealing the current tab:** `activate: false`. The person was reading something else; the
+  tab appears in the tab bar, working. It is reachable from the Threads view. Revealing the chat view
+  itself is the `activateView()` call above.
 - **Tab limit:** bypassed, as for a spawned child, so a delivery is never refused for lack of room
   that only the person could see.
 - **Role:** to be confirmed (§2). If `createTab(conversationId)` does not restore `Conversation.role`
@@ -506,84 +525,46 @@ Add to the Storage Boundaries table in `AGENTS.md`:
 - The store implementation reads and writes through the same generic filesystem adapter the session
   store uses (`src/core/storage/`) and the same atomic-write helper; it is built at plugin load
   beside the other stores and held on the plugin, reached with a plugin, never through a global.
-- `src/features/chat/inbox/` — `InboxPanel` (the list and card), `deliverInboxAnswer`,
-  `registerInboxItem` (the host half of `ask_human`), `exportToTodo` (§8).
+- `src/features/chat/inbox/` — `InboxPanel` (the lanes and card), `deliverInboxAnswer`,
+  `registerInboxItem` (the host half of `ask_human`).
 - `src/features/chat/InboxView.ts` — the `ItemView`.
 - `src/providers/claude/tools/` — the `ask_human` tool definition only (§11).
 
-## 8. Writing to `人のTodo.md` (one way)
+## 8. The Todo notes: replaced, not synced
 
-### 8.1 Why, and why one way
+### 8.1 Decision
 
-The routine in the vault keeps its own list: `<project>/PM/<project> 人のTodo.md`, which a person
-reads in `Development/人の作業` (a Tasks query over the dated line). The inbox must not break that
-list; it should **feed** it. Reading the note back would reintroduce exactly the re-read cost the inbox
-removes, and a person may edit or tick lines by hand — a two-way sync would have to decide who wins.
-So: **inbox → note, append only, never read back, never edited, never ticked.**
+The first draft proposed appending inbox items to the vault's `<project> 人のTodo.md`. That is
+**dropped** (2026-12-06). The person's aim is the opposite: once the inbox exists, threads stop
+writing Todo lines into notes at all, and the inbox view is the Todo list. So this feature writes
+nothing to the vault's notes, reads nothing back from them, and has no per-project note setting, no
+export ledger, no estimate and no automatic due date.
 
-### 8.2 Format
+What follows from it:
 
-From `Development/スレッド運用/書式.md`, the Todo section: a line starts `判断：` for something chosen
-and `作業：` for something done; body ≤ ~40 chars; an estimate in parentheses; a link to the detail;
-`#<project>`; the due date **last** as `📅 YYYY-MM-DD` (text after the date can stop Tasks reading
-it). One thing per line; append only; lines a person wrote are never changed.
+- **No `export` field, no sanitiser, no write-target setting.** The record in §3.1 has none of them.
+  This also removes the one place where the plugin would have written into a vault that has `deny`
+  rules for the Claude tools; the inbox touches only `.grimoire/`.
+- **Due dates mean something only when a thread says so.** `due` stays optional and is never
+  filled in by Grimoire. An item with no date sorts last in its lane, which is true to what it is.
+- **No time estimate** is added to the tool: the person found it of little use. If it is wanted
+  later it is an optional `estimate_minutes` argument, not a fixed value.
+- **Existing notes are left alone.** `Development/スレッド運用/書式.md` still describes the Todo line
+  format; updating the role notes so threads call `ask_human` instead of writing a line is a vault
+  edit for the person to make, outside this repository, and it should wait until step 3 is working.
+  Until then both mechanisms can coexist; nothing here depends on the notes.
 
-```markdown
-- [ ] 判断：<question, truncated to 40 chars>（5分）→ [[<link>]] #<project> 📅 YYYY-MM-DD
-- [ ] 作業：<question, truncated to 40 chars>（10分）→ [[<link>]] #<project> 📅 YYYY-MM-DD
-```
+### 8.2 What the swimlane view replaces
 
-Mapping: `kind decision → 判断`, `task → 作業`. The estimate is `（5分）` for decisions and `（10分）` for
-tasks unless the thread passes none — an `estimate` argument is **not** added to the tool (open
-question 8). `[[link]]`: the first of `links`, else nothing (the format allows omitting it only for
-small tasks; a line with no link is acceptable for a decision whose `detail` is short). No `due`:
-the line is written without `📅`, which the note's own convention permits only if the person agrees
-(open question 9; recommended default is a due date `createdAt + 7 days` so the line shows up in the
-dated query).
+The note's list gave: a line per ask, a type word (`判断：`/`作業：`), a link to the detail, a project
+tag, a due date. The inbox row gives the same: kind word, question, `links`, project lane, `due`. The
+lane (§5.2) is the project tag; the row is the line. Ticking the line is *Send answer* / *Mark done*.
 
-### 8.3 When, and how it avoids duplicates
+### 8.3 Reopening the question later
 
-- Written when an item is **registered**, not when answered: the point is that a person looking at
-  the Todo list sees the ask. (Optional, setting `Write inbox items to 人のTodo.md`, default **off**
-  until the person names the target note per project.)
-- The item's `export` field is the ledger: `{ target, at }`. An item with an `export` is never
-  written again, whatever the note now contains. This avoids scanning the note and so avoids reading
-  it. If the ledger write fails after the note write succeeded (a crash), the next start sees no
-  `export`, and — here alone — the writer reads the target to look for the item's link before
-  appending; an unreadable target aborts and reports rather than appends blindly.
-- Append through Obsidian's `Vault.process`/`adapter.append` on a file that exists; if the target
-  does not exist the export is skipped and reported, not created.
-- Answering does **not** edit or tick the line. Both are the person's note. The person ticks it or
-  deletes it as they do today; the inbox does not care (open question 5).
-
-### 8.4 Project to file mapping
-
-The note is named `<project> 人のTodo.md` under `<project>/PM/`. The inbox knows `origin.projectId`
-and the project's `workingFolder` (`getOpenProjects(settings.contextEngine)`). Recommendation: a
-per-project setting `Todo note` (a vault path, picked from a file suggester), because the folder
-layout is the vault's convention and not something Grimoire should infer from a folder name. With no
-path set, nothing is written.
-
-### 8.5 What this does not touch
-
-The diary's dated list is **not written**. It is a Tasks query over lines like the above, so a
-line in the project's note is already in it; writing the diary too would produce duplicates.
-
-### 8.6 Respecting the vault's access rules
-
-The vault under `C:\Users\ksato\Dropbox\notebooks` has `deny` rules for the Claude Code tools
-(Read/Edit/Write). Two consequences, neither of which this memo works around:
-
-- **This memo and the implementation sessions** must not read, edit or write denied paths in that
-  vault with those tools. Everything here was written from the repository and from the one format
-  note named in the task; the design adds no dependency on reading other vault files.
-- **The plugin's own export** writes through the Obsidian vault API, which those rules do not govern,
-  and is therefore the part that needs a person's explicit opt-in per project (§8.3 setting, default
-  off) and a visible target path. It must never be a way for an *agent* to write to a denied path:
-  the thread cannot pass a target; the target is a person's setting, and the line text is built by
-  Grimoire from the item, not from agent-supplied markup. `question` is written as plain text with
-  `[`, `]`, `|`, `#` and newlines neutralised, so an item cannot inject a second line, a wikilink, or
-  a tag into the note.
+If a one-way export is wanted after all — for a diary query or another tool — it can be added as a
+reader of `.grimoire/inbox/` without changing any record, because the records carry everything the
+line needed (§3.5). It is not planned.
 
 ## 9. Implementation plan
 
@@ -632,14 +613,14 @@ unfocused and the transcript has exactly one `[Grimoire inbox <id>]` message →
 no second send. Manual with a real Claude thread: close its tab, answer, watch it resume and act on
 the answer.
 
-### Step 4 — `人のTodo.md` export
+### Step 4 — Retire the Todo notes (a vault change, not code)
 
-- Per-project target setting, `exportToTodo`, sanitiser, ledger.
+- Update the role notes so threads register asks with `ask_human` and stop writing `人のTodo.md`
+  lines; mark the Todo section of `書式.md` as legacy. Done by the person in the vault, after step 3
+  has been used for a few real asks.
 
-Check: unit tests for line format against the examples in `書式.md`, `📅` last, truncation, injection
-attempts (newline, `]]`, `#tag`, `|`), idempotence, missing target, ledger-lost recovery. Manual
-in a *copy* of a vault note, never the live one: confirm Tasks reads the date and the line appears in
-the dated list.
+Check: a PM thread given a real question registers an item, the person answers it from the sidebar,
+the PM receives it with its tab closed, and no note was written.
 
 ### Step 5 (later, separate) — Experiment for irreversible approvals
 
@@ -683,7 +664,6 @@ would leave the throwaway sandbox.
 | The plugin-aware host function (`registerInboxItem`) and the neutral callback on `interactionCallbacks()` | `src/features/chat/inbox/` and `Tab.ts` | It needs the plugin and the tab (origin, project). Providers receive only the neutral `HumanAsker`. |
 | Delivery (open-tab lookup, resume, the message) | `src/features/chat/inbox/` | It is a chat-tab operation using `TabManager` and `InputController`; it never reads `Conversation.providerState`. |
 | The view and its CSS | `src/features/chat/`, `src/style/features/` | Provider-neutral UI. |
-| Todo export | `src/features/chat/inbox/` | Vault feature, not provider. |
 
 Other providers later: a provider that can host an in-process or MCP tool adds its own
 `ask_human` adapter calling the same `HumanAsker`; the ACP providers already read
@@ -695,26 +675,39 @@ Claude-first scope costs nothing in `core/`.
 `AGENTS.md` gains one line in Architecture Rules only if the implementation sets a rule beyond
 "provider-neutral contract in `core/`, tool in the provider"; today it does not.
 
-## 12. Open questions and decisions for the person
+## 12. Decisions
 
-Recommendations come first in each line.
+Answered by the person on 2026-12-06; each line is now part of the design above.
 
-| # | Decision | Recommendation | Alternative |
-|---|---|---|---|
-| 1 | Who gets `ask_human`? | Every Claude thread, behind a setting `Human inbox` (default **on**). No role needed. | Role-gated like `start_thread` (a role note's frontmatter lists `ask: true`). |
-| 2 | Limits: items open per conversation / per vault | **5 / 50.** Refusals tell the model to write the question in its reply. | Higher, with the same refusal. |
-| 3 | Is the answer delivered as a plain user message with the line "This is the person's own reply"? | Yes, §6.1 wording, text only, one marker. | Omit the sentence until §10 is settled. |
-| 4 | Retention of terminal items | **30 days** after the end; open items never expire. | 7 days, or manual delete only. |
-| 5 | After answering, tick or edit the Todo line? | **No.** Append-only, the note is the person's. | Tick the line Grimoire wrote (breaks "never edit"). |
-| 6 | Does the person get a `Not needed` (dismiss) action that tells the thread? | Yes; delivered as a dismissal notice. | Dismiss silently (the thread would wait for ever). |
-| 7 | A `withdraw_human_request` tool for the thread | **Yes, in step 1.** | Only the person can close an item. |
-| 8 | Time estimate for the Todo line | Fixed `（5分）`/`（10分）` by kind. | An `estimate_minutes` tool argument. |
-| 9 | Due date for items with none | **`createdAt + 7 days`** in the Todo line only, so it appears in the dated query; the item itself stays dateless. | No `📅`, or required `due` in the tool. |
-| 10 | Which project note receives the line | A per-project **Todo note** setting, export **off** until set. | Infer `<folder>/PM/<project> 人のTodo.md` from the working folder. |
-| 11 | When the Todo line is written | On **registration**. | On answer (the line would only ever show what is done). |
-| 12 | Notice on a new item | Off by default; count and button only. | On. |
-| 13 | Where the unanswered count shows | View heading, a chat-header button, view tab title. | Heading only. |
-| 14 | Resume opens the tab in which view | The view showing that item's project; first view otherwise; unfocused. | Always the first view; or focus the tab. |
+| # | Question | Decision |
+|---|---|---|
+| 1 | Who gets `ask_human`? | Every Claude thread, behind a setting `Human inbox` (default on). No role needed. |
+| 2 | Open items per conversation / per vault | **10** / 50. (5 was too few in use.) The vault limit was not discussed; 50 stands until it is. |
+| 3 | Label on the delivered answer | "User's answer/choice", in words (§6.1). Not a claim of authority for irreversible actions (§10). |
+| 4 | Retention of terminal items | 30 days after the end; open items never expire. |
+| 5 | Tick or edit a Todo line after answering | Not applicable: the Todo notes are no longer written (§8). |
+| 6 | "Not needed" action that tells the thread | Yes (§3.2, §5.3). |
+| 7 | `withdraw_human_request` tool | Yes, in step 1 (§4.5). |
+| 8 | Time estimate | None. Optional argument later if wanted. |
+| 9 | Automatic due date | None. `due` is only what a thread says. |
+| 10 | Per-project Todo note | No notes. The project split is a swimlane in the view (§5.2). |
+| 11 | When a Todo line is written | Never (§8). |
+| 12 | Notice on a new item | Off by default (a setting). |
+| 13 | Where the unanswered count shows | In the sidebar view (a TODO list) and on a chat-header button (§5.2). |
+| 14 | Which view a resumed tab opens in | `plugin.activateView()`: the open chat view if there is one, else the placement in settings; it is revealed (§6.2). |
 
-Things this memo deliberately does not decide: the wording of the translated strings (written with
-the view in step 2, English first per the repository rule), and any non-Claude tool adapter.
+### Still open
+
+1. **Does "make it Active" mean the view or the resumed tab?** The memo reveals the chat view and opens
+   the tab unfocused, so the person's current tab does not change. Bringing the resumed tab to the
+   front is `activate: true`. Recommendation: keep the quieter reading.
+2. **Vault limit of 50.** Not asked. Recommendation: keep it; revisit with real use.
+3. **Where `ask_human` shows its question inside the thread.** The tool result says it was
+   registered; whether the thread also draws a small "waiting for the person" line in the chat is
+   not decided. Recommendation: yes, one line in the column, so a tab left open shows why its thread
+   went quiet.
+4. **Updating the role notes** (§8.1) is a vault edit outside this repository; it is the person's.
+5. **Irreversible-action approvals** wait for the §10 experiment.
+
+Not decided here: the wording of translated strings (written with the view in step 2, English first),
+and any non-Claude tool adapter.
