@@ -24,7 +24,7 @@ import type GrimoirePlugin from '../../../main';
 import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
 import { notifyParentOfFinishedChild } from '../roles/notifyParentThread';
-import { type ThreadListItem,ThreadsPanel } from '../ui/ThreadsPanel';
+import type { ThreadListItem } from '../ui/ThreadsPanel';
 import { getTabProviderId } from './providerResolution';
 import {
   activateTab,
@@ -314,7 +314,7 @@ export class TabManager implements TabManagerInterface {
       },
     });
     tab.titleOverride = titleOverride ?? null;
-    this.attachThreadsPanel(tab);
+    this.refreshThreadsPanel();
     tab.projectId = projectId;
 
     // Initialize UI components with provider catalog
@@ -396,6 +396,7 @@ export class TabManager implements TabManagerInterface {
       // Activate new tab
       this.activeTabId = tabId;
       tab.hasUnread = false;
+      this.refreshThreadsPanel();
       this.followTabScope(tab);
       activateTab(tab);
       refreshRuntimeContextUI(tab, this.plugin);
@@ -710,18 +711,6 @@ export class TabManager implements TabManagerInterface {
     return this.plugin.getConversationSync(tab.conversationId)?.titleSource;
   }
 
-  private attachThreadsPanel(tab: TabData): void {
-    const { threadsListEl, threadsCountEl, threadsPanelButtonEl } = tab.dom;
-    if (!threadsListEl || !threadsCountEl || !threadsPanelButtonEl) return;
-    tab.ui.threadsPanel = new ThreadsPanel({
-      listEl: threadsListEl,
-      countEl: threadsCountEl,
-      getItems: () => this.getThreadItems(),
-      onOpen: tabId => void this.switchToTab(tabId),
-    });
-    threadsPanelButtonEl.addEventListener('click', () => tab.ui.threadsPanel?.update());
-  }
-
   /** Every open chat, for the list of threads. */
   getThreadItems(): ThreadListItem[] {
     const tabs = this.getAllTabs();
@@ -734,9 +723,12 @@ export class TabManager implements TabManagerInterface {
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
       const parentTitle = parentId ? titleOfConversation(parentId) : undefined;
+      const project = getOpenProjects(this.plugin.settings.contextEngine)
+        .find(candidate => candidate.id === this.getTabScope(tab));
       return {
         id: tab.id,
         title: getTabTitle(tab, this.plugin),
+        projectLabel: project ? getProjectLabel(project) : t('chat.ui.projects.vault'),
         state: tab.state.needsAttention ? 'attention'
           : tab.hasUnread ? 'unread'
             : tab.state.isStreaming ? 'working' : 'idle',
@@ -747,10 +739,9 @@ export class TabManager implements TabManagerInterface {
     });
   }
 
-  /** Redraws the list the reader may be looking at: the open tab's. */
-  refreshThreadsPanel(): void {
-    const active = this.getActiveTab();
-    if (active?.dom.contentEl.dataset.panelView === 'threads') active.ui.threadsPanel?.update();
+  /** Redraws the Threads view, which lists the chats of every view. */
+  private refreshThreadsPanel(): void {
+    this.plugin.refreshThreadsViews?.();
   }
 
   getTabBarItems(): TabBarItem[] {
@@ -910,6 +901,7 @@ export class TabManager implements TabManagerInterface {
     this.providerCommandCache.delete(tab.id);
     await destroyTab(tab);
     this.callbacks.onTabClosed?.(tab.id);
+    this.refreshThreadsPanel();
   }
 
   /**

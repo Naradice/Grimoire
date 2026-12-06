@@ -276,8 +276,7 @@
         "sourcesInTab": "当前标签页的来源",
         "vaultContextMemory": "仓库上下文记忆",
         "moreNotes": "+{count} 篇更多笔记",
-        "matchScore": "{percent}% 匹配",
-        "threads": "线程"
+        "matchScore": "{percent}% 匹配"
       },
       "composer": {
         "jumpToLatest": "跳转到最新消息",
@@ -1723,7 +1722,8 @@
     "switchToTab": "切换到标签页 {index}",
     "environmentRestartFailed": "环境更改已应用，但有 {count} 个受影响的标签页无法重启。",
     "environmentAppliedRebuild": "环境变量已应用。会话将在下一条消息时重建。",
-    "environmentApplied": "环境变量已应用。"
+    "environmentApplied": "环境变量已应用。",
+    "openThreadsView": "打开线程视图"
   },
   "shared": {
     "slashCommands": {

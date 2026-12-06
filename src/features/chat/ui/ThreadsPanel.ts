@@ -8,6 +8,8 @@ export interface ThreadListItem {
   readonly id: string;
   readonly title: string;
   readonly state: ThreadState;
+  /** The project it is filed under, or the vault's own name. */
+  readonly projectLabel?: string;
   /** The name of the role it was given, when it has one. */
   readonly roleName?: string;
   /** The title of the thread that started it, when one did and is still open. */
@@ -98,6 +100,7 @@ export class ThreadsPanel {
 
     const meta = [
       t(STATE_LABELS[item.state]),
+      ...(item.projectLabel ? [item.projectLabel] : []),
       ...(item.roleName ? [item.roleName] : []),
       ...(item.parentTitle ? [t('chat.ui.threads.startedBy', { title: item.parentTitle })] : []),
     ];

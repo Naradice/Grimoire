@@ -21,6 +21,7 @@ export {
   type TitleSource,
   type UsageInfo,
   VIEW_TYPE_GRIMOIRE,
+  VIEW_TYPE_GRIMOIRE_THREADS,
 } from './chat';
 export { type ProviderId } from './provider';
 

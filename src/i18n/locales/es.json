@@ -276,8 +276,7 @@
         "sourcesInTab": "Fuentes en la pestaña",
         "vaultContextMemory": "Memoria de contexto del vault",
         "moreNotes": "+{count} notas más",
-        "matchScore": "{percent}% de coincidencia",
-        "threads": "Hilos"
+        "matchScore": "{percent}% de coincidencia"
       },
       "composer": {
         "jumpToLatest": "Ir al mensaje más reciente",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Cambiar a la pestaña {index}",
     "environmentRestartFailed": "Se aplicaron los cambios de entorno, pero no se pudieron reiniciar {count} pestañas afectadas.",
     "environmentAppliedRebuild": "Variables de entorno aplicadas. Las sesiones se reconstruirán con el próximo mensaje.",
-    "environmentApplied": "Variables de entorno aplicadas."
+    "environmentApplied": "Variables de entorno aplicadas.",
+    "openThreadsView": "Abrir la vista de hilos"
   },
   "shared": {
     "slashCommands": {

@@ -276,8 +276,7 @@
         "sourcesInTab": "탭의 소스",
         "vaultContextMemory": "vault 컨텍스트 메모리",
         "moreNotes": "메모 {count}개 더",
-        "matchScore": "{percent}% 일치",
-        "threads": "스레드"
+        "matchScore": "{percent}% 일치"
       },
       "composer": {
         "jumpToLatest": "최신 메시지로 이동",
@@ -1723,7 +1722,8 @@
     "switchToTab": "탭 {index}(으)로 전환",
     "environmentRestartFailed": "환경 변경이 적용되었지만 영향을 받은 탭 {count}개를 다시 시작하지 못했습니다.",
     "environmentAppliedRebuild": "환경 변수가 적용되었습니다. 다음 메시지에서 세션을 다시 만듭니다.",
-    "environmentApplied": "환경 변수가 적용되었습니다."
+    "environmentApplied": "환경 변수가 적용되었습니다.",
+    "openThreadsView": "스레드 보기 열기"
   },
   "shared": {
     "slashCommands": {

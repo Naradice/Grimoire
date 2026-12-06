@@ -79,6 +79,7 @@ import type {
 } from './core/types';
 import {
   VIEW_TYPE_GRIMOIRE,
+  VIEW_TYPE_GRIMOIRE_THREADS,
 } from './core/types';
 import {
   type ChatViewPlacement,
@@ -86,6 +87,7 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
+import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
 import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
 import { type InlineEditContext, InlineEditModal } from './features/inline-edit/ui/InlineEditModal';
 import { GrimoireSettingTab } from './features/settings/GrimoireSettings';
@@ -204,6 +206,10 @@ export default class GrimoirePlugin extends Plugin {
         VIEW_TYPE_GRIMOIRE,
         (leaf) => new GrimoireView(leaf, this)
       );
+      this.registerView(
+        VIEW_TYPE_GRIMOIRE_THREADS,
+        (leaf) => new ThreadsView(leaf, this)
+      );
       await this.writeDebugLog({
         event: 'view.registered',
         level: 'info',
@@ -234,6 +240,14 @@ export default class GrimoirePlugin extends Plugin {
         name: t('plugin.openChatView'),
         callback: () => {
           void this.activateView();
+        },
+      });
+
+      this.registerShellCommand({
+        id: 'open-threads-view',
+        name: t('plugin.openThreadsView'),
+        callback: () => {
+          void this.activateThreadsView();
         },
       });
 
@@ -780,6 +794,27 @@ export default class GrimoirePlugin extends Plugin {
 
     if (leaf) {
       await revealWorkspaceLeaf(workspace, leaf);
+    }
+  }
+
+  /** Opens the list of every chat, in the right sidebar unless it is already open. */
+  async activateThreadsView(): Promise<void> {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)[0];
+    if (!leaf) {
+      const newLeaf = workspace.getRightLeaf(false);
+      if (newLeaf) {
+        await newLeaf.setViewState({ type: VIEW_TYPE_GRIMOIRE_THREADS, active: true });
+        leaf = newLeaf;
+      }
+    }
+    if (leaf) await revealWorkspaceLeaf(workspace, leaf);
+  }
+
+  /** Redraws the list of chats wherever it is open. */
+  refreshThreadsViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)) {
+      if (isThreadsView(leaf.view)) leaf.view.refresh();
     }
   }
 

@@ -276,8 +276,7 @@
         "sourcesInTab": "Fontes na aba",
         "vaultContextMemory": "Memória de contexto do cofre",
         "moreNotes": "+{count} notas",
-        "matchScore": "{percent}% de correspondência",
-        "threads": "Threads"
+        "matchScore": "{percent}% de correspondência"
       },
       "composer": {
         "jumpToLatest": "Ir para a mensagem mais recente",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Alternar para a aba {index}",
     "environmentRestartFailed": "As alterações de ambiente foram aplicadas, mas não foi possível reiniciar {count} abas afetadas.",
     "environmentAppliedRebuild": "Variáveis de ambiente aplicadas. As sessões serão recriadas na próxima mensagem.",
-    "environmentApplied": "Variáveis de ambiente aplicadas."
+    "environmentApplied": "Variáveis de ambiente aplicadas.",
+    "openThreadsView": "Abrir a vista de threads"
   },
   "shared": {
     "slashCommands": {

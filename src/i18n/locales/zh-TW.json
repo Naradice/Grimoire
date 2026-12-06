@@ -276,8 +276,7 @@
         "sourcesInTab": "分頁中的來源",
         "vaultContextMemory": "vault 脈絡記憶",
         "moreNotes": "+{count} 則筆記",
-        "matchScore": "符合度 {percent}%",
-        "threads": "執行緒"
+        "matchScore": "符合度 {percent}%"
       },
       "composer": {
         "jumpToLatest": "跳至最新訊息",
@@ -1723,7 +1722,8 @@
     "switchToTab": "切換至分頁 {index}",
     "environmentRestartFailed": "環境變更已套用，但有 {count} 個受影響的分頁無法重新啟動。",
     "environmentAppliedRebuild": "已套用環境變數。工作階段將在下一則訊息時重建。",
-    "environmentApplied": "已套用環境變數。"
+    "environmentApplied": "已套用環境變數。",
+    "openThreadsView": "開啟執行緒檢視"
   },
   "shared": {
     "slashCommands": {

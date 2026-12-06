@@ -276,8 +276,7 @@
         "sourcesInTab": "Sources in tab",
         "vaultContextMemory": "Vault context memory",
         "moreNotes": "+{count} more notes",
-        "matchScore": "{percent}% match",
-        "threads": "Threads"
+        "matchScore": "{percent}% match"
       },
       "composer": {
         "jumpToLatest": "Jump to latest message",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Switch to tab {index}",
     "environmentRestartFailed": "Environment changes applied, but {count} affected tab(s) failed to restart.",
     "environmentAppliedRebuild": "Environment variables applied. Sessions will be rebuilt on next message.",
-    "environmentApplied": "Environment variables applied."
+    "environmentApplied": "Environment variables applied.",
+    "openThreadsView": "Open threads view"
   },
   "shared": {
     "slashCommands": {

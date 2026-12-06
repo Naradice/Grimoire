@@ -276,8 +276,7 @@
         "sourcesInTab": "Источники во вкладке",
         "vaultContextMemory": "Память контекста vault",
         "moreNotes": "Ещё заметок: {count}",
-        "matchScore": "Совпадение: {percent}%",
-        "threads": "Потоки"
+        "matchScore": "Совпадение: {percent}%"
       },
       "composer": {
         "jumpToLatest": "К последнему сообщению",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Перейти на вкладку {index}",
     "environmentRestartFailed": "Изменения окружения применены, но не удалось перезапустить затронутые вкладки: {count}.",
     "environmentAppliedRebuild": "Переменные окружения применены. Сессии будут пересозданы при следующем сообщении.",
-    "environmentApplied": "Переменные окружения применены."
+    "environmentApplied": "Переменные окружения применены.",
+    "openThreadsView": "Открыть список потоков"
   },
   "shared": {
     "slashCommands": {

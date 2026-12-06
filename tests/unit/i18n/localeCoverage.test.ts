@@ -64,7 +64,6 @@ const VERIFIED_IDENTICAL: Readonly<Record<typeof LOCALES[number], readonly strin
   de: [
     // "Threads" is the word in German and Portuguese too.
     'chat.ui.threads.heading',
-    'chat.ui.view.threads',
     'chat.greetings.general.version.name',
     'chat.ui.ask.option',
     'chat.ui.ask.optional',
@@ -141,7 +140,6 @@ const VERIFIED_IDENTICAL: Readonly<Record<typeof LOCALES[number], readonly strin
   pt: [
     // "Threads" is the word in German and Portuguese too.
     'chat.ui.threads.heading',
-    'chat.ui.view.threads',
     'chat.ui.history.titleSourceManual',
     'chat.ui.contextUsage.tokens',
     'chat.ui.status.aria',

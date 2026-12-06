@@ -276,8 +276,7 @@
         "sourcesInTab": "タブ内のソース",
         "vaultContextMemory": "Vaultコンテキストメモリ",
         "moreNotes": "+{count}件のノート",
-        "matchScore": "一致率 {percent}%",
-        "threads": "スレッド"
+        "matchScore": "一致率 {percent}%"
       },
       "composer": {
         "jumpToLatest": "最新メッセージへ移動",
@@ -1723,7 +1722,8 @@
     "switchToTab": "タブ {index} に切り替え",
     "environmentRestartFailed": "環境の変更は適用されましたが、影響を受けた {count} 個のタブを再起動できませんでした。",
     "environmentAppliedRebuild": "環境変数を適用しました。次のメッセージでセッションを再構築します。",
-    "environmentApplied": "環境変数を適用しました。"
+    "environmentApplied": "環境変数を適用しました。",
+    "openThreadsView": "スレッド一覧を開く"
   },
   "shared": {
     "slashCommands": {

@@ -12,7 +12,6 @@ const PANEL_ICONS: Record<TabPanelView, string> = {
   sources: 'book-open',
   context: 'layers',
   agents: 'bot',
-  threads: 'git-branch',
 };
 
 /**
@@ -64,7 +63,6 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   const agentsPanelButtonEl = createPanelButton('agents', t('chat.ui.view.agents'));
   // Offered once the tab's provider turns out to keep a record of child agents.
   agentsPanelButtonEl.hidden = true;
-  const threadsPanelButtonEl = createPanelButton('threads', t('chat.ui.view.threads'));
   /*
    * The other end of the row belongs to whichever view is open: the transcript's
    * jump controls in Chat, the source filters in Sources. They were stacked into
@@ -144,16 +142,6 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   const agentsCountEl = agentsHeaderEl.createSpan({ cls: 'grimoire-panel-section-count' });
   const agentsListEl = agentsRailEl.createDiv({ cls: 'grimoire-child-agent-stack' });
 
-  const threadsRailEl = focusedMainEl.createDiv({
-    cls: 'grimoire-panel-view grimoire-threads-panel',
-    attr: { 'data-panel-view': 'threads' },
-  });
-  threadsRailEl.hidden = true;
-  const threadsHeaderEl = threadsRailEl.createDiv({ cls: 'grimoire-panel-section-heading' });
-  threadsHeaderEl.createSpan({ text: t('chat.ui.threads.heading') });
-  const threadsCountEl = threadsHeaderEl.createSpan({ cls: 'grimoire-panel-section-count' });
-  const threadsListEl = threadsRailEl.createDiv({ cls: 'grimoire-child-agent-stack' });
-
   const composerSurfaceEl = workbenchGridEl.createDiv({ cls: 'grimoire-composer-surface grimoire-composer' });
   const inputContainerEl = composerSurfaceEl.createDiv({
     cls: 'grimoire-input-container grimoire-composer-shell',
@@ -174,14 +162,12 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     sources: sourceRailEl,
     context: contextRailEl,
     agents: agentsRailEl,
-    threads: threadsRailEl,
   };
   const panelButtons: Record<TabPanelView, HTMLButtonElement> = {
     chat: chatPanelButtonEl,
     sources: sourcesPanelButtonEl,
     context: contextPanelButtonEl,
     agents: agentsPanelButtonEl,
-    threads: threadsPanelButtonEl,
   };
   /*
    * The views share one scroller, so the transcript's place is kept while
@@ -215,7 +201,6 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   sourcesPanelButtonEl.addEventListener('click', () => setPanelView('sources'));
   contextPanelButtonEl.addEventListener('click', () => setPanelView('context'));
   agentsPanelButtonEl.addEventListener('click', () => setPanelView('agents'));
-  threadsPanelButtonEl.addEventListener('click', () => setPanelView('threads'));
 
   return {
     contentEl,
@@ -226,9 +211,6 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     agentsPanelButtonEl,
     agentsListEl,
     agentsCountEl,
-    threadsPanelButtonEl,
-    threadsListEl,
-    threadsCountEl,
     contextMemoryEl,
     contextRuntimeEl,
     contextSummaryEl,

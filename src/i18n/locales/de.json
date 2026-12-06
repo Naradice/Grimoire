@@ -276,8 +276,7 @@
         "sourcesInTab": "Quellen im Tab",
         "vaultContextMemory": "Vault-Kontextspeicher",
         "moreNotes": "+{count} weitere Notizen",
-        "matchScore": "{percent}% Übereinstimmung",
-        "threads": "Threads"
+        "matchScore": "{percent}% Übereinstimmung"
       },
       "composer": {
         "jumpToLatest": "Zur neuesten Nachricht springen",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Zu Tab {index} wechseln",
     "environmentRestartFailed": "Umgebungsänderungen wurden angewendet, aber {count} betroffene Tabs konnten nicht neu gestartet werden.",
     "environmentAppliedRebuild": "Umgebungsvariablen angewendet. Sitzungen werden bei der nächsten Nachricht neu aufgebaut.",
-    "environmentApplied": "Umgebungsvariablen angewendet."
+    "environmentApplied": "Umgebungsvariablen angewendet.",
+    "openThreadsView": "Thread-Ansicht öffnen"
   },
   "shared": {
     "slashCommands": {

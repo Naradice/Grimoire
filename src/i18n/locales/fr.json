@@ -276,8 +276,7 @@
         "sourcesInTab": "Sources de l’onglet",
         "vaultContextMemory": "Mémoire du contexte du coffre",
         "moreNotes": "+{count} notes supplémentaires",
-        "matchScore": "Correspondance : {percent} %",
-        "threads": "Fils"
+        "matchScore": "Correspondance : {percent} %"
       },
       "composer": {
         "jumpToLatest": "Aller au dernier message",
@@ -1723,7 +1722,8 @@
     "switchToTab": "Passer à l'onglet {index}",
     "environmentRestartFailed": "Les modifications d'environnement ont été appliquées, mais {count} onglets concernés n'ont pas pu redémarrer.",
     "environmentAppliedRebuild": "Variables d'environnement appliquées. Les sessions seront recréées au prochain message.",
-    "environmentApplied": "Variables d'environnement appliquées."
+    "environmentApplied": "Variables d'environnement appliquées.",
+    "openThreadsView": "Ouvrir la vue des fils"
   },
   "shared": {
     "slashCommands": {
