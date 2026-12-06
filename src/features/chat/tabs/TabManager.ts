@@ -127,6 +127,9 @@ export const MAX_WARM_PROVIDER_RUNTIMES = 5;
 /**
  * TabManager coordinates multiple chat tabs.
  */
+/** How long a thread whose background work ended waits to be called back before it counts as finished. */
+const RECALL_GRACE_MS = 4000;
+
 export class TabManager implements TabManagerInterface {
   private plugin: GrimoirePlugin;
   private containerEl: HTMLElement;
@@ -137,6 +140,8 @@ export class TabManager implements TabManagerInterface {
   private readonly streamedTabs = new Set<TabId>();
   /** Tabs whose turn ended while work they started in the background was still going. */
   private readonly awaitingBackground = new Set<TabId>();
+  /** Tabs whose background work just ended, given a moment to be called back before they count as finished. */
+  private readonly recallTimers = new Map<TabId, number>();
   private activeTabId: TabId | null = null;
   private callbacks: TabManagerCallbacks;
   private providerCommandWarmups = new Map<TabId, ProviderCommandWarmupEntry>();
@@ -286,6 +291,7 @@ export class TabManager implements TabManagerInterface {
         if (isStreaming) {
           this.streamedTabs.add(tab.id);
           this.awaitingBackground.delete(tab.id);
+          this.cancelRecallWait(tab.id);
         } else if (this.streamedTabs.delete(tab.id)) {
           if ((this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0) {
             // Its tests are still running: it has not finished, and is told of
@@ -723,6 +729,13 @@ export class TabManager implements TabManagerInterface {
     return tab.state.currentConversationId ?? tab.conversationId;
   }
 
+  private cancelRecallWait(tabId: TabId): void {
+    const timer = this.recallTimers.get(tabId);
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    this.recallTimers.delete(tabId);
+  }
+
   /** A tab has finished: it is unread if nobody is looking, and the thread that started it is told. */
   private finishedTurn(tab: TabData): void {
     if (tab.id !== this.activeTabId) tab.hasUnread = true;
@@ -739,7 +752,13 @@ export class TabManager implements TabManagerInterface {
     const tab = this.getAllTabs().find(candidate => this.conversationOf(candidate) === conversationId);
     if (!tab) return;
     if (count === 0 && !tab.state.isStreaming && this.awaitingBackground.delete(tab.id)) {
-      this.finishedTurn(tab);
+      // The agent is usually called back to report on what ended; the child has
+      // not finished until that reply has, or its parent reads a half-written report.
+      this.cancelRecallWait(tab.id);
+      this.recallTimers.set(tab.id, window.setTimeout(() => {
+        this.recallTimers.delete(tab.id);
+        if (!tab.state.isStreaming) this.finishedTurn(tab);
+      }, RECALL_GRACE_MS));
     }
     this.refreshThreadsPanel();
   }
@@ -1727,6 +1746,8 @@ export class TabManager implements TabManagerInterface {
     // Destroy all tabs in parallel (independent per-tab, must run after saves complete)
     await Promise.all(Array.from(this.tabs.values()).map(tab => destroyTab(tab)));
 
+    for (const timer of this.recallTimers.values()) window.clearTimeout(timer);
+    this.recallTimers.clear();
     this.warmRuntimes.clear();
     this.tabs.clear();
     this.activeTabId = null;

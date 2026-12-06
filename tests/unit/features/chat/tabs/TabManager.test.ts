@@ -2627,6 +2627,47 @@ describe('TabManager - Callback Wiring', () => {
         expect(manager.getThreadItems()[0]).toMatchObject({ state: 'idle', canClose: false });
         expect(manager.getThreadItems()[0].background).toBeUndefined();
       });
+
+      it('waits to be called back before it counts as finished, and not at all if it is', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0);
+          expect(finished).not.toHaveBeenCalled();
+
+          // Called back to write its report: that turn ends the thread's work.
+          captured.onStreamingChanged(true);
+          jest.advanceTimersByTime(10000);
+          expect(finished).not.toHaveBeenCalled();
+          captured.onStreamingChanged(false);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('is finished after the grace when nothing calls it back', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0);
+          jest.advanceTimersByTime(10000);
+
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
     });
 
     it('should wire onTitleChanged callback to TabManager callbacks', async () => {
