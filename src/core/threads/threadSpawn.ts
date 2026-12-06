@@ -12,7 +12,9 @@ import { parse as parseYaml } from 'yaml';
  *         max: 2
  *
  * `max` is how many threads of that role may be working at once, which is a
- * limit the agent cannot be trusted to count for itself.
+ * limit the agent cannot be trusted to count for itself. A note may also say
+ * `spawn_budget: 10`: how many threads may be started in all since a person
+ * last wrote to the thread, so a loop of starts ends without anyone watching.
  */
 export interface ThreadSpawnRule {
   /** Vault-relative path of the role note a child may be given. */
@@ -23,6 +25,8 @@ export interface ThreadSpawnRule {
 
 export interface ThreadSpawnPolicy {
   readonly rules: readonly ThreadSpawnRule[];
+  /** Starts allowed since a person last wrote to the thread; absent is no limit. */
+  readonly budget?: number;
 }
 
 /** What a thread asks for when it starts a child. */
@@ -39,7 +43,7 @@ export interface ThreadSpawnArgs {
   readonly folder?: string;
 }
 
-export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'role-missing' | 'unavailable';
+export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'unavailable';
 
 export type ThreadSpawnOutcome =
   | { readonly ok: true; readonly threadId: string; readonly title: string }
@@ -82,7 +86,25 @@ export function parseThreadSpawnPolicy(note: string): ThreadSpawnPolicy | null {
     if (limit < 1) continue;
     rules.push({ role: normalizeRolePath(role), max: limit });
   }
-  return rules.length > 0 ? { rules } : null;
+  if (rules.length === 0) return null;
+  const rawBudget = (data as Record<string, unknown>).spawn_budget;
+  const budget = typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget >= 1
+    ? Math.floor(rawBudget)
+    : undefined;
+  return budget === undefined ? { rules } : { rules, budget };
+}
+
+/** Whether the thread has started as many as it may since a person last wrote to it. */
+export function checkThreadSpawnBudget(
+  policy: ThreadSpawnPolicy | null,
+  startedSinceHuman: number,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  if (!policy?.budget || startedSinceHuman < policy.budget) return { ok: true };
+  return {
+    ok: false,
+    message: `${startedSinceHuman} thread(s) have been started since the person last wrote to this thread (at most ${policy.budget}). `
+      + 'Stop starting threads and tell the person where things stand.',
+  };
 }
 
 export type ThreadSpawnCheck =

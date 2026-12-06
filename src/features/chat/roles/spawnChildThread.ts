@@ -3,6 +3,7 @@ import { getThreadRoleName } from '../../../core/context/threadRole';
 import { normalizeWorkingFolder } from '../../../core/context/workingFolder';
 import {
   checkThreadSpawn,
+  checkThreadSpawnBudget,
   normalizeRolePath,
   parseThreadSpawnPolicy,
   type ThreadSpawnArgs,
@@ -26,6 +27,18 @@ import type { TabData } from '../tabs/types';
  * first, or two calls together walk past a limit of one.
  */
 const starting = new Map<string, number>();
+
+/**
+ * Threads started per parent conversation since a person last wrote to it. In
+ * memory only: a restart gives a thread a fresh allowance, which is the same as
+ * the person having just spoken to it.
+ */
+const startedSinceHuman = new Map<string, number>();
+
+/** A person wrote to this conversation, so what it has started so far no longer counts. */
+export function resetSpawnBudget(conversationId: string | null | undefined): void {
+  if (conversationId) startedSinceHuman.delete(conversationId);
+}
 
 function startingKey(parentConversationId: string, role: string): string {
   return `${parentConversationId}\u0000${role}`;
@@ -83,6 +96,8 @@ export async function spawnChildThread(
 
   const check = checkThreadSpawn(policy, rolePath, working);
   if (!check.ok) return { ok: false, reason: check.reason, message: check.message };
+  const budget = checkThreadSpawnBudget(policy, startedSinceHuman.get(parentConversationId) ?? 0);
+  if (!budget.ok) return { ok: false, reason: 'budget', message: budget.message };
   if (!vault.getFileByPath(rolePath)) {
     return { ok: false, reason: 'role-missing', message: `The role note ${rolePath} does not exist.` };
   }
@@ -124,6 +139,7 @@ export async function spawnChildThread(
     if (!child) {
       return { ok: false, reason: 'unavailable', message: 'The new thread could not be opened.' };
     }
+    startedSinceHuman.set(parentConversationId, (startedSinceHuman.get(parentConversationId) ?? 0) + 1);
     void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
     const threadId = await waitForConversation(child, 3000) ?? child.id;
     return {

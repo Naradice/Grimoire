@@ -1,6 +1,13 @@
-import { spawnChildThread } from '@/features/chat/roles/spawnChildThread';
+import { resetSpawnBudget, spawnChildThread } from '@/features/chat/roles/spawnChildThread';
 
 const PM_NOTE = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 1\n---\n# PM';
+
+let pmNote = PM_NOTE;
+
+beforeEach(() => {
+  pmNote = PM_NOTE;
+  resetSpawnBudget('conv-parent');
+});
 
 function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
   const files = new Set(options.files ?? ['Roles/PM.md', 'Roles/Developer.md']);
@@ -36,7 +43,7 @@ function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
     app: {
       vault: {
         getFileByPath: (path: string) => (files.has(path) ? { path } : null),
-        cachedRead: async (file: { path: string }) => (file.path === 'Roles/PM.md' ? PM_NOTE : '# Dev'),
+        cachedRead: async (file: { path: string }) => (file.path === 'Roles/PM.md' ? pmNote : '# Dev'),
       },
     },
     getAllViews: () => [{ getTabManager: () => manager }],
@@ -86,6 +93,22 @@ describe('starting a thread below another', () => {
     expect(outcome).toMatchObject({ ok: false, reason: 'unavailable' });
     expect(outcome.ok === false && outcome.message).toContain('Development/finance');
     expect(createTab).not.toHaveBeenCalled();
+  });
+
+  it('refuses once the thread has started its budget, until a person writes to it', async () => {
+    pmNote = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 5\nspawn_budget: 2\n---\n# PM';
+    const { plugin, parent, createTab } = setup();
+    const start = () => spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer.md', message: 'Go',
+    });
+
+    await start();
+    await start();
+    expect(await start()).toMatchObject({ ok: false, reason: 'budget' });
+    expect(createTab).toHaveBeenCalledTimes(2);
+
+    resetSpawnBudget('conv-parent');
+    expect(await start()).toMatchObject({ ok: true });
   });
 
   it('refuses at the role\'s limit without opening anything', async () => {

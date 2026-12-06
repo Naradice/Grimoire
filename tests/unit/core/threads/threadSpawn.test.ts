@@ -1,5 +1,6 @@
 import {
   checkThreadSpawn,
+  checkThreadSpawnBudget,
   normalizeRolePath,
   parseThreadSpawnPolicy,
 } from '@/core/threads/threadSpawn';
@@ -23,6 +24,28 @@ describe('thread spawn policy', () => {
         { role: 'Process/Role QA.md', max: 1 },
       ],
     });
+  });
+
+  it('reads the budget a note sets, and ignores one that is not a count', () => {
+    const withBudget = (value: string) => `---
+spawn:
+  - role: R.md
+spawn_budget: ${value}
+---
+`;
+
+    expect(parseThreadSpawnPolicy(withBudget('10'))?.budget).toBe(10);
+    expect(parseThreadSpawnPolicy(withBudget('0'))?.budget).toBeUndefined();
+    expect(parseThreadSpawnPolicy(withBudget('many'))?.budget).toBeUndefined();
+  });
+
+  it('stops starting once the budget is spent, and never where there is none', () => {
+    const policy = { rules: [{ role: 'R.md', max: 1 }], budget: 2 };
+
+    expect(checkThreadSpawnBudget(policy, 1)).toEqual({ ok: true });
+    expect(checkThreadSpawnBudget(policy, 2)).toMatchObject({ ok: false });
+    expect(checkThreadSpawnBudget({ rules: policy.rules }, 99)).toEqual({ ok: true });
+    expect(checkThreadSpawnBudget(null, 99)).toEqual({ ok: true });
   });
 
   it('allows nothing where the note says nothing, or cannot be read', () => {

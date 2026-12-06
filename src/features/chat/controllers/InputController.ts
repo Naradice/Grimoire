@@ -58,7 +58,9 @@ import { InlinePermissionRequest } from '../rendering/InlinePermissionRequest';
 import { InlinePlanApproval,type PlanApprovalDecision } from '../rendering/InlinePlanApproval';
 import type { MessageRenderer } from '../rendering/MessageRenderer';
 import { getToolSummary } from '../rendering/ToolCallRenderer';
+import { isGrimoireNotice } from '../roles/grimoireNotice';
 import { resolveThreadRole, ThreadRoleUnavailableError } from '../roles/resolveThreadRole';
+import { resetSpawnBudget } from '../roles/spawnChildThread';
 import type { SubagentManager } from '../services/SubagentManager';
 import type { ChatState } from '../state/ChatState';
 import type { QueuedMessage } from '../state/types';
@@ -340,6 +342,10 @@ export class InputController {
       level: 'debug',
       scope: 'chat',
     });
+
+    // A person writing to the thread is what the allowance for starting threads
+    // is counted from; Grimoire's own notices are not.
+    if (!isGrimoireNotice(content)) resetSpawnBudget(state.currentConversationId);
 
     // Check for built-in commands first (e.g., /clear, /new, /add-dir)
     const builtInCmd = options?.skipBuiltInCommandDetection

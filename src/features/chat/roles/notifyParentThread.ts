@@ -2,6 +2,7 @@ import { getThreadRoleName } from '../../../core/context/threadRole';
 import type GrimoirePlugin from '../../../main';
 import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
+import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
 
 /**
  * Tells a thread that a thread it started has finished its turn.
@@ -23,7 +24,7 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
     if (!parent) continue;
     const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
     void parent.controllers.inputController?.sendMessage({
-      content: `[Grimoire] The thread "${title}" that you started has finished its turn. `
+      content: `${GRIMOIRE_NOTICE_PREFIX}The thread "${title}" that you started has finished its turn. `
         + 'Read its report before relying on it.',
     }).catch(() => undefined);
     return;
