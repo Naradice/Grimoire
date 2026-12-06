@@ -29,8 +29,10 @@
 
 ## Project Folders
 
-- A chat in a project with a working folder runs `agy` there, and the vault is added with `--add-dir` when the CLI advertises it. Without it the vault's `AGENTS.md` and skills are not read (measured with agy 1.5.23).
-- With the vault added, reads anywhere in it do not ask; writes still do outside Auto-approve.
+- A chat in a project with a working folder runs `agy` there. The whole vault is added with `--add-dir` only when its root has `AGENTS.md`, `GEMINI.md`, or files under `.agents` or `.agent` `skills` or `rules`: without it those are not read (measured with agy 1.5.23).
+- The project workspace's vault folders are added the same way, beside the external folders. Vault files are only named in the prompt; the CLI takes no per-file permission.
+- In an added folder, reads do not ask; writes still do outside Auto-approve. Reading elsewhere in the vault asks.
+- Print mode works only in the folders it is told about, so without the vault the project folder itself is added.
 - Context paths in a prompt are vault-relative and there is no system prompt, so each turn ends with a note naming the folder and the vault root. It goes after skill expansion, which needs a leading `/`.
 - Permissions live under the user's home, so there is nothing at the vault root to inherit.
 

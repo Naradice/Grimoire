@@ -1,6 +1,6 @@
 import '@/providers';
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -164,17 +164,40 @@ describe('Antigravity execution composition', () => {
       return plugin;
     }
 
-    it('runs agy in the folder, keeps the vault in its workspace and says where paths start', async () => {
+    it('runs agy in the folder and says where paths start', async () => {
       const { execution, runtime, runner } = await createTurnHarness(projectPlugin());
 
       await drain(runtime.query(turn('summarise the note'), undefined, { projectId: 'a' }));
 
       expect(runner.invocations[0]).toMatchObject({
         cwd: path.join(vault, 'Projects', 'A'),
-        addDirPath: vault,
+        addDirPath: path.join(vault, 'Projects', 'A'),
       });
+      expect(runner.invocations[0].externalDirPaths).toBeUndefined();
       expect(runner.invocations[0].prompt).toContain('summarise the note');
       expect(runner.invocations[0].prompt).toContain('Projects/A');
+      await execution.dispose();
+    });
+
+    it('keeps the vault in its workspace where the vault root has instructions', async () => {
+      writeFileSync(path.join(vault, 'AGENTS.md'), '# rules');
+      const { execution, runtime, runner } = await createTurnHarness(projectPlugin());
+
+      await drain(runtime.query(turn('summarise the note'), undefined, { projectId: 'a' }));
+
+      expect(runner.invocations[0].addDirPath).toBe(vault);
+      await execution.dispose();
+    });
+
+    it('admits the vault folders the project names', async () => {
+      mkdirSync(path.join(vault, 'Shared'));
+      const plugin = projectPlugin();
+      plugin.settings.contextEngine.projectWorkspaces[0].vaultFolders = ['Shared', 'Gone'];
+      const { execution, runtime, runner } = await createTurnHarness(plugin);
+
+      await drain(runtime.query(turn('summarise the note'), undefined, { projectId: 'a' }));
+
+      expect(runner.invocations[0].externalDirPaths).toEqual([path.join(vault, 'Shared')]);
       await execution.dispose();
     });
 

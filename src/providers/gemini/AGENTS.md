@@ -31,6 +31,15 @@ A turn's external folders follow as one `--include-directories <path>` each and 
 
 Custom CLI paths are stored per host under `providerConfigs.gemini.cliPathsByHost`. If no custom path exists, Grimoire launches `gemini` from PATH.
 
+## Project Folders
+
+Read from the CLI's source (0.72.0), **not measured against a running CLI**.
+
+- A chat in a project with a working folder opens its session there. The whole vault is added with `--include-directories` only when its root has `GEMINI.md` or `AGENTS.md`, which is what keeps them readable: the CLI looks upward only as far as a `.git`.
+- The project workspace's vault folders are included the same way, beside the external folders. Vault files are only named in the prompt. Delegated ACP reads and writes are confined to the same folders outside Full access.
+- Sessions are saved per directory. `providerState.sessionFolder` records where one was opened and a resumed chat returns there; one without it stays at the vault root.
+- Workspace settings, skills, commands and agents come from the folder only. A vault-root `.gemini/settings.json` that restricts tools, MCP servers, security or policies, or a `.geminiignore` with rules, refuses the turn rather than being dropped silently.
+
 ## Session resume
 
 - On `session/load` failure, decide with `isAcpSessionGone` rather than treating any failure as proof the session is gone. Gemini CLI reports a missing session as `-32603 Internal error` with `data.details` naming the reason, which the shared message patterns recognise; it exposes no session listing, so anything unrecognised - transport, authentication, configuration - propagates with the binding intact.

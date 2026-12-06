@@ -134,7 +134,10 @@ export class QueryOptionsBuilder {
       settingSources: settingSources.join(','),
       claudeCliPath: ctx.cliPath,
       projectKey: ctx.project
-        ? JSON.stringify([ctx.project.workingDirectory, ctx.project.deny, ctx.project.ask])
+        ? JSON.stringify([
+          ctx.project.workingDirectory, ctx.project.deny, ctx.project.ask,
+          ctx.project.referenceFolders,
+        ])
         : '',
       enableChrome: claudeSettings.enableChrome,
       enableAutoMode: false,
@@ -177,9 +180,7 @@ export class QueryOptionsBuilder {
       }
     }
 
-    if (ctx.externalContextPaths && ctx.externalContextPaths.length > 0) {
-      options.additionalDirectories = ctx.externalContextPaths;
-    }
+    QueryOptionsBuilder.applyAdditionalDirectories(options, ctx);
 
     return options;
   }
@@ -227,11 +228,21 @@ export class QueryOptionsBuilder {
       options.resume = ctx.sessionId;
     }
 
-    if (ctx.externalContextPaths && ctx.externalContextPaths.length > 0) {
-      options.additionalDirectories = ctx.externalContextPaths;
-    }
+    QueryOptionsBuilder.applyAdditionalDirectories(options, ctx);
 
     return options;
+  }
+
+  /** Folders readable beside the working directory. */
+  private static applyAdditionalDirectories(
+    options: Options,
+    ctx: Pick<ColdStartQueryContext, 'externalContextPaths' | 'project'>,
+  ): void {
+    const folders = [...new Set([
+      ...ctx.project?.referenceFolders ?? [],
+      ...ctx.externalContextPaths ?? [],
+    ])];
+    if (folders.length > 0) options.additionalDirectories = folders;
   }
 
   static resolveClaudeSdkPermissionMode(

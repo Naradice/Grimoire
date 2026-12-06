@@ -108,6 +108,8 @@ export interface GeminiWorkspaceContext {
    * or `null` when this runtime is not bound to that conversation.
    */
   readSessionDropped(conversationId: string): boolean | null;
+  /** The folder the bound conversation's session was opened in. */
+  readSessionFolder(): string | undefined;
   dispose(): Promise<void>;
 }
 
@@ -370,6 +372,9 @@ GeminiProviderSettings
       // one field a replaced session needs.
       buildSessionPatch: input => {
         const sessionDropped = context.readSessionDropped(input.conversationId);
+        const sessionFolder = sessionDropped === null || input.sessionInvalidated
+          ? undefined
+          : context.readSessionFolder();
         return {
           sessionId: input.sessionInvalidated ? null : input.nativeSessionRef,
           // Written whole whenever this runtime serves the conversation, and
@@ -378,7 +383,12 @@ GeminiProviderSettings
           // leave a stale drop marker standing with no way to clear it.
           ...(sessionDropped === null
             ? {}
-            : { providerState: sessionDropped ? { sessionDropped: true } : {} }),
+            : {
+              providerState: {
+                ...(sessionDropped ? { sessionDropped: true } : {}),
+                ...(sessionFolder ? { sessionFolder } : {}),
+              },
+            }),
         };
       },
     },

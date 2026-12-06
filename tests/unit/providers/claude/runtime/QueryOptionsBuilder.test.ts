@@ -594,6 +594,27 @@ describe('QueryOptionsBuilder', () => {
       expect(options.additionalDirectories).toEqual(['/external/path1', '/external/path2']);
     });
 
+    it('adds the vault folders of a project to additionalDirectories', () => {
+      const ctx = {
+        ...createMockContext(),
+        externalContextPaths: ['/external', '/vault/Shared'],
+        project: {
+          folder: 'Projects/A',
+          workingDirectory: '/vault/Projects/A',
+          referenceFolders: ['/vault/Shared'],
+          deny: [],
+          ask: [],
+          localAllow: [],
+          skipsRootHooks: false,
+        },
+        abortController: new AbortController(),
+        hooks: {},
+      };
+
+      expect(QueryOptionsBuilder.buildPersistentQueryOptions(ctx).additionalDirectories)
+        .toEqual(['/vault/Shared', '/external']);
+    });
+
     it('does not set additionalDirectories when externalContextPaths is empty', () => {
       const ctx = {
         ...createMockContext(),

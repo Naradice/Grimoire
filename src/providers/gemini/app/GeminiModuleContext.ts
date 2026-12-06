@@ -25,10 +25,9 @@ export type GeminiBoundConversation = () => BoundConversation | null;
 /**
  * What the running tab knows and the conversation does not.
  *
- * One port, which is the difference from every sibling's: the others also carry
- * the launch's resolved database or managed home so the conversation can be
- * saved pointing at it. Gemini writes no such state — a session id is the whole
- * binding — so a dropped session is the only thing here.
+ * The others also carry the launch's resolved database or managed home so the
+ * conversation can be saved pointing at it. Gemini has neither: what it learns
+ * is that a session was replaced, and which folder a session was opened in.
  */
 export interface GeminiModuleContextPorts {
   /**
@@ -39,6 +38,8 @@ export interface GeminiModuleContextPorts {
    * conversation still carries it when it is next opened.
    */
   readonly sessionDropped: () => boolean;
+  /** The vault-relative folder this tab's session was opened in; absent at the root. */
+  readonly sessionFolder: () => string | undefined;
 }
 
 /**
@@ -102,6 +103,7 @@ export function createGeminiModuleContext(
       }
       return ports.sessionDropped();
     },
+    readSessionFolder: () => ports.sessionFolder(),
     ...workspace,
     renderSettingsTab: host => {
       const rendered = host as {

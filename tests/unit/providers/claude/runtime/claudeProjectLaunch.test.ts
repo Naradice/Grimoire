@@ -89,10 +89,25 @@ describe('resolveClaudeProjectLaunch', () => {
     await expect(resolveClaudeProjectLaunch(settings, 'a', vault)).resolves.toEqual({
       folder: 'Projects/A',
       workingDirectory: path.join(vault, 'Projects', 'A'),
+      referenceFolders: [],
       deny: ['WebSearch', 'WebFetch'],
       ask: ['Bash(git push:*)'],
       localAllow: ['Bash(whoami)'],
       skipsRootHooks: true,
+    });
+  });
+
+  it('makes the vault folders a project names readable, except excluded ones', async () => {
+    await fs.mkdir(path.join(vault, 'Shared'));
+    await fs.mkdir(path.join(vault, 'Private', 'Sub'), { recursive: true });
+    const named = { projectWorkspaces: [{
+      id: 'a',
+      workingFolder: 'Projects/A',
+      vaultFolders: ['Shared/', 'Shared', 'Private/Sub', 'Gone', 'Projects'],
+    }] } as never;
+
+    await expect(resolveClaudeProjectLaunch(named, 'a', vault, ['Private'])).resolves.toMatchObject({
+      referenceFolders: [path.join(vault, 'Shared'), path.join(vault, 'Projects')],
     });
   });
 

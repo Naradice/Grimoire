@@ -1,6 +1,6 @@
 import '@/providers';
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -994,6 +994,45 @@ describe('Gemini execution composition', () => {
     await drain(runtime.query(runtime.prepareTurn({ text: 'second' })));
 
     expect(models).toEqual([{ modelId: 'auto', sessionId: 'acp-session-1' }]);
+    execution.dispose();
+    await host.dispose();
+  });
+
+  it('opens a project chat in its folder, with an instructed vault beside it, and remembers where', async () => {
+    const plugin = createPlugin();
+    const vault: string = plugin.app.vault.adapter.basePath;
+    mkdirSync(join(vault, 'api'));
+    writeFileSync(join(vault, 'GEMINI.md'), '# rules');
+    plugin.settings.contextEngine = { projectWorkspaces: [{ id: 'p1', workingFolder: 'api' }] };
+    const { execution, host, startupRefs, prompts } = await createHarness({ plugin });
+    const runtime = execution.createRuntime();
+    runtime.syncConversationState({ id: 'conv-1', projectId: 'p1', sessionId: null });
+
+    await drain(runtime.query(runtime.prepareTurn({ text: 'where are we?' })));
+
+    const launch = await execution.turnRequests.resolveLaunch(startupRefs[0]);
+    expect(launch.cwd).toBe(join(vault, 'api'));
+    expect(launch.arguments).toEqual(['--acp', '--include-directories', vault]);
+    expect(JSON.stringify(prompts[0])).toContain('project folder `api`');
+    expect(runtime.sessionBinding({
+      conversation: { id: 'conv-1' },
+      sessionInvalidated: false,
+    })?.providerState).toEqual({ sessionFolder: 'api' });
+    execution.dispose();
+    await host.dispose();
+  });
+
+  it('says why a project chat was not started', async () => {
+    const plugin = createPlugin();
+    plugin.settings.contextEngine = { projectWorkspaces: [{ id: 'p1', workingFolder: 'gone' }] };
+    const { execution, host, startupRefs } = await createHarness({ plugin });
+    const runtime = execution.createRuntime();
+    runtime.syncConversationState({ id: 'conv-1', projectId: 'p1', sessionId: null });
+
+    const chunks = await drain(runtime.query(runtime.prepareTurn({ text: 'go' })));
+
+    expect(startupRefs).toHaveLength(0);
+    expect(JSON.stringify(chunks)).toContain('gone');
     execution.dispose();
     await host.dispose();
   });

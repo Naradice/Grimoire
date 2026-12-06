@@ -604,6 +604,7 @@ export class ClaudeExecution {
       this.plugin.settings.contextEngine,
       projectId,
       vaultPath,
+      this.plugin.settings.excludedFolders,
     );
     if (project) {
       this.announceProject(project);

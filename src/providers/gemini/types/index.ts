@@ -1,9 +1,7 @@
 /**
  * What a Gemini conversation carries beside its session id.
  *
- * **One field, and it exists for one reason.** This provider writes no session
- * paths and no database — a session id is the whole binding, which is what
- * `GeminiProviderModule` says where it builds the patch. But a session the
+ * This provider writes no session paths and no database. But a session the
  * agent no longer has is replaced during a dispatch, and the tab that has to
  * say so is usually a later one; without somewhere to keep that, a reload would
  * show a conversation quietly continuing in a session that does not remember
@@ -16,6 +14,11 @@ export interface GeminiProviderState {
    * session-restart notice survives the tab that learned it.
    */
   sessionDropped?: boolean;
+  /**
+   * The vault-relative project folder the session was opened in. The CLI loads a
+   * session only from there; absent for one opened at the vault root.
+   */
+  sessionFolder?: string;
 }
 
 export function getGeminiState(

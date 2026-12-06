@@ -15,13 +15,15 @@ import * as path from 'path';
 import type { ContextEngineSettings } from '../../../core/types/settings';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
-import { resolveProjectFolder } from '../../shared/projectFolder';
+import { projectReferenceFolders, resolveProjectFolder } from '../../shared/projectFolder';
 import { ClaudeLaunchRefusedError } from './ClaudeLaunchRefusedError';
 
 export interface ClaudeProjectLaunch {
   /** Vault-relative, with forward slashes. */
   readonly folder: string;
   readonly workingDirectory: string;
+  /** The workspace's vault folders, readable beside the working directory. */
+  readonly referenceFolders: readonly string[];
   readonly deny: readonly string[];
   readonly ask: readonly string[];
   /** Rules the folder's own local settings allow without asking. */
@@ -42,6 +44,7 @@ export async function resolveClaudeProjectLaunch(
   settings: Pick<ContextEngineSettings, 'projectWorkspaces'> | undefined,
   projectId: string | null | undefined,
   vaultPath: string,
+  excludedFolders?: readonly string[],
 ): Promise<ClaudeProjectLaunch | null> {
   const project = await resolveProjectFolder(settings, projectId, vaultPath, 'Claude');
   if (!project) return null;
@@ -64,6 +67,9 @@ export async function resolveClaudeProjectLaunch(
   return {
     folder,
     workingDirectory,
+    referenceFolders: await projectReferenceFolders(
+      settings, projectId, vaultPath, folder, excludedFolders,
+    ),
     deny: [...deny],
     ask: [...ask],
     localAllow: await readLocalAllow(workingDirectory),

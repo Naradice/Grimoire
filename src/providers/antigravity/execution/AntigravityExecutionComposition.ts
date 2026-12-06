@@ -58,7 +58,12 @@ import { expandAntigravityVaultSkillInvocation } from '@/providers/antigravity/r
 import { getAntigravityProviderSettings } from '@/providers/antigravity/settings';
 import { updateAntigravityProviderSettings } from '@/providers/antigravity/settings';
 import { externalDirectories } from '@/providers/shared/externalDirectories';
-import { ProjectLaunchRefusedError, resolveProjectFolder } from '@/providers/shared/projectFolder';
+import {
+  ProjectLaunchRefusedError,
+  projectReferenceFolders,
+  resolveProjectFolder,
+  vaultRootHasInstructions,
+} from '@/providers/shared/projectFolder';
 import { getVaultPath } from '@/utils/path';
 
 import {
@@ -113,7 +118,10 @@ export class AntigravityExecution {
       return {
         command,
         cwd: project?.cwd ?? getVaultPath(this.plugin.app) ?? process.cwd(),
-        ...(project && addDir ? { addDirPath: project.vaultPath } : {}),
+        ...(project && addDir && project.includesVault ? { addDirPath: project.vaultPath } : {}),
+        ...(project && addDir && project.referenceFolders.length
+          ? { referenceDirPaths: project.referenceFolders }
+          : {}),
         supportsAddDir: addDir,
         ...(project ? { promptNote: project.promptNote } : {}),
         environment,
@@ -489,11 +497,14 @@ export class AntigravityExecution {
 
   /**
    * Where a project's turn runs. `agy` reads the instructions and skills of its
-   * workspace, so the vault is added to it beside the folder.
+   * workspace, so a vault root that has some is added to it beside the folder.
+   * Otherwise it gets only the folders the project names.
    */
   private async projectPlacement(projectId: string | undefined): Promise<{
     readonly cwd: string;
     readonly vaultPath: string;
+    readonly includesVault: boolean;
+    readonly referenceFolders: readonly string[];
     readonly promptNote: string;
   } | null> {
     const vaultPath = getVaultPath(this.plugin.app);
@@ -508,6 +519,18 @@ export class AntigravityExecution {
     return {
       cwd: project.workingDirectory,
       vaultPath,
+      includesVault: await vaultRootHasInstructions(
+        vaultPath,
+        ['AGENTS.md', 'GEMINI.md'],
+        ['.agents/skills', '.agent/skills', '.agents/rules', '.agent/rules'],
+      ),
+      referenceFolders: await projectReferenceFolders(
+        this.plugin.settings.contextEngine,
+        projectId,
+        vaultPath,
+        project.folder,
+        this.plugin.settings.excludedFolders,
+      ),
       promptNote: `[The current working directory is the project folder \`${project.folder}\` `
         + `inside the user's vault, whose root is \`${vaultPath}\`. Paths given for notes and `
         + 'context files are relative to the vault root.]',
@@ -549,6 +572,10 @@ export class AntigravityExecution {
       level: 'debug',
       scope: 'provider.antigravity',
     });
+    const externalDirPaths = [...new Set([
+      ...project?.referenceFolders ?? [],
+      ...request.externalDirPaths ?? [],
+    ])];
     // The previous turn's copies go now rather than at its end: print mode
     // finishes its process without this composition seeing it, and the files
     // have to outlive the read `agy` makes from them.
@@ -583,8 +610,12 @@ export class AntigravityExecution {
       cliCapabilities,
       cwd: project?.cwd ?? vaultPath ?? process.cwd(),
       ...(dropped.length ? { droppedAttachments: dropped } : {}),
-      ...(vaultPath ? { addDirPath: vaultPath } : {}),
-      ...(request.externalDirPaths ? { externalDirPaths: request.externalDirPaths } : {}),
+      // Print mode works only in the folders it is told about (#67), so a
+      // project's folder is named where the vault around it is not.
+      ...(vaultPath
+        ? { addDirPath: project && !project.includesVault ? project.cwd : vaultPath }
+        : {}),
+      ...(externalDirPaths.length ? { externalDirPaths } : {}),
       environment,
       model: request.model,
       // Reported as configured, not normalized: the backend is where fail-closed

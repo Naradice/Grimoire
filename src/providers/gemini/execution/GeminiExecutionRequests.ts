@@ -4,9 +4,11 @@ import type { ManagedAcpLaunchInvocation } from '@/app/execution/acp/NodeManaged
 import type { ManagedMcpServer } from '@/core/types';
 import { toAcpMcpServers } from '@/providers/acp/mcp/toAcpMcpServers';
 import type { AcpContentBlock } from '@/providers/acp/types';
+import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 
 import type { GeminiAcpDynamicConfig } from './GeminiAcpDynamicConfig';
 import type { GeminiExecutionInvocation } from './GeminiExecutionBackend';
+import type { GeminiPlacement, GeminiPlacementRequest } from './geminiProjectLaunch';
 
 /** What one Gemini turn decides, before it becomes an opaque reference. */
 export interface GeminiExecutionRequest {
@@ -16,6 +18,12 @@ export interface GeminiExecutionRequest {
   readonly messageId?: string;
   /** Folders outside the vault this turn may work in. */
   readonly externalDirectories?: readonly string[];
+  /** Where the turn may run, decided at dispatch. */
+  readonly placement?: GeminiPlacementRequest;
+  /** Told the vault-relative folder the turn was placed in; absent at the root. */
+  readonly onPlaced?: (placement: GeminiPlacement | undefined) => void;
+  /** Told why a turn was not started, in words meant for the person. */
+  readonly onRefused?: (message: string) => void;
 }
 
 /**
@@ -35,6 +43,8 @@ export interface GeminiInvocationEnvironment {
   /** Everything the launch is keyed by; a change restarts the process. */
   readonly launchKey: string;
   readonly mcpServers: readonly ManagedMcpServer[];
+  /** Set where the turn runs in a project's folder rather than the vault root. */
+  readonly project?: GeminiPlacement;
 }
 
 const DEFAULT_LIMIT = 64;
@@ -61,7 +71,9 @@ export class GeminiExecutionRequests {
 
   constructor(
     private readonly nextReference: () => string,
-    private readonly environment: () => Promise<GeminiInvocationEnvironment>,
+    private readonly environment: (
+      placement?: GeminiPlacementRequest,
+    ) => Promise<GeminiInvocationEnvironment>,
     private readonly limit: number = DEFAULT_LIMIT,
   ) {}
 
@@ -75,11 +87,22 @@ export class GeminiExecutionRequests {
 
   async resolve(requestRef: string): Promise<GeminiExecutionInvocation> {
     const request = this.take(requestRef);
-    const environment = await this.environment();
+    let environment: GeminiInvocationEnvironment;
+    try {
+      environment = await this.environment(request.placement);
+    } catch (error) {
+      if (error instanceof ProjectLaunchRefusedError) {
+        request.onRefused?.(error.message);
+      }
+      throw error;
+    }
+    const project = environment.project;
+    request.onPlaced?.(project);
     evict(this.startups, this.limit);
     const startupRef = this.nextReference();
     // The CLI splits a value at commas, so such a folder cannot be named to it.
-    const included = (request.externalDirectories ?? []).filter(folder => !folder.includes(','));
+    const external = (request.externalDirectories ?? []).filter(folder => !folder.includes(','));
+    const included = [...new Set([...project?.includedFolders ?? [], ...external])];
     this.startups.set(startupRef, {
       executable: environment.executable,
       // A flag rather than a subcommand, which is what separates this wave from
@@ -98,10 +121,14 @@ export class GeminiExecutionRequests {
       startupRef,
       // The folders are on the command line, so only a new process learns them.
       restartFingerprint: fingerprint(included.length
-        ? JSON.stringify([environment.launchKey, included])
-        : environment.launchKey),
+        ? JSON.stringify([environment.launchKey, included, ...(project ? [project.folder] : [])])
+        : project ? JSON.stringify([environment.launchKey, project.folder]) : environment.launchKey),
       cwd: environment.cwd,
-      prompt: [...request.prompt],
+      // Context paths in a prompt are relative to the vault, which is no longer
+      // where the CLI is. After the prompt, whose first block may be a `/command`.
+      prompt: project
+        ? [...request.prompt, { type: 'text', text: projectNote(project) }]
+        : [...request.prompt],
       mcpServers: toAcpMcpServers([...environment.mcpServers]),
       ...(request.messageId ? { messageId: request.messageId } : {}),
       ...(dynamicRef ? { dynamicRef } : {}),
@@ -184,4 +211,10 @@ function evict(store: Map<string, unknown>, limit: number): void {
     }
     store.delete(oldest.value);
   }
+}
+
+function projectNote(project: GeminiPlacement): string {
+  return `[The current working directory is the project folder \`${project.folder}\` `
+    + `inside the user's vault, whose root is \`${project.vaultPath}\`. Paths given for notes and `
+    + 'context files are relative to the vault root.]';
 }

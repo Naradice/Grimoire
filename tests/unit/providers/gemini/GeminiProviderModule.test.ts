@@ -46,6 +46,7 @@ describe('Gemini provider module', () => {
       deleteConversationSession: async () => undefined,
       resolveSessionId: () => 'acp-session',
       isPendingFork: () => false,
+      readSessionFolder: () => undefined,
       readSessionDropped: () => null,
       dispose: async () => undefined,
     };
@@ -285,7 +286,7 @@ describe('Gemini provider module', () => {
 
     it('answers only about the conversation its own tab is bound to', () => {
       const context = createGeminiModuleContext(testPlugin(), () => conversation,
-        { sessionDropped: () => true });
+        { sessionDropped: () => true, sessionFolder: () => undefined });
 
       expect(context.resolveSessionId('conversation-1')).toBe('acp-session');
       expect(context.readSessionDropped('conversation-1')).toBe(true);
@@ -300,7 +301,7 @@ describe('Gemini provider module', () => {
 
     it('reports that there is nothing to hydrate rather than that it hydrated', async () => {
       const context = createGeminiModuleContext(testPlugin(), () => conversation,
-        { sessionDropped: () => false });
+        { sessionDropped: () => false, sessionFolder: () => undefined });
 
       // `supportsNativeHistory: false`. Answering `complete` would tell the
       // surface a transcript was read back when none exists.
@@ -310,7 +311,7 @@ describe('Gemini provider module', () => {
 
     it('answers a workspace slot with nothing when no workspace is registered', async () => {
       const context = createGeminiModuleContext(testPlugin(), () => null,
-        { sessionDropped: () => false });
+        { sessionDropped: () => false, sessionFolder: () => undefined });
 
       // These threw by name until the context was wired. An unregistered
       // workspace is a provider with nothing to offer, not one that fails: the

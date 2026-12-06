@@ -73,6 +73,8 @@ import { getGeminiState } from '@/providers/gemini/types';
 import { externalDirectories } from '@/providers/shared/externalDirectories';
 import { getVaultPath } from '@/utils/path';
 
+import { type GeminiPlacement, type GeminiPlacementRequest, placeGeminiTurn } from './geminiProjectLaunch';
+
 /** What a turn may answer with, before it is refused as too large. */
 const MAX_RESULT_BYTES = 256_000;
 
@@ -112,7 +114,7 @@ const MAX_RESULT_BYTES = 256_000;
 export class GeminiExecution {
   private readonly requests = new GeminiExecutionRequests(
     () => opaqueId('gmreq'),
-    () => this.environment(),
+    placement => this.environment(placement),
   );
 
   /**
@@ -134,7 +136,10 @@ export class GeminiExecution {
   private readonly writeApprovers = new Map<string, () => ApprovalCallback | undefined>();
 
   /** The external folders each ACP session was launched with, read from its tab. */
-  private readonly sessionFolders = new Map<string, () => readonly string[]>();
+  private readonly sessionRoots = new Map<string, () => {
+    readonly cwd: string | undefined;
+    readonly folders: readonly string[];
+  }>();
 
   private readonly presenters = new Set<GeminiInteractionPresenter>();
 
@@ -151,7 +156,10 @@ export class GeminiExecution {
   private readonly workspaceHolder = new ProviderWorkspaceHolder(
     geminiProviderModule.workspace,
     () => createGeminiModuleContext(this.plugin, () => null,
-      { sessionDropped: () => runtimeOnly('sessionDropped') }),
+      {
+        sessionDropped: () => runtimeOnly('sessionDropped'),
+        sessionFolder: () => runtimeOnly('sessionFolder'),
+      }),
   );
 
   constructor(
@@ -283,6 +291,11 @@ export class GeminiExecution {
     // dispatch and the tab that draws the notice is usually a later one.
     let sessionDropped = false;
     let externalFolders: readonly string[] = [];
+    // The folder this conversation's session was opened in, and why the last
+    // turn was not started where it should have been.
+    let sessionFolder: string | undefined;
+    let placed: GeminiPlacement | undefined;
+    let launchRefusal: string | undefined;
     const ownedSessions = new Set<string>();
     const boundConversation = (): BoundConversation | null => conversation;
     // Minted once, and only used while no conversation is bound: a fallback
@@ -319,7 +332,10 @@ export class GeminiExecution {
       onSessionOpened: opening => {
         // This tab is the one that answers for a write on this session.
         ownedSessions.add(opening.sessionId);
-        this.sessionFolders.set(opening.sessionId, () => externalFolders);
+        this.sessionRoots.set(opening.sessionId, () => ({
+          cwd: placed?.workingDirectory,
+          folders: [...placed?.includedFolders ?? [], ...externalFolders],
+        }));
         this.writeApprovers.set(
           opening.sessionId,
           () => adapter?.interactionCallbacks().approval as ApprovalCallback | undefined,
@@ -375,8 +391,21 @@ export class GeminiExecution {
         externalFolders = externalDirectories(
           turn.request.externalContextPaths ?? options?.externalContextPaths,
         );
+        const projectId = options?.projectId ?? conversation?.projectId;
+        const resuming = Boolean(ports.currentSessionId());
+        launchRefusal = undefined;
         return this.requests.reference({
           ...(externalFolders.length ? { externalDirectories: externalFolders } : {}),
+          placement: {
+            ...(projectId ? { projectId } : {}),
+            resuming,
+            ...(sessionFolder ? { sessionFolder } : {}),
+          },
+          onPlaced: project => {
+            placed = project;
+            sessionFolder = project?.folder;
+          },
+          onRefused: message => { launchRefusal = message; },
           prompt: buildGeminiPromptBlocks(turn.request, [...bootstrap], {
             ...(options?.orchestratorMode ? { orchestratorMode: true } : {}),
           }),
@@ -405,6 +434,8 @@ export class GeminiExecution {
           // hands back the stored object, and what this runtime learned during a
           // dispatch is newer than what that object says.
           sessionDropped = getGeminiState(next?.providerState).sessionDropped === true;
+          sessionFolder = getGeminiState(next?.providerState).sessionFolder;
+          launchRefusal = undefined;
         }
         conversation = next;
       },
@@ -428,6 +459,11 @@ export class GeminiExecution {
        * rather than replacing it on an error that vague.
        */
       describeFailure: reason => {
+        if (launchRefusal) {
+          const refusal = launchRefusal;
+          launchRefusal = undefined;
+          return refusal;
+        }
         // The agent's own words, where it gave any — for a refused prompt and
         // for a session it would not open, which is the same refusal one step
         // earlier and the one a first-run user meets. `undefined` falls through
@@ -478,7 +514,7 @@ export class GeminiExecution {
     // the ports above sync.
     const contributions = geminiProviderModule.runtimePorts(
       createGeminiModuleContext(this.plugin, boundConversation,
-        { sessionDropped: () => sessionDropped }),
+        { sessionDropped: () => sessionDropped, sessionFolder: () => sessionFolder }),
     );
 
     const runtime = new GeminiRuntimeAdapter(
@@ -524,7 +560,7 @@ export class GeminiExecution {
         this.presenters.delete(presenter);
         for (const sessionId of ownedSessions) {
           this.writeApprovers.delete(sessionId);
-          this.sessionFolders.delete(sessionId);
+          this.sessionRoots.delete(sessionId);
         }
         ownedSessions.clear();
       },
@@ -638,11 +674,14 @@ export class GeminiExecution {
     const fileSystem = new GeminiAcpFileSystem({
       // Full access opts into unrestricted file access; safe and plan modes
       // confine an ACP-delegated read or write to the session workspace.
-      resolveSession: sessionId => ({
-        cwd: getVaultPath(this.plugin.app) ?? process.cwd(),
-        allowOutsideWorkspace: this.fullAccess(),
-        additionalRoots: this.sessionFolders.get(sessionId)?.() ?? [],
-      }),
+      resolveSession: sessionId => {
+        const roots = this.sessionRoots.get(sessionId)?.();
+        return {
+          cwd: roots?.cwd ?? getVaultPath(this.plugin.app) ?? process.cwd(),
+          allowOutsideWorkspace: this.fullAccess(),
+          additionalRoots: roots?.folders ?? [],
+        };
+      },
       approveWrite: input => this.approveWrite(input),
     });
     return new AcpManagedClientAdapterFactory({
@@ -733,14 +772,23 @@ export class GeminiExecution {
    * PATH is already enhanced by `buildGeminiRuntimeEnv`, which is why it is not
    * enhanced again here.
    */
-  private async environment(): Promise<GeminiInvocationEnvironment> {
-    const cwd = getVaultPath(this.plugin.app) ?? process.cwd();
+  private async environment(
+    placement?: GeminiPlacementRequest,
+  ): Promise<GeminiInvocationEnvironment> {
+    const vaultPath = getVaultPath(this.plugin.app);
+    const project = placement && vaultPath
+      ? await placeGeminiTurn(
+        this.plugin.settings.contextEngine, placement, vaultPath, this.plugin.settings.excludedFolders,
+      )
+      : null;
+    const cwd = project?.workingDirectory ?? vaultPath ?? process.cwd();
     const executable = this.plugin.getResolvedProviderCliPath('gemini') ?? 'gemini';
     const runtimeEnv = buildGeminiRuntimeEnv(this.plugin.settings, executable);
     const mcpServers = maybeGetGeminiWorkspaceServices(this.plugin)?.mcpServerManager?.getServers() ?? [];
     return {
       executable,
       cwd,
+      ...(project ? { project } : {}),
       environment: definedEnvironment(runtimeEnv),
       // The legacy runtime's launch key, plus the servers. It restarted on a
       // change to the command or the environment text and on nothing else, and

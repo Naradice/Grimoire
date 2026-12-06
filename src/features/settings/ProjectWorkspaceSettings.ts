@@ -112,6 +112,7 @@ function addTextAreaSetting(
   label: string,
   value: string,
   onChange: (value: string) => void | Promise<void>,
+  description?: string,
 ): void {
   const setting = new Setting(container)
     .setName(label)
@@ -120,6 +121,7 @@ function addTextAreaSetting(
       textArea.inputEl.rows = 3;
       textArea.setValue(value).onChange(onChange);
     });
+  if (description) setting.setDesc(description);
   setting.settingEl.addClass('grimoire-settings-textarea-row');
 }
 
@@ -200,7 +202,7 @@ export function renderProjectWorkspaceSettings(
     });
     addTextAreaSetting(itemEl, t('settings.projectWorkspaces.vaultFolders'), workspace.vaultFolders.join('\n'), async (value) => {
       await saveWorkspace(workspace.id, { vaultFolders: parseList(value) });
-    });
+    }, t('settings.projectWorkspaces.vaultFoldersDesc'));
     addTextAreaSetting(itemEl, t('settings.projectWorkspaces.vaultFiles'), workspace.vaultFiles.join('\n'), async (value) => {
       await saveWorkspace(workspace.id, { vaultFiles: parseList(value) });
     });

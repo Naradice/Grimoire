@@ -14,6 +14,8 @@ export interface AntigravityAcpEnvironment {
   readonly cwd: string;
   /** The vault, added to the workspace of a session started in a project folder. */
   readonly addDirPath?: string;
+  /** The project's vault folders, added the same way. */
+  readonly referenceDirPaths?: readonly string[];
   /** Whether this CLI knows `--add-dir`; an older one fails on the flag. */
   readonly supportsAddDir?: boolean;
   /** Tells the agent where the paths in a prompt start from. */
@@ -59,7 +61,9 @@ export class AntigravityAcpRequests {
     const arguments_ = [
       'acp',
       ...(environment.permissionMode === 'full_access' ? ['--dangerously-skip-permissions'] : []),
-      ...[environment.addDirPath, ...externalDirPaths]
+      ...[...new Set([
+        environment.addDirPath, ...environment.referenceDirPaths ?? [], ...externalDirPaths,
+      ])]
         .flatMap(dirPath => (dirPath ? ['--add-dir', dirPath] : [])),
     ];
     const launch = buildAntigravityProcessLaunch(environment.command, arguments_, environment.environment);
@@ -90,6 +94,7 @@ export class AntigravityAcpRequests {
       restartFingerprint: createHash('sha256').update(JSON.stringify({
         command: environment.command, cwd: environment.cwd, environment: environment.environment,
         addDirPath: environment.addDirPath,
+        referenceDirPaths: environment.referenceDirPaths,
         ...(externalDirPaths.length ? { externalDirPaths } : {}),
         fullAccess: environment.permissionMode === 'full_access',
       })).digest('hex'),
