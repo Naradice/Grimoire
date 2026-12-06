@@ -234,7 +234,7 @@ each other: `revision` is checked on write.
 - `open`: kept until answered, withdrawn, or its conversation is deleted. **No expiry**: an
   unanswered question that vanishes is a silent decision.
 - `answered` / `withdrawn`, delivery `delivered` or `skipped`: kept **30 days**, then deleted at the
-  next plugin start. (Recommendation; open question 4.) Long enough for the person to look back and
+  next plugin start. (Decided.) Long enough for the person to look back and
   for the person to look back; short enough that the folder does not become a second
   archive.
 - Delivery `failed`: never auto-deleted. A failed delivery is something a person must see.
