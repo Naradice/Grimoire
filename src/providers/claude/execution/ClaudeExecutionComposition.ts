@@ -64,6 +64,7 @@ import { claudeChatUIConfig } from '@/providers/claude/ui/ClaudeChatUIConfig';
 import { getEnhancedPath,parseEnvironmentVariables } from '@/utils/env';
 import { getVaultPath } from '@/utils/path';
 
+import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
 import { type ClaudeProjectLaunch, resolveClaudeProjectLaunch } from '../runtime/claudeProjectLaunch';
@@ -398,6 +399,10 @@ export class ClaudeExecution {
             ? (provider as () => { hasRunning: boolean } | Promise<{ hasRunning: boolean }>)()
             : { hasRunning: false };
         },
+        // Asked now, while the turn is prepared: the tool is part of the options
+        // the query starts with, and a thread given a role later starts one that
+        // has it.
+        ...threadSpawnerFor(adapter),
         });
       },
       // Steering carries the input and nothing else: the turn it joins was
@@ -721,4 +726,11 @@ function summarizeRules(rules: readonly string[]): string {
   });
   const more = rules.length - shown.length;
   return more > 0 ? `${shown.join(', ')} (+${more})` : shown.join(', ');
+}
+
+function threadSpawnerFor(
+  adapter: { interactionCallbacks(): { readonly threadSpawner?: () => ThreadSpawner | null } } | undefined,
+): { threadSpawner?: ThreadSpawner } {
+  const spawner = adapter?.interactionCallbacks().threadSpawner?.();
+  return spawner ? { threadSpawner: spawner } : {};
 }

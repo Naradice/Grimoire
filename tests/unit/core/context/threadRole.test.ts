@@ -18,6 +18,13 @@ describe('thread roles', () => {
     expect(getThreadRoleName(role)).toBe('役割 PM');
   });
 
+  it('keeps which conversation started a thread, and drops a parent with no id', () => {
+    expect(normalizeThreadRole({ notePath: 'R.md', parent: { conversationId: ' conv-1 ' } }))
+      .toEqual({ notePath: 'R.md', parent: { conversationId: 'conv-1' } });
+    expect(normalizeThreadRole({ notePath: 'R.md', parent: { conversationId: ' ' } }))
+      .toEqual({ notePath: 'R.md' });
+  });
+
   it('sends the whole note, without its frontmatter, until a turn carrying it is answered', () => {
     const first = buildThreadRoleContext(role, NOTE, false);
 

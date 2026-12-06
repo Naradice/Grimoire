@@ -351,6 +351,24 @@ describe('QueryOptionsBuilder', () => {
       expect(options.tools).toBeUndefined();
     });
 
+    it('offers the thread-starting tool only to a thread that may start one', () => {
+      const base = { ...createMockContext(), abortController: new AbortController(), hooks: {} };
+
+      const without = QueryOptionsBuilder.buildPersistentQueryOptions(base);
+      expect(without.mcpServers?.grimoire).toBeUndefined();
+      expect(without.allowedTools).not.toContain('mcp__grimoire__start_thread');
+
+      const spawn = jest.fn();
+      const withTool = QueryOptionsBuilder.buildPersistentQueryOptions({ ...base, threadSpawner: spawn });
+      expect(withTool.mcpServers?.grimoire).toBeDefined();
+      expect(withTool.allowedTools).toContain('mcp__grimoire__start_thread');
+
+      // The query has to restart to gain or lose it: the tool is fixed when it starts.
+      expect(QueryOptionsBuilder.buildPersistentQueryConfig({ ...base, threadSpawner: spawn }).threadTools)
+        .toBe(true);
+      expect(QueryOptionsBuilder.buildPersistentQueryConfig(base).threadTools).toBe(false);
+    });
+
     it('maps full_access to bypassPermissions', () => {
       const ctx = {
         ...createMockContext({

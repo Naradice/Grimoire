@@ -88,6 +88,8 @@ export interface PersistentQueryConfig {
   projectKey: string;
   enableChrome: boolean;
   enableAutoMode: boolean;
+  /** Whether the thread-starting tool is offered; the query has to restart to gain or lose it. */
+  threadTools?: boolean;
 }
 
 export const UNSUPPORTED_SDK_TOOLS = [] as const;

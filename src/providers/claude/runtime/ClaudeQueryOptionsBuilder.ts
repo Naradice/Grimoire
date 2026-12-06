@@ -11,12 +11,18 @@ import {
   type SystemPromptSettings,
 } from '../../../core/prompt/mainAgent';
 import type { AppPluginManager } from '../../../core/providers/types';
+import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { GrimoireSettings, PermissionMode } from '../../../core/types/settings';
 import {
   getClaudeModelSupportedEffortLevels,
   getClaudeProviderSettings,
   resolveClaudeSettingSources,
 } from '../settings';
+import {
+  createThreadToolServer,
+  START_THREAD_TOOL,
+  THREAD_TOOL_SERVER_NAME,
+} from '../tools/threadTools';
 import {
   resolveEffortLevel,
 } from '../types/models';
@@ -41,6 +47,8 @@ export interface QueryOptionsContext {
   onUserDialog?: Options['onUserDialog'];
   /** Absent for a turn that runs at the vault root. */
   project?: ClaudeProjectLaunch;
+  /** Present where the thread may start others; offered to the model as a tool. */
+  threadSpawner?: ThreadSpawner;
 }
 
 export interface PersistentQueryContext extends QueryOptionsContext {
@@ -141,6 +149,7 @@ export class QueryOptionsBuilder {
         : '',
       enableChrome: claudeSettings.enableChrome,
       enableAutoMode: false,
+      threadTools: ctx.threadSpawner !== undefined,
     };
   }
 
@@ -158,6 +167,16 @@ export class QueryOptionsBuilder {
       ...DISABLED_BUILTIN_SUBAGENTS,
     ];
     options.allowedTools = [...OPT_IN_BUILTIN_TOOLS];
+    if (ctx.threadSpawner) {
+      // Allowed outright: the role's own limits decide whether a call starts
+      // anything, and a prompt on every start would put a person back in the
+      // loop the role was written to take them out of.
+      options.mcpServers = {
+        ...options.mcpServers,
+        [THREAD_TOOL_SERVER_NAME]: createThreadToolServer(ctx.threadSpawner),
+      };
+      options.allowedTools.push(START_THREAD_TOOL);
+    }
 
     QueryOptionsBuilder.applyPermissionMode(
       options,

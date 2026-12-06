@@ -4,6 +4,7 @@ import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { createStopSubagentHook } from '@/providers/claude/hooks/SubagentHooks';
 
+import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { ImageAttachment } from '../../../core/types';
 import {
   type PersistentQueryContext,
@@ -44,6 +45,12 @@ export interface ClaudeExecutionRequest {
    */
   readonly subagentState?: () => { readonly hasRunning: boolean }
     | Promise<{ readonly hasRunning: boolean }>;
+  /**
+   * What starts a thread below this one, where this thread may. Per turn for the
+   * same reason: the tool is part of the options a query starts with, and a role
+   * given after the first message changes what the next query offers.
+   */
+  readonly threadSpawner?: ThreadSpawner;
 }
 
 /**
@@ -96,8 +103,11 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
     const externalContextPaths = request.externalContextPaths
       ? [...request.externalContextPaths]
       : undefined;
+    const context = request.threadSpawner
+      ? { ...environment.context, threadSpawner: request.threadSpawner }
+      : environment.context;
     const config = QueryOptionsBuilder.buildPersistentQueryConfig(
-      environment.context,
+      context,
       externalContextPaths,
       request.orchestratorMode,
     );
@@ -105,12 +115,13 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
     evict(this.startups, this.limit);
     const startupRef = this.nextReference();
     this.startups.set(startupRef, {
-      environment: request.subagentState
-        ? {
-          ...environment,
-          hooks: { Stop: [createStopSubagentHook(request.subagentState)] },
-        }
-        : environment,
+      environment: {
+        ...environment,
+        context,
+        ...(request.subagentState
+          ? { hooks: { Stop: [createStopSubagentHook(request.subagentState)] } }
+          : {}),
+      },
       ...(externalContextPaths ? { externalContextPaths } : {}),
       ...(request.orchestratorMode === undefined
         ? {}
@@ -232,6 +243,7 @@ function restartFingerprint(config: {
   readonly enableAutoMode: boolean;
   readonly externalContextPaths: readonly string[];
   readonly projectKey: string;
+  readonly threadTools?: boolean;
 }): string {
   return createHash('sha256').update([
     config.systemPromptKey,
@@ -243,6 +255,7 @@ function restartFingerprint(config: {
     String(config.enableAutoMode),
     [...config.externalContextPaths].join('|'),
     config.projectKey,
+    String(config.threadTools === true),
   ].join(' ')).digest('hex');
 }
 

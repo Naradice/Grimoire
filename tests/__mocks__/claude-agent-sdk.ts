@@ -333,3 +333,20 @@ export function query({ prompt, options }: { prompt: any; options: Options }): A
 
   return gen;
 }
+
+/**
+ * In-process MCP servers, reduced to what a test can look at: the server's
+ * name and the tool definitions it was given, with their handlers callable.
+ */
+export function tool(
+  name: string,
+  description: string,
+  inputSchema: unknown,
+  handler: (args: Record<string, unknown>, extra: unknown) => Promise<unknown>,
+) {
+  return { name, description, inputSchema, handler };
+}
+
+export function createSdkMcpServer(options: { name: string; tools?: unknown[] }) {
+  return { type: 'sdk', name: options.name, instance: {}, tools: options.tools ?? [] };
+}

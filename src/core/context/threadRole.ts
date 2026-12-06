@@ -12,6 +12,12 @@ export interface ThreadRole {
   instructions?: string;
   /** The revision the agent has answered a turn with; absent until it has one. */
   delivered?: string;
+  /**
+   * The conversation that started this thread, where one did. Kept with the
+   * role because it is persisted, copied and cleared exactly as the role is,
+   * and a thread's place under another is part of what it is for.
+   */
+  parent?: { conversationId: string };
 }
 
 /** The role as one turn carries it: in full, or only as a reminder. */
@@ -34,8 +40,12 @@ export function normalizeThreadRole(value: unknown): ThreadRole | undefined {
   const notePath = trimmed(input.notePath).replace(/\\/g, '/').replace(/^\/+/, '');
   const instructions = trimmed(input.instructions);
   const delivered = trimmed(input.delivered);
+  const parentValue = typeof input.parent === 'object' && input.parent !== null
+    ? trimmed((input.parent as Record<string, unknown>).conversationId)
+    : '';
   if (!notePath && !instructions) return undefined;
   return {
+    ...(parentValue ? { parent: { conversationId: parentValue } } : {}),
     ...(notePath ? { notePath } : {}),
     ...(instructions ? { instructions } : {}),
     ...(delivered ? { delivered } : {}),

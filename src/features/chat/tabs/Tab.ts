@@ -51,6 +51,7 @@ import { StreamController } from '../controllers/StreamController';
 import { MessageRenderer } from '../rendering/MessageRenderer';
 import { cleanupThinkingBlock } from '../rendering/ThinkingBlockRenderer';
 import { findRewindContext } from '../rewind';
+import { spawnChildThread } from '../roles/spawnChildThread';
 import { SubagentManager } from '../services/SubagentManager';
 import { ChatState } from '../state/ChatState';
 import { BangBashModeManager as BangBashModeManagerClass } from '../ui/BangBashModeManager';
@@ -1997,6 +1998,12 @@ export function setupServiceCallbacks(tab: TabData, plugin: GrimoirePlugin): voi
         updatePlanModeUI(tab, plugin, mode);
       }
     },
+
+    // Only a thread with a role note can start others; whether this one may,
+    // and how many, is what that note says when the tool is called.
+    threadSpawner: () => tab.role?.notePath
+      ? args => spawnChildThread(plugin, tab, args)
+      : null,
 
     question: async (input, signal) =>
       await tab.controllers.inputController?.handleAskUserQuestion(input, signal) ?? null,

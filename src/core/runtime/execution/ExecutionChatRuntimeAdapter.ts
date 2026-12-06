@@ -22,6 +22,7 @@ import type {
   ProviderWorkspaceSlots,
 } from '../../providers/ProviderModule';
 import type { ProviderCapabilities } from '../../providers/types';
+import type { ThreadSpawner } from '../../threads/threadSpawn';
 import type { ChatMessage, StreamChunk } from '../../types/chat';
 import type { ProviderId } from '../../types/provider';
 import type { SlashCommand } from '../../types/settings';
@@ -1483,6 +1484,11 @@ export interface ExecutionInteractionCallbacks {
    * answered for.
    */
   readonly subagentState?: () => SubagentRuntimeState | Promise<SubagentRuntimeState>;
+  /**
+   * What starts a thread below this tab's, or null where its role allows none.
+   * Asked as each turn is prepared, because a role can be given between turns.
+   */
+  readonly threadSpawner?: () => ThreadSpawner | null;
 }
 
 /** The same names, writable, for the one object that owns them. */

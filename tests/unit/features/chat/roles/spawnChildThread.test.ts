@@ -1,0 +1,98 @@
+import { spawnChildThread } from '@/features/chat/roles/spawnChildThread';
+
+const PM_NOTE = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 1\n---\n# PM';
+
+function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
+  const files = new Set(options.files ?? ['Roles/PM.md', 'Roles/Developer.md']);
+  const sendMessage = jest.fn(async () => undefined);
+  const child = {
+    id: 'tab-child',
+    state: { currentConversationId: 'conv-child' as string | null, isStreaming: false },
+    conversationId: null,
+    controllers: { inputController: { sendMessage } },
+  };
+  const parent = {
+    id: 'tab-parent',
+    providerId: 'claude',
+    projectId: 'project-1',
+    conversationId: 'conv-parent',
+    role: { notePath: 'Roles/PM.md' },
+    state: { currentConversationId: 'conv-parent', isStreaming: true },
+  };
+  const working = {
+    id: 'tab-working',
+    role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
+    state: { isStreaming: options.childStreaming === true },
+  };
+  const createTab = jest.fn(async () => child);
+  const manager = { getAllTabs: () => [parent, working], createTab };
+  const plugin = {
+    app: {
+      vault: {
+        getFileByPath: (path: string) => (files.has(path) ? { path } : null),
+        cachedRead: async (file: { path: string }) => (file.path === 'Roles/PM.md' ? PM_NOTE : '# Dev'),
+      },
+    },
+    getAllViews: () => [{ getTabManager: () => manager }],
+  };
+  return { plugin, parent, createTab, sendMessage };
+}
+
+describe('starting a thread below another', () => {
+  it('opens a background tab with the role and the parent, and sends the first message', async () => {
+    const { plugin, parent, createTab, sendMessage } = setup();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: ' Build it ', title: 'T-001',
+    });
+
+    expect(outcome).toEqual({ ok: true, threadId: 'conv-child', title: 'T-001' });
+    expect(createTab).toHaveBeenCalledWith(null, undefined, expect.objectContaining({
+      activate: false,
+      bypassTabLimit: true,
+      projectId: 'project-1',
+      titleOverride: 'T-001',
+      role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
+    }));
+    expect(sendMessage).toHaveBeenCalledWith({ content: 'Build it' });
+  });
+
+  it('refuses at the role\'s limit without opening anything', async () => {
+    const { plugin, parent, createTab } = setup({ childStreaming: true });
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer.md', message: 'Build it',
+    });
+
+    expect(outcome).toMatchObject({ ok: false, reason: 'limit' });
+    expect(createTab).not.toHaveBeenCalled();
+  });
+
+  it('counts a start that has not begun streaming yet', async () => {
+    const { plugin, parent } = setup();
+
+    const [first, second] = await Promise.all([
+      spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer.md', message: 'A' }),
+      spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer.md', message: 'B' }),
+    ]);
+
+    expect([first.ok, second.ok].sort()).toEqual([false, true]);
+  });
+
+  it('refuses a role the parent\'s note does not list, and a role note that is missing', async () => {
+    const { plugin, parent } = setup({ files: ['Roles/PM.md', 'Roles/QA.md'] });
+
+    await expect(spawnChildThread(plugin as never, parent as never, { role: 'Roles/QA.md', message: 'x' }))
+      .resolves.toMatchObject({ ok: false, reason: 'not-allowed' });
+    await expect(spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer.md', message: 'x' }))
+      .resolves.toMatchObject({ ok: false, reason: 'role-missing' });
+  });
+
+  it('is not available to a thread with no role', async () => {
+    const { plugin, parent } = setup();
+    delete (parent as { role?: unknown }).role;
+
+    await expect(spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer.md', message: 'x' }))
+      .resolves.toMatchObject({ ok: false, reason: 'not-allowed' });
+  });
+});

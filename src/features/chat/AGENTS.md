@@ -58,6 +58,8 @@ unknown cost is an em dash, never zero.
 
 A thread's role (`core/context/threadRole.ts`) is a vault note, extra instructions, or both. It lives on the tab and its conversation, like orchestrator mode. `InputController` reads it as each turn goes out, so a queued message carries the current one. The whole text goes until the agent has answered a turn that carried that revision; after that only its name and path. Removing a role sends nothing: the agent still has the earlier text. Every provider prompt builder that appends `projectWorkspaceContext` appends `threadRoleContext` beside it.
 
+A role note's frontmatter says what its thread may start: `spawn:` is a list of `role` (a vault path) and `max` (how many may be working at once). Claude offers such a thread the in-process `start_thread` tool (`providers/claude/tools/threadTools.ts`); `roles/spawnChildThread.ts` checks the note, counts the children that are streaming plus those being started, opens the child as a background tab that ignores the tab limit, and records the parent in the child's role (`role.parent`), which is what a list of a thread's children is built from. The child's first message must carry everything it needs: it knows nothing of the conversation above it. Only Claude offers the tool so far.
+
 A project is edited with the same fields (`shared/components/projectWorkspaceFields.ts`) in settings and from its tab.
 
 ## Auto-Scroll
