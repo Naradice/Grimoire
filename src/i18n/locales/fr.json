@@ -276,7 +276,8 @@
         "sourcesInTab": "Sources de l’onglet",
         "vaultContextMemory": "Mémoire du contexte du coffre",
         "moreNotes": "+{count} notes supplémentaires",
-        "matchScore": "Correspondance : {percent} %"
+        "matchScore": "Correspondance : {percent} %",
+        "threads": "Fils"
       },
       "composer": {
         "jumpToLatest": "Aller au dernier message",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude n’a pas été lancé : les règles de la racine ne peuvent pas être appliquées depuis ce chemin de coffre (partage réseau ou chemin contenant * ? [ ]).",
         "claudeLocalAllow": "{folder} : {count} règle(s) de .claude/settings.local.json s’exécutent sans confirmation : {rules}",
         "claudeHooks": "{folder} : les hooks des réglages racine ne s’exécutent pas dans les dossiers de projet."
+      },
+      "threads": {
+        "attention": "Vous attend",
+        "count": "{active} actifs · {total} au total",
+        "empty": "Aucun fil n’est en cours ou non lu.",
+        "heading": "Fils",
+        "idle": "Inactif",
+        "open": "Ouvrir {title}",
+        "showActive": "Afficher les actifs seulement",
+        "showAll": "Tout afficher ({count})",
+        "startedBy": "lancé par {title}",
+        "unread": "Terminé, non lu",
+        "working": "En cours"
       }
     }
   },

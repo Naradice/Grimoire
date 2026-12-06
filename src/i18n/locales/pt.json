@@ -276,7 +276,8 @@
         "sourcesInTab": "Fontes na aba",
         "vaultContextMemory": "Memória de contexto do cofre",
         "moreNotes": "+{count} notas",
-        "matchScore": "{percent}% de correspondência"
+        "matchScore": "{percent}% de correspondência",
+        "threads": "Threads"
       },
       "composer": {
         "jumpToLatest": "Ir para a mensagem mais recente",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "O Claude não foi iniciado: as regras da raiz não podem ser aplicadas a partir deste caminho de cofre (compartilhamento de rede ou caminho com * ? [ ]).",
         "claudeLocalAllow": "{folder}: {count} regra(s) em .claude/settings.local.json são executadas sem perguntar: {rules}",
         "claudeHooks": "{folder}: os hooks das configurações da raiz não são executados em pastas de projeto."
+      },
+      "threads": {
+        "attention": "Precisa de você",
+        "count": "{active} ativas · {total} no total",
+        "empty": "Nenhuma thread está trabalhando ou não lida.",
+        "heading": "Threads",
+        "idle": "Ociosa",
+        "open": "Abrir {title}",
+        "showActive": "Mostrar só as ativas",
+        "showAll": "Mostrar as {count}",
+        "startedBy": "iniciada por {title}",
+        "unread": "Concluída, não lida",
+        "working": "Trabalhando"
       }
     }
   },

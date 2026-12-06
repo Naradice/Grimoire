@@ -276,7 +276,8 @@
         "sourcesInTab": "分頁中的來源",
         "vaultContextMemory": "vault 脈絡記憶",
         "moreNotes": "+{count} 則筆記",
-        "matchScore": "符合度 {percent}%"
+        "matchScore": "符合度 {percent}%",
+        "threads": "執行緒"
       },
       "composer": {
         "jumpToLatest": "跳至最新訊息",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "未啟動 Claude：無法從此儲存庫路徑（網路共用或包含 * ? [ ] 的路徑）套用根目錄權限規則。",
         "claudeLocalAllow": "{folder}：其 .claude/settings.local.json 中的 {count} 條規則會直接執行而不詢問：{rules}",
         "claudeHooks": "{folder}：儲存庫根目錄設定中的掛鉤不會在專案資料夾中執行。"
+      },
+      "threads": {
+        "attention": "需要你",
+        "count": "{active} 個活躍 · 共 {total} 個",
+        "empty": "沒有正在工作或未讀的執行緒。",
+        "heading": "執行緒",
+        "idle": "閒置",
+        "open": "開啟 {title}",
+        "showActive": "僅顯示活躍",
+        "showAll": "顯示全部 {count} 個",
+        "startedBy": "由 {title} 啟動",
+        "unread": "已完成，未讀",
+        "working": "工作中"
       }
     }
   },

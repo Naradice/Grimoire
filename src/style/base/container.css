@@ -269,6 +269,29 @@
   background: var(--grimoire-accent);
 }
 
+/*
+ * The list of threads reuses the card, and says its state the way the tab bar
+ * does: a pulsing dot while it works, an opened-out one while it waits on the
+ * reader, a still one for what finished unseen.
+ */
+.grimoire-thread-row[data-state="working"] .grimoire-child-agent-dot,
+.grimoire-thread-row[data-state="unread"] .grimoire-child-agent-dot {
+  background: var(--grimoire-accent);
+}
+
+.grimoire-thread-row[data-state="working"] .grimoire-child-agent-dot {
+  animation: grimoire-pulse 1.4s ease-in-out infinite;
+}
+
+.grimoire-thread-row[data-state="attention"] .grimoire-child-agent-dot {
+  border: 1px solid var(--grimoire-accent);
+  background: none;
+}
+
+.grimoire-thread-row.is-current .grimoire-child-agent-title {
+  font-weight: var(--grimoire-weight-bold);
+}
+
 .grimoire-child-agent-title {
   min-width: 0;
   overflow: hidden;

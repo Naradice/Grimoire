@@ -276,7 +276,8 @@
         "sourcesInTab": "当前标签页的来源",
         "vaultContextMemory": "仓库上下文记忆",
         "moreNotes": "+{count} 篇更多笔记",
-        "matchScore": "{percent}% 匹配"
+        "matchScore": "{percent}% 匹配",
+        "threads": "线程"
       },
       "composer": {
         "jumpToLatest": "跳转到最新消息",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "没有启动 Claude：无法从此仓库路径（网络共享或包含 * ? [ ] 的路径）应用根目录权限规则。",
         "claudeLocalAllow": "{folder}：其 .claude/settings.local.json 中的 {count} 条规则会直接执行而不询问：{rules}",
         "claudeHooks": "{folder}：仓库根目录设置中的钩子不会在项目文件夹中运行。"
+      },
+      "threads": {
+        "attention": "需要你",
+        "count": "{active} 个活跃 · 共 {total} 个",
+        "empty": "没有正在工作或未读的线程。",
+        "heading": "线程",
+        "idle": "空闲",
+        "open": "打开 {title}",
+        "showActive": "仅显示活跃",
+        "showAll": "显示全部 {count} 个",
+        "startedBy": "由 {title} 启动",
+        "unread": "已完成，未读",
+        "working": "工作中"
       }
     }
   },

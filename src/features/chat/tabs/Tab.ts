@@ -285,6 +285,7 @@ export function createTab(options: TabCreateOptions): TabData {
       contextUsageMeter: null,
       runtimeContextActivity: null,
       subagentsPanel: null,
+      threadsPanel: null,
       statusPanel: null,
       navigationSidebar: null,
       relevantNotesView: null,
@@ -1887,6 +1888,7 @@ export async function destroyTab(tab: TabData): Promise<void> {
   tab.ui.relevantNotesView = null;
   tab.ui.subagentsPanel?.destroy();
   tab.ui.subagentsPanel = null;
+  tab.ui.threadsPanel = null;
   tab.ui.slashCommandDropdown?.destroy();
   tab.ui.slashCommandDropdown = null;
   tab.ui.instructionModeManager?.destroy();

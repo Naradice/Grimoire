@@ -276,7 +276,8 @@
         "sourcesInTab": "Sources in tab",
         "vaultContextMemory": "Vault context memory",
         "moreNotes": "+{count} more notes",
-        "matchScore": "{percent}% match"
+        "matchScore": "{percent}% match",
+        "threads": "Threads"
       },
       "composer": {
         "jumpToLatest": "Jump to latest message",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude was not started: root permission rules cannot be applied from this vault path (a network share, or a path containing * ? [ ]).",
         "claudeLocalAllow": "{folder}: {count} rule(s) in its .claude/settings.local.json run without asking: {rules}",
         "claudeHooks": "{folder}: hooks in the vault root settings do not run in project folders."
+      },
+      "threads": {
+        "attention": "Needs you",
+        "count": "{active} active · {total} total",
+        "empty": "No thread is working or unread.",
+        "heading": "Threads",
+        "idle": "Idle",
+        "open": "Open {title}",
+        "showActive": "Show active only",
+        "showAll": "Show all {count}",
+        "startedBy": "started by {title}",
+        "unread": "Finished, unread",
+        "working": "Working"
       }
     }
   },

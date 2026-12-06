@@ -23,6 +23,8 @@ import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
 import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
+import { notifyParentOfFinishedChild } from '../roles/notifyParentThread';
+import { type ThreadListItem,ThreadsPanel } from '../ui/ThreadsPanel';
 import { getTabProviderId } from './providerResolution';
 import {
   activateTab,
@@ -131,6 +133,8 @@ export class TabManager implements TabManagerInterface {
   private view: TabManagerViewHost;
 
   private tabs: Map<TabId, TabData> = new Map();
+  /** Tabs that have started working, so only a turn ending is told to the parent. */
+  private readonly streamedTabs = new Set<TabId>();
   private activeTabId: TabId | null = null;
   private callbacks: TabManagerCallbacks;
   private providerCommandWarmups = new Map<TabId, ProviderCommandWarmupEntry>();
@@ -277,12 +281,21 @@ export class TabManager implements TabManagerInterface {
       onStreamingChanged: (isStreaming) => {
         this.callbacks.onTabStreamingChanged?.(tab.id, isStreaming);
         this.touchWarmRuntime(tab);
+        if (isStreaming) {
+          this.streamedTabs.add(tab.id);
+        } else if (this.streamedTabs.delete(tab.id)) {
+          if (tab.id !== this.activeTabId) tab.hasUnread = true;
+          notifyParentOfFinishedChild(this.plugin, tab);
+        }
+        this.refreshThreadsPanel();
       },
       onTitleChanged: (title) => {
         this.callbacks.onTabTitleChanged?.(tab.id, title);
+        this.refreshThreadsPanel();
       },
       onAttentionChanged: (needsAttention) => {
         this.callbacks.onTabAttentionChanged?.(tab.id, needsAttention);
+        this.refreshThreadsPanel();
       },
       onConversationIdChanged: (conversationId) => {
         // Sync tab.conversationId when conversation is lazily created
@@ -301,6 +314,7 @@ export class TabManager implements TabManagerInterface {
       },
     });
     tab.titleOverride = titleOverride ?? null;
+    this.attachThreadsPanel(tab);
     tab.projectId = projectId;
 
     // Initialize UI components with provider catalog
@@ -381,6 +395,7 @@ export class TabManager implements TabManagerInterface {
 
       // Activate new tab
       this.activeTabId = tabId;
+      tab.hasUnread = false;
       this.followTabScope(tab);
       activateTab(tab);
       refreshRuntimeContextUI(tab, this.plugin);
@@ -693,6 +708,49 @@ export class TabManager implements TabManagerInterface {
     if (tab.titleOverride) return 'manual';
     if (!tab.conversationId) return undefined;
     return this.plugin.getConversationSync(tab.conversationId)?.titleSource;
+  }
+
+  private attachThreadsPanel(tab: TabData): void {
+    const { threadsListEl, threadsCountEl, threadsPanelButtonEl } = tab.dom;
+    if (!threadsListEl || !threadsCountEl || !threadsPanelButtonEl) return;
+    tab.ui.threadsPanel = new ThreadsPanel({
+      listEl: threadsListEl,
+      countEl: threadsCountEl,
+      getItems: () => this.getThreadItems(),
+      onOpen: tabId => void this.switchToTab(tabId),
+    });
+    threadsPanelButtonEl.addEventListener('click', () => tab.ui.threadsPanel?.update());
+  }
+
+  /** Every open chat, for the list of threads. */
+  getThreadItems(): ThreadListItem[] {
+    const tabs = this.getAllTabs();
+    const titleOfConversation = (conversationId: string): string | undefined => {
+      const owner = tabs.find(candidate => (
+        (candidate.state.currentConversationId ?? candidate.conversationId) === conversationId
+      ));
+      return owner ? getTabTitle(owner, this.plugin) : undefined;
+    };
+    return tabs.map(tab => {
+      const parentId = tab.role?.parent?.conversationId;
+      const parentTitle = parentId ? titleOfConversation(parentId) : undefined;
+      return {
+        id: tab.id,
+        title: getTabTitle(tab, this.plugin),
+        state: tab.state.needsAttention ? 'attention'
+          : tab.hasUnread ? 'unread'
+            : tab.state.isStreaming ? 'working' : 'idle',
+        isActive: tab.id === this.activeTabId,
+        ...(tab.role?.notePath ? { roleName: getThreadRoleName(tab.role) } : {}),
+        ...(parentTitle ? { parentTitle } : {}),
+      };
+    });
+  }
+
+  /** Redraws the list the reader may be looking at: the open tab's. */
+  refreshThreadsPanel(): void {
+    const active = this.getActiveTab();
+    if (active?.dom.contentEl.dataset.panelView === 'threads') active.ui.threadsPanel?.update();
   }
 
   getTabBarItems(): TabBarItem[] {

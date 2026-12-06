@@ -276,7 +276,8 @@
         "sourcesInTab": "タブ内のソース",
         "vaultContextMemory": "Vaultコンテキストメモリ",
         "moreNotes": "+{count}件のノート",
-        "matchScore": "一致率 {percent}%"
+        "matchScore": "一致率 {percent}%",
+        "threads": "スレッド"
       },
       "composer": {
         "jumpToLatest": "最新メッセージへ移動",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude を起動しませんでした。このVaultのパス（ネットワーク共有、または * ? [ ] を含むパス）では、ルートの権限ルールを適用できません。",
         "claudeLocalAllow": "{folder}: .claude/settings.local.json の {count} 件のルールは確認なしで実行されます: {rules}",
         "claudeHooks": "{folder}: Vaultルート設定のフックは、プロジェクトフォルダでは実行されません。"
+      },
+      "threads": {
+        "attention": "確認待ち",
+        "count": "動作中・未読 {active} 件 · 全 {total} 件",
+        "empty": "作業中や未読のスレッドはありません。",
+        "heading": "スレッド",
+        "idle": "待機中",
+        "open": "{title} を開く",
+        "showActive": "動いているものだけ表示",
+        "showAll": "すべて表示（{count}）",
+        "startedBy": "{title} が起動",
+        "unread": "完了・未読",
+        "working": "作業中"
       }
     }
   },

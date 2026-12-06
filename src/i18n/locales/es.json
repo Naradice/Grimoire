@@ -276,7 +276,8 @@
         "sourcesInTab": "Fuentes en la pestaña",
         "vaultContextMemory": "Memoria de contexto del vault",
         "moreNotes": "+{count} notas más",
-        "matchScore": "{percent}% de coincidencia"
+        "matchScore": "{percent}% de coincidencia",
+        "threads": "Hilos"
       },
       "composer": {
         "jumpToLatest": "Ir al mensaje más reciente",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude no se inició: las reglas de la raíz no se pueden aplicar desde esta ruta de bóveda (un recurso de red o una ruta con * ? [ ]).",
         "claudeLocalAllow": "{folder}: {count} regla(s) de .claude/settings.local.json se ejecutan sin preguntar: {rules}",
         "claudeHooks": "{folder}: los hooks de la configuración raíz no se ejecutan en carpetas de proyecto."
+      },
+      "threads": {
+        "attention": "Te necesita",
+        "count": "{active} activos · {total} en total",
+        "empty": "Ningún hilo está trabajando ni sin leer.",
+        "heading": "Hilos",
+        "idle": "Inactivo",
+        "open": "Abrir {title}",
+        "showActive": "Mostrar solo activos",
+        "showAll": "Mostrar los {count}",
+        "startedBy": "iniciado por {title}",
+        "unread": "Terminado, sin leer",
+        "working": "Trabajando"
       }
     }
   },

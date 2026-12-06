@@ -276,7 +276,8 @@
         "sourcesInTab": "Quellen im Tab",
         "vaultContextMemory": "Vault-Kontextspeicher",
         "moreNotes": "+{count} weitere Notizen",
-        "matchScore": "{percent}% Übereinstimmung"
+        "matchScore": "{percent}% Übereinstimmung",
+        "threads": "Threads"
       },
       "composer": {
         "jumpToLatest": "Zur neuesten Nachricht springen",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude wurde nicht gestartet: Von diesem Vault-Pfad (Netzwerkfreigabe oder Pfad mit * ? [ ]) aus lassen sich die Stammregeln nicht anwenden.",
         "claudeLocalAllow": "{folder}: {count} Regel(n) in .claude/settings.local.json laufen ohne Nachfrage: {rules}",
         "claudeHooks": "{folder}: Hooks aus den Einstellungen im Vault-Stamm laufen in Projektordnern nicht."
+      },
+      "threads": {
+        "attention": "Braucht dich",
+        "count": "{active} aktiv · {total} gesamt",
+        "empty": "Kein Thread arbeitet oder ist ungelesen.",
+        "heading": "Threads",
+        "idle": "Ruhend",
+        "open": "{title} öffnen",
+        "showActive": "Nur aktive zeigen",
+        "showAll": "Alle {count} zeigen",
+        "startedBy": "gestartet von {title}",
+        "unread": "Fertig, ungelesen",
+        "working": "Arbeitet"
       }
     }
   },

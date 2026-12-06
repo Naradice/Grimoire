@@ -276,7 +276,8 @@
         "sourcesInTab": "탭의 소스",
         "vaultContextMemory": "vault 컨텍스트 메모리",
         "moreNotes": "메모 {count}개 더",
-        "matchScore": "{percent}% 일치"
+        "matchScore": "{percent}% 일치",
+        "threads": "스레드"
       },
       "composer": {
         "jumpToLatest": "최신 메시지로 이동",
@@ -788,6 +789,19 @@
         "claudeVaultPath": "Claude를 시작하지 않았습니다. 이 보관소 경로(네트워크 공유 또는 * ? [ ]가 포함된 경로)에서는 루트 권한 규칙을 적용할 수 없습니다.",
         "claudeLocalAllow": "{folder}: .claude/settings.local.json의 규칙 {count}개는 확인 없이 실행됩니다: {rules}",
         "claudeHooks": "{folder}: 보관소 루트 설정의 훅은 프로젝트 폴더에서 실행되지 않습니다."
+      },
+      "threads": {
+        "attention": "확인 필요",
+        "count": "활성 {active}개 · 전체 {total}개",
+        "empty": "작업 중이거나 읽지 않은 스레드가 없습니다.",
+        "heading": "스레드",
+        "idle": "대기 중",
+        "open": "{title} 열기",
+        "showActive": "활성만 보기",
+        "showAll": "{count}개 모두 보기",
+        "startedBy": "{title}에서 시작",
+        "unread": "완료, 읽지 않음",
+        "working": "작업 중"
       }
     }
   },

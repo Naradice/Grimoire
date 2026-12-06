@@ -44,6 +44,7 @@ import type { NavigationSidebar } from '../ui/NavigationSidebar';
 import type { RelevantNotesView } from '../ui/RelevantNotesView';
 import type { StatusPanel } from '../ui/StatusPanel';
 import type { SubagentsPanel } from '../ui/SubagentsPanel';
+import type { ThreadsPanel } from '../ui/ThreadsPanel';
 
 export { normalizeMaxTabs } from '../../../core/types/settings';
 
@@ -81,7 +82,7 @@ export type TabId = string;
 /** Keeps custom tab names readable in menus, toasts, and persisted state. */
 export const MAX_TAB_TITLE_LENGTH = MAX_TITLE_LENGTH;
 
-export type TabPanelView = 'chat' | 'sources' | 'context' | 'agents';
+export type TabPanelView = 'chat' | 'sources' | 'context' | 'agents' | 'threads';
 
 /** Generates a unique tab ID. */
 export function generateTabId(): TabId {
@@ -146,6 +147,7 @@ export interface TabUIComponents {
   contextUsageMeter: ContextUsageMeter | null;
   runtimeContextActivity: RuntimeContextActivityView | null;
   subagentsPanel: SubagentsPanel | null;
+  threadsPanel: ThreadsPanel | null;
   statusPanel: StatusPanel | null;
   navigationSidebar: NavigationSidebar | null;
   relevantNotesView: RelevantNotesView | null;
@@ -163,6 +165,9 @@ export interface TabDOMElements {
   agentsPanelButtonEl: HTMLButtonElement;
   agentsListEl: HTMLElement;
   agentsCountEl: HTMLElement;
+  threadsPanelButtonEl: HTMLButtonElement;
+  threadsListEl: HTMLElement;
+  threadsCountEl: HTMLElement;
   contextMemoryEl: HTMLElement;
   contextRuntimeEl: HTMLElement;
   contextSummaryEl: HTMLElement;
@@ -235,6 +240,9 @@ export type TabLifecycleState = 'blank' | 'bound_cold' | 'bound_active' | 'closi
 export interface TabData {
   /** Unique tab identifier. */
   id: TabId;
+
+  /** Finished a turn while another tab was open, and not looked at since. Not saved. */
+  hasUnread?: boolean;
 
   /** Explicit lifecycle state. */
   lifecycleState: TabLifecycleState;
