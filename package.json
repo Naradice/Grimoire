@@ -16,6 +16,7 @@
     "check:release-metadata": "node scripts/check-release-metadata.mjs",
     "check:lockfile-age": "node scripts/check-lockfile-age.js",
     "audit:deps": "node scripts/audit-dependencies.js",
+    "usage:tokens": "node scripts/token-usage.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --max-warnings=0",
     "lint:fix": "npm run lint -- --fix",
