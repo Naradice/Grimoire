@@ -154,6 +154,39 @@ describe('stored chat conversations', () => {
   });
 });
 
+describe('the session a stored write binds', () => {
+  async function bound() {
+    const repository = new ConversationRepository({
+      storage: new TestDurableStorage(), now: () => 1_000,
+    });
+    const onSessionBound = jest.fn();
+    const port = new StoredChatConversations({
+      repository, projection: projection(), defaultProviderId: 'claude', onSessionBound,
+    });
+    await repository.save(metadata, null);
+    return { onSessionBound, port };
+  }
+
+  it('is reported, so a copy held in memory can follow it', async () => {
+    const { onSessionBound, port } = await bound();
+
+    await port.apply(CONVERSATION_ID, current => ({ ...current, sessionId: 'native-1' }));
+
+    expect(onSessionBound.mock.calls).toEqual([[CONVERSATION_ID, { sessionId: 'native-1' }]]);
+  });
+
+  it('is not reported by a write that leaves it alone', async () => {
+    const { onSessionBound, port } = await bound();
+
+    await port.apply(CONVERSATION_ID, current => ({
+      ...current,
+      messages: [...current.messages, message('msg-1', 'First')],
+    }));
+
+    expect(onSessionBound).not.toHaveBeenCalled();
+  });
+});
+
 function message(id: string, content: string) {
   return { id, role: 'user' as const, content, timestamp: 1 };
 }

@@ -549,7 +549,11 @@ function createSubagentsPanel(tab: TabData, plugin: GrimoirePlugin): SubagentsPa
     countEl: dom.agentsCountEl,
     resolveReader: () => plugin.resolveSubagentReader(
       getTabProviderId(tab, plugin),
-      tab.conversationId,
+      // A chat created by its first message is bound in the state before the
+      // tab's own field hears of it, so reading only the field listed nothing
+      // for exactly the chats that have just started work.
+      tab.conversationId ?? tab.state.currentConversationId,
+      tab.service?.getSessionId?.(),
     ),
     onSupportChange: (supported) => {
       dom.agentsPanelButtonEl.hidden = !supported;

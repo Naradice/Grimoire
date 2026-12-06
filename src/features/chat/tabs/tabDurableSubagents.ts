@@ -162,7 +162,11 @@ export async function finishAgentsTheProviderHasEnded(
   if (!runtime || running.length === 0) return false;
   let ended = false;
   try {
-    const reader = await plugin.resolveSubagentReader?.(tab.providerId, conversationId);
+    const reader = await plugin.resolveSubagentReader?.(
+      tab.providerId,
+      conversationId,
+      tab.service?.getSessionId?.(),
+    );
     if (!reader) return false;
     const finished = new Map((await reader()).records
       .filter(record => record.finished)

@@ -1220,6 +1220,17 @@ describe('GrimoirePlugin', () => {
     });
   });
 
+  describe('a provider session stored by a finished turn', () => {
+    it('is taken into the conversation held in memory', async () => {
+      await plugin.onload();
+      const conv = await plugin.createConversation({ providerId: 'claude' });
+
+      plugin.adoptSessionBinding(conv.id, { sessionId: 'native-1' });
+
+      expect(plugin.getConversationSync(conv.id)?.sessionId).toBe('native-1');
+    });
+  });
+
   describe('what happened when a conversation was opened', () => {
     it('reports what the provider said about its history', async () => {
       await plugin.onload();

@@ -4,7 +4,9 @@ import type { SubagentRuntimeState } from '../../../core/runtime/types';
 
 export type SubagentHookState = SubagentRuntimeState;
 
-const STOP_BLOCK_REASON = 'Background subagents are still running. Use `TaskOutput task_id="..." block=true` to wait for their results before ending your turn.';
+// Not every CLI offers `TaskOutput`; without it, any further tool call is where
+// a finished agent's notification arrives.
+const STOP_BLOCK_REASON = 'Background subagents are still running. Wait for their results before ending your turn: use `TaskOutput` with `block=true` if you have it, and otherwise wait with a short shell command until their completion notifications arrive.';
 
 /**
  * Blocks a turn from ending on top of a background subagent.

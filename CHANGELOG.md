@@ -23,6 +23,8 @@ User-facing changes by release.
 
 - A background sub agent that finished after the reply which started it no longer stays recorded as running, which kept Claude from ending later turns and showed it as failed after a reload. An agent whose end nobody saw now reads as outcome unknown.
 - Coming back to Chat from another view keeps your place in the conversation instead of landing on the first message.
+- The notice about a project folder's own allow rules is shorter, naming two rules cut to a line each, and appears once per folder instead of each time the rules change.
+- A new chat now keeps its provider session once its first reply is saved, rather than only after a restart. Without it a Claude chat could not see that its sub agents had finished, refused to end its turns until the CLI gave up with "The provider ended the turn without producing a result", and listed no sub agents.
 - The context gauge keeps the window Claude reported while the next reply is written, rather than falling back to a smaller guess and reading near full.
 - A Claude answer that starts on its own, after a background command or subagent finishes, is now kept in the conversation. Before, it was dropped, and one that was being written while you sent a message ended your turn, so the reply to your message never appeared.
 - Apply each streamed event once when writing control records is slow, such as in a synced folder. Earlier tool calls and thoughts could be applied again during an answer, which broke its text into fragments.

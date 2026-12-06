@@ -491,10 +491,14 @@ export default class GrimoirePlugin extends Plugin {
   /**
    * What reads the child agents of a conversation, or null where its provider
    * keeps no record of them. A tab with no conversation yet reads an empty list.
+   *
+   * `liveSessionId` is the runtime's session, used where the conversation names
+   * none: a chat's first turn stores its session only once it has ended.
    */
   async resolveSubagentReader(
     providerId: ProviderId,
     conversationId: string | null,
+    liveSessionId?: string | null,
   ): Promise<(() => Promise<ProviderSubagentListing>) | null> {
     const transcripts = (
       await this.getApplicationRuntimeOrNull()?.workspaceFor(providerId)
@@ -504,7 +508,12 @@ export default class GrimoirePlugin extends Plugin {
     return async () => {
       const conversation = conversationId ? this.getConversationSync(conversationId) : null;
       return conversation
-        ? listSubagents(conversation, getVaultPath(this.app))
+        ? listSubagents(
+          conversation.sessionId || !liveSessionId
+            ? conversation
+            : { ...conversation, sessionId: liveSessionId },
+          getVaultPath(this.app),
+        )
         : { records: [], unreadable: 0 };
     };
   }
@@ -1428,6 +1437,18 @@ export default class GrimoirePlugin extends Plugin {
     for (const view of this.getAllViews()) {
       view.getTabManager()?.notifyConversationRenamed?.(id, conversation.title);
     }
+  }
+
+  /**
+   * Takes into memory a provider session a turn has just stored. A conversation
+   * not loaded yet reads it from the vault when it is.
+   */
+  adoptSessionBinding(
+    id: string,
+    binding: Pick<Conversation, 'sessionId' | 'providerState'>,
+  ): void {
+    const conversation = this.getConversationSync(id);
+    if (conversation) Object.assign(conversation, binding);
   }
 
   async updateConversation(id: string, updates: Partial<Conversation>): Promise<void> {

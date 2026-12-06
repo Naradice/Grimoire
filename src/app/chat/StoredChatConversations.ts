@@ -5,6 +5,7 @@ import type { ProviderId } from '../../core/types/provider';
 import type {
   ChatConversationPort,
   ChatConversationRead,
+  ChatSessionBinding,
 } from '../../features/chat/application/ChatExecutionCoordinator';
 
 /**
@@ -28,6 +29,12 @@ export interface StoredChatConversationsOptions {
   readonly projection: Pick<SessionStorage, 'toConversation' | 'toSessionMetadata'>;
   /** The provider a stored conversation belongs to when it names none. */
   readonly defaultProviderId: ProviderId;
+  /**
+   * Told when a write changes the provider session a conversation is bound to.
+   * The barrier writes the binding to the vault only, so whoever keeps a copy of
+   * the conversation has to hear of it or it holds none until the next load.
+   */
+  readonly onSessionBound?: (conversationId: string, binding: ChatSessionBinding) => void;
 }
 
 export class StoredChatConversations implements ChatConversationPort {
@@ -52,13 +59,26 @@ export class StoredChatConversations implements ChatConversationPort {
     conversationId: string,
     change: (current: Conversation) => Conversation,
   ): Promise<{ conversation: Conversation; revision: number }> {
-    const applied = await this.options.repository.apply(conversationId, current => (
-      this.options.projection.toSessionMetadata(change(this.toConversation(current)))
-    ));
-    return {
-      conversation: this.toConversation(applied.metadata),
-      revision: applied.revision,
-    };
+    let sessionChanged = false;
+    let stateChanged = false;
+    const applied = await this.options.repository.apply(conversationId, current => {
+      const before = this.toConversation(current);
+      const { sessionId, providerState } = before;
+      const after = change(before);
+      sessionChanged = after.sessionId !== sessionId;
+      stateChanged = after.providerState !== providerState;
+      return this.options.projection.toSessionMetadata(after);
+    });
+    const conversation = this.toConversation(applied.metadata);
+    if (sessionChanged || stateChanged) {
+      // Only what this write changed: the holder of a copy may know more about
+      // the rest than the record does.
+      this.options.onSessionBound?.(conversationId, {
+        sessionId: conversation.sessionId,
+        ...(stateChanged ? { providerState: conversation.providerState } : {}),
+      });
+    }
+    return { conversation, revision: applied.revision };
   }
 
   private toConversation(metadata: Parameters<SessionStorage['toConversation']>[0]): Conversation {

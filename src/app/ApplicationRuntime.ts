@@ -269,6 +269,9 @@ export class ApplicationRuntime {
         repository: options.sessions.records,
         projection: options.sessions,
         defaultProviderId: options.defaultProviderId,
+        onSessionBound: (conversationId, binding) => (
+          options.plugin.adoptSessionBinding(conversationId, binding)
+        ),
       }),
     });
 

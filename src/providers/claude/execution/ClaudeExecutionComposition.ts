@@ -521,16 +521,19 @@ export class ClaudeExecution {
       lines.push(t('chat.ui.projects.claudeLocalAllow', {
         folder: project.folder,
         count: project.localAllow.length,
-        rules: project.localAllow.slice(0, 5).join(', '),
+        rules: summarizeRules(project.localAllow),
       }));
     }
     if (project.skipsRootHooks) {
       lines.push(t('chat.ui.projects.claudeHooks', { folder: project.folder }));
     }
     const message = lines.join('\n');
-    if (!message || this.announcedProjects.has(message)) return;
-    this.announcedProjects.add(message);
-    new Notice(message, 15_000);
+    // Once per folder, whatever its rules are by now: they grow every time a
+    // person answers "always allow", and a notice keyed on its text came back
+    // on each launch after that.
+    if (!message || this.announcedProjects.has(project.folder)) return;
+    this.announcedProjects.add(project.folder);
+    new Notice(message, 8_000);
   }
 
   /** Redraws the model and plan indicators of every open view. */
@@ -705,4 +708,17 @@ function claudeSessionIntent(
  */
 function runtimeOnly(port: string): never {
   throw new Error(`Runtime port "${port}" is not available from a workspace context.`);
+}
+
+const RULES_SHOWN = 2;
+const RULE_LENGTH = 60;
+
+/** A rule can be a whole command line; the notice only needs to name a few. */
+function summarizeRules(rules: readonly string[]): string {
+  const shown = rules.slice(0, RULES_SHOWN).map(rule => {
+    const flat = rule.replace(/\s+/g, ' ');
+    return flat.length > RULE_LENGTH ? `${flat.slice(0, RULE_LENGTH - 1)}…` : flat;
+  });
+  const more = rules.length - shown.length;
+  return more > 0 ? `${shown.join(', ')} (+${more})` : shown.join(', ');
 }
