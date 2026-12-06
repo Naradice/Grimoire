@@ -31,7 +31,7 @@ describe('inbox item transitions', () => {
       ok: true,
       item: expect.objectContaining({ status: 'withdrawn', withdrawn: { at: T0 + 5, by: 'thread' } }),
     });
-    if (result.ok) expect(result.item.delivery).toBeUndefined();
+    expect(result.ok && result.item.delivery).toBeUndefined();
   });
 
   it('a person dismissing an item leaves a dismissal waiting to be delivered', () => {

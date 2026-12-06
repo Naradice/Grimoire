@@ -86,8 +86,11 @@ describe('planInboxRegistration', () => {
     const fifty = Array.from({ length: 50 }, (_, index) => openItem(`item-${index}`, `Q ${index}`, `conv-${index}`));
 
     const result = plan('One more', fifty);
-    expect(result).toMatchObject({ kind: 'refuse', reason: 'limit-vault' });
-    if (result.kind === 'refuse') expect(result.message).toMatch(/tell the person in your reply/);
+    expect(result).toMatchObject({
+      kind: 'refuse',
+      reason: 'limit-vault',
+      message: expect.stringMatching(/tell the person in your reply/),
+    });
   });
 
   it('still returns a duplicate when the conversation is at its limit', () => {
