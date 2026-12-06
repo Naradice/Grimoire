@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}：儲存庫根目錄設定中的掛鉤不會在專案資料夾中執行。"
       },
       "threads": {
+        "allProjects": "所有專案",
         "attention": "需要你",
+        "close": "關閉 {title}",
         "count": "{active} 個活躍 · 共 {total} 個",
         "empty": "沒有正在工作或未讀的執行緒。",
         "heading": "執行緒",
@@ -799,6 +801,7 @@
         "showActive": "僅顯示活躍",
         "showAll": "顯示全部 {count} 個",
         "startedBy": "由 {title} 啟動",
+        "thisProject": "僅此專案",
         "unread": "已完成，未讀",
         "working": "工作中"
       }

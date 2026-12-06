@@ -715,20 +715,21 @@ export class TabManager implements TabManagerInterface {
   /** Every open chat, for the list of threads. */
   getThreadItems(): ThreadListItem[] {
     const tabs = this.getAllTabs();
-    const titleOfConversation = (conversationId: string): string | undefined => {
-      const owner = tabs.find(candidate => (
-        (candidate.state.currentConversationId ?? candidate.conversationId) === conversationId
-      ));
-      return owner ? getTabTitle(owner, this.plugin) : undefined;
-    };
+    const ownerOfConversation = (conversationId: string): TabData | undefined => tabs.find(candidate => (
+      (candidate.state.currentConversationId ?? candidate.conversationId) === conversationId
+    ));
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
-      const parentTitle = parentId ? titleOfConversation(parentId) : undefined;
+      const parentOwner = parentId ? ownerOfConversation(parentId) : undefined;
+      const parentTitle = parentOwner ? getTabTitle(parentOwner, this.plugin) : undefined;
       const project = getOpenProjects(this.plugin.settings.contextEngine)
         .find(candidate => candidate.id === this.getTabScope(tab));
       return {
         id: tab.id,
         title: getTabTitle(tab, this.plugin),
+        projectId: this.getTabScope(tab),
+        canClose: !tab.state.isStreaming && this.getTabsInScope(this.getTabScope(tab)).length > 1,
+        ...(parentOwner ? { parentId: parentOwner.id } : {}),
         projectLabel: project ? getProjectLabel(project) : t('chat.ui.projects.vault'),
         state: tab.state.needsAttention ? 'attention'
           : tab.hasUnread ? 'unread'

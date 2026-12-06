@@ -45,6 +45,8 @@ export class ThreadsView extends ItemView {
       getItems: () => this.plugin.getAllViews()
         .flatMap(view => view.getTabManager()?.getThreadItems() ?? []),
       onOpen: tabId => void this.openThread(tabId),
+      onClose: tabId => void this.closeThread(tabId),
+      getCurrentProjectId: () => this.plugin.getView()?.getTabManager()?.getShownScope(),
     });
     this.panel.update();
     return Promise.resolve();
@@ -57,6 +59,16 @@ export class ThreadsView extends ItemView {
 
   refresh(): void {
     this.panel?.update();
+  }
+
+  private async closeThread(tabId: string): Promise<void> {
+    for (const view of this.plugin.getAllViews()) {
+      const manager = view.getTabManager();
+      if (manager?.getAllTabs().some(tab => tab.id === tabId)) {
+        await manager.closeTab(tabId);
+        return;
+      }
+    }
   }
 
   private async openThread(tabId: string): Promise<void> {

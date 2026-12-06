@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}: Hooks aus den Einstellungen im Vault-Stamm laufen in Projektordnern nicht."
       },
       "threads": {
+        "allProjects": "Alle Projekte",
         "attention": "Braucht dich",
+        "close": "{title} schließen",
         "count": "{active} aktiv · {total} gesamt",
         "empty": "Kein Thread arbeitet oder ist ungelesen.",
         "heading": "Threads",
@@ -799,6 +801,7 @@
         "showActive": "Nur aktive zeigen",
         "showAll": "Alle {count} zeigen",
         "startedBy": "gestartet von {title}",
+        "thisProject": "Nur dieses Projekt",
         "unread": "Fertig, ungelesen",
         "working": "Arbeitet"
       }

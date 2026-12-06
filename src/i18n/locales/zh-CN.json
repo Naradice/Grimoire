@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}：仓库根目录设置中的钩子不会在项目文件夹中运行。"
       },
       "threads": {
+        "allProjects": "所有项目",
         "attention": "需要你",
+        "close": "关闭 {title}",
         "count": "{active} 个活跃 · 共 {total} 个",
         "empty": "没有正在工作或未读的线程。",
         "heading": "线程",
@@ -799,6 +801,7 @@
         "showActive": "仅显示活跃",
         "showAll": "显示全部 {count} 个",
         "startedBy": "由 {title} 启动",
+        "thisProject": "仅此项目",
         "unread": "已完成，未读",
         "working": "工作中"
       }

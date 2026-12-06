@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}: Vaultルート設定のフックは、プロジェクトフォルダでは実行されません。"
       },
       "threads": {
+        "allProjects": "すべてのプロジェクト",
         "attention": "確認待ち",
+        "close": "{title} を閉じる",
         "count": "動作中・未読 {active} 件 · 全 {total} 件",
         "empty": "作業中や未読のスレッドはありません。",
         "heading": "スレッド",
@@ -799,6 +801,7 @@
         "showActive": "動いているものだけ表示",
         "showAll": "すべて表示（{count}）",
         "startedBy": "{title} が起動",
+        "thisProject": "このプロジェクトだけ",
         "unread": "完了・未読",
         "working": "作業中"
       }

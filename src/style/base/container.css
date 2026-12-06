@@ -288,6 +288,54 @@
   background: none;
 }
 
+/* A thread sits under the one that started it, a step in for each level. */
+.grimoire-thread-row[data-depth="1"] {
+  padding-inline-start: var(--grimoire-space-14);
+}
+
+.grimoire-thread-row[data-depth="2"] {
+  padding-inline-start: calc(var(--grimoire-space-14) * 2);
+}
+
+.grimoire-thread-row[data-depth="3"] {
+  padding-inline-start: calc(var(--grimoire-space-14) * 3);
+}
+
+.grimoire-thread-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--grimoire-space-4);
+}
+
+.grimoire-thread-line button.grimoire-child-agent-header {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.grimoire-thread-line button.grimoire-thread-close {
+  appearance: none;
+  display: inline-flex;
+  width: var(--grimoire-hit-s);
+  height: var(--grimoire-hit-s);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-faint);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.grimoire-thread-line button.grimoire-thread-close:hover {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+  box-shadow: none;
+}
+
 .grimoire-thread-row.is-current .grimoire-child-agent-title {
   font-weight: var(--grimoire-weight-bold);
 }

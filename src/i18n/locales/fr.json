@@ -790,7 +790,9 @@
         "claudeHooks": "{folder} : les hooks des réglages racine ne s’exécutent pas dans les dossiers de projet."
       },
       "threads": {
+        "allProjects": "Tous les projets",
         "attention": "Vous attend",
+        "close": "Fermer {title}",
         "count": "{active} actifs · {total} au total",
         "empty": "Aucun fil n’est en cours ou non lu.",
         "heading": "Fils",
@@ -799,6 +801,7 @@
         "showActive": "Afficher les actifs seulement",
         "showAll": "Tout afficher ({count})",
         "startedBy": "lancé par {title}",
+        "thisProject": "Ce projet seulement",
         "unread": "Terminé, non lu",
         "working": "En cours"
       }

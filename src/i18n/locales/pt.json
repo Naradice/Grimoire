@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}: os hooks das configurações da raiz não são executados em pastas de projeto."
       },
       "threads": {
+        "allProjects": "Todos os projetos",
         "attention": "Precisa de você",
+        "close": "Fechar {title}",
         "count": "{active} ativas · {total} no total",
         "empty": "Nenhuma thread está trabalhando ou não lida.",
         "heading": "Threads",
@@ -799,6 +801,7 @@
         "showActive": "Mostrar só as ativas",
         "showAll": "Mostrar as {count}",
         "startedBy": "iniciada por {title}",
+        "thisProject": "Só este projeto",
         "unread": "Concluída, não lida",
         "working": "Trabalhando"
       }

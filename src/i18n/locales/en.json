@@ -790,7 +790,9 @@
         "claudeHooks": "{folder}: hooks in the vault root settings do not run in project folders."
       },
       "threads": {
+        "allProjects": "All projects",
         "attention": "Needs you",
+        "close": "Close {title}",
         "count": "{active} active · {total} total",
         "empty": "No thread is working or unread.",
         "heading": "Threads",
@@ -799,6 +801,7 @@
         "showActive": "Show active only",
         "showAll": "Show all {count}",
         "startedBy": "started by {title}",
+        "thisProject": "This project only",
         "unread": "Finished, unread",
         "working": "Working"
       }
