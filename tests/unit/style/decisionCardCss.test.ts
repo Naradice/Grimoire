@@ -28,6 +28,40 @@ function getRule(css: string, selector: string): string {
   return match?.[1] ?? '';
 }
 
+interface CssRule {
+  readonly selector: string;
+  readonly body: string;
+}
+
+/** Every innermost rule of a sheet, comments removed; an @media block's rules are read as their own. */
+function cssRules(css: string): CssRule[] {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(match => ({ selector: match[1].trim(), body: match[2] }));
+}
+
+/** The class as a whole token: `.grimoire-inbox-opt` and not `.grimoire-inbox-opt-key`. */
+function namesClass(selector: string, cls: string): boolean {
+  return new RegExp(`\\.${cls}(?![\\w-])`).test(selector);
+}
+
+/** Rules that fill a choice or "Not needed" with the accent. */
+function filledChoiceRules(rules: readonly CssRule[]): string[] {
+  return rules
+    .filter(rule => namesClass(rule.selector, 'grimoire-inbox-dismiss') || namesClass(rule.selector, 'grimoire-inbox-opt'))
+    .filter(rule => /background(-color)?\s*:[^;]*var\(--grimoire-accent/.test(rule.body))
+    .map(rule => rule.selector);
+}
+
+/** Rules naming the inbox card whose shadow is anything but lift-0 or none. */
+function liftedCardRules(rules: readonly CssRule[]): string[] {
+  return rules
+    .filter(rule => namesClass(rule.selector, 'grimoire-inbox-card'))
+    .filter(rule => [...rule.body.matchAll(/box-shadow\s*:\s*([^;]+)/g)]
+      .some(match => !['none', 'var(--grimoire-lift-0)'].includes(match[1].trim())))
+    .map(rule => rule.selector);
+}
+
 describe('decision cards', () => {
   it('sits on the transcript rather than floating over it', () => {
     // A decision is part of the thread, not a modal. Both cards were a raised
@@ -111,6 +145,34 @@ describe('decision cards', () => {
       .filter(rule => /button/.test(rule[1]) && /background:\s*var\(--grimoire-accent\)/.test(rule[2]))
       .map(rule => rule[1].trim());
     expect(filledButtons).toEqual([]);
+  });
+
+  /*
+   * The two rules above read one selector each, so a second rule elsewhere in
+   * the sheet could undo them: a shadow under `.is-expanded`, or an accent
+   * fill on "Not needed" under a selector without `button` in it. These read
+   * every rule in the sheet that names the class.
+   */
+  it('lets no rule in the inbox sheet fill a choice or "Not needed", or lift the card', () => {
+    const rules = cssRules(read(DECISION_SHEETS[2]));
+
+    expect(rules.filter(rule => namesClass(rule.selector, 'grimoire-inbox-card')).length).toBeGreaterThan(0);
+    expect(filledChoiceRules(rules)).toEqual([]);
+    expect(liftedCardRules(rules)).toEqual([]);
+  });
+
+  it('catches a fill or a lift added in a second rule', () => {
+    const sheet = read(DECISION_SHEETS[2]);
+    const lift = '.grimoire-inbox-row.is-expanded .grimoire-inbox-card';
+    const dismissFill = '.grimoire-inbox-actions .grimoire-inbox-dismiss';
+    const optionFill = '.grimoire-inbox-opts .grimoire-inbox-opt:hover';
+
+    // The two QA found getting past the gate, and a hover fill on a choice.
+    expect(liftedCardRules(cssRules(`${sheet}\n${lift} { box-shadow: var(--grimoire-lift-2); }`))).toEqual([lift]);
+    expect(filledChoiceRules(cssRules(`${sheet}\n${dismissFill} { background: var(--grimoire-accent); }`)))
+      .toEqual([dismissFill]);
+    expect(filledChoiceRules(cssRules(`${sheet}\n${optionFill} { background-color: var(--grimoire-accent); }`)))
+      .toEqual([optionFill]);
   });
 
   /*
