@@ -101,6 +101,10 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
   const boundStatusDotEl = boundStatusEl.createSpan({ cls: 'grimoire-bound-status-dot' });
   const boundStatusNoteEl = boundStatusEl.createSpan({ cls: 'grimoire-bound-status-note' });
   const boundStatusMetaEl = boundStatusEl.createSpan({ cls: 'grimoire-bound-status-meta' });
+  const inboxWaitingEl = chatStageEl.createDiv({
+    cls: 'grimoire-inbox-waiting grimoire-hidden',
+    attr: { role: 'status' },
+  });
   const messagesWrapperEl = chatStageEl.createDiv({ cls: 'grimoire-messages-wrapper' });
   const messagesEl = messagesWrapperEl.createDiv({ cls: 'grimoire-messages' });
   const welcomeEl = messagesEl.createDiv({ cls: 'grimoire-welcome grimoire-welcome--chat-window' });
@@ -233,6 +237,7 @@ export function buildTabDOM(contentEl: HTMLElement): TabDOMElements {
     boundStatusDotEl,
     boundStatusNoteEl,
     boundStatusMetaEl,
+    inboxWaitingEl,
     messagesEl,
     welcomeEl,
     statusPanelContainerEl,

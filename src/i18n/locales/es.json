@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: vacío, apartado",
         "problemsDismiss": "Descartar",
         "headerButton": "Bandeja de entrada: {count} sin responder",
+        "waiting": "Esperando a la persona: {question}",
+        "waitingMore": "Esperando a la persona: {question} (+{count} más)",
         "state": {
           "open": "Esperándote",
           "overdue": "Vencido",

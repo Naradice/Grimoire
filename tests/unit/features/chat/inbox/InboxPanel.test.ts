@@ -111,10 +111,9 @@ describe('InboxPanel', () => {
     expect(roleButtons).toEqual([]);
     const controls = [...rootEl.querySelectorAll('button, textarea, input, select, a')];
     expect(controls.length).toBeGreaterThan(4);
-    for (const control of controls) {
-      expect(['BUTTON', 'TEXTAREA']).toContain(control.tagName);
-      if (control.tagName === 'BUTTON') expect((control as HTMLButtonElement).type).toBe('button');
-    }
+    expect(controls.filter(control => !['BUTTON', 'TEXTAREA'].includes(control.tagName))).toEqual([]);
+    // A button inside a form would submit it; every one here says what it is.
+    expect([...rootEl.querySelectorAll('button')].filter(button => button.type !== 'button')).toEqual([]);
     const textarea = rootEl.querySelector('textarea')!;
     expect(rootEl.querySelector(`label[for="${textarea.id}"]`)?.textContent).toBe('Or write an answer');
   });

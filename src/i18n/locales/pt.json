@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: vazio, movido para o lado",
         "problemsDismiss": "Dispensar",
         "headerButton": "Caixa de entrada: {count} sem resposta",
+        "waiting": "Aguardando a pessoa: {question}",
+        "waitingMore": "Aguardando a pessoa: {question} (+{count} mais)",
         "state": {
           "open": "Esperando por você",
           "overdue": "Atrasado",

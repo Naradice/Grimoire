@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: empty, moved aside",
         "problemsDismiss": "Dismiss",
         "headerButton": "Inbox: {count} unanswered",
+        "waiting": "Waiting for the person: {question}",
+        "waitingMore": "Waiting for the person: {question} (+{count} more)",
         "state": {
           "open": "Waiting for you",
           "overdue": "Overdue",

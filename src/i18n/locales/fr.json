@@ -840,6 +840,8 @@
         "problemQuarantined": "{path} : vide, mis de côté",
         "problemsDismiss": "Ignorer",
         "headerButton": "Boîte de réception : {count} sans réponse",
+        "waiting": "En attente de la personne : {question}",
+        "waitingMore": "En attente de la personne : {question} (+{count} autres)",
         "state": {
           "open": "En attente de vous",
           "overdue": "En retard",

@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: leer, beiseitegelegt",
         "problemsDismiss": "Schließen",
         "headerButton": "Posteingang: {count} unbeantwortet",
+        "waiting": "Wartet auf die Person: {question}",
+        "waitingMore": "Wartet auf die Person: {question} (+{count} weitere)",
         "state": {
           "open": "Wartet auf Sie",
           "overdue": "Überfällig",

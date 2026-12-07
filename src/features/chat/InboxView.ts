@@ -4,8 +4,8 @@ import { getProjectLabel } from '../../core/context/projectScope';
 import { VIEW_TYPE_GRIMOIRE_INBOX } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
-import { localDateString } from './inbox/registerInboxItem';
 import { type InboxActionResult, InboxPanel } from './inbox/InboxPanel';
+import { localDateString } from './inbox/registerInboxItem';
 
 /**
  * The person's TODO list: what threads asked them, in the sidebar

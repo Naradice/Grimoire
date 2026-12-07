@@ -481,3 +481,21 @@ button.grimoire-inbox-toggle:hover {
   font-family: var(--grimoire-mono);
   font-size: var(--grimoire-text-2xs);
 }
+
+/*
+ * One line in a thread's column while it waits on the person, so a tab left
+ * open says why it went quiet. Words only, and nothing to press: the inbox is
+ * where it is answered.
+ */
+.grimoire-inbox-waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--grimoire-space-8);
+  min-width: 0;
+  padding: var(--grimoire-space-2) var(--grimoire-space-2) 0;
+  overflow: hidden;
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

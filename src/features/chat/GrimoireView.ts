@@ -29,6 +29,7 @@ import { clearHistorySearch, type HistoryConversationOpenState } from './control
 import { isClickInsideOverlay } from './historyOverlayClick';
 import { InboxHeaderButton } from './inbox/InboxHeaderButton';
 import { countUnanswered } from './inbox/inboxList';
+import { renderInboxWaiting, waitingLineFor } from './inbox/inboxWaiting';
 import { ProjectBar } from './projects/ProjectBar';
 import { showAddProject, showProjectActions } from './projects/projectController';
 import {
@@ -408,6 +409,8 @@ export class GrimoireView extends ItemView {
         tabCount: this.tabManager.getTabCount(),
       }, 'info');
       this.updateLayoutForPosition();
+      // After the tabs are restored, so each one's waiting line is drawn too.
+      this.refreshInboxCount();
       this.tabManager?.primeProviderRuntime();
       await this.recordOpenEvent('onOpen.finished', undefined, 'info');
     } catch (error) {
@@ -526,7 +529,6 @@ export class GrimoireView extends ItemView {
     this.inboxButton = new InboxHeaderButton(this.headerActionsContent, () => {
       void this.plugin.activateInboxView();
     });
-    this.refreshInboxCount();
 
     this.historyButtonEl = this.headerActionsContent.createDiv({ cls: 'grimoire-header-btn grimoire-history-btn' });
     this.historyButtonEl.setAttribute('role', 'button');
@@ -615,10 +617,22 @@ export class GrimoireView extends ItemView {
     this.updateTabBarVisibility();
   }
 
-  /** Re-reads the unanswered count onto the header's inbox button. */
+  /**
+   * Re-reads the inbox onto this view: the unanswered count on the header's
+   * button, and each tab's "waiting for the person" line.
+   */
   refreshInboxCount(): void {
-    const items = this.plugin.inbox?.entries().map(entry => entry.item) ?? [];
-    this.inboxButton?.update(countUnanswered(items), this.plugin.settings.humanInboxEnabled !== false);
+    const entries = this.plugin.inbox?.entries() ?? [];
+    this.inboxButton?.update(
+      countUnanswered(entries.map(entry => entry.item)),
+      this.plugin.settings.humanInboxEnabled !== false,
+    );
+    for (const tab of this.tabManager?.getAllTabs() ?? []) {
+      const el = tab.dom.inboxWaitingEl;
+      if (!el) continue;
+      const conversationId = tab.state.currentConversationId ?? tab.conversationId ?? null;
+      renderInboxWaiting(el, waitingLineFor(entries, conversationId));
+    }
   }
 
   /** Re-reads `showPanelLabels` into every open tab's panel switch. */

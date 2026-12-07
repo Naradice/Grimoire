@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}：為空，已移到一旁",
         "problemsDismiss": "關閉",
         "headerButton": "收件匣：{count} 則未回答",
+        "waiting": "等待使用者回答：{question}",
+        "waitingMore": "等待使用者回答：{question}（另有 {count} 則）",
         "state": {
           "open": "等待你處理",
           "overdue": "已逾期",

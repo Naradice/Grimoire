@@ -194,6 +194,8 @@ export interface TabDOMElements {
   boundStatusDotEl: HTMLElement;
   boundStatusNoteEl: HTMLElement;
   boundStatusMetaEl: HTMLElement;
+  /** "Waiting for the person: …" while this conversation has open inbox items. */
+  inboxWaitingEl?: HTMLElement;
 
   messagesEl: HTMLElement;
   welcomeEl: HTMLElement | null;

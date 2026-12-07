@@ -891,6 +891,9 @@ export default class GrimoirePlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)) {
       if (isThreadsView(leaf.view)) leaf.view.refresh();
     }
+    // A tab that took another conversation may now be waiting on the person, or
+    // no longer: the waiting line follows the same signal the list of threads does.
+    for (const view of this.getAllViews()) view.refreshInboxCount();
   }
 
   private getLeafForPlacement(placement: ChatViewPlacement): WorkspaceLeaf | null {

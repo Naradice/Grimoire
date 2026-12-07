@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: пустой, перемещён в сторону",
         "problemsDismiss": "Скрыть",
         "headerButton": "Входящие: без ответа {count}",
+        "waiting": "Ждёт ответа человека: {question}",
+        "waitingMore": "Ждёт ответа человека: {question} (ещё {count})",
         "state": {
           "open": "Ждёт вас",
           "overdue": "Просрочено",

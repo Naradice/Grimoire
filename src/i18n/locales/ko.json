@@ -840,6 +840,8 @@
         "problemQuarantined": "{path}: 비어 있어 옮겨 둠",
         "problemsDismiss": "닫기",
         "headerButton": "받은 편지함: 답하지 않은 항목 {count}개",
+        "waiting": "사람의 답을 기다리는 중: {question}",
+        "waitingMore": "사람의 답을 기다리는 중: {question} (외 {count}개)",
         "state": {
           "open": "답변 대기 중",
           "overdue": "기한 지남",
