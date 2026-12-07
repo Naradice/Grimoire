@@ -136,6 +136,12 @@ export class TabManager implements TabManagerInterface {
   private view: TabManagerViewHost;
 
   private tabs: Map<TabId, TabData> = new Map();
+  /**
+   * Conversations a `createTab` here is reading before its tab exists. Another
+   * view restoring at the same moment must see them as held (§2: a
+   * conversation is mounted once).
+   */
+  private readonly mounting = new Map<string, number>();
   /** Tabs that have started working, so only a turn ending is told to the parent. */
   private readonly streamedTabs = new Set<TabId>();
   /** Tabs whose turn ended while work they started in the background was still going. */
@@ -247,6 +253,23 @@ export class TabManager implements TabManagerInterface {
     conversationId?: string | null,
     tabId?: TabId,
     options: CreateTabOptions = {},
+  ): Promise<TabData | null> {
+    if (conversationId) this.mounting.set(conversationId, (this.mounting.get(conversationId) ?? 0) + 1);
+    try {
+      return await this.mountTab(conversationId, tabId, options);
+    } finally {
+      if (conversationId) {
+        const left = (this.mounting.get(conversationId) ?? 1) - 1;
+        if (left > 0) this.mounting.set(conversationId, left);
+        else this.mounting.delete(conversationId);
+      }
+    }
+  }
+
+  private async mountTab(
+    conversationId: string | null | undefined,
+    tabId: TabId | undefined,
+    options: CreateTabOptions,
   ): Promise<TabData | null> {
     const {
       activate = true,
@@ -1220,6 +1243,21 @@ export class TabManager implements TabManagerInterface {
     };
   }
 
+  /** Whether a tab here has the conversation, or is opening it. */
+  holdsConversation(conversationId: string): boolean {
+    if (this.mounting.has(conversationId)) return true;
+    for (const tab of this.tabs.values()) {
+      if ((tab.state.currentConversationId ?? tab.conversationId) === conversationId) return true;
+    }
+    return false;
+  }
+
+  private isHeldByAnotherView(conversationId: string): boolean {
+    return this.plugin.getAllViews().some(view => (
+      view !== this.view && (view.getTabManager()?.holdsConversation(conversationId) ?? false)
+    ));
+  }
+
   /** Restores state from persisted data. */
   async restoreState(state: PersistedTabManagerState): Promise<void> {
     this.recordRestoreEvent('restore.started', {
@@ -1234,6 +1272,16 @@ export class TabManager implements TabManagerInterface {
     try {
       // Create tabs from persisted state with error handling.
       for (const [tabIndex, tabState] of state.openTabs.entries()) {
+        // Every view restores from the one saved state. A conversation another
+        // view already holds, or is opening now, stays there (§2).
+        if (tabState.conversationId && this.isHeldByAnotherView(tabState.conversationId)) {
+          this.recordRestoreEvent('tab.skipped', {
+            hasConversation: true,
+            reason: 'open_in_another_view',
+            tabIndex,
+          });
+          continue;
+        }
         try {
           const tab = await this.createTab(tabState.conversationId, tabState.tabId, {
             activate: false,

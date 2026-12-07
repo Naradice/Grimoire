@@ -704,6 +704,44 @@ describe('GrimoirePlugin', () => {
     });
   });
 
+  describe('persistTabManagerState', () => {
+    it('keeps the tabs of the other chat views, so a view that left them out does not drop them at the next start', async () => {
+      // The first view holds conv-a; the second restored after it, left conv-a
+      // out (mounted once), and has a blank tab of its own.
+      const holder = {
+        getTabManager: () => ({
+          getPersistedState: () => ({
+            openTabs: [{ tabId: 'tab-a', conversationId: 'conv-a' }, { tabId: 'tab-c', conversationId: 'conv-c' }],
+            activeTabId: 'tab-a',
+          }),
+        }),
+      };
+      const later = {
+        getTabManager: () => ({
+          getPersistedState: () => ({ openTabs: [{ tabId: 'blank-1', conversationId: null }], activeTabId: 'blank-1' }),
+        }),
+      };
+      await plugin.onload();
+      mockApp.workspace.getLeavesOfType.mockReturnValue([{ view: holder }, { view: later }]);
+      const save = jest.spyOn(plugin.storage, 'setTabManagerState').mockResolvedValue(undefined);
+
+      await plugin.persistTabManagerState({
+        // A stale copy of conv-c in the saving view is kept once, as its own.
+        openTabs: [{ tabId: 'blank-1', conversationId: null }, { tabId: 'tab-c2', conversationId: 'conv-c' }],
+        activeTabId: 'blank-1',
+      });
+
+      expect(save).toHaveBeenCalledWith({
+        openTabs: [
+          { tabId: 'blank-1', conversationId: null },
+          { tabId: 'tab-c2', conversationId: 'conv-c' },
+          { tabId: 'tab-a', conversationId: 'conv-a' },
+        ],
+        activeTabId: 'blank-1',
+      });
+    });
+  });
+
   describe('loadSettings', () => {
     it('should merge saved data with defaults', async () => {
       // Mock grimoire-settings.json exists with custom values (Grimoire-specific settings)

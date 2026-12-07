@@ -339,6 +339,32 @@ describe('never twice (§6.3)', () => {
     expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
   });
 
+  it('mounts a closed conversation once when answers to two of its items are delivered together', async () => {
+    // A conversation is mounted once (§2). Two items of one thread answered in
+    // quick succession each look for its tab; neither must find the other's
+    // mount still on its way and open a second.
+    const env = await setup();
+    const opening = env.manager.createTab.getMockImplementation()!;
+    // Opening a stored conversation reads it first, as `TabManager.createTab` does.
+    env.manager.createTab.mockImplementation(async (conversationId: string) => {
+      await env.host.getConversationById(conversationId);
+      return opening(conversationId);
+    });
+    const first = await answered(env.store, 'Which retry policy?');
+    const second = await answered(env.store, 'Which log level?');
+
+    const outcomes = await Promise.all([env.deliverer.deliver(first), env.deliverer.deliver(second)]);
+
+    expect(outcomes).toEqual(['delivered', 'delivered']);
+    expect(env.manager.createTab).toHaveBeenCalledTimes(1);
+    expect(env.manager.tabs).toHaveLength(1);
+    const tab = env.manager.tabs[0];
+    expect(markerCount(tab.state.messages, first)).toBe(1);
+    expect(markerCount(tab.state.messages, second)).toBe(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, first)).toBe(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, second)).toBe(1);
+  });
+
   it('does not send again when the marker is already in the transcript', async () => {
     const env = await setup();
     const id = await answered(env.store);

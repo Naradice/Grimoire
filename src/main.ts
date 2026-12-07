@@ -1814,9 +1814,32 @@ export default class GrimoirePlugin extends Plugin {
     return this.conversations.map(c => c.title);
   }
 
+  /**
+   * Saves the tab state every chat view restores from. There is one, so it
+   * keeps the tabs of the other open views as well: a view that restored after
+   * another left out the conversations that one holds (a conversation is
+   * mounted once, `docs/inbox-design.md` §2), and saving only its own tabs
+   * would drop them at the next start.
+   */
   async persistTabManagerState(state: AppTabManagerState): Promise<void> {
-    this.lastKnownTabManagerState = state;
-    await this.storage.setTabManagerState(state);
+    const merged = this.withTabsOfOtherViews(state);
+    this.lastKnownTabManagerState = merged;
+    await this.storage.setTabManagerState(merged);
+  }
+
+  private withTabsOfOtherViews(state: AppTabManagerState): AppTabManagerState {
+    const tabIds = new Set(state.openTabs.map(tab => tab.tabId));
+    const conversationIds = new Set(state.openTabs.flatMap(tab => tab.conversationId ? [tab.conversationId] : []));
+    const others: AppTabManagerState['openTabs'] = [];
+    for (const view of this.getAllViews()) {
+      for (const tab of view.getTabManager()?.getPersistedState().openTabs ?? []) {
+        if (tabIds.has(tab.tabId) || (tab.conversationId && conversationIds.has(tab.conversationId))) continue;
+        tabIds.add(tab.tabId);
+        if (tab.conversationId) conversationIds.add(tab.conversationId);
+        others.push(tab);
+      }
+    }
+    return others.length > 0 ? { ...state, openTabs: [...state.openTabs, ...others] } : state;
   }
 
   getView(): GrimoireView | null {

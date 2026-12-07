@@ -93,6 +93,8 @@ const DEFAULT_POLL_MS = 500;
 
 export class InboxDeliverer {
   private readonly inFlight = new Map<string, Promise<InboxDeliveryOutcome>>();
+  /** Per conversation, the delivery that is finding or opening its tab now. */
+  private readonly opening = new Map<string, Promise<void>>();
   private readonly pollMs: number;
   private disposed = false;
 
@@ -156,12 +158,38 @@ export class InboxDeliverer {
       return this.fail(store, id, 'provider-off');
     }
 
+    // One delivery at a time per conversation, from looking for its tab until
+    // the send has begun: two items of one thread answered together would
+    // otherwise both find it closed and mount it twice (§2).
+    const started = await this.oneAtATime(conversationId, () => this.begin(store, id, conversationId));
+    if (!('tab' in started)) return started.outcome;
+    return this.watch(store, id, started.tab, started.sending);
+  }
+
+  private async oneAtATime<T>(conversationId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.opening.get(conversationId);
+    const mine = (before ?? Promise.resolve()).then(work);
+    const settled = mine.then(() => undefined, () => undefined);
+    this.opening.set(conversationId, settled);
+    try {
+      return await mine;
+    } finally {
+      if (this.opening.get(conversationId) === settled) this.opening.delete(conversationId);
+    }
+  }
+
+  /** Finds or opens the tab, binds it, and starts the send. */
+  private async begin(
+    store: InboxStore,
+    id: string,
+    conversationId: string,
+  ): Promise<{ tab: InboxDeliveryTab; sending: Promise<void> } | { outcome: InboxDeliveryOutcome }> {
     const located = await this.locateTab(conversationId);
     if (located === 'gone') {
       await store.skipDelivery(id);
-      return 'skipped';
+      return { outcome: 'skipped' };
     }
-    if (!located) return this.fail(store, id, 'no-tab');
+    if (!located) return { outcome: await this.fail(store, id, 'no-tab') };
     const tab = located;
 
     if (tab.state.currentConversationId !== conversationId) {
@@ -172,24 +200,28 @@ export class InboxDeliverer {
       try {
         await tab.controllers.conversationController?.switchTo(conversationId);
       } catch (error) {
-        return this.fail(store, id, 'not-bound', error);
+        return { outcome: await this.fail(store, id, 'not-bound', error) };
       }
-      if (tab.state.currentConversationId !== conversationId) return this.fail(store, id, 'not-bound');
+      if (tab.state.currentConversationId !== conversationId) {
+        return { outcome: await this.fail(store, id, 'not-bound') };
+      }
     }
 
     if (transcriptHasInboxMarker(tab.state.messages, id)) {
       await store.markDelivered(id);
-      return 'delivered';
+      return { outcome: 'delivered' };
     }
     const input = tab.controllers.inputController;
     if (!input || tab.state.isSwitchingConversation || tab.state.isCreatingConversation) {
-      return this.fail(store, id, 'no-input');
+      return { outcome: await this.fail(store, id, 'no-input') };
     }
 
     const begun = await store.beginDelivery(id);
-    if (!begun.ok) return store.get(id)?.delivery?.state ?? 'none';
+    if (!begun.ok) return { outcome: store.get(id)?.delivery?.state ?? 'none' };
     const sending = input.sendMessage({ content: inboxDeliveryMessage(begun.item) });
-    return this.watch(store, id, tab, sending);
+    // `watch` reads how it ended; this only keeps a rejection on the way there from going unhandled.
+    sending.catch(() => undefined);
+    return { tab, sending };
   }
 
   /**

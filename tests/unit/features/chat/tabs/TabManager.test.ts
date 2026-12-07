@@ -189,6 +189,8 @@ function createMockPlugin(overrides: Record<string, any> = {}): any {
     getConversationSync: jest.fn().mockReturnValue(null),
     getConversationList: jest.fn().mockReturnValue([]),
     findConversationAcrossViews: jest.fn().mockReturnValue(null),
+    // No other chat view: a restore here leaves nothing out.
+    getAllViews: jest.fn().mockReturnValue([]),
     // The command catalog is a workspace port now, not a registry lookup. These
     // suites still register their catalogs through the workspace-registry
     // double above, so the workspace answers from the same map — which keeps
@@ -1475,6 +1477,88 @@ describe('TabManager - Persistence', () => {
       expect(runtimeCommandLoader.loadCommands).not.toHaveBeenCalled();
       expect(mockCatalog.setRuntimeCommands).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * Every chat view restores from the one saved tab state. A conversation is
+ * mounted once (`docs/inbox-design.md` §2): a view that restores after
+ * another — a deferred view loaded later, or two loaded together — leaves out
+ * the conversations the other already holds.
+ */
+describe('TabManager - restoring in two views', () => {
+  const saved: PersistedTabManagerState = {
+    openTabs: [
+      { tabId: 'tab-a', conversationId: 'conv-a' },
+      { tabId: 'tab-b', conversationId: 'conv-b' },
+    ],
+    activeTabId: 'tab-a',
+  };
+
+  function twoViews() {
+    jest.clearAllMocks();
+    let blank = 0;
+    mockCreateTab.mockImplementation((opts: any) => createMockTabData({
+      id: opts.tabId ?? `blank-${++blank}`,
+      conversationId: opts.conversation?.id ?? null,
+    }));
+    const views: any[] = [];
+    const plugin = createMockPlugin({
+      // Read from the vault, as the real one does: restores in two views interleave here.
+      getConversationById: jest.fn(async (id: string) => {
+        await Promise.resolve();
+        return { id, messages: [] };
+      }),
+      getAllViews: () => views,
+    });
+    const make = (leafId: string): TabManager => {
+      const view: any = { leaf: { id: leafId }, getTabManager: () => manager };
+      const manager: TabManager = new TabManager(plugin, createMockMcpManager(), createMockEl(), view);
+      views.push(view);
+      return manager;
+    };
+    return { first: make('leaf-1'), second: make('leaf-2') };
+  }
+
+  function holding(managers: TabManager[], conversationId: string): number {
+    return managers.flatMap(manager => manager.getAllTabs())
+      .filter(tab => tab.conversationId === conversationId).length;
+  }
+
+  it('leaves out the conversations a view restored earlier holds (a deferred view loaded later)', async () => {
+    const { first, second } = twoViews();
+
+    await first.restoreState(saved);
+    await second.restoreState(saved);
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(holding([first, second], 'conv-b')).toBe(1);
+    expect(first.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-a', 'conv-b']);
+    // The later view still has a tab to show.
+    expect(second.getTabCount()).toBe(1);
+    expect(second.getAllTabs()[0].conversationId).toBeNull();
+  });
+
+  it('mounts each conversation once when two views restore together (two deferred views loaded at once)', async () => {
+    const { first, second } = twoViews();
+
+    await Promise.all([first.restoreState(saved), second.restoreState(saved)]);
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(holding([first, second], 'conv-b')).toBe(1);
+    expect(first.getTabCount()).toBeGreaterThan(0);
+    expect(second.getTabCount()).toBeGreaterThan(0);
+  });
+
+  it('still restores a conversation whose tab in another view has closed', async () => {
+    const { first, second } = twoViews();
+    await first.restoreState(saved);
+    await first.closeTab('tab-b', true);
+
+    await second.restoreState(saved);
+
+    expect(holding([first, second], 'conv-b')).toBe(1);
+    expect(second.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-b']);
   });
 });
 
