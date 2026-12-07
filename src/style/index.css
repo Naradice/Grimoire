@@ -51,6 +51,7 @@
 @import "./features/ask-user-question.css";
 @import "./features/plan-mode.css";
 @import "./features/orchestrator-plan.css";
+@import "./features/inbox.css";
 
 /* Modals */
 @import "./modals/dialog.css";

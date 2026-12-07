@@ -1,0 +1,483 @@
+/*
+ * The human inbox (docs/inbox-design.md §5, design-system §11.6a).
+ *
+ * A list in the sidebar the way the Threads view is one: a heading with its
+ * count, a lane per project, a row per item with a state dot beside words.
+ * An open row expands in place into the one decision shape every ask wears -
+ * a glyph, the question, its material, numbered choices, one filled action.
+ */
+
+.grimoire-inbox-view {
+  padding: var(--grimoire-space-8) var(--grimoire-space-12);
+}
+
+.grimoire-inbox-heading:focus {
+  outline: none;
+}
+
+.grimoire-inbox-heading:focus-visible {
+  box-shadow: 0 0 0 2px var(--grimoire-focus-ring);
+}
+
+.grimoire-inbox-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--grimoire-space-12);
+}
+
+.grimoire-inbox-note {
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+  line-height: 1.5;
+}
+
+/*
+ * Files the store set aside or could not read, told once. A hairline and a
+ * word, not an alarm: nothing was lost, and the paths say where to look.
+ */
+.grimoire-inbox-problems {
+  display: grid;
+  gap: var(--grimoire-space-6);
+  padding: var(--grimoire-space-10) var(--grimoire-space-12);
+  border: 1px solid var(--grimoire-error-line);
+  border-radius: var(--grimoire-radius-2);
+  background: var(--grimoire-ground);
+  color: var(--grimoire-ink);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-problems-title {
+  font-weight: var(--grimoire-weight-medium);
+}
+
+.grimoire-inbox-problems-list {
+  margin: 0;
+  padding-inline-start: var(--grimoire-space-16);
+  color: var(--grimoire-ink-muted);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+  overflow-wrap: anywhere;
+}
+
+button.grimoire-inbox-problems-dismiss {
+  justify-self: start;
+  height: var(--grimoire-hit-m);
+  padding: 0 var(--grimoire-space-8);
+  border: 1px solid var(--grimoire-line-2);
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+/* A lane is a heading with its own count, not a column: the sidebar is narrow. */
+.grimoire-inbox-lane {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.grimoire-inbox-lane-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--grimoire-space-8);
+  padding-bottom: var(--grimoire-space-4);
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-xs);
+  font-weight: var(--grimoire-weight-semibold);
+}
+
+.grimoire-inbox-lane-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grimoire-inbox-lane-count {
+  color: var(--grimoire-ink-faint);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-2xs);
+  font-weight: var(--grimoire-weight-normal);
+}
+
+.grimoire-inbox-row {
+  display: grid;
+  min-width: 0;
+  gap: var(--grimoire-space-4);
+  padding: var(--grimoire-space-8) 0;
+  border-top: 1px solid var(--grimoire-line);
+}
+
+.grimoire-inbox-row-header {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--grimoire-hit-s);
+  align-items: center;
+  gap: var(--grimoire-space-8);
+  font-size: var(--grimoire-text-m);
+  font-weight: var(--grimoire-weight-medium);
+}
+
+button.grimoire-inbox-row-header {
+  appearance: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink);
+  box-shadow: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.grimoire-inbox-row-header:hover {
+  background: var(--grimoire-hover);
+  box-shadow: none;
+}
+
+.grimoire-inbox-row-title {
+  min-width: 0;
+  color: var(--grimoire-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grimoire-inbox-row.is-expanded .grimoire-inbox-row-title {
+  white-space: normal;
+}
+
+/*
+ * State is a dot beside words. Open is the accent; unread opens the dot out to
+ * a ring, the tab bar's mark for "waiting on you"; what is settled goes quiet.
+ */
+.grimoire-inbox-dot {
+  width: var(--grimoire-space-6);
+  height: var(--grimoire-space-6);
+  flex: 0 0 auto;
+  border-radius: var(--grimoire-radius-circle);
+  background: var(--grimoire-ink-ghost);
+}
+
+.grimoire-inbox-row[data-state="open"] .grimoire-inbox-dot,
+.grimoire-inbox-row[data-state="overdue"] .grimoire-inbox-dot {
+  background: var(--grimoire-accent);
+}
+
+.grimoire-inbox-row.is-unread .grimoire-inbox-dot {
+  border: 1px solid var(--grimoire-accent);
+  background: none;
+}
+
+.grimoire-inbox-row[data-state="failed"] .grimoire-inbox-dot {
+  background: var(--grimoire-error);
+}
+
+.grimoire-inbox-row-glyph {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-inbox-row-glyph svg {
+  width: var(--grimoire-icon-m);
+  height: var(--grimoire-icon-m);
+  stroke-width: var(--grimoire-stroke);
+}
+
+.grimoire-inbox-row-meta,
+.grimoire-inbox-row-answer {
+  min-width: 0;
+  padding-inline-start: var(--grimoire-space-14);
+  color: var(--grimoire-ink-faint);
+  font-size: var(--grimoire-text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.grimoire-inbox-row[data-state="overdue"] .grimoire-inbox-row-meta,
+.grimoire-inbox-row[data-state="failed"] .grimoire-inbox-row-meta {
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-inbox-row-answer {
+  color: var(--grimoire-ink-muted);
+}
+
+/*
+ * The card is the decision shape: a hairline on the ground, no shadow, one
+ * column with one gap. It is part of the list, not a modal over it.
+ */
+.grimoire-inbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--grimoire-space-12);
+  margin-top: var(--grimoire-space-4);
+  padding: var(--grimoire-space-14);
+  border: 1px solid var(--grimoire-line);
+  border-radius: var(--grimoire-radius-2);
+  background: var(--grimoire-ground);
+  box-shadow: var(--grimoire-lift-0);
+}
+
+.grimoire-inbox-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--grimoire-space-10);
+}
+
+/* The glyph is a glyph, in the accent, never a tinted tile. */
+.grimoire-inbox-glyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: var(--grimoire-icon-l);
+  height: var(--grimoire-icon-l);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--grimoire-accent);
+}
+
+.grimoire-inbox-glyph svg {
+  width: var(--grimoire-icon-l);
+  height: var(--grimoire-icon-l);
+  stroke-width: var(--grimoire-stroke);
+}
+
+.grimoire-inbox-question {
+  min-width: 0;
+  color: var(--grimoire-ink);
+  font-size: var(--grimoire-text-m);
+  font-weight: var(--grimoire-weight-semibold);
+  line-height: 1.4;
+}
+
+.grimoire-inbox-detail {
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.grimoire-inbox-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--grimoire-space-4) var(--grimoire-space-10);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+}
+
+button.grimoire-inbox-link {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--grimoire-accent-text);
+  box-shadow: none;
+  font-family: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* A link that no longer resolves is kept and drawn as text: it was true when written. */
+.grimoire-inbox-link.is-unresolved {
+  color: var(--grimoire-ink-faint);
+}
+
+.grimoire-inbox-opts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--grimoire-space-2);
+}
+
+/*
+ * A choice is a 32px row: the key that picks it in monospace, then the words.
+ * Chosen is the hover wash with a 1.5px accent rule on the leading edge, the
+ * mark the other decision cards use for "this one".
+ */
+button.grimoire-inbox-opt {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  height: 32px;
+  gap: var(--grimoire-space-10);
+  padding: 0 var(--grimoire-space-8);
+  border: 0;
+  border-inline-start: 1.5px solid transparent;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--grimoire-duration) var(--grimoire-ease), color var(--grimoire-duration) var(--grimoire-ease);
+}
+
+button.grimoire-inbox-opt:hover {
+  background: var(--grimoire-hover);
+}
+
+button.grimoire-inbox-opt.is-selected {
+  border-inline-start-color: var(--grimoire-accent);
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+  box-shadow: none;
+}
+
+.grimoire-inbox-opt-key {
+  flex: 0 0 auto;
+  width: 1ch;
+  color: var(--grimoire-ink-faint);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-2xs);
+}
+
+.grimoire-inbox-opt-words {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--grimoire-space-8);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.grimoire-inbox-opt-label {
+  flex: 0 0 auto;
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-opt-recommended {
+  flex: 0 0 auto;
+  color: var(--grimoire-accent-text);
+  font-size: var(--grimoire-text-2xs);
+  font-weight: var(--grimoire-weight-medium);
+}
+
+.grimoire-inbox-opt-desc {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--grimoire-ink-faint);
+  font-size: var(--grimoire-text-xs);
+  text-overflow: ellipsis;
+}
+
+.grimoire-inbox-field-label {
+  margin-bottom: calc(var(--grimoire-space-8) * -1);
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-xs);
+}
+
+/* A line to write on, not a second box inside the card. */
+textarea.grimoire-inbox-field {
+  width: 100%;
+  min-height: 32px;
+  resize: vertical;
+  padding: var(--grimoire-space-6) var(--grimoire-space-2);
+  border: 0;
+  border-bottom: 1px solid var(--grimoire-line);
+  border-radius: 0;
+  background: none;
+  color: var(--grimoire-ink);
+  box-shadow: none;
+  font-size: var(--grimoire-text-m);
+  line-height: 1.5;
+}
+
+textarea.grimoire-inbox-field:focus,
+textarea.grimoire-inbox-field:focus-visible {
+  border-bottom-color: var(--grimoire-accent);
+  box-shadow: none;
+}
+
+.grimoire-inbox-error {
+  color: var(--grimoire-error);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--grimoire-space-8);
+}
+
+/* "Not needed" keeps its verb and stays on the ground: only Send is filled. */
+button.grimoire-inbox-dismiss {
+  height: var(--grimoire-hit-l);
+  padding: 0 var(--grimoire-space-10);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+button.grimoire-inbox-dismiss:hover {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+}
+
+/* The keyboard map is the card's last line, in the system's meta type. */
+.grimoire-inbox-hints {
+  color: var(--grimoire-ink-faint);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-2xs);
+  line-height: 1.4;
+}
+
+button.grimoire-inbox-toggle {
+  align-self: flex-start;
+  height: var(--grimoire-hit-m);
+  padding: 0 var(--grimoire-space-8);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+button.grimoire-inbox-toggle:hover {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+}
+
+/* The chat header's way in: a glyph and the count, gone at zero. */
+.grimoire-inbox-btn[hidden] {
+  display: none;
+}
+
+.grimoire-inbox-btn {
+  gap: var(--grimoire-space-2);
+}
+
+.grimoire-inbox-btn-icon {
+  display: inline-flex;
+}
+
+.grimoire-inbox-btn-icon svg {
+  width: var(--grimoire-icon-m);
+  height: var(--grimoire-icon-m);
+  stroke-width: var(--grimoire-stroke);
+}
+
+.grimoire-inbox-btn-count {
+  color: var(--grimoire-accent-text);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-2xs);
+}

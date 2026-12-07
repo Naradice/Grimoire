@@ -12,6 +12,9 @@ import { readFileSync } from 'fs';
 const DECISION_SHEETS = [
   'src/style/features/ask-user-question.css',
   'src/style/features/plan-mode.css',
+  // The inbox card is the same decision, asked from the sidebar rather than
+  // the thread (docs/inbox-design.md §5.3).
+  'src/style/features/inbox.css',
 ] as const;
 
 function read(file: string): string {
@@ -33,6 +36,7 @@ describe('decision cards', () => {
       [DECISION_SHEETS[0], '.grimoire-ask-form'],
       [DECISION_SHEETS[0], '.grimoire-permission-request'],
       [DECISION_SHEETS[1], '.grimoire-plan-approval-inline'],
+      [DECISION_SHEETS[2], '.grimoire-inbox-card'],
     ] as const) {
       const rule = getRule(read(sheet), selector);
       expect(rule).toContain('border: 1px solid var(--grimoire-line)');
@@ -47,6 +51,7 @@ describe('decision cards', () => {
       [DECISION_SHEETS[0], '.grimoire-ask-glyph'],
       [DECISION_SHEETS[0], '.grimoire-permission-shield'],
       [DECISION_SHEETS[1], '.grimoire-plan-glyph'],
+      [DECISION_SHEETS[2], '.grimoire-inbox-glyph'],
     ] as const) {
       const rule = getRule(read(sheet), selector);
       expect(rule).toContain('width: var(--grimoire-icon-l)');
@@ -67,21 +72,45 @@ describe('decision cards', () => {
       '.grimoire-plan-approval-inline .grimoire-ask-item.is-focused',
     );
 
-    for (const rule of [askOption, planOption]) {
+    const inboxOption = getRule(read(DECISION_SHEETS[2]), 'button.grimoire-inbox-opt');
+    const inboxChosen = getRule(read(DECISION_SHEETS[2]), 'button.grimoire-inbox-opt.is-selected');
+
+    for (const rule of [askOption, planOption, inboxOption]) {
       expect(rule).toContain('height: 32px');
       expect(rule).toContain('border-inline-start: 1.5px solid transparent');
     }
-    for (const rule of [askChosen, planChosen]) {
+    for (const rule of [askChosen, planChosen, inboxChosen]) {
       expect(rule).toContain('border-inline-start-color: var(--grimoire-accent)');
       expect(rule).toContain('background: var(--grimoire-hover)');
     }
   });
 
   it('keeps the keyboard hint in the system\'s meta type', () => {
-    const hints = getRule(read(DECISION_SHEETS[1]), '.grimoire-plan-approval-inline .grimoire-ask-hints');
+    for (const hints of [
+      getRule(read(DECISION_SHEETS[1]), '.grimoire-plan-approval-inline .grimoire-ask-hints'),
+      getRule(read(DECISION_SHEETS[2]), '.grimoire-inbox-hints'),
+    ]) {
+      expect(hints).toContain('font-family: var(--grimoire-mono)');
+      expect(hints).toContain('font-size: var(--grimoire-text-2xs)');
+    }
+  });
 
-    expect(hints).toContain('font-family: var(--grimoire-mono)');
-    expect(hints).toContain('font-size: var(--grimoire-text-2xs)');
+  /*
+   * The inbox card offers one filled action, the shared primary one. "Not
+   * needed" keeps its words on the ground: two filled buttons make neither of
+   * them the answer.
+   */
+  it('fills only the send action on the inbox card', () => {
+    const css = read(DECISION_SHEETS[2]);
+    const dismiss = getRule(css, 'button.grimoire-inbox-dismiss');
+
+    expect(dismiss).toContain('background: none');
+    // The accent may fill a dot; no button on the card is filled but the
+    // shared primary action, whose rule lives in base/primitives.css.
+    const filledButtons = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(rule => /button/.test(rule[1]) && /background:\s*var\(--grimoire-accent\)/.test(rule[2]))
+      .map(rule => rule[1].trim());
+    expect(filledButtons).toEqual([]);
   });
 
   /*
@@ -114,11 +143,14 @@ describe('decision cards', () => {
    * that grows or is hidden does not leave a row of padding behind it.
    */
   it('stacks the plan card in one column with one gap', () => {
-    const card = getRule(read(DECISION_SHEETS[1]), '.grimoire-plan-approval-inline');
-
-    expect(card).toContain('flex-direction: column');
-    expect(card).toContain('gap: var(--grimoire-space-12)');
-    expect(card).toContain('padding: var(--grimoire-space-14)');
-    expect(card).not.toContain('grid-template-rows');
+    for (const card of [
+      getRule(read(DECISION_SHEETS[1]), '.grimoire-plan-approval-inline'),
+      getRule(read(DECISION_SHEETS[2]), '.grimoire-inbox-card'),
+    ]) {
+      expect(card).toContain('flex-direction: column');
+      expect(card).toContain('gap: var(--grimoire-space-12)');
+      expect(card).toContain('padding: var(--grimoire-space-14)');
+      expect(card).not.toContain('grid-template-rows');
+    }
   });
 });
