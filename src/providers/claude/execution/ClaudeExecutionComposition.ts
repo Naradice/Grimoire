@@ -252,8 +252,8 @@ export class ClaudeExecution {
       onSessionUnusable: id => this.unusableSessionListeners.get(id)?.(),
       // A conversation's session says what it still has going once its turn has
       // ended, so the list of threads does not call a thread idle while its tests run.
-      reportBackgroundWork: (owner, count) => {
-        if (owner.kind === 'conversation') this.plugin.setBackgroundWork(owner.ownerId, count);
+      reportBackgroundWork: (owner, count, answering) => {
+        if (owner.kind === 'conversation') this.plugin.setBackgroundWork(owner.ownerId, count, answering);
       },
       reportConnectionLost: error => {
         this.plugin.recordDebugLog({
