@@ -1,0 +1,367 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import type { InboxEntry, InboxItem } from '@/core/inbox/types';
+import { InboxPanel, type InboxPanelDeps, type InboxProblem } from '@/features/chat/inbox/InboxPanel';
+import { setLocale } from '@/i18n/i18n';
+
+const TODAY = '2026-12-07';
+
+/** The parts of Obsidian's element API the panel uses that `tests/setupWindow.ts` does not add. */
+beforeAll(() => {
+  const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+  proto.empty ??= function empty(this: HTMLElement) { this.replaceChildren(); };
+  proto.setText ??= function setText(this: HTMLElement, text: string) { this.textContent = text; };
+  proto.addClass ??= function addClass(this: HTMLElement, ...cls: string[]) { this.classList.add(...cls); };
+  proto.toggleClass ??= function toggleClass(this: HTMLElement, cls: string, on: boolean) {
+    this.classList.toggle(cls, on);
+  };
+});
+
+function item(id: string, extra: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id,
+    kind: 'decision',
+    status: 'open',
+    title: id,
+    question: `Question ${id}?`,
+    options: [
+      { id: 'a', label: 'Retry 3×', description: 'Cheap', recommended: true },
+      { id: 'b', label: 'Fail fast' },
+    ],
+    allowFreeform: true,
+    createdAt: 0,
+    origin: { conversationId: 'c', providerId: 'claude', threadTitle: 'PM · agent-bridge' },
+    ...extra,
+  };
+}
+
+function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
+  const rootEl = document.createElement('div');
+  document.body.appendChild(rootEl);
+  let current = entries;
+  let problems: InboxProblem[] = [];
+  const deps: InboxPanelDeps = {
+    rootEl,
+    getEntries: () => current,
+    getProblems: () => problems,
+    dismissProblems: jest.fn(() => { problems = []; }),
+    isReady: () => true,
+    isEnabled: () => true,
+    today: () => TODAY,
+    projectLabel: id => ({ p1: 'Alpha' } as Record<string, string>)[id],
+    vaultLabel: () => 'Vault',
+    answer: jest.fn(async (id, answer) => {
+      current = current.map(entry => entry.item.id === id
+        ? {
+          updatedAt: 99,
+          item: {
+            ...entry.item,
+            status: 'answered' as const,
+            answer: { ...answer, answeredAt: 99 },
+            delivery: { state: 'pending' as const, attempts: 0, lastAttemptAt: 0, deliveredAt: 0 },
+          },
+        }
+        : entry);
+      panel.update();
+      return { ok: true as const };
+    }),
+    dismiss: jest.fn(async () => ({ ok: true as const })),
+    openLink: jest.fn(),
+    linkExists: link => link.startsWith('Notes/'),
+    renderMarkdown: (markdown, el) => { el.textContent = markdown; },
+    seen: new Set<string>(),
+    ...overrides,
+  };
+  const panel = new InboxPanel(deps);
+  panel.update();
+  return {
+    rootEl,
+    deps,
+    panel,
+    setEntries(next: InboxEntry[]) { current = next; panel.update(); },
+    setProblems(next: InboxProblem[]) { problems = next; panel.update(); },
+  };
+}
+
+const entry = (value: InboxItem): InboxEntry => ({ item: value, updatedAt: value.createdAt });
+
+function header(rootEl: HTMLElement, id: string): HTMLButtonElement {
+  return rootEl.querySelector<HTMLButtonElement>(`[data-item-id="${id}"] .grimoire-inbox-row-header`)!;
+}
+
+function key(target: Element, keyName: string, init: KeyboardEventInit = {}): void {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true, ...init }));
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+describe('InboxPanel', () => {
+  beforeEach(() => {
+    setLocale('en');
+    document.body.innerHTML = '';
+  });
+
+  it('builds every control from a button or a textarea', () => {
+    const { rootEl } = setup([entry(item('one')), entry(item('two', { kind: 'task', options: undefined, allowFreeform: false }))]);
+    header(rootEl, 'one').click();
+
+    const roleButtons = [...rootEl.querySelectorAll('[role="button"]')];
+    expect(roleButtons).toEqual([]);
+    const controls = [...rootEl.querySelectorAll('button, textarea, input, select, a')];
+    expect(controls.length).toBeGreaterThan(4);
+    for (const control of controls) {
+      expect(['BUTTON', 'TEXTAREA']).toContain(control.tagName);
+      if (control.tagName === 'BUTTON') expect((control as HTMLButtonElement).type).toBe('button');
+    }
+    const textarea = rootEl.querySelector('textarea')!;
+    expect(rootEl.querySelector(`label[for="${textarea.id}"]`)?.textContent).toBe('Or write an answer');
+  });
+
+  it('names each row by its kind and question, and draws the kind as a word', () => {
+    const { rootEl } = setup([entry(item('one', { dueAt: '2026-12-01' }))]);
+
+    expect(header(rootEl, 'one').getAttribute('aria-label')).toBe('New. Decision: Question one?');
+    const meta = rootEl.querySelector('[data-item-id="one"] .grimoire-inbox-row-meta')!.textContent;
+    expect(meta).toBe('Decision · PM · agent-bridge · Overdue since 2026-12-01');
+  });
+
+  it('counts what waits in a live region, in the heading and in each lane', () => {
+    const { rootEl, setEntries } = setup([
+      entry(item('one')),
+      entry(item('two', { origin: { ...item('x').origin, projectId: 'p1' } })),
+    ]);
+    const count = rootEl.querySelector('.grimoire-inbox-count')!;
+
+    expect(count.getAttribute('aria-live')).toBe('polite');
+    expect(count.textContent).toBe('2 unanswered');
+    expect([...rootEl.querySelectorAll('.grimoire-inbox-lane-heading')].map(el => el.textContent))
+      .toEqual(['Vault1 open', 'Alpha1 open']);
+
+    setEntries([entry(item('one'))]);
+    expect(rootEl.querySelector('.grimoire-inbox-count')).toBe(count);
+    expect(count.textContent).toBe('1 unanswered');
+  });
+
+  it('opens a row in place, as a labelled group of choices, and moves focus to the first choice', () => {
+    const { rootEl } = setup([entry(item('one'))]);
+
+    header(rootEl, 'one').click();
+
+    const card = rootEl.querySelector('.grimoire-inbox-card')!;
+    expect(card.getAttribute('role')).toBe('group');
+    expect(document.getElementById(card.getAttribute('aria-labelledby')!)?.textContent).toBe('Question one?');
+    expect(header(rootEl, 'one').getAttribute('aria-expanded')).toBe('true');
+    const group = card.querySelector('[role="radiogroup"]')!;
+    const choices = [...group.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+    expect(choices.map(choice => choice.getAttribute('aria-checked'))).toEqual(['false', 'false']);
+    expect(choices[0].textContent).toContain('Recommended');
+    expect(choices[0].querySelector('.grimoire-inbox-opt-key')?.textContent).toBe('1');
+    expect(document.activeElement).toBe(choices[0]);
+    expect(card.querySelector('.grimoire-inbox-hints')?.textContent).toBe('↑↓ navigate · 1–6 choose · ⏎ send · esc close');
+  });
+
+  it('chooses by number and by arrow, and sends on Enter', async () => {
+    const { rootEl, deps } = setup([entry(item('one')), entry(item('two', { createdAt: 1 }))]);
+    header(rootEl, 'one').click();
+    const choices = () => [...rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')];
+
+    key(document.activeElement!, '2');
+    expect(choices().map(choice => choice.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+    key(document.activeElement!, 'ArrowUp');
+    expect(choices().map(choice => choice.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    expect(document.activeElement).toBe(choices()[0]);
+    expect(deps.answer).not.toHaveBeenCalled();
+
+    key(document.activeElement!, 'Enter');
+    await flush();
+
+    expect(deps.answer).toHaveBeenCalledWith('one', { optionId: 'a' });
+    // Focus goes to the next open row, never to the body.
+    expect(document.activeElement).toBe(header(rootEl, 'two'));
+  });
+
+  it('does not send when a choice is pressed with the mouse', () => {
+    const { rootEl, deps } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+
+    rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[1].click();
+
+    expect(deps.answer).not.toHaveBeenCalled();
+    expect(rootEl.querySelectorAll('.grimoire-inbox-card button[role="radio"]')[1].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('sends a choice together with a written note, and then says the answer is only saved', async () => {
+    const { rootEl, deps } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+    rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[1].click();
+    const textarea = rootEl.querySelector('textarea')!;
+    textarea.value = 'but log it';
+    textarea.dispatchEvent(new Event('input'));
+
+    rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-primary-action')!.click();
+    await flush();
+
+    expect(deps.answer).toHaveBeenCalledWith('one', { optionId: 'b', text: 'but log it' });
+    const row = rootEl.querySelector('[data-item-id="one"]')!;
+    expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Saved. Not yet sent to the thread');
+    expect(row.querySelector('.grimoire-inbox-row-answer')?.textContent).toBe('Chosen: Fail fast · Written: but log it');
+    // No open row is left, so focus lands on the heading.
+    expect(document.activeElement).toBe(rootEl.querySelector('.grimoire-inbox-heading'));
+  });
+
+  it('sends from the text field with Mod+Enter and keeps typed digits as text', async () => {
+    const { rootEl, deps } = setup([entry(item('one', { options: [], allowFreeform: true }))]);
+    header(rootEl, 'one').click();
+    const textarea = rootEl.querySelector('textarea')!;
+    expect(document.activeElement).toBe(textarea);
+
+    key(textarea, '1');
+    textarea.value = 'Use 3 retries';
+    textarea.dispatchEvent(new Event('input'));
+    key(textarea, 'Enter');
+    expect(deps.answer).not.toHaveBeenCalled();
+    key(textarea, 'Enter', { ctrlKey: true });
+    await flush();
+
+    expect(deps.answer).toHaveBeenCalledWith('one', { text: 'Use 3 retries' });
+    expect(rootEl.querySelector('label')).toBeNull();
+  });
+
+  it('asks for a choice or text instead of sending nothing', () => {
+    const { rootEl, deps } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+
+    rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-primary-action')!.click();
+
+    expect(deps.answer).not.toHaveBeenCalled();
+    expect(rootEl.querySelector('.grimoire-inbox-error')?.textContent).toBe('Choose an option or write an answer.');
+  });
+
+  it('keeps the card and the draft when saving fails, and says why', async () => {
+    const { rootEl } = setup([entry(item('one'))], {
+      answer: jest.fn(async () => ({ ok: false as const, message: 'disk full' })),
+    });
+    header(rootEl, 'one').click();
+    const textarea = rootEl.querySelector('textarea')!;
+    textarea.value = 'later';
+    textarea.dispatchEvent(new Event('input'));
+
+    rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-primary-action')!.click();
+    await flush();
+
+    expect(rootEl.querySelector('.grimoire-inbox-error')?.textContent).toBe('The answer was not saved: disk full');
+    expect(rootEl.querySelector('textarea')?.value).toBe('later');
+    expect(rootEl.querySelector<HTMLButtonElement>('button.grimoire-primary-action')?.disabled).toBe(false);
+  });
+
+  it('offers one filled action, and "Not needed" as a plain button that dismisses', async () => {
+    const { rootEl, deps } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+
+    const filled = rootEl.querySelectorAll('.grimoire-inbox-card .grimoire-primary-action, .grimoire-inbox-card .mod-cta');
+    expect(filled).toHaveLength(1);
+    expect(filled[0].textContent).toBe('Send answer');
+    const dismiss = rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card .grimoire-inbox-dismiss')!;
+    expect(dismiss.textContent).toBe('Not needed');
+    dismiss.click();
+    await flush();
+
+    expect(deps.dismiss).toHaveBeenCalledWith('one');
+  });
+
+  it('draws a task with its note field and Mark done', async () => {
+    const { rootEl, deps } = setup([entry(item('one', { kind: 'task', options: undefined, allowFreeform: false }))]);
+    header(rootEl, 'one').click();
+
+    expect(rootEl.querySelector('[role="radiogroup"]')).toBeNull();
+    const textarea = rootEl.querySelector('textarea')!;
+    expect(rootEl.querySelector(`label[for="${textarea.id}"]`)?.textContent).toBe('Note (optional)');
+    expect(rootEl.querySelector('.grimoire-inbox-hints')?.textContent).toBe('⏎ mark done · esc close');
+    rootEl.querySelector<HTMLButtonElement>('button.grimoire-primary-action')!.click();
+    await flush();
+
+    expect(deps.answer).toHaveBeenCalledWith('one', {});
+  });
+
+  it('closes on Escape and gives focus back to the row', () => {
+    const { rootEl } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+
+    key(document.activeElement!, 'Escape');
+
+    expect(rootEl.querySelector('.grimoire-inbox-card')).toBeNull();
+    expect(document.activeElement).toBe(header(rootEl, 'one'));
+    expect(header(rootEl, 'one').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('marks a row read once it has been opened, in memory', () => {
+    const { rootEl, deps } = setup([entry(item('one'))]);
+    expect(rootEl.querySelector('[data-item-id="one"]')?.classList.contains('is-unread')).toBe(true);
+
+    header(rootEl, 'one').click();
+
+    expect(deps.seen.has('one')).toBe(true);
+    expect(rootEl.querySelector('[data-item-id="one"]')?.classList.contains('is-unread')).toBe(false);
+  });
+
+  it('opens linked notes, and draws a link that no longer resolves as plain text', () => {
+    const { rootEl, deps } = setup([entry(item('one', { detail: '**why**', links: ['Notes/a.md#Heading', 'Gone/b.md'] }))]);
+    header(rootEl, 'one').click();
+
+    expect(rootEl.querySelector('.grimoire-inbox-detail')?.textContent).toBe('**why**');
+    const links = [...rootEl.querySelectorAll('.grimoire-inbox-link')];
+    expect(links.map(link => link.tagName)).toEqual(['BUTTON', 'SPAN']);
+    (links[0] as HTMLButtonElement).click();
+    expect(deps.openLink).toHaveBeenCalledWith('Notes/a.md#Heading');
+  });
+
+  it('keeps finished items behind one button', () => {
+    const { rootEl } = setup([
+      entry(item('open')),
+      entry(item('gone', { status: 'withdrawn', withdrawn: { at: 1, by: 'thread' } })),
+    ]);
+    expect(rootEl.querySelector('[data-item-id="gone"]')).toBeNull();
+
+    const toggle = rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-toggle')!;
+    expect(toggle.textContent).toBe('Show 1 finished');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    toggle.click();
+
+    expect(rootEl.querySelector('[data-item-id="gone"] .grimoire-inbox-row-meta')?.textContent)
+      .toContain('Withdrawn by the thread');
+    // A finished row is not a control: there is nothing left to do with it.
+    expect(rootEl.querySelector('[data-item-id="gone"] button')).toBeNull();
+  });
+
+  it('reports unreadable and set-aside files once, until dismissed', () => {
+    const { rootEl, deps, setProblems } = setup([]);
+    setProblems([
+      { path: '.grimoire/inbox/x.json', reason: 'future' },
+      { path: '.grimoire/inbox-quarantine/y.json', reason: 'quarantined' },
+    ]);
+
+    const report = rootEl.querySelector('.grimoire-inbox-problems')!;
+    expect(report.getAttribute('role')).toBe('status');
+    expect(report.textContent).toContain('2 inbox file(s) need a look');
+    expect(report.textContent).toContain('.grimoire/inbox/x.json: written by a newer Grimoire, left alone');
+    expect(report.textContent).toContain('.grimoire/inbox-quarantine/y.json: empty, moved aside');
+    report.querySelector<HTMLButtonElement>('button')!.click();
+
+    expect(deps.dismissProblems).toHaveBeenCalled();
+    expect(rootEl.querySelector('.grimoire-inbox-problems')).toBeNull();
+  });
+
+  it('says when nothing waits, when the inbox is off, and when it could not be read', () => {
+    const empty = setup([]);
+    expect(empty.rootEl.querySelector('.grimoire-inbox-note')?.textContent).toBe('Nothing is waiting for you.');
+
+    const off = setup([entry(item('one'))], { isEnabled: () => false });
+    expect(off.rootEl.querySelector('.grimoire-inbox-note')?.textContent).toContain('Human inbox is turned off');
+    expect(off.rootEl.querySelector('[data-item-id="one"]')).not.toBeNull();
+
+    const broken = setup([], { isReady: () => false });
+    expect(broken.rootEl.querySelector('.grimoire-inbox-note')?.textContent).toContain('could not be read');
+  });
+});

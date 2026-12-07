@@ -27,6 +27,8 @@ import {
 } from '../../utils/animationFrame';
 import { clearHistorySearch, type HistoryConversationOpenState } from './controllers/ConversationController';
 import { isClickInsideOverlay } from './historyOverlayClick';
+import { InboxHeaderButton } from './inbox/InboxHeaderButton';
+import { countUnanswered } from './inbox/inboxList';
 import { ProjectBar } from './projects/ProjectBar';
 import { showAddProject, showProjectActions } from './projects/projectController';
 import {
@@ -158,6 +160,7 @@ export class GrimoireView extends ItemView {
   private headerContextUsageMeter: ContextUsageMeter | null = null;
   private tabMenuButtonEl: HTMLElement | null = null;
   private historyButtonEl: HTMLElement | null = null;
+  private inboxButton: InboxHeaderButton | null = null;
 
   // Header elements
   private historyDropdown: HTMLElement | null = null;
@@ -519,6 +522,12 @@ export class GrimoireView extends ItemView {
       showWhenEmpty: true,
     });
 
+    // The way into the inbox from the chat; hidden while nothing waits.
+    this.inboxButton = new InboxHeaderButton(this.headerActionsContent, () => {
+      void this.plugin.activateInboxView();
+    });
+    this.refreshInboxCount();
+
     this.historyButtonEl = this.headerActionsContent.createDiv({ cls: 'grimoire-header-btn grimoire-history-btn' });
     this.historyButtonEl.setAttribute('role', 'button');
     this.historyButtonEl.setAttribute('tabindex', '0');
@@ -604,6 +613,12 @@ export class GrimoireView extends ItemView {
   /** Refreshes tab controls after settings that affect tab availability change. */
   refreshTabControls(): void {
     this.updateTabBarVisibility();
+  }
+
+  /** Re-reads the unanswered count onto the header's inbox button. */
+  refreshInboxCount(): void {
+    const items = this.plugin.inbox?.entries().map(entry => entry.item) ?? [];
+    this.inboxButton?.update(countUnanswered(items), this.plugin.settings.humanInboxEnabled !== false);
   }
 
   /** Re-reads `showPanelLabels` into every open tab's panel switch. */

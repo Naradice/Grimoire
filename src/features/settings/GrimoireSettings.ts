@@ -394,6 +394,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.enableAutoScroll.name',
   'settings.conversations',
   'settings.autoTitle.name',
+  'settings.humanInbox.name',
   'settings.content',
   'settings.userName.name',
   'settings.deferMathRenderingDuringStreaming.name',
@@ -2029,6 +2030,21 @@ export class GrimoireSettingTab extends PluginSettingTab {
             this.plugin.settings.enableAutoTitleGeneration = value;
             await this.plugin.saveSettings();
             this.update();
+          })
+      );
+
+    // Off, the inbox tools leave the next turn (the query fingerprint carries
+    // them); items already in the inbox stay and can still be answered.
+    new Setting(container)
+      .setName(t('settings.humanInbox.name'))
+      .setDesc(t('settings.humanInbox.desc'))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.humanInboxEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.humanInboxEnabled = value;
+            await this.plugin.saveSettings();
+            this.plugin.refreshInboxViews?.();
           })
       );
 

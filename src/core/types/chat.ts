@@ -16,6 +16,9 @@ export const VIEW_TYPE_GRIMOIRE = 'grimoire-view';
 /** The list of every open chat, on a view of its own. */
 export const VIEW_TYPE_GRIMOIRE_THREADS = 'grimoire-threads-view';
 
+/** The human inbox: what threads asked the person, on a view of its own. */
+export const VIEW_TYPE_GRIMOIRE_INBOX = 'grimoire-inbox-view';
+
 /** Supported image media types for attachments. */
 export type ImageMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
