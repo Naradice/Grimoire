@@ -920,7 +920,9 @@ export default class GrimoirePlugin extends Plugin {
       activateView: () => this.activateView(),
       whenChatViewsReady: () => this.whenChatViewsReady(),
       isProviderEnabled: providerId => providerCatalog().isEnabled(this.settings, providerId),
-      providerName: providerId => providerCatalog().displayNameOrId(providerId),
+      reportError: (id, kind, error) => {
+        this.recordDebugLog({ data: { id, kind }, error, event: 'inbox.deliveryError', level: 'warn', scope: 'plugin' });
+      },
     };
   }
 

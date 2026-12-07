@@ -1,12 +1,13 @@
 import {
   inboxDeliveryMessage,
+  inboxDeliveryWaitsForPerson,
   inboxMarker,
   type InboxTranscriptMessage,
   transcriptHasInboxMarker,
 } from '../../../core/inbox/delivery';
 import type { InboxStore } from '../../../core/inbox/InboxStore';
 import { inboxItemAwaitsDelivery } from '../../../core/inbox/transitions';
-import type { InboxDeliveryState } from '../../../core/inbox/types';
+import type { InboxDeliveryError, InboxDeliveryState } from '../../../core/inbox/types';
 
 /**
  * Puts the person's answer into the conversation that asked
@@ -66,7 +67,12 @@ export interface InboxDeliveryHost {
   /** Resolves once every chat view has finished bringing back the tabs it had. */
   whenChatViewsReady(): Promise<void>;
   isProviderEnabled(providerId: string): boolean;
-  providerName(providerId: string): string;
+  /**
+   * What an error said, for the debug log. The record keeps only the kind
+   * (`InboxDeliveryError`): an error's text is in no one's language, and may
+   * be long.
+   */
+  reportError?(id: string, kind: InboxDeliveryError, error: unknown): void;
 }
 
 export interface InboxDeliveryOptions {
@@ -77,21 +83,6 @@ export interface InboxDeliveryOptions {
 export type InboxDeliveryOutcome = InboxDeliveryState | 'none';
 
 const DEFAULT_POLL_MS = 500;
-
-export const DELIVERY_ERRORS = {
-  closed: 'The tab was closed before the answer went in.',
-  notTaken: 'The thread did not take the message.',
-  noTab: 'The conversation could not be opened in a tab.',
-  notBound: 'The conversation could not be loaded into its tab.',
-  noInput: 'The tab cannot take messages.',
-  unreadable: 'A send was cut off by a restart, and the conversation could not be read to see whether it arrived. '
-    + 'Retry only if it did not.',
-} as const;
-
-function errorText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.length > 200 ? `${text.slice(0, 199)}…` : text;
-}
 
 export class InboxDeliverer {
   private readonly inFlight = new Map<string, Promise<InboxDeliveryOutcome>>();
@@ -120,13 +111,16 @@ export class InboxDeliverer {
    * Once per plugin start: every answer that has not reached its thread is
    * tried again, once (§6.3). One whose send a restart cut off is checked in
    * the transcript first; it is sent again only when the marker is not there.
+   * One that could not be checked waits for a person's Retry, at this start
+   * and every later one: the transcript that could not be read usually still
+   * cannot, and sending on would be a guess toward a second send.
    */
   async deliverWaiting(): Promise<void> {
     const store = this.host.inbox;
     if (!store?.isReady()) return;
     const waiting = store.entries()
       .map(entry => entry.item)
-      .filter(item => inboxItemAwaitsDelivery(item))
+      .filter(item => inboxItemAwaitsDelivery(item) && !inboxDeliveryWaitsForPerson(item))
       .sort((a, b) => (a.answer?.answeredAt ?? a.createdAt) - (b.answer?.answeredAt ?? b.createdAt));
     for (const item of waiting) {
       if (this.disposed) return;
@@ -152,7 +146,7 @@ export class InboxDeliverer {
     }
 
     if (!this.host.isProviderEnabled(item.origin.providerId)) {
-      return this.fail(store, id, `${this.host.providerName(item.origin.providerId)} is turned off in settings.`);
+      return this.fail(store, id, 'provider-off');
     }
 
     const located = await this.locateTab(conversationId);
@@ -160,7 +154,7 @@ export class InboxDeliverer {
       await store.skipDelivery(id);
       return 'skipped';
     }
-    if (!located) return this.fail(store, id, DELIVERY_ERRORS.noTab);
+    if (!located) return this.fail(store, id, 'no-tab');
     const tab = located;
 
     if (tab.state.currentConversationId !== conversationId) {
@@ -171,9 +165,9 @@ export class InboxDeliverer {
       try {
         await tab.controllers.conversationController?.switchTo(conversationId);
       } catch (error) {
-        return this.fail(store, id, `${DELIVERY_ERRORS.notBound} ${errorText(error)}`);
+        return this.fail(store, id, 'not-bound', error);
       }
-      if (tab.state.currentConversationId !== conversationId) return this.fail(store, id, DELIVERY_ERRORS.notBound);
+      if (tab.state.currentConversationId !== conversationId) return this.fail(store, id, 'not-bound');
     }
 
     if (transcriptHasInboxMarker(tab.state.messages, id)) {
@@ -182,7 +176,7 @@ export class InboxDeliverer {
     }
     const input = tab.controllers.inputController;
     if (!input || tab.state.isSwitchingConversation || tab.state.isCreatingConversation) {
-      return this.fail(store, id, DELIVERY_ERRORS.noInput);
+      return this.fail(store, id, 'no-input');
     }
 
     const begun = await store.beginDelivery(id);
@@ -214,10 +208,10 @@ export class InboxDeliverer {
       return 'delivered';
     }
     if (this.host.getHistoryHydration(conversationId)?.outcome !== 'complete') {
-      return this.fail(store, id, DELIVERY_ERRORS.unreadable);
+      return this.fail(store, id, 'unreadable');
     }
     // Not there: the interrupted attempt becomes a failed one, which may begin again.
-    await store.markDeliveryFailed(id, 'Interrupted by a restart.');
+    await store.markDeliveryFailed(id, 'interrupted');
     return null;
   }
 
@@ -284,11 +278,11 @@ export class InboxDeliverer {
       }
       // Left as `delivering`: the next start reads the transcript.
       if (this.disposed) return 'delivering';
-      if (!this.isTabOpen(tab)) return this.fail(store, id, DELIVERY_ERRORS.closed);
+      if (!this.isTabOpen(tab)) return this.fail(store, id, 'closed');
       if (!settled) continue;
-      if (failure) return this.fail(store, id, errorText(failure));
+      if (failure) return this.fail(store, id, 'send-failed', failure);
       const queued = tab.state.queue.items.some(item => item.content.includes(marker));
-      if (!queued && !tab.state.isStreaming) return this.fail(store, id, DELIVERY_ERRORS.notTaken);
+      if (!queued && !tab.state.isStreaming) return this.fail(store, id, 'not-taken');
     }
   }
 
@@ -296,8 +290,14 @@ export class InboxDeliverer {
     return new Promise(resolve => window.setTimeout(resolve, this.pollMs));
   }
 
-  private async fail(store: InboxStore, id: string, error: string): Promise<InboxDeliveryOutcome> {
-    await store.markDeliveryFailed(id, error);
+  private async fail(
+    store: InboxStore,
+    id: string,
+    kind: InboxDeliveryError,
+    error?: unknown,
+  ): Promise<InboxDeliveryOutcome> {
+    if (error !== undefined) this.host.reportError?.(id, kind, error);
+    await store.markDeliveryFailed(id, kind);
     return store.get(id)?.delivery?.state ?? 'failed';
   }
 }

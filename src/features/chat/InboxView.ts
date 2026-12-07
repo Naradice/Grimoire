@@ -1,6 +1,7 @@
 import { ItemView, MarkdownRenderer, type WorkspaceLeaf } from 'obsidian';
 
 import { getProjectLabel } from '../../core/context/projectScope';
+import { providerCatalog } from '../../core/providers/ProviderCatalog';
 import { VIEW_TYPE_GRIMOIRE_INBOX } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
@@ -59,6 +60,7 @@ export class InboxView extends ItemView {
         void plugin.deliverInboxItem(id);
         return Promise.resolve({ ok: true as const });
       },
+      providerName: providerId => providerCatalog().displayNameOrId(providerId),
       openLink: link => void this.app.workspace.openLinkText(link, '', 'tab'),
       linkExists: link => this.app.metadataCache.getFirstLinkpathDest(link.split('#')[0] ?? link, '') !== null,
       renderMarkdown: (markdown, el) => {

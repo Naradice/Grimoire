@@ -857,6 +857,17 @@
           "orphaned": "La conversación fue eliminada"
         },
         "failedReason": "Motivo: {reason}",
+        "deliveryError": {
+          "closed": "La pestaña se cerró antes de que entrara la respuesta.",
+          "notTaken": "El hilo no aceptó el mensaje.",
+          "noTab": "No se pudo abrir la conversación en una pestaña.",
+          "notBound": "No se pudo cargar la conversación en su pestaña.",
+          "noInput": "Esta pestaña no puede recibir mensajes.",
+          "providerOff": "{provider} está desactivado en la configuración.",
+          "sendFailed": "No se pudo enviar el mensaje. Los detalles están en el registro de depuración.",
+          "unreadable": "Un reinicio cortó el envío y no se pudo leer la conversación para saber si llegó. Grimoire no lo reenviará por su cuenta: revisa el hilo y reintenta solo si la respuesta no está.",
+          "interrupted": "Un reinicio cortó el envío."
+        },
         "retry": "Reintentar",
         "retryLabel": "Reintentar el envío a {thread}",
         "newItemNotice": "Un hilo te ha preguntado algo: {question}"

@@ -857,6 +857,17 @@
           "orphaned": "대화가 삭제되었습니다"
         },
         "failedReason": "이유: {reason}",
+        "deliveryError": {
+          "closed": "답이 들어가기 전에 탭이 닫혔습니다.",
+          "notTaken": "스레드가 메시지를 받지 않았습니다.",
+          "noTab": "대화를 탭에서 열 수 없습니다.",
+          "notBound": "대화를 탭에 불러올 수 없습니다.",
+          "noInput": "이 탭은 메시지를 받을 수 없습니다.",
+          "providerOff": "설정에서 {provider}이(가) 꺼져 있습니다.",
+          "sendFailed": "메시지를 보내지 못했습니다. 자세한 내용은 디버그 로그에 있습니다.",
+          "unreadable": "재시작으로 전송이 끊겼고, 대화를 읽을 수 없어 도착했는지 알 수 없습니다. Grimoire는 스스로 다시 보내지 않습니다. 스레드를 확인하고, 답이 없을 때만 다시 시도하세요.",
+          "interrupted": "재시작으로 전송이 끊겼습니다."
+        },
         "retry": "다시 시도",
         "retryLabel": "{thread}(으)로 다시 보내기",
         "newItemNotice": "스레드가 질문했습니다: {question}"

@@ -8,6 +8,7 @@ import {
   countCollapsed,
   countUnanswered,
   INBOX_ROW_STATE_LABELS,
+  inboxDeliveryErrorReason,
   type InboxLane,
   inboxRowState,
   isInboxItemOverdue,
@@ -50,6 +51,8 @@ export interface InboxPanelDeps {
   readonly dismiss: (id: string) => Promise<InboxActionResult>;
   /** Tries a failed delivery again (§6.3 step 4). */
   readonly retry: (id: string) => Promise<InboxActionResult>;
+  /** The provider's name, for a reason that names it; the id when absent. */
+  readonly providerName?: (providerId: string) => string;
   readonly openLink: (link: string) => void;
   readonly linkExists: (link: string) => boolean;
   readonly renderMarkdown: (markdown: string, el: HTMLElement) => void;
@@ -269,8 +272,11 @@ export class InboxPanel {
    * sent once by the person.
    */
   private renderFailure(row: HTMLElement, item: InboxItem): void {
-    const reason = item.delivery?.lastError;
-    if (reason) row.createDiv({ cls: 'grimoire-inbox-row-error', text: t('chat.ui.inbox.failedReason', { reason }) });
+    const said = inboxDeliveryErrorReason(item, this.deps.providerName ?? (providerId => providerId));
+    if (said) {
+      const reason = 'text' in said ? said.text : t(said.key, said.params);
+      row.createDiv({ cls: 'grimoire-inbox-row-error', text: t('chat.ui.inbox.failedReason', { reason }) });
+    }
     const retry = row.createEl('button', {
       cls: 'grimoire-inbox-retry',
       text: t('chat.ui.inbox.retry'),

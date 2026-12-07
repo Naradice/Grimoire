@@ -857,6 +857,17 @@
           "orphaned": "A conversa foi excluída"
         },
         "failedReason": "Motivo: {reason}",
+        "deliveryError": {
+          "closed": "A aba foi fechada antes de a resposta entrar.",
+          "notTaken": "O tópico não aceitou a mensagem.",
+          "noTab": "Não foi possível abrir a conversa em uma aba.",
+          "notBound": "Não foi possível carregar a conversa na aba dela.",
+          "noInput": "Esta aba não pode receber mensagens.",
+          "providerOff": "{provider} está desativado nas configurações.",
+          "sendFailed": "Não foi possível enviar a mensagem. Os detalhes estão no log de depuração.",
+          "unreadable": "Um reinício interrompeu o envio, e não foi possível ler a conversa para saber se chegou. O Grimoire não vai reenviar sozinho: confira o tópico e tente de novo só se a resposta não estiver lá.",
+          "interrupted": "Um reinício interrompeu o envio."
+        },
         "retry": "Tentar de novo",
         "retryLabel": "Tentar enviar de novo para {thread}",
         "newItemNotice": "Uma thread perguntou algo a você: {question}"

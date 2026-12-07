@@ -157,9 +157,9 @@ describe('delivery (§3.3, §6.3)', () => {
       ok: true,
       item: { delivery: { state: 'delivered', deliveredAt: T0 + 5, attempts: 1 } },
     });
-    expect(failInboxDelivery(delivering.item, 'The tab was closed.')).toMatchObject({
+    expect(failInboxDelivery(delivering.item, 'closed')).toMatchObject({
       ok: true,
-      item: { delivery: { state: 'failed', lastError: 'The tab was closed.', attempts: 1 } },
+      item: { delivery: { state: 'failed', lastError: 'closed', attempts: 1 } },
     });
   });
 
@@ -168,7 +168,7 @@ describe('delivery (§3.3, §6.3)', () => {
     if (!delivered.ok) throw new Error('expected ok');
 
     expect(delivered.item.delivery?.state).toBe('delivered');
-    expect(failInboxDelivery(delivered.item, 'late')).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(failInboxDelivery(delivered.item, 'closed')).toMatchObject({ ok: false, reason: 'not-open' });
     expect(finishInboxDelivery(delivered.item, T0 + 9)).toMatchObject({ ok: true, item: delivered.item });
   });
 

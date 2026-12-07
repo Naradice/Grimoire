@@ -857,6 +857,17 @@
           "orphaned": "对话已被删除"
         },
         "failedReason": "原因：{reason}",
+        "deliveryError": {
+          "closed": "答复送达前标签页已关闭。",
+          "notTaken": "线程没有接收这条消息。",
+          "noTab": "无法在标签页中打开该对话。",
+          "notBound": "无法将该对话加载到其标签页。",
+          "noInput": "此标签页无法接收消息。",
+          "providerOff": "{provider} 已在设置中关闭。",
+          "sendFailed": "消息发送失败。详情见调试日志。",
+          "unreadable": "重启中断了发送，且无法读取对话以确认是否已送达。Grimoire 不会自动重发：请查看线程，仅在答复不在其中时重试。",
+          "interrupted": "重启中断了发送。"
+        },
         "retry": "重试",
         "retryLabel": "重新发送给 {thread}",
         "newItemNotice": "有线程向你提问：{question}"

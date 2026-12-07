@@ -282,7 +282,7 @@ describe('InboxStore', () => {
       await store.answer('item-0', { text: 'done' });
       await store.answer('item-1', {});
       await store.beginDelivery('item-1');
-      await store.markDeliveryFailed('item-1', 'The tab was closed.');
+      await store.markDeliveryFailed('item-1', 'closed');
 
       await store.orphanConversation('conv-dev');
 
@@ -330,9 +330,9 @@ describe('InboxStore', () => {
       const { store } = await answeredItem();
       await store.beginDelivery('item-0');
 
-      await store.markDeliveryFailed('item-0', 'Claude is turned off in settings.');
+      await store.markDeliveryFailed('item-0', 'provider-off');
       expect(store.get('item-0')).toMatchObject({
-        delivery: { state: 'failed', lastError: 'Claude is turned off in settings.' },
+        delivery: { state: 'failed', lastError: 'provider-off' },
       });
 
       await expect(store.beginDelivery('item-0')).resolves.toMatchObject({

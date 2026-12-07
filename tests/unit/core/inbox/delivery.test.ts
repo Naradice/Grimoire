@@ -1,4 +1,10 @@
-import { inboxDeliveryMessage, inboxMarker, transcriptHasInboxMarker } from '@/core/inbox/delivery';
+import {
+  inboxDeliveryErrorCode,
+  inboxDeliveryMessage,
+  inboxDeliveryWaitsForPerson,
+  inboxMarker,
+  transcriptHasInboxMarker,
+} from '@/core/inbox/delivery';
 import { answerInboxItem, withdrawInboxItem } from '@/core/inbox/transitions';
 import type { InboxItem } from '@/core/inbox/types';
 
@@ -63,10 +69,22 @@ describe('the delivered message (docs/inbox-design.md §6.1)', () => {
     );
   });
 
-  it('claims no authority: nothing in it approves an action', () => {
-    const text = inboxDeliveryMessage(answered(item(), { optionId: 'a', text: 'ok' }));
+  it('claims no authority: nothing in it approves an action, for an answer, a task or a dismissal (§10)', () => {
+    const task = item({ kind: 'task', question: 'Sign in to the dashboard', options: undefined, allowFreeform: false });
+    const dismissed = withdrawInboxItem(item(), 'person', 2);
+    if (!dismissed.ok) throw new Error('expected ok');
+    // What the person wrote is theirs and is passed on as it is; the words
+    // checked are the ones Grimoire puts around it.
+    const texts = [
+      inboxDeliveryMessage(answered(item(), { optionId: 'a', text: 'ok' })),
+      inboxDeliveryMessage(answered(task, {})),
+      inboxDeliveryMessage(answered(task, { text: 'ok' })),
+      inboxDeliveryMessage(dismissed.item),
+    ];
 
-    expect(text).not.toMatch(/approv|authori[sz]|permission/i);
+    for (const text of texts) {
+      expect(text).not.toMatch(/approv|authori[sz]|permi(?:ssion|t)|allow|consent|go ahead|green.?light/i);
+    }
   });
 });
 
@@ -87,5 +105,33 @@ describe('finding the marker in a transcript (§6.3)', () => {
       { role: 'assistant', content: 'I will wait for [Grimoire inbox item-1]' },
       { role: 'user', content: '[Grimoire inbox item-10] …' },
     ], 'item-1')).toBe(false);
+  });
+});
+
+describe('the recorded reason of a failed delivery', () => {
+  it('is a code, and a reason recorded as a sentence by the first build reads as the same code', () => {
+    expect(inboxDeliveryErrorCode('unreadable')).toBe('unreadable');
+    expect(inboxDeliveryErrorCode(undefined)).toBeNull();
+    expect(inboxDeliveryErrorCode('The tab was closed before the answer went in.')).toBe('closed');
+    expect(inboxDeliveryErrorCode('The conversation could not be loaded into its tab. boom')).toBe('not-bound');
+    expect(inboxDeliveryErrorCode('Claude is turned off in settings.')).toBe('provider-off');
+    expect(inboxDeliveryErrorCode('Interrupted by a restart.')).toBe('interrupted');
+    expect(inboxDeliveryErrorCode(
+      'A send was cut off by a restart, and the conversation could not be read to see whether it arrived. '
+      + 'Retry only if it did not.',
+    )).toBe('unreadable');
+    expect(inboxDeliveryErrorCode('runtime refused')).toBeNull();
+  });
+
+  it('leaves only an unreadable failure for a person', () => {
+    const failed = (lastError: string): InboxItem => item({
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: 2 },
+      delivery: { state: 'failed', attempts: 1, lastAttemptAt: 2, lastError, deliveredAt: 0 },
+    });
+
+    expect(inboxDeliveryWaitsForPerson(failed('unreadable'))).toBe(true);
+    expect(inboxDeliveryWaitsForPerson(failed('closed'))).toBe(false);
+    expect(inboxDeliveryWaitsForPerson(failed('runtime refused'))).toBe(false);
   });
 });

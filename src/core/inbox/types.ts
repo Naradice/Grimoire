@@ -17,6 +17,30 @@ export type InboxItemStatus = 'open' | 'answered' | 'withdrawn' | 'orphaned';
 /** Delivery of an answer or a dismissal to the origin conversation (§3.3). */
 export type InboxDeliveryState = 'pending' | 'delivering' | 'delivered' | 'failed' | 'skipped';
 
+/**
+ * Why a delivery failed, as recorded. A code, so the row can say it in the
+ * person's language (`chat.ui.inbox.deliveryError.*`); never a sentence or a
+ * transcript.
+ *
+ * - `unreadable`: a send a restart cut off, in a conversation that could not
+ *   be read to see whether it arrived. Only a person sends it again (§6.3).
+ * - `interrupted`: a send a restart cut off, not in a transcript that loaded
+ *   completely; sent again at once.
+ */
+export const INBOX_DELIVERY_ERRORS = [
+  'closed',
+  'not-taken',
+  'no-tab',
+  'not-bound',
+  'no-input',
+  'provider-off',
+  'send-failed',
+  'unreadable',
+  'interrupted',
+] as const;
+
+export type InboxDeliveryError = typeof INBOX_DELIVERY_ERRORS[number];
+
 export interface InboxOption {
   /** Assigned by Grimoire: `a`, `b`, … */
   readonly id: string;
@@ -48,7 +72,10 @@ export interface InboxDelivery {
   readonly state: InboxDeliveryState;
   readonly attempts: number;
   readonly lastAttemptAt: number;
-  /** A short code or sentence, never a transcript. */
+  /**
+   * An `InboxDeliveryError` code. Read as a plain string: a record written
+   * before the codes holds a sentence, and `inboxDeliveryErrorCode` reads both.
+   */
   readonly lastError?: string;
   readonly deliveredAt: number;
 }

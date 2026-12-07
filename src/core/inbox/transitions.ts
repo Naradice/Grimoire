@@ -1,4 +1,4 @@
-import type { InboxDelivery, InboxItem } from './types';
+import type { InboxDelivery, InboxDeliveryError, InboxItem } from './types';
 
 /** Terminal items are kept this long after they end (§3.6). */
 export const INBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -133,7 +133,7 @@ export function finishInboxDelivery(item: InboxItem, at: number): InboxTransitio
 }
 
 /** The attempt did not land. Never written over a delivery that finished. */
-export function failInboxDelivery(item: InboxItem, error: string): InboxTransition {
+export function failInboxDelivery(item: InboxItem, error: InboxDeliveryError): InboxTransition {
   if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
   return { ok: true, item: { ...item, delivery: { ...item.delivery!, state: 'failed', lastError: error } } };
 }

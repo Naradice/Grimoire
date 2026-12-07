@@ -117,7 +117,6 @@ async function loadPlugin(adapter: ReturnType<typeof createDurableInMemoryVaultA
     activateView: async () => undefined,
     whenChatViewsReady: () => view.restoring,
     isProviderEnabled: () => true,
-    providerName: () => 'Claude',
   };
   const plugin = {
     settings: { humanInboxEnabled: true },

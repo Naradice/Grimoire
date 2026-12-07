@@ -857,6 +857,17 @@
           "orphaned": "Das Gespräch wurde gelöscht"
         },
         "failedReason": "Grund: {reason}",
+        "deliveryError": {
+          "closed": "Der Tab wurde geschlossen, bevor die Antwort ankam.",
+          "notTaken": "Der Thread hat die Nachricht nicht angenommen.",
+          "noTab": "Die Unterhaltung konnte nicht in einem Tab geöffnet werden.",
+          "notBound": "Die Unterhaltung konnte nicht in ihren Tab geladen werden.",
+          "noInput": "Dieser Tab kann keine Nachrichten annehmen.",
+          "providerOff": "{provider} ist in den Einstellungen ausgeschaltet.",
+          "sendFailed": "Die Nachricht konnte nicht gesendet werden. Details stehen im Debug-Log.",
+          "unreadable": "Ein Neustart hat das Senden unterbrochen, und die Unterhaltung konnte nicht gelesen werden, um zu prüfen, ob es ankam. Grimoire sendet nicht von selbst erneut: Prüfe den Thread und wiederhole nur, wenn die Antwort dort fehlt.",
+          "interrupted": "Ein Neustart hat das Senden unterbrochen."
+        },
         "retry": "Erneut versuchen",
         "retryLabel": "Erneut an {thread} senden",
         "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}"

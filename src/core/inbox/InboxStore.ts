@@ -28,7 +28,7 @@ import {
   skipInboxDelivery,
   withdrawInboxItem,
 } from './transitions';
-import type { InboxEntry, InboxItem, InboxOrigin, UnreadableInboxRecord } from './types';
+import type { InboxDeliveryError, InboxEntry, InboxItem, InboxOrigin, UnreadableInboxRecord } from './types';
 
 export const INBOX_PATH = `${GRIMOIRE_STORAGE_PATH}/inbox`;
 
@@ -202,8 +202,8 @@ export class InboxStore {
     return this.change(id, item => finishInboxDelivery(item, this.now()));
   }
 
-  /** The attempt did not land (§6.3 step 4). `error` is a short sentence, never a transcript. */
-  async markDeliveryFailed(id: string, error: string): Promise<ChangeResult> {
+  /** The attempt did not land (§6.3 step 4). `error` is the kind, a code; the row puts it in words. */
+  async markDeliveryFailed(id: string, error: InboxDeliveryError): Promise<ChangeResult> {
     return this.change(id, item => failInboxDelivery(item, error));
   }
 

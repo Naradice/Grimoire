@@ -1,4 +1,4 @@
-import type { InboxItem } from './types';
+import { INBOX_DELIVERY_ERRORS, type InboxDeliveryError, type InboxItem } from './types';
 
 /**
  * What an answer says when it reaches the thread that asked
@@ -57,4 +57,42 @@ export function transcriptHasInboxMarker(messages: readonly InboxTranscriptMessa
   const marker = inboxMarker(id);
   return messages.some(message => message.role === 'user'
     && ((message.content?.includes(marker) ?? false) || (message.displayContent?.includes(marker) ?? false)));
+}
+
+/**
+ * The sentences the first build of step 3 recorded, before reasons were codes.
+ * Read so a record it wrote is shown in the person's language and, above all,
+ * an unreadable one is still left for a person (§6.3).
+ */
+const SENTENCE_ERRORS: readonly (readonly [string, InboxDeliveryError])[] = [
+  ['The tab was closed before the answer went in.', 'closed'],
+  ['The thread did not take the message.', 'not-taken'],
+  ['The conversation could not be opened in a tab.', 'no-tab'],
+  ['The conversation could not be loaded into its tab.', 'not-bound'],
+  ['The tab cannot take messages.', 'no-input'],
+  ['A send was cut off by a restart, and the conversation could not be read', 'unreadable'],
+  ['Interrupted by a restart.', 'interrupted'],
+];
+
+const CODES: ReadonlySet<string> = new Set(INBOX_DELIVERY_ERRORS);
+
+/**
+ * The code a recorded reason stands for, or null for a reason this build does
+ * not know (an older sentence, an outside writer's text), which is shown as it is.
+ */
+export function inboxDeliveryErrorCode(lastError: string | undefined): InboxDeliveryError | null {
+  if (lastError === undefined) return null;
+  if (CODES.has(lastError)) return lastError as InboxDeliveryError;
+  const sentence = SENTENCE_ERRORS.find(([start]) => lastError.startsWith(start));
+  if (sentence) return sentence[1];
+  if (lastError.endsWith(' is turned off in settings.')) return 'provider-off';
+  return null;
+}
+
+/**
+ * A failed delivery that waits for a person rather than the next start: the
+ * send may have arrived, and the transcript could not tell (§6.3). Retry sends it.
+ */
+export function inboxDeliveryWaitsForPerson(item: InboxItem): boolean {
+  return item.delivery?.state === 'failed' && inboxDeliveryErrorCode(item.delivery.lastError) === 'unreadable';
 }

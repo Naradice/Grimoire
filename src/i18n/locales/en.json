@@ -857,6 +857,17 @@
           "orphaned": "The conversation was deleted"
         },
         "failedReason": "Why: {reason}",
+        "deliveryError": {
+          "closed": "The tab was closed before the answer went in.",
+          "notTaken": "The thread did not take the message.",
+          "noTab": "The conversation could not be opened in a tab.",
+          "notBound": "The conversation could not be loaded into its tab.",
+          "noInput": "The tab cannot take messages.",
+          "providerOff": "{provider} is turned off in settings.",
+          "sendFailed": "Sending the message failed. The details are in the debug log.",
+          "unreadable": "A send was cut off by a restart, and the conversation could not be read to see whether it arrived. Grimoire will not send it again on its own: check the thread, and Retry only if the answer is not there.",
+          "interrupted": "A send was cut off by a restart."
+        },
         "retry": "Retry",
         "retryLabel": "Retry sending to {thread}",
         "newItemNotice": "A thread asked you something: {question}"

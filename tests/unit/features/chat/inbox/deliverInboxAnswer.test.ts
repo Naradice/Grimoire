@@ -3,9 +3,8 @@ import { createDurableInMemoryVaultAdapter } from '@test/helpers/inMemoryVaultAd
 import { VaultDurableStorage } from '@/app/storage/VaultDurableStorage';
 import { inboxMarker } from '@/core/inbox/delivery';
 import { InboxStore } from '@/core/inbox/InboxStore';
-import type { InboxOrigin } from '@/core/inbox/types';
+import type { InboxDeliveryError, InboxOrigin } from '@/core/inbox/types';
 import {
-  DELIVERY_ERRORS,
   InboxDeliverer,
   type InboxDeliveryHost,
   type InboxDeliveryTab,
@@ -13,6 +12,10 @@ import {
 } from '@/features/chat/inbox/deliverInboxAnswer';
 
 const TODAY = '2026-12-08';
+
+/** How the first build of step 3 wrote the reason, before reasons became codes. */
+const LEGACY_UNREADABLE = 'A send was cut off by a restart, and the conversation could not be read to see whether it arrived. '
+  + 'Retry only if it did not.';
 
 interface Message { role: string; content: string }
 
@@ -96,7 +99,7 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
   const manager = fakeManager(conversations, options.tabs ?? []);
   const views = [{ getTabManager: () => manager }];
   const enabled = new Set(['claude']);
-  const host: InboxDeliveryHost & { activateView: jest.Mock } = {
+  const host: InboxDeliveryHost & { activateView: jest.Mock; reportError: jest.Mock } = {
     inbox: store,
     getAllViews: () => views,
     findConversationAcrossViews: () => null,
@@ -105,7 +108,7 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
     activateView: jest.fn(async () => undefined),
     whenChatViewsReady: async () => undefined,
     isProviderEnabled: id => enabled.has(id),
-    providerName: id => (id === 'claude' ? 'Claude' : id),
+    reportError: jest.fn(),
   };
   const deliverer = new InboxDeliverer(host, { pollMs: 1 });
   return { adapter, store, conversations, manager, views, host, enabled, deliverer };
@@ -226,7 +229,7 @@ describe('delivering an answer (docs/inbox-design.md §6.2)', () => {
 
     await expect(env.deliverer.deliver(id)).resolves.toBe('failed');
 
-    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'Claude is turned off in settings.' });
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'provider-off' });
     expect(env.store.get(id)?.answer).toMatchObject({ optionId: 'a' });
     expect(env.manager.createTab).not.toHaveBeenCalled();
   });
@@ -238,7 +241,7 @@ describe('delivering an answer (docs/inbox-design.md §6.2)', () => {
 
     await expect(env.deliverer.deliver(id)).resolves.toBe('failed');
 
-    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: DELIVERY_ERRORS.noTab });
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'no-tab' });
   });
 
   it('writes the attempt before the send', async () => {
@@ -344,7 +347,7 @@ describe('a thread that is working (§6.4)', () => {
     env.manager.tabs.splice(0, 1);
 
     await expect(delivering).resolves.toBe('failed');
-    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: DELIVERY_ERRORS.closed });
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'closed' });
   });
 
   it('fails if the queued answer is removed without being sent', async () => {
@@ -360,10 +363,10 @@ describe('a thread that is working (§6.4)', () => {
     tab.state.isStreaming = false;
 
     await expect(delivering).resolves.toBe('failed');
-    expect(env.store.get(id)?.delivery?.lastError).toBe(DELIVERY_ERRORS.notTaken);
+    expect(env.store.get(id)?.delivery?.lastError).toBe('not-taken');
   });
 
-  it('records the error when the send throws', async () => {
+  it('records the kind when the send throws, and gives what the error said to the debug log', async () => {
     const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
     const tab = fakeTab(conversations, 'conv-dev');
     tab.controllers.inputController.sendMessage.mockRejectedValue(new Error('runtime refused'));
@@ -371,7 +374,8 @@ describe('a thread that is working (§6.4)', () => {
     const id = await answered(env.store);
 
     await expect(env.deliverer.deliver(id)).resolves.toBe('failed');
-    expect(env.store.get(id)?.delivery?.lastError).toBe('runtime refused');
+    expect(env.store.get(id)?.delivery?.lastError).toBe('send-failed');
+    expect(env.host.reportError).toHaveBeenCalledWith(id, 'send-failed', new Error('runtime refused'));
   });
 });
 
@@ -408,8 +412,40 @@ describe('after a restart (§6.3)', () => {
 
     await env.deliverer.deliverWaiting();
 
-    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: DELIVERY_ERRORS.unreadable });
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'unreadable' });
     expect(env.manager.createTab).not.toHaveBeenCalled();
+  });
+
+  it('leaves an answer it could not read for a person: the next start does not send it, Retry does', async () => {
+    const { env, id } = await interrupted();
+    env.host.getHistoryHydration = () => ({ outcome: 'partial' });
+    await env.deliverer.deliverWaiting();
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', attempts: 1, lastError: 'unreadable' });
+
+    // The next start: a new deliverer over the same store, the transcript still not read.
+    const restarted = new InboxDeliverer(env.host, { pollMs: 1 });
+    await restarted.deliverWaiting();
+
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', attempts: 1, lastError: 'unreadable' });
+
+    // The person read the thread and pressed Retry.
+    await expect(restarted.deliver(id)).resolves.toBe('delivered');
+    expect(env.manager.createTab).toHaveBeenCalledTimes(1);
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'delivered', attempts: 2 });
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+
+  it('reads an unreadable failure written in the earlier, sentence form the same way', async () => {
+    const env = await setup();
+    const id = await answered(env.store);
+    await env.store.beginDelivery(id);
+    await env.store.markDeliveryFailed(id, LEGACY_UNREADABLE as InboxDeliveryError);
+
+    await env.deliverer.deliverWaiting();
+
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(env.store.get(id)?.delivery?.state).toBe('failed');
   });
 
   it('retries a failed delivery once per start, and a pending one', async () => {
@@ -417,7 +453,7 @@ describe('after a restart (§6.3)', () => {
     const failedId = await answered(env.store, 'First?');
     const pendingId = await answered(env.store, 'Second?');
     await env.store.beginDelivery(failedId);
-    await env.store.markDeliveryFailed(failedId, 'The tab was closed before the answer went in.');
+    await env.store.markDeliveryFailed(failedId, 'closed');
 
     await env.deliverer.deliverWaiting();
 

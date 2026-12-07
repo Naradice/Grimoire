@@ -857,6 +857,17 @@
           "orphaned": "對話已被刪除"
         },
         "failedReason": "原因：{reason}",
+        "deliveryError": {
+          "closed": "答覆送達前分頁已關閉。",
+          "notTaken": "執行緒沒有接收這則訊息。",
+          "noTab": "無法在分頁中開啟該對話。",
+          "notBound": "無法將該對話載入其分頁。",
+          "noInput": "此分頁無法接收訊息。",
+          "providerOff": "{provider} 已在設定中關閉。",
+          "sendFailed": "訊息傳送失敗。詳情見除錯記錄。",
+          "unreadable": "重新啟動中斷了傳送，且無法讀取對話以確認是否已送達。Grimoire 不會自動重送：請查看執行緒，僅在答覆不在其中時重試。",
+          "interrupted": "重新啟動中斷了傳送。"
+        },
         "retry": "重試",
         "retryLabel": "重新傳送給 {thread}",
         "newItemNotice": "有執行緒向你提問：{question}"

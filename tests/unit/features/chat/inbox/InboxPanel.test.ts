@@ -120,8 +120,8 @@ describe('InboxPanel', () => {
 
     it('shows a failed delivery with its reason and a Retry button in words, which retries', async () => {
       const { rootEl, deps } = setup([
-        entry(answeredItem('failed', delivery('failed', { lastError: 'Claude is turned off in settings.' }))),
-      ]);
+        entry(answeredItem('failed', delivery('failed', { lastError: 'provider-off' }))),
+      ], { providerName: id => (id === 'claude' ? 'Claude' : id) });
       const row = rootEl.querySelector('[data-item-id="failed"]')!;
 
       expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Could not deliver to PM · agent-bridge');
@@ -135,6 +135,27 @@ describe('InboxPanel', () => {
       await flush();
 
       expect(deps.retry).toHaveBeenCalledWith('failed');
+    });
+
+    it('says the reason in the language the person reads, and reads a reason recorded as a sentence', () => {
+      const { rootEl } = setup([
+        entry(answeredItem('coded', delivery('failed', { lastError: 'unreadable' }))),
+        entry(answeredItem('older', delivery('failed', { lastError: 'The tab was closed before the answer went in.' }))),
+        entry(answeredItem('unknown', delivery('failed', { lastError: 'Something an outside writer said.' }))),
+      ]);
+      const reason = (id: string) => rootEl.querySelector(`[data-item-id="${id}"] .grimoire-inbox-row-error`)?.textContent;
+      expect(reason('coded')).toContain('Grimoire will not send it again on its own');
+      expect(reason('older')).toBe('Why: The tab was closed before the answer went in.');
+      expect(reason('unknown')).toBe('Why: Something an outside writer said.');
+
+      setLocale('ja');
+      try {
+        const ja = setup([entry(answeredItem('coded', delivery('failed', { lastError: 'closed' })))]);
+        expect(ja.rootEl.querySelector('[data-item-id="coded"] .grimoire-inbox-row-error')?.textContent)
+          .toBe('理由：答えが入る前にタブが閉じられました。');
+      } finally {
+        setLocale('en');
+      }
     });
 
     it('keeps focus on Retry when another item changes under it', () => {

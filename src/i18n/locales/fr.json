@@ -857,6 +857,17 @@
           "orphaned": "La conversation a été supprimée"
         },
         "failedReason": "Raison : {reason}",
+        "deliveryError": {
+          "closed": "L’onglet a été fermé avant que la réponse n’arrive.",
+          "notTaken": "Le fil n’a pas accepté le message.",
+          "noTab": "La conversation n’a pas pu s’ouvrir dans un onglet.",
+          "notBound": "La conversation n’a pas pu être chargée dans son onglet.",
+          "noInput": "Cet onglet ne peut pas recevoir de messages.",
+          "providerOff": "{provider} est désactivé dans les réglages.",
+          "sendFailed": "L’envoi du message a échoué. Les détails sont dans le journal de débogage.",
+          "unreadable": "Un redémarrage a interrompu l’envoi, et la conversation n’a pas pu être lue pour savoir s’il est arrivé. Grimoire ne le renverra pas de lui-même : vérifiez le fil, et réessayez seulement si la réponse n’y est pas.",
+          "interrupted": "Un redémarrage a interrompu l’envoi."
+        },
         "retry": "Réessayer",
         "retryLabel": "Renvoyer à {thread}",
         "newItemNotice": "Un fil vous a posé une question : {question}"

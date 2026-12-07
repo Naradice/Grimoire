@@ -1,4 +1,5 @@
-import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
+import { inboxDeliveryErrorCode } from '../../../core/inbox/delivery';
+import type { InboxDeliveryError, InboxEntry, InboxItem } from '../../../core/inbox/types';
 import type { TranslationKey } from '../../../i18n/types';
 
 /**
@@ -34,6 +35,34 @@ export const INBOX_ROW_STATE_LABELS: Record<InboxRowState, TranslationKey> = {
   withdrawn: 'chat.ui.inbox.state.withdrawn',
   orphaned: 'chat.ui.inbox.state.orphaned',
 };
+
+/** Why a delivery failed, in words: the record keeps the kind, the row says it in the person's language. */
+export const INBOX_DELIVERY_ERROR_LABELS: Record<InboxDeliveryError, TranslationKey> = {
+  'closed': 'chat.ui.inbox.deliveryError.closed',
+  'not-taken': 'chat.ui.inbox.deliveryError.notTaken',
+  'no-tab': 'chat.ui.inbox.deliveryError.noTab',
+  'not-bound': 'chat.ui.inbox.deliveryError.notBound',
+  'no-input': 'chat.ui.inbox.deliveryError.noInput',
+  'provider-off': 'chat.ui.inbox.deliveryError.providerOff',
+  'send-failed': 'chat.ui.inbox.deliveryError.sendFailed',
+  'unreadable': 'chat.ui.inbox.deliveryError.unreadable',
+  'interrupted': 'chat.ui.inbox.deliveryError.interrupted',
+};
+
+/**
+ * The reason a failed delivery's row shows: the words for a known kind, or a
+ * reason this build does not know (an outside writer's text) as it is.
+ */
+export function inboxDeliveryErrorReason(
+  item: InboxItem,
+  providerName: (providerId: string) => string,
+): { readonly key: TranslationKey; readonly params: Record<string, string> } | { readonly text: string } | null {
+  const recorded = item.delivery?.lastError;
+  if (!recorded) return null;
+  const code = inboxDeliveryErrorCode(recorded);
+  if (!code) return { text: recorded };
+  return { key: INBOX_DELIVERY_ERROR_LABELS[code], params: { provider: providerName(item.origin.providerId) } };
+}
 
 /** A due date before today. Dates are `YYYY-MM-DD`, so they compare as text. */
 export function isInboxItemOverdue(item: InboxItem, today: string): boolean {
