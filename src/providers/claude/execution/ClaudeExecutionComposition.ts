@@ -64,6 +64,7 @@ import { claudeChatUIConfig } from '@/providers/claude/ui/ClaudeChatUIConfig';
 import { getEnhancedPath,parseEnvironmentVariables } from '@/utils/env';
 import { getVaultPath } from '@/utils/path';
 
+import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
@@ -408,6 +409,8 @@ export class ClaudeExecution {
         // the query starts with, and a thread given a role later starts one that
         // has it.
         ...threadSpawnerFor(adapter),
+        // The inbox tools, asked at the same moment for the same reason.
+        ...inboxToolsFor(adapter),
         });
       },
       // Steering carries the input and nothing else: the turn it joins was
@@ -738,4 +741,21 @@ function threadSpawnerFor(
 ): { threadSpawner?: ThreadSpawner } {
   const spawner = adapter?.interactionCallbacks().threadSpawner?.();
   return spawner ? { threadSpawner: spawner } : {};
+}
+
+function inboxToolsFor(
+  adapter: {
+    interactionCallbacks(): {
+      readonly humanAsker?: () => HumanAsker | null;
+      readonly childInboxReader?: () => ChildInboxReader | null;
+    };
+  } | undefined,
+): { humanAsker?: HumanAsker; childInboxReader?: ChildInboxReader } {
+  const callbacks = adapter?.interactionCallbacks();
+  const humanAsker = callbacks?.humanAsker?.();
+  const childInboxReader = callbacks?.childInboxReader?.();
+  return {
+    ...(humanAsker ? { humanAsker } : {}),
+    ...(childInboxReader ? { childInboxReader } : {}),
+  };
 }

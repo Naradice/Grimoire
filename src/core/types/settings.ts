@@ -293,6 +293,11 @@ export interface GrimoireSettings {
    */
   showPanelLabels: boolean;
   enableAutoScroll: boolean;
+  /**
+   * Whether Claude threads may register questions for the person in the
+   * Grimoire inbox (`ask_human`). On by default.
+   */
+  humanInboxEnabled: boolean;
   deferMathRenderingDuringStreaming: boolean;
   chatViewPlacement: ChatViewPlacement;
 

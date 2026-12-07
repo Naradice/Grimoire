@@ -1,0 +1,274 @@
+import { createDurableInMemoryVaultAdapter } from '@test/helpers/inMemoryVaultAdapter';
+
+import { VaultDurableStorage } from '@/app/storage/VaultDurableStorage';
+import { INBOX_PATH, InboxStore } from '@/core/inbox/InboxStore';
+import type { InboxOrigin } from '@/core/inbox/types';
+import type { DurableStorage } from '@/core/persistence/DurableStorage';
+
+const DAY = 24 * 60 * 60 * 1000;
+const T0 = Date.UTC(2026, 11, 7, 3);
+const TODAY = '2026-12-07';
+
+const origin: InboxOrigin = {
+  conversationId: 'conv-dev',
+  providerId: 'claude',
+  threadTitle: 'Developer · T-004',
+  parentConversationId: 'conv-pm',
+};
+
+function setup(files: Record<string, string> = {}) {
+  const adapter = createDurableInMemoryVaultAdapter(files);
+  const storage = new VaultDurableStorage(adapter);
+  let clock = T0;
+  let ids = 0;
+  const store = new InboxStore(storage, { now: () => clock, newId: () => `item-${ids++}` });
+  return {
+    adapter,
+    storage,
+    store,
+    advance(ms: number) { clock += ms; },
+    second: () => new InboxStore(storage, { now: () => clock, newId: () => `other-${ids++}` }),
+  };
+}
+
+function path(id: string): string {
+  return `${INBOX_PATH}/${id}.json`;
+}
+
+describe('InboxStore', () => {
+  it('refuses as unavailable before it has been loaded', async () => {
+    const { store } = setup();
+
+    await expect(store.register({ kind: 'task', question: 'Log in' }, origin, TODAY))
+      .resolves.toMatchObject({ ok: false, reason: 'unavailable' });
+  });
+
+  it('writes one enveloped file per item', async () => {
+    const { store, adapter } = setup();
+    await store.load();
+
+    const outcome = await store.register(
+      { kind: 'decision', question: 'Which retry policy?', options: [{ label: 'A' }, { label: 'B' }] },
+      origin,
+      TODAY,
+    );
+
+    expect(outcome).toMatchObject({ ok: true, id: 'item-0', duplicate: false });
+    const record = JSON.parse(adapter.files.get(path('item-0'))!);
+    expect(record).toMatchObject({
+      schemaVersion: 1,
+      recordId: 'item-0',
+      revision: 1,
+      updatedAt: T0,
+      payload: {
+        id: 'item-0',
+        kind: 'decision',
+        status: 'open',
+        question: 'Which retry policy?',
+        options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+        origin,
+      },
+    });
+  });
+
+  it('reads back what an earlier start wrote', async () => {
+    const first = setup();
+    await first.store.load();
+    await first.store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+    const reopened = first.second();
+    await reopened.load();
+
+    expect(reopened.entries().map(entry => entry.item.question)).toEqual(['Log in']);
+  });
+
+  it('returns the existing id for a duplicate question and writes nothing new', async () => {
+    const { store, adapter } = setup();
+    await store.load();
+    await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+    const again = await store.register({ kind: 'task', question: '  log IN ' }, origin, TODAY);
+
+    expect(again).toMatchObject({ ok: true, id: 'item-0', duplicate: true });
+    expect([...adapter.files.keys()].filter(key => key.startsWith(INBOX_PATH))).toEqual([path('item-0')]);
+  });
+
+  it('counts registrations that arrive together against the limit', async () => {
+    const { store } = setup();
+    await store.load();
+
+    const outcomes = await Promise.all(Array.from({ length: 12 }, (_, index) => (
+      store.register({ kind: 'task', question: `Task ${index}` }, origin, TODAY)
+    )));
+
+    expect(outcomes.filter(outcome => outcome.ok)).toHaveLength(10);
+    expect(outcomes.filter(outcome => !outcome.ok && outcome.reason === 'limit-thread')).toHaveLength(2);
+  });
+
+  describe('withdraw', () => {
+    it('withdraws an open item of the calling conversation', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+      await expect(store.withdraw('item-0', 'conv-dev')).resolves.toEqual({ ok: true, id: 'item-0' });
+
+      const record = JSON.parse(adapter.files.get(path('item-0'))!);
+      expect(record).toMatchObject({ revision: 2, payload: { status: 'withdrawn', withdrawn: { by: 'thread' } } });
+    });
+
+    it('changes nothing for another conversation\'s item or an unknown id', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+      const before = adapter.files.get(path('item-0'));
+
+      await expect(store.withdraw('item-0', 'conv-someone-else')).resolves.toMatchObject({ ok: false, reason: 'not-yours' });
+      await expect(store.withdraw('missing', 'conv-dev')).resolves.toMatchObject({ ok: false, reason: 'not-found' });
+      expect(adapter.files.get(path('item-0'))).toBe(before);
+    });
+
+    it('does not clobber an answer written by another writer since the store last read', async () => {
+      const { store, adapter, second } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+      // Another writer (a second store over the same files) answers it.
+      const other = second();
+      await other.load();
+      await expect(other.answer('item-0', { text: 'done' })).resolves.toMatchObject({ ok: true });
+
+      await expect(store.withdraw('item-0', 'conv-dev')).resolves.toMatchObject({ ok: false, reason: 'not-open' });
+      const record = JSON.parse(adapter.files.get(path('item-0'))!);
+      expect(record).toMatchObject({ revision: 2, payload: { status: 'answered', answer: { text: 'done' } } });
+    });
+
+    it('re-reads and decides again when a write lands between its read and its write', async () => {
+      const { storage, adapter } = setup();
+      let interfere: (() => Promise<void>) | null = null;
+      const racing: DurableStorage = {
+        read: path => storage.read(path),
+        writeAtomic: (path, content) => storage.writeAtomic(path, content),
+        remove: path => storage.remove(path),
+        list: prefix => storage.list(prefix),
+        compareAndSwap: async (path, expected, next) => {
+          if (interfere) {
+            const run = interfere;
+            interfere = null;
+            await run();
+          }
+          return storage.compareAndSwap(path, expected, next);
+        },
+      };
+      const store = new InboxStore(racing, { now: () => T0, newId: () => 'item-0' });
+      await store.load();
+      await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+      const other = new InboxStore(storage, { now: () => T0 + 1, newId: () => 'unused' });
+      await other.load();
+      interfere = async () => { await other.answer('item-0', { text: 'done meanwhile' }); };
+
+      await expect(store.withdraw('item-0', 'conv-dev')).resolves.toMatchObject({ ok: false, reason: 'not-open' });
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        payload: { status: 'answered', answer: { text: 'done meanwhile' } },
+      });
+    });
+  });
+
+  describe('records this build cannot read', () => {
+    const future = JSON.stringify({
+      schemaVersion: 2,
+      recordId: 'item-future',
+      revision: 1,
+      updatedAt: T0,
+      payload: { id: 'item-future', something: 'new' },
+    });
+
+    it('lists a newer version as unreadable and never writes to it', async () => {
+      const { store, adapter } = setup({ [path('item-future')]: future });
+      await store.load();
+
+      expect(store.entries()).toEqual([]);
+      expect(store.unreadable()).toEqual([{ id: 'item-future', reason: 'future', path: path('item-future') }]);
+      await expect(store.withdraw('item-future', 'conv-dev')).resolves.toMatchObject({ ok: false, reason: 'unavailable' });
+      await store.sweep();
+      expect(adapter.files.get(path('item-future'))).toBe(future);
+    });
+
+    it('lists a record that fails validation as unreadable and leaves it where it is', async () => {
+      const broken = JSON.stringify({ schemaVersion: 1, recordId: 'item-bad', revision: 1, updatedAt: T0, payload: { id: 'item-bad' } });
+      const { store, adapter } = setup({ [path('item-bad')]: broken });
+      await store.load();
+
+      expect(store.unreadable()).toEqual([expect.objectContaining({ id: 'item-bad', reason: 'corrupt' })]);
+      expect(adapter.files.get(path('item-bad'))).toBe(broken);
+      // The store still takes new items.
+      await expect(store.register({ kind: 'task', question: 'Log in' }, origin, TODAY)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  describe('retention', () => {
+    it('deletes items that ended more than 30 days ago and keeps the rest', async () => {
+      const env = setup();
+      await env.store.load();
+      await env.store.register({ kind: 'task', question: 'Withdrawn' }, origin, TODAY);
+      await env.store.register({ kind: 'task', question: 'Still open' }, origin, TODAY);
+      await env.store.register({ kind: 'task', question: 'Answered, not sent' }, origin, TODAY);
+      await env.store.withdraw('item-0', 'conv-dev');
+      await env.store.answer('item-2', { text: 'ok' });
+
+      env.advance(31 * DAY);
+      const reopened = env.second();
+      await reopened.load();
+      const removed = await reopened.sweep();
+
+      expect(removed).toEqual(['item-0']);
+      expect(env.adapter.files.has(path('item-0'))).toBe(false);
+      expect(reopened.entries().map(entry => entry.item.id).sort()).toEqual(['item-1', 'item-2']);
+    });
+  });
+
+  describe('a deleted conversation', () => {
+    it('marks its open items orphaned and removes its finished ones at once', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Open one' }, origin, TODAY);
+      await store.register({ kind: 'task', question: 'Withdrawn one' }, origin, TODAY);
+      await store.register({ kind: 'task', question: 'Someone else' }, { ...origin, conversationId: 'conv-other' }, TODAY);
+      await store.withdraw('item-1', 'conv-dev');
+
+      await store.orphanConversation('conv-dev');
+
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({ payload: { status: 'orphaned' } });
+      expect(adapter.files.has(path('item-1'))).toBe(false);
+      expect(JSON.parse(adapter.files.get(path('item-2'))!)).toMatchObject({ payload: { status: 'open' } });
+    });
+  });
+
+  describe('children', () => {
+    it('summarises the items whose origin names the caller as parent', async () => {
+      const { store } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'From my child' }, origin, TODAY);
+      await store.register({ kind: 'task', question: 'From a stranger' }, { ...origin, conversationId: 'c2', parentConversationId: 'conv-x' }, TODAY);
+
+      const status = store.childStatus('conv-pm', undefined);
+
+      expect(status.text).toContain('From my child');
+      expect(status.text).not.toContain('From a stranger');
+      expect(status.cursor).toBe(T0);
+    });
+  });
+
+  it('tells listeners when an item changes', async () => {
+    const { store } = setup();
+    await store.load();
+    const listener = jest.fn();
+    store.onChange(listener);
+
+    await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+    await store.withdraw('item-0', 'conv-dev');
+
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+});

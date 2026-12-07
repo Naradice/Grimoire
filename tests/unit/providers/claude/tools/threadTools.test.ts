@@ -1,4 +1,10 @@
-import { createThreadToolServer, START_THREAD_TOOL } from '@/providers/claude/tools/threadTools';
+import type { ThreadSpawner } from '@/core/threads/threadSpawn';
+import { createGrimoireToolServer } from '@/providers/claude/tools/grimoireTools';
+import { START_THREAD_TOOL } from '@/providers/claude/tools/threadTools';
+
+function createThreadToolServer(spawn: ThreadSpawner) {
+  return createGrimoireToolServer({ threadSpawner: spawn });
+}
 
 interface FakeServer {
   name: string;

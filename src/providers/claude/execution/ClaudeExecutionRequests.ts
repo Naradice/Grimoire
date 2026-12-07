@@ -4,6 +4,7 @@ import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { createStopSubagentHook } from '@/providers/claude/hooks/SubagentHooks';
 
+import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { ImageAttachment } from '../../../core/types';
 import {
@@ -51,6 +52,10 @@ export interface ClaudeExecutionRequest {
    * given after the first message changes what the next query offers.
    */
   readonly threadSpawner?: ThreadSpawner;
+  /** The human inbox tools, per turn for the same reason: the setting can change between turns. */
+  readonly humanAsker?: HumanAsker;
+  /** `inbox_status`, offered where `start_thread` is. */
+  readonly childInboxReader?: ChildInboxReader;
 }
 
 /**
@@ -103,9 +108,12 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
     const externalContextPaths = request.externalContextPaths
       ? [...request.externalContextPaths]
       : undefined;
-    const context = request.threadSpawner
-      ? { ...environment.context, threadSpawner: request.threadSpawner }
-      : environment.context;
+    const context = {
+      ...environment.context,
+      ...(request.threadSpawner ? { threadSpawner: request.threadSpawner } : {}),
+      ...(request.humanAsker ? { humanAsker: request.humanAsker } : {}),
+      ...(request.childInboxReader ? { childInboxReader: request.childInboxReader } : {}),
+    };
     const config = QueryOptionsBuilder.buildPersistentQueryConfig(
       context,
       externalContextPaths,
@@ -244,6 +252,8 @@ function restartFingerprint(config: {
   readonly externalContextPaths: readonly string[];
   readonly projectKey: string;
   readonly threadTools?: boolean;
+  readonly humanTools?: boolean;
+  readonly inboxStatusTool?: boolean;
 }): string {
   return createHash('sha256').update([
     config.systemPromptKey,
@@ -256,6 +266,8 @@ function restartFingerprint(config: {
     [...config.externalContextPaths].join('|'),
     config.projectKey,
     String(config.threadTools === true),
+    String(config.humanTools === true),
+    String(config.inboxStatusTool === true),
   ].join(' ')).digest('hex');
 }
 

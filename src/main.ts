@@ -32,7 +32,9 @@ import {
   type LocalShellCommandOutcome,
 } from './app/execution/local/LocalShellExecution';
 import { DEFAULT_GRIMOIRE_SETTINGS } from './app/settings/defaultSettings';
+import { quarantineEmptyInboxRecords } from './app/storage/quarantineEmptyControlRecords';
 import { SharedStorageService } from './app/storage/SharedStorageService';
+import { VaultDurableStorage } from './app/storage/VaultDurableStorage';
 import { hydrateImageAttachments } from './core/attachments/hydrateImages';
 import type { UnreadableConversation } from './core/bootstrap/SessionStorage';
 import {
@@ -49,6 +51,7 @@ import { ConversationAlreadyExistsError } from './core/conversations/Conversatio
 import { isSessionClaimed } from './core/conversations/sessionClaims';
 import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogService';
 import type { LocalShellInvocation } from './core/execution/local/LocalShellBackend';
+import { InboxStore } from './core/inbox/InboxStore';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -133,6 +136,12 @@ function formatHistoryModelFallbackLabel(model: string): string {
 export default class GrimoirePlugin extends Plugin {
   settings!: GrimoireSettings;
   storage!: SharedAppStorage;
+  /**
+   * The human inbox (`.grimoire/inbox/`). Null until it has been read at load;
+   * a store that failed to read stays not ready and its tools refuse as
+   * unavailable rather than guessing.
+   */
+  inbox: InboxStore | null = null;
   private conversations: Conversation[] = [];
   private unloadedConversations = new Map<string, ConversationMeta>();
   private readonly conversationLoads = new Map<string, Promise<Conversation | null>>();
@@ -184,6 +193,7 @@ export default class GrimoirePlugin extends Plugin {
   async onload() {
     try {
       await this.loadSettings();
+      await this.startHumanInbox();
       this.followRenamedProjectFolders();
       await this.startExecutionKernel();
       this.startProviderWorkspaces();
@@ -1410,7 +1420,52 @@ export default class GrimoirePlugin extends Plugin {
       }
     }
 
+    await this.orphanInboxItems(id);
     await this.deleteConversationControlRecords(id);
+  }
+
+  /**
+   * Reads the human inbox once, after setting aside files that hold nothing and
+   * removing items that ended more than 30 days ago (docs/inbox-design.md §3.4,
+   * §3.6). Reported, never thrown: the plugin works without it.
+   */
+  private async startHumanInbox(): Promise<void> {
+    const adapter = this.storage.getAdapter();
+    const store = new InboxStore(new VaultDurableStorage(adapter));
+    this.inbox = store;
+    try {
+      const quarantined = await quarantineEmptyInboxRecords(adapter);
+      if (quarantined.length > 0) {
+        this.recordDebugLog({
+          data: { count: quarantined.length },
+          event: 'inbox.quarantined',
+          level: 'warn',
+          scope: 'plugin',
+        });
+      }
+      await store.load();
+      const removed = await store.sweep();
+      const unreadable = store.unreadable();
+      if (removed.length > 0 || unreadable.length > 0) {
+        this.recordDebugLog({
+          data: { removed: removed.length, unreadable: unreadable.map(record => record.path) },
+          event: 'inbox.loaded',
+          level: unreadable.length > 0 ? 'warn' : 'info',
+          scope: 'plugin',
+        });
+      }
+    } catch (error) {
+      this.recordDebugLog({ error, event: 'inbox.loadFailed', level: 'warn', scope: 'plugin' });
+    }
+  }
+
+  /** A deleted conversation's open inbox items can no longer be answered to it (§3.6). */
+  private async orphanInboxItems(conversationId: string): Promise<void> {
+    try {
+      await this.inbox?.orphanConversation(conversationId);
+    } catch (error) {
+      this.recordDebugLog({ error, event: 'inbox.orphanFailed', level: 'warn', scope: 'plugin' });
+    }
   }
 
   /**

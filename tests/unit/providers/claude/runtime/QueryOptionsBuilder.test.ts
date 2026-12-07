@@ -369,6 +369,57 @@ describe('QueryOptionsBuilder', () => {
       expect(QueryOptionsBuilder.buildPersistentQueryConfig(base).threadTools).toBe(false);
     });
 
+    it('offers ask_human to a thread with no role, without start_thread', () => {
+      const base = { ...createMockContext(), abortController: new AbortController(), hooks: {} };
+      const humanAsker = { ask: jest.fn(), withdraw: jest.fn() };
+
+      const options = QueryOptionsBuilder.buildPersistentQueryOptions({ ...base, humanAsker });
+
+      expect(options.mcpServers?.grimoire).toBeDefined();
+      expect(options.allowedTools).toEqual(expect.arrayContaining([
+        'mcp__grimoire__ask_human',
+        'mcp__grimoire__withdraw_human_request',
+      ]));
+      expect(options.allowedTools).not.toContain('mcp__grimoire__start_thread');
+      expect(options.allowedTools).not.toContain('mcp__grimoire__inbox_status');
+    });
+
+    it('offers inbox_status only where a child inbox reader is given', () => {
+      const base = { ...createMockContext(), abortController: new AbortController(), hooks: {} };
+
+      const options = QueryOptionsBuilder.buildPersistentQueryOptions({
+        ...base,
+        threadSpawner: jest.fn(),
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+        childInboxReader: jest.fn(),
+      });
+
+      expect(options.allowedTools).toEqual(expect.arrayContaining([
+        'mcp__grimoire__start_thread',
+        'mcp__grimoire__ask_human',
+        'mcp__grimoire__inbox_status',
+      ]));
+    });
+
+    it('restarts the query when the inbox tools come or go', () => {
+      const base = createMockContext();
+      const withInbox = QueryOptionsBuilder.buildPersistentQueryConfig({
+        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+      });
+      const withReader = QueryOptionsBuilder.buildPersistentQueryConfig({
+        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn() }, childInboxReader: jest.fn(),
+      });
+      const without = QueryOptionsBuilder.buildPersistentQueryConfig(base);
+
+      expect(withInbox.humanTools).toBe(true);
+      expect(without.humanTools).toBe(false);
+      expect(withReader.inboxStatusTool).toBe(true);
+      expect(withInbox.inboxStatusTool).toBe(false);
+      expect(QueryOptionsBuilder.needsRestart(without, withInbox)).toBe(true);
+      expect(QueryOptionsBuilder.needsRestart(withInbox, withReader)).toBe(true);
+      expect(QueryOptionsBuilder.needsRestart(withInbox, { ...withInbox })).toBe(false);
+    });
+
     it('maps full_access to bypassPermissions', () => {
       const ctx = {
         ...createMockContext({

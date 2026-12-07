@@ -118,6 +118,7 @@ describe('types.ts', () => {
         tabBarPosition: 'header',
         showPanelLabels: false,
         enableAutoScroll: true,
+        humanInboxEnabled: true,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {
@@ -185,6 +186,7 @@ describe('types.ts', () => {
         tabBarPosition: 'header',
         showPanelLabels: false,
         enableAutoScroll: true,
+        humanInboxEnabled: true,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {
@@ -253,6 +255,7 @@ describe('types.ts', () => {
         tabBarPosition: 'header',
         showPanelLabels: false,
         enableAutoScroll: false,
+        humanInboxEnabled: true,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {
