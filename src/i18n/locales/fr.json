@@ -842,6 +842,7 @@
         "problemQuarantined": "{path} : vide, mis de côté",
         "problemsDismiss": "Ignorer",
         "headerButton": "Boîte de réception : {count} sans réponse",
+        "headerButtonHeld": "Boîte de réception : {count} sans réponse, {held} pas encore envoyé(s)",
         "waiting": "En attente de la personne : {question}",
         "waitingMore": "En attente de la personne : {question} (+{count} autres)",
         "state": {
@@ -849,6 +850,8 @@
           "overdue": "En retard",
           "saved": "En attente d’envoi à {thread}",
           "dismissed": "Marqué comme inutile. En attente d’envoi à {thread}",
+          "held": "Pas encore envoyé à {thread}",
+          "heldDismissed": "Marqué comme inutile. Pas encore envoyé à {thread}",
           "sending": "Envoi à {thread}",
           "sent": "Envoyé à {thread}",
           "failed": "Impossible de remettre à {thread}",
@@ -870,6 +873,11 @@
         },
         "retry": "Réessayer",
         "retryLabel": "Renvoyer à {thread}",
+        "sendNow": "Envoyer maintenant",
+        "sendNowLabel": "Envoyer cette réponse à {thread} maintenant",
+        "heldThread": "{thread} : {count} pas encore envoyé(s)",
+        "sendHeld": "Envoyer {count}",
+        "sendHeldLabel": "Envoyer ensemble les réponses retenues pour {thread} ({count})",
         "newItemNotice": "Un fil vous a posé une question : {question}"
       }
     }

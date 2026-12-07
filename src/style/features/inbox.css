@@ -241,7 +241,8 @@ button.grimoire-inbox-row-header:hover {
  * Retry is the row's one action and is plain, like Not needed: the person
  * already sent the answer once; this only tries the delivery again.
  */
-button.grimoire-inbox-retry {
+button.grimoire-inbox-retry,
+button.grimoire-inbox-send-now {
   justify-self: start;
   height: var(--grimoire-hit-l);
   margin-inline-start: var(--grimoire-space-14);
@@ -255,9 +256,45 @@ button.grimoire-inbox-retry {
   cursor: pointer;
 }
 
-button.grimoire-inbox-retry:hover {
+button.grimoire-inbox-retry:hover,
+button.grimoire-inbox-send-now:hover,
+button.grimoire-inbox-send-held:hover {
   background: var(--grimoire-hover);
   color: var(--grimoire-ink);
+}
+
+/*
+ * A thread with answers not sent yet (§6.6): its name and how many, in the
+ * lane heading's muted ink, and Send N - plain, like Retry: the answers were
+ * given already; this only says when they go.
+ */
+.grimoire-inbox-held {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--grimoire-space-8);
+  padding-bottom: var(--grimoire-space-4);
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-held-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.grimoire-inbox-send-held {
+  height: var(--grimoire-hit-l);
+  padding: 0 var(--grimoire-space-10);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
 }
 
 /*

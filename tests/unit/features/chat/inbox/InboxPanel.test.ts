@@ -69,6 +69,8 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
     }),
     dismiss: jest.fn(async () => ({ ok: true as const })),
     retry: jest.fn(async () => ({ ok: true as const })),
+    sendNow: jest.fn(async () => ({ ok: true as const })),
+    sendHeld: jest.fn(async () => ({ ok: true as const })),
     openLink: jest.fn(),
     linkExists: link => link.startsWith('Notes/'),
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
@@ -209,6 +211,71 @@ describe('InboxPanel', () => {
       const { rootEl } = setup([entry(answeredItem('sent', delivery('delivered')))]);
 
       expect(rootEl.querySelector('button.grimoire-inbox-retry')).toBeNull();
+    });
+  });
+
+  describe('held answers (docs/inbox-design.md §6.6)', () => {
+    const held = { state: 'pending' as const, attempts: 0, lastAttemptAt: 0, deliveredAt: 0, held: true as const };
+    const dev = { conversationId: 'dev', providerId: 'claude', threadTitle: 'Developer' };
+    const heldItem = (id: string, origin = dev) => item(id, {
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: 5 },
+      delivery: held,
+      origin,
+    });
+
+    it('says a held answer is not sent yet, quieted, with Send now in words', async () => {
+      const { rootEl, deps } = setup([entry(heldItem('h1')), entry(item('open', { origin: dev }))]);
+      const row = rootEl.querySelector('[data-item-id="h1"]')!;
+
+      expect(row.classList.contains('is-awaiting-delivery')).toBe(true);
+      expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Not sent yet to Developer');
+      const now = row.querySelector<HTMLButtonElement>('button.grimoire-inbox-send-now')!;
+      expect(now.textContent).toBe('Send now');
+      expect(now.getAttribute('aria-label')).toBe('Send this answer to Developer now');
+      // Never the filled action: the person already gave the answer once.
+      expect(now.classList.contains('grimoire-primary-action')).toBe(false);
+
+      now.click();
+      await flush();
+
+      expect(deps.sendNow).toHaveBeenCalledWith('h1');
+    });
+
+    it('offers Send N beside each thread with held answers, which sends that thread\'s answers', async () => {
+      const qa = { conversationId: 'qa', providerId: 'claude', threadTitle: 'QA' };
+      const { rootEl, deps } = setup([entry(heldItem('h1')), entry(heldItem('h2')), entry(heldItem('q1', qa)), entry(item('open', { origin: dev }))]);
+      const bars = [...rootEl.querySelectorAll<HTMLElement>('.grimoire-inbox-held')];
+
+      expect(bars.map(bar => bar.querySelector('.grimoire-inbox-held-label')?.textContent)).toEqual([
+        'Developer: 2 not sent yet',
+        'QA: 1 not sent yet',
+      ]);
+      const send = bars[0].querySelector<HTMLButtonElement>('button.grimoire-inbox-send-held')!;
+      expect(send.textContent).toBe('Send 2');
+      expect(send.getAttribute('aria-label')).toBe('Send the answers held for Developer, together (2)');
+
+      send.click();
+      await flush();
+
+      expect(deps.sendHeld).toHaveBeenCalledWith('dev');
+    });
+
+    it('offers neither where nothing is held', () => {
+      const { rootEl } = setup([entry(item('open'))]);
+
+      expect(rootEl.querySelector('.grimoire-inbox-held')).toBeNull();
+      expect(rootEl.querySelector('button.grimoire-inbox-send-now')).toBeNull();
+    });
+
+    it('keeps focus on Send now when another item changes under it', () => {
+      const one = entry(heldItem('h1'));
+      const { rootEl, setEntries } = setup([one, entry(item('open', { origin: dev }))]);
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-send-now')!.focus();
+
+      setEntries([one, entry(item('open', { origin: dev })), entry(item('new'))]);
+
+      expect(document.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-send-now'));
     });
   });
 

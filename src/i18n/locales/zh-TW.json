@@ -842,6 +842,7 @@
         "problemQuarantined": "{path}：為空，已移到一旁",
         "problemsDismiss": "關閉",
         "headerButton": "收件匣：{count} 則未回答",
+        "headerButtonHeld": "收件匣：{count} 則未回答，{held} 則尚未傳送",
         "waiting": "等待使用者回答：{question}",
         "waitingMore": "等待使用者回答：{question}（另有 {count} 則）",
         "state": {
@@ -849,6 +850,8 @@
           "overdue": "已逾期",
           "saved": "等待傳送給 {thread}",
           "dismissed": "已標記為不需要。等待傳送給 {thread}",
+          "held": "尚未傳送給 {thread}",
+          "heldDismissed": "已標記為不需要。尚未傳送給 {thread}",
           "sending": "正在傳送到 {thread}",
           "sent": "已傳送到 {thread}",
           "failed": "無法送達 {thread}",
@@ -870,6 +873,11 @@
         },
         "retry": "重試",
         "retryLabel": "重新傳送給 {thread}",
+        "sendNow": "立即傳送",
+        "sendNowLabel": "立即將此回答傳送給 {thread}",
+        "heldThread": "{thread}：{count} 則尚未傳送",
+        "sendHeld": "傳送 {count} 則",
+        "sendHeldLabel": "將 {thread} 的待傳送回答一起傳送（{count} 則）",
         "newItemNotice": "有執行緒向你提問：{question}"
       }
     }

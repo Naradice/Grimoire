@@ -25,6 +25,19 @@ describe('InboxHeaderButton', () => {
     expect(button.el.querySelector('.grimoire-inbox-btn-count')?.textContent).toBe('3');
   });
 
+  it('counts answers not sent yet with the unanswered ones, and says both (docs/inbox-design.md §6.6)', () => {
+    const button = new InboxHeaderButton(document.createElement('div'), jest.fn());
+
+    button.update(0, true, 2);
+
+    expect(button.el.hidden).toBe(false);
+    expect(button.el.querySelector('.grimoire-inbox-btn-count')?.textContent).toBe('2');
+    expect(button.el.getAttribute('aria-label')).toBe('Inbox: 0 unanswered, 2 not sent yet');
+
+    button.update(1, true, 2);
+    expect(button.el.querySelector('.grimoire-inbox-btn-count')?.textContent).toBe('3');
+  });
+
   it('is hidden while the inbox is turned off', () => {
     const button = new InboxHeaderButton(document.createElement('div'), jest.fn());
 

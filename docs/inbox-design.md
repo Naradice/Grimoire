@@ -567,8 +567,9 @@ schema version does not change.
 
 **How held answers leave**, each a person's act or its direct consequence:
 
-1. **Send N** beside the thread's heading in the view: every held answer of that thread goes as
-   one message.
+1. **Send N** beside the thread's name in the view: every held answer of that thread goes as
+   one message. Lanes are projects, not threads, so the name is a line of its own at the top of
+   the lane, drawn only while the thread has something held (design-system §11.6a).
 2. **Send now** on a held row: that one answer goes alone, as the §6.1 message.
 3. **Automatically when the thread has nothing open left**: the moment the thread's last open item
    is answered, dismissed, or withdrawn by the thread, its held answers go together. So a thread

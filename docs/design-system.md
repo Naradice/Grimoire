@@ -541,6 +541,14 @@ What is new:
   `Could not deliver to <thread>` with a `Why: <reason>` line under it and a plain `Retry` button —
   plain, because the person already sent the answer once and Retry only tries the delivery again; the
   card's one filled action stays `Send answer`.
+- **Held answers** (memo §6.6). An answer is saved first and held: the row is quieted like any
+  answer on its way, says `Not sent yet to <thread>`, and offers a plain `Send now`. A thread with
+  held answers gets one line at the top of its lane — `<thread>: N not sent yet` and a plain
+  `Send N` — which sends them as one message. Both are plain for Retry's reason: the answers were
+  given already; these only say when they go. When the thread's last open item closes, what is held
+  goes by itself, and nothing is drawn for it. The header button counts held answers with the
+  unanswered items and names both in its label, so an answer the person forgot to send is not lost;
+  the view's own heading still counts unanswered items only.
 
 Where the implementation departs from the memo, deliberately:
 
@@ -566,6 +574,10 @@ Where the implementation departs from the memo, deliberately:
   card past its lane until the card took `min-width: 0`.
 - The drawing has no screen `3d` yet. The view was built from this description and the memo; the
   drawing is still to be made (it is a bundled file that is not edited by hand here).
+- The proposal behind §6.6 put `Send N` beside a thread heading. The list has no thread headings
+  (lanes are projects), so the line that holds `Send N` names the thread itself and appears only
+  while that thread has something held. The held-answer line and its buttons have not been rendered
+  against the real `app.css` yet.
 
 ### 11.7 Context management
 
