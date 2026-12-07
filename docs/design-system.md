@@ -550,6 +550,12 @@ Where the implementation departs from the memo, deliberately:
   orphaned — and the button says `Show N finished`. An answer that has not yet reached its thread
   stays in the list under the open items, because the person must be able to see that it has not
   landed, and a failed delivery is never hidden (§6.5 of the memo).
+- There is no separate `Waiting — the conversation is being reopened` line (memo §5.3). While a closed
+  thread is reopened for delivery, the row keeps what it said — `Waiting to be sent to <thread>` for a
+  new answer, the failure line during a Retry — and says `Sending to <thread>` once the conversation is
+  loaded in its tab and the send begins.
+- The `Why:` reason is recorded as a kind (a code) and put in words from the locale when the row is
+  drawn; a reason this build does not know is shown as it was recorded.
 - In the answer field, Enter is a new line and Mod+Enter sends; Enter sends from anywhere else on the
   card.
 - Rendered against the real `app.css` (§16) on both themes before this landed. The render found what
