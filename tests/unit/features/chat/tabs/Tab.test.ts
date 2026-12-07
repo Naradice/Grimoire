@@ -1873,6 +1873,44 @@ describe('Tab - Service Callbacks', () => {
       expect(() => setupServiceCallbacks(tab, plugin)).not.toThrow();
     });
 
+    /*
+     * docs/inbox-design.md §4.1: the tab is where the inbox ports start. Every
+     * thread may ask while the inbox is on; only a thread with a role note
+     * reads its children's items. Both are asked when a turn is prepared, so a
+     * role given or the setting flipped later counts at the next turn.
+     */
+    it('offers the inbox asker to every thread, and the children reader only to one with a role', async () => {
+      const { tab, plugin, service } = setupAutoTurnTest();
+      const callbacks = service.installInteractions.mock.calls[0][0];
+      const register = jest.fn().mockResolvedValue({ ok: true, id: 'item-1', title: 'Log in', duplicate: false, options: [] });
+      plugin.inbox = {
+        register,
+        withdraw: jest.fn(),
+        isReady: () => true,
+        childStatus: jest.fn().mockReturnValue({ text: 'No change since 0.', cursor: 0 }),
+      };
+      plugin.settings.humanInboxEnabled = true;
+      tab.conversationId = 'conv-1';
+      tab.state.currentConversationId = 'conv-1';
+      tab.role = undefined;
+
+      expect(callbacks.humanAsker()).not.toBeNull();
+      expect(callbacks.childInboxReader()).toBeNull();
+      await callbacks.humanAsker().ask({ kind: 'task', question: 'Log in' });
+      expect(register).toHaveBeenCalledWith(
+        { kind: 'task', question: 'Log in' },
+        expect.objectContaining({ conversationId: 'conv-1' }),
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      );
+
+      tab.role = { notePath: 'Roles/PM.md' };
+      expect(callbacks.childInboxReader()).not.toBeNull();
+
+      plugin.settings.humanInboxEnabled = false;
+      expect(callbacks.humanAsker()).toBeNull();
+      expect(callbacks.childInboxReader()).toBeNull();
+    });
+
     it('keeps Auto-approve when an ACP provider syncs full_access', () => {
       const { tab, plugin, service } = setupAutoTurnTest();
       const syncPermissionMode = service.installInteractions.mock.calls[0][0].permissionModeSync;

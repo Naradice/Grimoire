@@ -412,6 +412,52 @@ describe('Claude execution composition', () => {
     await host.dispose();
   });
 
+  /*
+   * `inboxToolsFor` (docs/inbox-design.md §4.1): the composition asks the tab's
+   * callbacks for the inbox ports as the turn is prepared, and the query is
+   * started with the tools they stand for — and without them when the tab has
+   * none to give (the inbox turned off, or no role to read children with).
+   */
+  it('starts the query with the inbox tools the tab offers, and without those it does not', async () => {
+    const withBoth = await createHarness();
+    const both = withBoth.execution.createRuntime();
+    const asker = { ask: jest.fn(), withdraw: jest.fn() };
+    const reader = jest.fn();
+    both.installInteractions({ humanAsker: () => asker, childInboxReader: () => reader });
+
+    await drain(both.query(both.prepareTurn({ text: 'ask the person' })));
+
+    expect(withBoth.startedWith[0]?.allowedTools).toEqual(expect.arrayContaining([
+      'mcp__grimoire__ask_human',
+      'mcp__grimoire__withdraw_human_request',
+      'mcp__grimoire__inbox_status',
+    ]));
+    withBoth.execution.dispose();
+    await withBoth.host.dispose();
+
+    const withAsker = await createHarness();
+    const askerOnly = withAsker.execution.createRuntime();
+    askerOnly.installInteractions({ humanAsker: () => asker, childInboxReader: () => null });
+
+    await drain(askerOnly.query(askerOnly.prepareTurn({ text: 'ask the person' })));
+
+    expect(withAsker.startedWith[0]?.allowedTools).toContain('mcp__grimoire__ask_human');
+    expect(withAsker.startedWith[0]?.allowedTools).not.toContain('mcp__grimoire__inbox_status');
+    withAsker.execution.dispose();
+    await withAsker.host.dispose();
+
+    const withNone = await createHarness();
+    const none = withNone.execution.createRuntime();
+    none.installInteractions({ humanAsker: () => null, childInboxReader: () => null });
+
+    await drain(none.query(none.prepareTurn({ text: 'just work' })));
+
+    expect(withNone.startedWith[0]?.allowedTools ?? []).not.toContain('mcp__grimoire__ask_human');
+    expect(withNone.startedWith[0]?.mcpServers?.grimoire).toBeUndefined();
+    withNone.execution.dispose();
+    await withNone.host.dispose();
+  });
+
   it('asks the tab before a tool runs, and answers the SDK with what it chose', async () => {
     const { execution, host, permissions } = await createHarness(createPlugin(), {
       askAbout: { toolName: 'Bash', input: { command: 'ls' } },
