@@ -7,8 +7,9 @@ export type InboxTransition =
   | { readonly ok: true; readonly item: InboxItem }
   | { readonly ok: false; readonly reason: 'not-open' | 'invalid'; readonly message: string };
 
-function pendingDelivery(): InboxDelivery {
-  return { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0 };
+/** What the person saves waits for them to send it, or for the thread's last open item (§6.6). */
+function heldDelivery(): InboxDelivery {
+  return { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0, held: true };
 }
 
 function notOpen(item: InboxItem): InboxTransition {
@@ -34,7 +35,7 @@ export function withdrawInboxItem(item: InboxItem, by: 'thread' | 'person', at: 
       ...item,
       status: 'withdrawn',
       withdrawn: { at, by },
-      ...(by === 'person' ? { delivery: pendingDelivery() } : {}),
+      ...(by === 'person' ? { delivery: heldDelivery() } : {}),
     },
   };
 }
@@ -67,7 +68,7 @@ export function answerInboxItem(
       ...item,
       status: 'answered',
       answer: { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), answeredAt: at },
-      delivery: pendingDelivery(),
+      delivery: heldDelivery(),
     },
   };
 }
@@ -101,7 +102,7 @@ function notDeliverable(item: InboxItem): InboxTransition {
  * The attempt is written before the send (§6.3 step 2), so a restart in the
  * middle finds `delivering` and checks the transcript rather than guessing.
  * Only a pending or failed delivery begins: one under way belongs to whoever
- * began it.
+ * began it. Beginning a held answer is sending it, so `held` is gone (§6.6).
  */
 export function beginInboxDelivery(item: InboxItem, at: number): InboxTransition {
   const delivery = item.delivery;
