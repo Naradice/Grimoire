@@ -1,7 +1,12 @@
 import {
   answerInboxItem,
+  beginInboxDelivery,
+  failInboxDelivery,
+  finishInboxDelivery,
+  inboxItemAwaitsDelivery,
   isInboxItemExpired,
   orphanInboxItem,
+  skipInboxDelivery,
   withdrawInboxItem,
 } from '@/core/inbox/transitions';
 import type { InboxItem } from '@/core/inbox/types';
@@ -103,5 +108,82 @@ describe('retention', () => {
     if (!withdrawn.ok) throw new Error('expected ok');
 
     expect(isInboxItemExpired(withdrawn.item, T0, T0 + 30 * DAY)).toBe(true);
+  });
+});
+
+describe('delivery (§3.3, §6.3)', () => {
+  function answered(): InboxItem {
+    const result = answerInboxItem(decision(), { optionId: 'a' }, T0);
+    if (!result.ok) throw new Error('expected ok');
+    return result.item;
+  }
+
+  it('an answer or a dismissal awaits delivery; an open or withdrawn item does not', () => {
+    const dismissed = withdrawInboxItem(decision(), 'person', T0);
+    const withdrawn = withdrawInboxItem(decision(), 'thread', T0);
+    if (!dismissed.ok || !withdrawn.ok) throw new Error('expected ok');
+
+    expect(inboxItemAwaitsDelivery(answered())).toBe(true);
+    expect(inboxItemAwaitsDelivery(dismissed.item)).toBe(true);
+    expect(inboxItemAwaitsDelivery(decision())).toBe(false);
+    expect(inboxItemAwaitsDelivery(withdrawn.item)).toBe(false);
+  });
+
+  it('records the attempt before the send: delivering, one more attempt, no old error', () => {
+    const failed = { ...answered(), delivery: { state: 'failed' as const, attempts: 1, lastAttemptAt: T0, lastError: 'x', deliveredAt: 0 } };
+
+    const result = beginInboxDelivery(failed, T0 + 9);
+
+    expect(result).toMatchObject({ ok: true, item: { delivery: { state: 'delivering', attempts: 2, lastAttemptAt: T0 + 9 } } });
+    expect(result.ok && result.item.delivery?.lastError).toBeUndefined();
+  });
+
+  it('will not begin a delivery that is already under way or finished', () => {
+    const delivering = beginInboxDelivery(answered(), T0);
+    if (!delivering.ok) throw new Error('expected ok');
+    const delivered = finishInboxDelivery(delivering.item, T0 + 1);
+    if (!delivered.ok) throw new Error('expected ok');
+
+    expect(beginInboxDelivery(delivering.item, T0 + 2)).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(beginInboxDelivery(delivered.item, T0 + 2)).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(beginInboxDelivery(decision(), T0 + 2)).toMatchObject({ ok: false, reason: 'not-open' });
+  });
+
+  it('marks delivered with the time, and a failure with its reason', () => {
+    const delivering = beginInboxDelivery(answered(), T0);
+    if (!delivering.ok) throw new Error('expected ok');
+
+    expect(finishInboxDelivery(delivering.item, T0 + 5)).toMatchObject({
+      ok: true,
+      item: { delivery: { state: 'delivered', deliveredAt: T0 + 5, attempts: 1 } },
+    });
+    expect(failInboxDelivery(delivering.item, 'The tab was closed.')).toMatchObject({
+      ok: true,
+      item: { delivery: { state: 'failed', lastError: 'The tab was closed.', attempts: 1 } },
+    });
+  });
+
+  it('a found marker settles a pending delivery too, and a failure never overwrites a delivery', () => {
+    const delivered = finishInboxDelivery(answered(), T0 + 5);
+    if (!delivered.ok) throw new Error('expected ok');
+
+    expect(delivered.item.delivery?.state).toBe('delivered');
+    expect(failInboxDelivery(delivered.item, 'late')).toMatchObject({ ok: false, reason: 'not-open' });
+    expect(finishInboxDelivery(delivered.item, T0 + 9)).toMatchObject({ ok: true, item: delivered.item });
+  });
+
+  it('skips a delivery whose conversation is gone, keeping the answer', () => {
+    const result = skipInboxDelivery(answered());
+
+    expect(result).toMatchObject({ ok: true, item: { status: 'answered', answer: { optionId: 'a' }, delivery: { state: 'skipped' } } });
+    expect(skipInboxDelivery(decision())).toMatchObject({ ok: false, reason: 'not-open' });
+  });
+
+  it('orphaning skips an answer that had not reached the thread, and leaves a delivered one alone', () => {
+    const delivered = finishInboxDelivery(answered(), T0 + 5);
+    if (!delivered.ok) throw new Error('expected ok');
+
+    expect(orphanInboxItem(answered())).toMatchObject({ status: 'answered', delivery: { state: 'skipped' } });
+    expect(orphanInboxItem(delivered.item)).toBe(delivered.item);
   });
 });

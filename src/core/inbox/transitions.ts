@@ -72,9 +72,77 @@ export function answerInboxItem(
   };
 }
 
-/** The origin conversation was deleted: an open item can no longer be answered to anyone. */
+/**
+ * The origin conversation was deleted. An open item can no longer be answered
+ * to anyone; an answer or a dismissal that had not reached it never will, so
+ * its delivery is skipped and the answer stays on the item (§3.3).
+ */
 export function orphanInboxItem(item: InboxItem): InboxItem {
-  return item.status === 'open' ? { ...item, status: 'orphaned' } : item;
+  if (item.status === 'open') return { ...item, status: 'orphaned' };
+  const skipped = skipInboxDelivery(item);
+  return skipped.ok ? skipped.item : item;
+}
+
+/** An answer or a dismissal whose delivery has not finished: pending, delivering or failed. */
+export function inboxItemAwaitsDelivery(item: InboxItem): boolean {
+  const state = item.delivery?.state;
+  return state === 'pending' || state === 'delivering' || state === 'failed';
+}
+
+function notDeliverable(item: InboxItem): InboxTransition {
+  return {
+    ok: false,
+    reason: 'not-open',
+    message: `Inbox item ${item.id} has no delivery to make (${item.delivery?.state ?? item.status}).`,
+  };
+}
+
+/**
+ * The attempt is written before the send (§6.3 step 2), so a restart in the
+ * middle finds `delivering` and checks the transcript rather than guessing.
+ * Only a pending or failed delivery begins: one under way belongs to whoever
+ * began it.
+ */
+export function beginInboxDelivery(item: InboxItem, at: number): InboxTransition {
+  const delivery = item.delivery;
+  if (!delivery || (delivery.state !== 'pending' && delivery.state !== 'failed')) return notDeliverable(item);
+  return {
+    ok: true,
+    item: {
+      ...item,
+      delivery: {
+        state: 'delivering',
+        attempts: delivery.attempts + 1,
+        lastAttemptAt: at,
+        deliveredAt: 0,
+      },
+    },
+  };
+}
+
+/**
+ * The message is in the conversation. Settles any unfinished delivery, because
+ * the transcript is the arbiter (§6.3): a marker found there means delivered,
+ * whatever the record said. Already delivered changes nothing.
+ */
+export function finishInboxDelivery(item: InboxItem, at: number): InboxTransition {
+  if (item.delivery?.state === 'delivered') return { ok: true, item };
+  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
+  const { lastError: _lastError, ...delivery } = item.delivery!;
+  return { ok: true, item: { ...item, delivery: { ...delivery, state: 'delivered', deliveredAt: at } } };
+}
+
+/** The attempt did not land. Never written over a delivery that finished. */
+export function failInboxDelivery(item: InboxItem, error: string): InboxTransition {
+  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
+  return { ok: true, item: { ...item, delivery: { ...item.delivery!, state: 'failed', lastError: error } } };
+}
+
+/** The origin conversation is gone: nothing is sent, and the answer stays on the item. */
+export function skipInboxDelivery(item: InboxItem): InboxTransition {
+  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
+  const { lastError: _lastError, ...delivery } = item.delivery!;
+  return { ok: true, item: { ...item, delivery: { ...delivery, state: 'skipped' } } };
 }
 
 /**

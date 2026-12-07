@@ -1,0 +1,91 @@
+import { inboxDeliveryMessage, inboxMarker, transcriptHasInboxMarker } from '@/core/inbox/delivery';
+import { answerInboxItem, withdrawInboxItem } from '@/core/inbox/transitions';
+import type { InboxItem } from '@/core/inbox/types';
+
+function item(overrides: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id: 'item-1',
+    kind: 'decision',
+    status: 'open',
+    title: 'Retry policy',
+    question: 'Which retry policy?',
+    options: [{ id: 'a', label: 'Retry 3x' }, { id: 'b', label: 'Never' }],
+    allowFreeform: true,
+    createdAt: 1,
+    origin: { conversationId: 'conv-1', providerId: 'claude', threadTitle: 'Dev' },
+    ...overrides,
+  };
+}
+
+function answered(source: InboxItem, answer: { optionId?: string; text?: string }): InboxItem {
+  const result = answerInboxItem(source, answer, 2);
+  if (!result.ok) throw new Error(result.message);
+  return result.item;
+}
+
+describe('the delivered message (docs/inbox-design.md §6.1)', () => {
+  it('names whose reply it is, the question, the chosen label and the written text', () => {
+    expect(inboxDeliveryMessage(answered(item(), { optionId: 'a', text: 'and log each retry' }))).toBe(
+      '[Grimoire inbox item-1] User\'s answer/choice to your question "Which retry policy?":\n'
+      + 'Chosen: Retry 3x\n'
+      + 'Written: and log each retry',
+    );
+  });
+
+  it('has only the lines there is something for', () => {
+    expect(inboxDeliveryMessage(answered(item(), { optionId: 'b' }))).toBe(
+      '[Grimoire inbox item-1] User\'s answer/choice to your question "Which retry policy?":\nChosen: Never',
+    );
+    expect(inboxDeliveryMessage(answered(item({ options: [] }), { text: 'Use 5' }))).toBe(
+      '[Grimoire inbox item-1] User\'s answer/choice to your question "Which retry policy?":\nWritten: Use 5',
+    );
+  });
+
+  it('reports a task as done, with the note when there is one', () => {
+    const task = item({ kind: 'task', question: 'Sign in to the dashboard', options: undefined, allowFreeform: false });
+
+    expect(inboxDeliveryMessage(answered(task, {}))).toBe(
+      '[Grimoire inbox item-1] User\'s report on your task "Sign in to the dashboard": the task is done.',
+    );
+    expect(inboxDeliveryMessage(answered(task, { text: 'used the shared account' }))).toBe(
+      '[Grimoire inbox item-1] User\'s report on your task "Sign in to the dashboard": the task is done.\n'
+      + 'Written: used the shared account',
+    );
+  });
+
+  it('tells a dismissal as not needed, so the thread stops waiting', () => {
+    const dismissed = withdrawInboxItem(item(), 'person', 2);
+    if (!dismissed.ok) throw new Error('expected ok');
+
+    expect(inboxDeliveryMessage(dismissed.item)).toBe(
+      '[Grimoire inbox item-1] User\'s reply to your question "Which retry policy?": '
+      + 'this is not needed. You may stop waiting for it.',
+    );
+  });
+
+  it('claims no authority: nothing in it approves an action', () => {
+    const text = inboxDeliveryMessage(answered(item(), { optionId: 'a', text: 'ok' }));
+
+    expect(text).not.toMatch(/approv|authori[sz]|permission/i);
+  });
+});
+
+describe('finding the marker in a transcript (§6.3)', () => {
+  it('finds a user message carrying the marker, in what was sent or what was shown', () => {
+    expect(inboxMarker('item-1')).toBe('[Grimoire inbox item-1]');
+    expect(transcriptHasInboxMarker([
+      { role: 'assistant', content: 'earlier' },
+      { role: 'user', content: '<context/>\n[Grimoire inbox item-1] User\'s answer…' },
+    ], 'item-1')).toBe(true);
+    expect(transcriptHasInboxMarker([
+      { role: 'user', content: 'composed by the provider', displayContent: '[Grimoire inbox item-1] …' },
+    ], 'item-1')).toBe(true);
+  });
+
+  it('does not count an assistant quoting it, or another item\'s marker', () => {
+    expect(transcriptHasInboxMarker([
+      { role: 'assistant', content: 'I will wait for [Grimoire inbox item-1]' },
+      { role: 'user', content: '[Grimoire inbox item-10] …' },
+    ], 'item-1')).toBe(false);
+  });
+});
