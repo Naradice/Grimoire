@@ -179,6 +179,12 @@ export default class GrimoirePlugin extends Plugin {
   private unloading = false;
   private debugLogService: DebugLogService | null = null;
   private lastKnownTabManagerState: AppTabManagerState | null = null;
+  /**
+   * Every tab a save has seen since the plugin began to unload. Obsidian closes
+   * the chat views one after another then, and a view that has let go of its
+   * tabs is no longer there to be merged; these stand in for it.
+   */
+  private tabsKeptWhileUnloading: AppTabManagerState['openTabs'] | null = null;
   private pendingWhatsNewRelease: ChangelogRelease | null = null;
   private pendingWhatsNewVersion = '';
   private ribbonIconEl: HTMLElement | null = null;
@@ -484,6 +490,20 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
+  /**
+   * Obsidian runs this before it closes the plugin's views, and `onunload` only
+   * after them, so this is where the plugin first knows that a view closing is
+   * the plugin stopping rather than the user closing that view.
+   */
+  unload(): void {
+    this.keepTabsWhileUnloading();
+    super.unload();
+  }
+
+  private keepTabsWhileUnloading(): void {
+    this.tabsKeptWhileUnloading ??= [];
+  }
+
   onunload(): void {
     // Recorded before anything else, and synchronously. `onload` is async and
     // this is not withheld until it finishes, so unload can land while settings
@@ -492,6 +512,7 @@ export default class GrimoirePlugin extends Plugin {
     // that is gone, and the next reload would put a second registry on the same
     // control store: the dual ownership the host exists to prevent.
     this.unloading = true;
+    this.keepTabsWhileUnloading();
     this.inboxDelivery?.dispose();
     this.recordDebugLog({
       event: 'unload',
@@ -1820,9 +1841,14 @@ export default class GrimoirePlugin extends Plugin {
    * another left out the conversations that one holds (a conversation is
    * mounted once, `docs/inbox-design.md` §2), and saving only its own tabs
    * would drop them at the next start.
+   *
+   * While the plugin unloads it also keeps the tabs of views that already
+   * closed: their close is the plugin stopping, and the next start restores
+   * them. A view the user closes while the plugin runs drops its tabs.
    */
   async persistTabManagerState(state: AppTabManagerState): Promise<void> {
     const merged = this.withTabsOfOtherViews(state);
+    if (this.tabsKeptWhileUnloading) this.tabsKeptWhileUnloading = merged.openTabs;
     this.lastKnownTabManagerState = merged;
     await this.storage.setTabManagerState(merged);
   }
@@ -1831,13 +1857,15 @@ export default class GrimoirePlugin extends Plugin {
     const tabIds = new Set(state.openTabs.map(tab => tab.tabId));
     const conversationIds = new Set(state.openTabs.flatMap(tab => tab.conversationId ? [tab.conversationId] : []));
     const others: AppTabManagerState['openTabs'] = [];
-    for (const view of this.getAllViews()) {
-      for (const tab of view.getTabManager()?.getPersistedState().openTabs ?? []) {
-        if (tabIds.has(tab.tabId) || (tab.conversationId && conversationIds.has(tab.conversationId))) continue;
-        tabIds.add(tab.tabId);
-        if (tab.conversationId) conversationIds.add(tab.conversationId);
-        others.push(tab);
-      }
+    const candidates = [
+      ...this.getAllViews().flatMap(view => view.getTabManager()?.getPersistedState().openTabs ?? []),
+      ...(this.tabsKeptWhileUnloading ?? []),
+    ];
+    for (const tab of candidates) {
+      if (tabIds.has(tab.tabId) || (tab.conversationId && conversationIds.has(tab.conversationId))) continue;
+      tabIds.add(tab.tabId);
+      if (tab.conversationId) conversationIds.add(tab.conversationId);
+      others.push(tab);
     }
     return others.length > 0 ? { ...state, openTabs: [...state.openTabs, ...others] } : state;
   }

@@ -740,6 +740,53 @@ describe('GrimoirePlugin', () => {
         activeTabId: 'blank-1',
       });
     });
+
+    describe('when the views close one after another', () => {
+      // Startup gathers the tabs in the first view; the second holds a blank one.
+      const holderState = {
+        openTabs: [{ tabId: 'tab-a', conversationId: 'conv-a' }],
+        activeTabId: 'tab-a',
+      };
+      const blankState = { openTabs: [{ tabId: 'blank-1', conversationId: null }], activeTabId: 'blank-1' };
+
+      async function closeHolderThenLater(): Promise<jest.SpyInstance> {
+        let holderTabs: unknown = { getPersistedState: () => holderState };
+        const holder = { getTabManager: () => holderTabs };
+        const later = { getTabManager: () => ({ getPersistedState: () => blankState }) };
+        mockApp.workspace.getLeavesOfType.mockReturnValue([{ view: holder }, { view: later }]);
+        const save = jest.spyOn(plugin.storage, 'setTabManagerState').mockResolvedValue(undefined);
+
+        // The first view saves as it closes, then lets go of its tabs; the
+        // second saves after it, with only its blank tab left alive.
+        await plugin.persistTabManagerState(holderState);
+        holderTabs = null;
+        await plugin.persistTabManagerState(blankState);
+        return save;
+      }
+
+      it('keeps the tabs of a view that closed first while the plugin unloads', async () => {
+        await plugin.onload();
+        plugin.unload();
+
+        const save = await closeHolderThenLater();
+
+        expect(save).toHaveBeenLastCalledWith({
+          openTabs: [
+            { tabId: 'blank-1', conversationId: null },
+            { tabId: 'tab-a', conversationId: 'conv-a' },
+          ],
+          activeTabId: 'blank-1',
+        });
+      });
+
+      it('drops the tabs of a view the user closed while the plugin keeps running', async () => {
+        await plugin.onload();
+
+        const save = await closeHolderThenLater();
+
+        expect(save).toHaveBeenLastCalledWith(blankState);
+      });
+    });
   });
 
   describe('loadSettings', () => {
