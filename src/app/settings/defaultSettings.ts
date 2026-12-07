@@ -79,6 +79,7 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   showPanelLabels: false,
   enableAutoScroll: true,
   humanInboxEnabled: true,
+  humanInboxNotice: false,
   deferMathRenderingDuringStreaming: true,
   chatViewPlacement: 'right-sidebar',
 

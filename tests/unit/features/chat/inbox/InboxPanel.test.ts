@@ -68,6 +68,7 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
       return { ok: true as const };
     }),
     dismiss: jest.fn(async () => ({ ok: true as const })),
+    retry: jest.fn(async () => ({ ok: true as const })),
     openLink: jest.fn(),
     linkExists: link => link.startsWith('Notes/'),
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
@@ -98,6 +99,119 @@ function key(target: Element, keyName: string, init: KeyboardEventInit = {}): vo
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('InboxPanel', () => {
+  describe('delivery (docs/inbox-design.md §5.3, §6.5)', () => {
+    const delivery = (state: 'delivering' | 'delivered' | 'failed', extra: Record<string, unknown> = {}) => ({
+      state, attempts: 1, lastAttemptAt: 5, deliveredAt: state === 'delivered' ? 6 : 0, ...extra,
+    });
+    const answeredItem = (id: string, value: ReturnType<typeof delivery>) => item(id, {
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: 5 },
+      delivery: value,
+    });
+
+    it('says where the answer stands in words: sending, sent', () => {
+      const { rootEl } = setup([
+        entry(answeredItem('sending', delivery('delivering'))),
+      ]);
+      expect(rootEl.querySelector('[data-item-id="sending"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('Sending to PM · agent-bridge');
+      expect(rootEl.querySelector('[data-item-id="sending"] button')).toBeNull();
+    });
+
+    it('shows a failed delivery with its reason and a Retry button in words, which retries', async () => {
+      const { rootEl, deps } = setup([
+        entry(answeredItem('failed', delivery('failed', { lastError: 'provider-off' }))),
+      ], { providerName: id => (id === 'claude' ? 'Claude' : id) });
+      const row = rootEl.querySelector('[data-item-id="failed"]')!;
+
+      expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Could not deliver to PM · agent-bridge');
+      expect(row.querySelector('.grimoire-inbox-row-error')?.textContent).toBe('Why: Claude is turned off in settings.');
+      const retry = row.querySelector<HTMLButtonElement>('button.grimoire-inbox-retry')!;
+      expect(retry.textContent).toBe('Retry');
+      expect(retry.getAttribute('aria-label')).toBe('Retry sending to PM · agent-bridge');
+      expect(retry.classList.contains('grimoire-primary-action')).toBe(false);
+
+      retry.click();
+      await flush();
+
+      expect(deps.retry).toHaveBeenCalledWith('failed');
+    });
+
+    it('says the reason in the language the person reads, and reads a reason recorded as a sentence', () => {
+      const { rootEl } = setup([
+        entry(answeredItem('coded', delivery('failed', { lastError: 'unreadable' }))),
+        entry(answeredItem('older', delivery('failed', { lastError: 'The tab was closed before the answer went in.' }))),
+        entry(answeredItem('unknown', delivery('failed', { lastError: 'Something an outside writer said.' }))),
+      ]);
+      const reason = (id: string) => rootEl.querySelector(`[data-item-id="${id}"] .grimoire-inbox-row-error`)?.textContent;
+      expect(reason('coded')).toContain('Grimoire will not send it again on its own');
+      expect(reason('older')).toBe('Why: The tab was closed before the answer went in.');
+      expect(reason('unknown')).toBe('Why: Something an outside writer said.');
+
+      setLocale('ja');
+      try {
+        const ja = setup([entry(answeredItem('coded', delivery('failed', { lastError: 'closed' })))]);
+        expect(ja.rootEl.querySelector('[data-item-id="coded"] .grimoire-inbox-row-error')?.textContent)
+          .toBe('理由：答えが入る前にタブが閉じられました。');
+      } finally {
+        setLocale('en');
+      }
+    });
+
+    it('keeps focus on Retry when another item changes under it', () => {
+      const failed = entry(answeredItem('failed', delivery('failed', { lastError: 'x' })));
+      const { rootEl, setEntries } = setup([failed]);
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-retry')!.focus();
+
+      setEntries([failed, entry(item('new'))]);
+
+      expect(document.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-retry'));
+    });
+
+    it('quiets a row that only waits for the thread, and keeps a row that needs the person as it was', () => {
+      const pendingDelivery = { state: 'pending' as const, attempts: 0, lastAttemptAt: 0, deliveredAt: 0 };
+      const { rootEl } = setup([
+        entry(item('open')),
+        entry(item('saved', { status: 'answered', answer: { optionId: 'a', answeredAt: 5 }, delivery: pendingDelivery })),
+        entry(item('dismissed', { status: 'withdrawn', withdrawn: { at: 5, by: 'person' }, delivery: pendingDelivery })),
+        entry(answeredItem('sending', delivery('delivering'))),
+        entry(answeredItem('failed', delivery('failed', { lastError: 'closed' }))),
+      ]);
+      const quiet = (id: string) => rootEl.querySelector(`[data-item-id="${id}"]`)?.classList.contains('is-awaiting-delivery');
+
+      expect(quiet('saved')).toBe(true);
+      expect(quiet('dismissed')).toBe(true);
+      expect(quiet('sending')).toBe(true);
+      expect(quiet('open')).toBe(false);
+      expect(quiet('failed')).toBe(false);
+      // Still in the list, still saying where it stands, in the same words.
+      expect(rootEl.querySelector('[data-item-id="saved"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('Waiting to be sent to PM · agent-bridge');
+      expect(rootEl.querySelector('[data-item-id="failed"] button.grimoire-inbox-retry')).not.toBeNull();
+      expect(rootEl.querySelector('.grimoire-inbox-toggle')).toBeNull();
+    });
+
+    it('quiets an answer as soon as it is sent, and lets it stand out again when its delivery fails', async () => {
+      const { rootEl, setEntries } = setup([entry(item('q'))]);
+      header(rootEl, 'q').click();
+      rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[0].click();
+      rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-primary-action')!.click();
+      await flush();
+
+      expect(rootEl.querySelector('[data-item-id="q"]')?.classList.contains('is-awaiting-delivery')).toBe(true);
+
+      setEntries([entry(answeredItem('q', delivery('failed', { lastError: 'closed' })))]);
+
+      expect(rootEl.querySelector('[data-item-id="q"]')?.classList.contains('is-awaiting-delivery')).toBe(false);
+    });
+
+    it('offers no Retry where nothing failed', () => {
+      const { rootEl } = setup([entry(answeredItem('sent', delivery('delivered')))]);
+
+      expect(rootEl.querySelector('button.grimoire-inbox-retry')).toBeNull();
+    });
+  });
+
   beforeEach(() => {
     setLocale('en');
     document.body.innerHTML = '';
@@ -281,7 +395,7 @@ describe('InboxPanel', () => {
     expect(rootEl.querySelectorAll('.grimoire-inbox-card button[role="radio"]')[1].getAttribute('aria-checked')).toBe('true');
   });
 
-  it('sends a choice together with a written note, and then says the answer is only saved', async () => {
+  it('sends a choice together with a written note, and then says the answer is waiting to go to the thread', async () => {
     const { rootEl, deps } = setup([entry(item('one'))]);
     header(rootEl, 'one').click();
     rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[1].click();
@@ -294,7 +408,7 @@ describe('InboxPanel', () => {
 
     expect(deps.answer).toHaveBeenCalledWith('one', { optionId: 'b', text: 'but log it' });
     const row = rootEl.querySelector('[data-item-id="one"]')!;
-    expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Saved. Not yet sent to the thread');
+    expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Waiting to be sent to PM · agent-bridge');
     expect(row.querySelector('.grimoire-inbox-row-answer')?.textContent).toBe('Chosen: Fail fast · Written: but log it');
     // No open row is left, so focus lands on the heading.
     expect(document.activeElement).toBe(rootEl.querySelector('.grimoire-inbox-heading'));

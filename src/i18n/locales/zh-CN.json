@@ -847,15 +847,30 @@
         "state": {
           "open": "等待你处理",
           "overdue": "已逾期",
-          "saved": "已保存。尚未发送给线程",
-          "dismissed": "已标记为不需要。尚未发送给线程",
+          "saved": "等待发送给 {thread}",
+          "dismissed": "已标记为不需要。等待发送给 {thread}",
           "sending": "正在发送到 {thread}",
           "sent": "已发送到 {thread}",
-          "failed": "无法送达",
+          "failed": "无法送达 {thread}",
           "skipped": "未发送：对话已不存在",
           "withdrawn": "线程已撤回",
           "orphaned": "对话已被删除"
-        }
+        },
+        "failedReason": "原因：{reason}",
+        "deliveryError": {
+          "closed": "答复送达前标签页已关闭。",
+          "notTaken": "线程没有接收这条消息。",
+          "noTab": "无法在标签页中打开该对话。",
+          "notBound": "无法将该对话加载到其标签页。",
+          "noInput": "此标签页无法接收消息。",
+          "providerOff": "{provider} 已在设置中关闭。",
+          "sendFailed": "消息发送失败。详情见调试日志。",
+          "unreadable": "重启中断了发送，且无法读取对话以确认是否已送达。Grimoire 不会自动重发：请查看线程，仅在答复不在其中时重试。",
+          "interrupted": "重启中断了发送。"
+        },
+        "retry": "重试",
+        "retryLabel": "重新发送给 {thread}",
+        "newItemNotice": "有线程向你提问：{question}"
       }
     }
   },
@@ -1113,6 +1128,10 @@
     "humanInbox": {
       "name": "收件箱（Human inbox）",
       "desc": "允许 Claude 线程在收件箱视图中向你提问或交给你任务。关闭后，从下一轮起移除这些工具；收件箱中已有的事项会保留。"
+    },
+    "humanInboxNotice": {
+      "name": "收件箱有新项目时通知",
+      "desc": "当收件箱视图不在视野中时，如有线程向你提问则显示通知。默认关闭：线程多时通知也会很多。"
     },
     "tabBarPosition": {
       "name": "标签栏位置",

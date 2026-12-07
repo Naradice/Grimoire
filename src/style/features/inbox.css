@@ -199,7 +199,8 @@ button.grimoire-inbox-row-header:hover {
 }
 
 .grimoire-inbox-row-meta,
-.grimoire-inbox-row-answer {
+.grimoire-inbox-row-answer,
+.grimoire-inbox-row-error {
   min-width: 0;
   padding-inline-start: var(--grimoire-space-14);
   color: var(--grimoire-ink-faint);
@@ -215,6 +216,48 @@ button.grimoire-inbox-row-header:hover {
 
 .grimoire-inbox-row-answer {
   color: var(--grimoire-ink-muted);
+}
+
+/*
+ * An answer that only waits for its thread goes quiet: the person has nothing
+ * left to do with it. It stays in the list and keeps its words; a row that
+ * still needs the person (open, or failed with Retry) keeps its ink.
+ */
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-title {
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-glyph,
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-answer {
+  color: var(--grimoire-ink-faint);
+}
+
+/* Why a delivery failed: words, in ink, never a hue on its own (§6.5). */
+.grimoire-inbox-row-error {
+  color: var(--grimoire-ink-muted);
+}
+
+/*
+ * Retry is the row's one action and is plain, like Not needed: the person
+ * already sent the answer once; this only tries the delivery again.
+ */
+button.grimoire-inbox-retry {
+  justify-self: start;
+  height: var(--grimoire-hit-l);
+  margin-inline-start: var(--grimoire-space-14);
+  padding: 0 var(--grimoire-space-10);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+button.grimoire-inbox-retry:hover {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
 }
 
 /*

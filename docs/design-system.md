@@ -536,8 +536,11 @@ What is new:
 - **The count.** In the view's heading (an `aria-live="polite"` region, so the change is heard), on
   each lane's heading, and on an inbox button in the chat header beside history. Obsidian has no
   badge for a sidebar tab, so those three are the places.
-- **The delivery line.** A row that has been answered says where the answer stands, in words. Until
-  delivery exists (inbox step 3) that is `Saved. Not yet sent to the thread`.
+- **The delivery line.** A row that has been answered says where the answer stands, in words:
+  `Waiting to be sent to <thread>`, `Sending to <thread>`, `Sent to <thread>`, or
+  `Could not deliver to <thread>` with a `Why: <reason>` line under it and a plain `Retry` button —
+  plain, because the person already sent the answer once and Retry only tries the delivery again; the
+  card's one filled action stays `Send answer`.
 
 Where the implementation departs from the memo, deliberately:
 
@@ -546,7 +549,15 @@ Where the implementation departs from the memo, deliberately:
 - What collapses behind the one button is what is **finished** — delivered, withdrawn by the thread,
   orphaned — and the button says `Show N finished`. An answer that has not yet reached its thread
   stays in the list under the open items, because the person must be able to see that it has not
-  landed, and a failed delivery is never hidden (§6.5 of the memo).
+  landed, and a failed delivery is never hidden (§6.5 of the memo). Such a row is quieted
+  (`is-awaiting-delivery`: the question in muted ink, the glyph and the answer in faint ink) so it
+  reads as nothing left for the person; an open row and a failed one with `Retry` keep their ink.
+- There is no separate `Waiting — the conversation is being reopened` line (memo §5.3). While a closed
+  thread is reopened for delivery, the row keeps what it said — `Waiting to be sent to <thread>` for a
+  new answer, the failure line during a Retry — and says `Sending to <thread>` once the conversation is
+  loaded in its tab and the send begins.
+- The `Why:` reason is recorded as a kind (a code) and put in words from the locale when the row is
+  drawn; a reason this build does not know is shown as it was recorded.
 - In the answer field, Enter is a new line and Mod+Enter sends; Enter sends from anywhere else on the
   card.
 - Rendered against the real `app.css` (§16) on both themes before this landed. The render found what

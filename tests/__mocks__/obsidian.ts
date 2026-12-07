@@ -20,6 +20,9 @@ export class Plugin {
   registerEvent = jest.fn();
   loadData = jest.fn().mockResolvedValue({});
   saveData = jest.fn().mockResolvedValue(undefined);
+
+  // A prototype method, so a plugin can override it and call `super.unload()`.
+  unload(): void {}
 }
 
 export class PluginSettingTab {

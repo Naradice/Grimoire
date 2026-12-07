@@ -4167,3 +4167,74 @@ describe('InputController - Message Queue', () => {
     });
   });
 });
+
+/**
+ * What a resolved `sendMessage({ content })` means: the probe docs/inbox-design.md
+ * §9 step 3 asks for before delivery records "delivered" on it. It means
+ * different things on different paths, and on two of them the message is not
+ * in the conversation at all — so delivery reads the transcript instead.
+ */
+describe('InputController - what a resolved programmatic send means (inbox probe)', () => {
+  function heldProjection() {
+    let finish: (value: unknown) => void = () => undefined;
+    const completion = new Promise(resolve => { finish = resolve; });
+    const projection = {
+      send: jest.fn().mockResolvedValue({
+        ticket: { started: Promise.resolve({}), completion },
+        userMessage: { content: 'composed', currentNote: undefined },
+      }),
+      cancel: jest.fn().mockResolvedValue(undefined),
+      settled: jest.fn().mockResolvedValue(undefined),
+    };
+    return {
+      projection,
+      finish: () => finish({ terminal: { kind: 'succeeded', reason: 'completed' } }),
+    };
+  }
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('on an idle tab, resolves only once the whole turn has finished', async () => {
+    const deps = createMockDeps();
+    const { projection, finish } = heldProjection();
+    deps.getProjectionExecution = () => projection as never;
+    const controller = new InputController(deps);
+
+    let resolved = false;
+    const sending = controller.sendMessage({ content: '[Grimoire inbox x] answer' }).then(() => { resolved = true; });
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+
+    expect(projection.send).toHaveBeenCalledTimes(1);
+    expect(resolved).toBe(false);
+
+    finish();
+    await sending;
+    expect(resolved).toBe(true);
+  });
+
+  it('on a working tab, resolves as soon as the message is queued, in memory only', async () => {
+    const deps = createMockDeps();
+    const { projection } = heldProjection();
+    deps.getProjectionExecution = () => projection as never;
+    deps.state.isStreaming = true;
+    const controller = new InputController(deps);
+
+    await controller.sendMessage({ content: '[Grimoire inbox x] answer' });
+
+    expect(projection.send).not.toHaveBeenCalled();
+    expect(deps.state.queue.items.map(item => item.content)).toEqual(['[Grimoire inbox x] answer']);
+  });
+
+  it('while the tab is loading its conversation, resolves having sent and queued nothing', async () => {
+    const deps = createMockDeps();
+    const { projection } = heldProjection();
+    deps.getProjectionExecution = () => projection as never;
+    deps.state.isSwitchingConversation = true;
+    const controller = new InputController(deps);
+
+    await controller.sendMessage({ content: '[Grimoire inbox x] answer' });
+
+    expect(projection.send).not.toHaveBeenCalled();
+    expect(deps.state.queue.size).toBe(0);
+  });
+});

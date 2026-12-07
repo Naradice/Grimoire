@@ -847,15 +847,30 @@
         "state": {
           "open": "답변 대기 중",
           "overdue": "기한 지남",
-          "saved": "저장했습니다. 아직 스레드에 보내지 않았습니다",
-          "dismissed": "필요 없음으로 표시했습니다. 아직 스레드에 보내지 않았습니다",
+          "saved": "{thread}(으)로 보내기를 기다리는 중",
+          "dismissed": "필요 없음으로 표시함. {thread}(으)로 보내기를 기다리는 중",
           "sending": "{thread}(으)로 보내는 중",
           "sent": "{thread}(으)로 보냈습니다",
-          "failed": "전달하지 못했습니다",
+          "failed": "{thread}에 전달하지 못함",
           "skipped": "보내지 않음: 대화가 없습니다",
           "withdrawn": "스레드가 철회했습니다",
           "orphaned": "대화가 삭제되었습니다"
-        }
+        },
+        "failedReason": "이유: {reason}",
+        "deliveryError": {
+          "closed": "답이 들어가기 전에 탭이 닫혔습니다.",
+          "notTaken": "스레드가 메시지를 받지 않았습니다.",
+          "noTab": "대화를 탭에서 열 수 없습니다.",
+          "notBound": "대화를 탭에 불러올 수 없습니다.",
+          "noInput": "이 탭은 메시지를 받을 수 없습니다.",
+          "providerOff": "설정에서 {provider}이(가) 꺼져 있습니다.",
+          "sendFailed": "메시지를 보내지 못했습니다. 자세한 내용은 디버그 로그에 있습니다.",
+          "unreadable": "재시작으로 전송이 끊겼고, 대화를 읽을 수 없어 도착했는지 알 수 없습니다. Grimoire는 스스로 다시 보내지 않습니다. 스레드를 확인하고, 답이 없을 때만 다시 시도하세요.",
+          "interrupted": "재시작으로 전송이 끊겼습니다."
+        },
+        "retry": "다시 시도",
+        "retryLabel": "{thread}(으)로 다시 보내기",
+        "newItemNotice": "스레드가 질문했습니다: {question}"
       }
     }
   },
@@ -1113,6 +1128,10 @@
     "humanInbox": {
       "name": "받은 편지함(Human inbox)",
       "desc": "Claude 스레드가 받은 편지함 보기에서 질문하거나 작업을 맡길 수 있게 합니다. 끄면 다음 턴부터 도구가 빠지며, 이미 있는 항목은 남습니다."
+    },
+    "humanInboxNotice": {
+      "name": "받은함의 새 항목 알림",
+      "desc": "받은함 보기가 보이지 않을 때 스레드가 질문하면 알림을 표시합니다. 기본값은 꺼짐: 스레드가 많으면 알림도 많아집니다."
     },
     "tabBarPosition": {
       "name": "탭 바 위치",

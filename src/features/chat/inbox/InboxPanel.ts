@@ -8,8 +8,10 @@ import {
   countCollapsed,
   countUnanswered,
   INBOX_ROW_STATE_LABELS,
+  inboxDeliveryErrorReason,
   type InboxLane,
   inboxRowState,
+  isInboxItemAwaitingDelivery,
   isInboxItemOverdue,
 } from './inboxList';
 
@@ -18,8 +20,8 @@ import {
  * one (`docs/inbox-design.md` §5).
  *
  * The card is the one decision shape (design-system §11.6): a glyph, the
- * question, its material, numbered choices, one filled action. Answering only
- * saves the answer; delivery to the thread is step 3, and the row says so.
+ * question, its material, numbered choices, one filled action. Answering saves
+ * the answer; delivery to the thread follows, and the row says where it stands.
  */
 
 export type InboxActionResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -48,6 +50,10 @@ export interface InboxPanelDeps {
     answer: { readonly optionId?: string; readonly text?: string },
   ) => Promise<InboxActionResult>;
   readonly dismiss: (id: string) => Promise<InboxActionResult>;
+  /** Tries a failed delivery again (§6.3 step 4). */
+  readonly retry: (id: string) => Promise<InboxActionResult>;
+  /** The provider's name, for a reason that names it; the id when absent. */
+  readonly providerName?: (providerId: string) => string;
   readonly openLink: (link: string) => void;
   readonly linkExists: (link: string) => boolean;
   readonly renderMarkdown: (markdown: string, el: HTMLElement) => void;
@@ -69,7 +75,8 @@ interface Draft {
   text: string;
 }
 
-type FocusControl = 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'toggle' | 'problems' | 'other';
+type FocusControl =
+  | 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'retry' | 'toggle' | 'problems' | 'other';
 
 interface FocusSpot {
   /** The row the focus was in; null for the controls outside the rows. */
@@ -219,6 +226,7 @@ export class InboxPanel {
     });
     row.toggleClass('is-unread', unread);
     row.toggleClass('is-expanded', this.expandedId === item.id);
+    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item));
 
     // Only an open item is a control: there is nothing left to do with the rest.
     const line = open
@@ -255,8 +263,31 @@ export class InboxPanel {
 
     const summary = this.answerSummary(item);
     if (summary) row.createDiv({ cls: 'grimoire-inbox-row-answer', text: summary });
+    if (state === 'failed') this.renderFailure(row, item);
 
     if (open && this.expandedId === item.id) this.renderCard(row, item);
+  }
+
+  /**
+   * A failed delivery is never left to a console (§6.5): the reason in words,
+   * and one action that tries again. Plain, not filled: the answer was already
+   * sent once by the person.
+   */
+  private renderFailure(row: HTMLElement, item: InboxItem): void {
+    const said = inboxDeliveryErrorReason(item, this.deps.providerName ?? (providerId => providerId));
+    if (said) {
+      const reason = 'text' in said ? said.text : t(said.key, said.params);
+      row.createDiv({ cls: 'grimoire-inbox-row-error', text: t('chat.ui.inbox.failedReason', { reason }) });
+    }
+    const retry = row.createEl('button', {
+      cls: 'grimoire-inbox-retry',
+      text: t('chat.ui.inbox.retry'),
+      attr: { type: 'button', 'aria-label': t('chat.ui.inbox.retryLabel', { thread: item.origin.threadTitle }) },
+    });
+    retry.addEventListener('click', () => {
+      retry.disabled = true;
+      void this.deps.retry(item.id).finally(() => { retry.disabled = false; });
+    });
   }
 
   private answerSummary(item: InboxItem): string | null {
@@ -528,6 +559,7 @@ export class InboxPanel {
     } else if (active.matches('button.grimoire-inbox-row-header')) control = 'header';
     else if (active.matches('button.grimoire-primary-action')) control = 'send';
     else if (active.matches('button.grimoire-inbox-dismiss')) control = 'dismiss';
+    else if (active.matches('button.grimoire-inbox-retry')) control = 'retry';
     else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
     else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
     const field = active as HTMLTextAreaElement;
@@ -571,6 +603,7 @@ export class InboxPanel {
       case 'header': found = scope.querySelector('button.grimoire-inbox-row-header'); break;
       case 'send': found = scope.querySelector('button.grimoire-primary-action'); break;
       case 'dismiss': found = scope.querySelector('button.grimoire-inbox-dismiss'); break;
+      case 'retry': found = scope.querySelector('button.grimoire-inbox-retry'); break;
       case 'toggle': found = scope.querySelector('button.grimoire-inbox-toggle'); break;
       case 'problems': found = scope.querySelector('button.grimoire-inbox-problems-dismiss'); break;
       case 'other': found = null; break;

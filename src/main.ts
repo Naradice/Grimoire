@@ -91,6 +91,8 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
+import { InboxDeliverer, type InboxDeliveryHost } from './features/chat/inbox/deliverInboxAnswer';
+import { noticeNewInboxItem } from './features/chat/inbox/inboxNotice';
 import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
@@ -150,6 +152,8 @@ export default class GrimoirePlugin extends Plugin {
    * the Inbox view and then forgotten (docs/inbox-design.md §7.1).
    */
   inboxProblems: InboxProblem[] = [];
+  /** Puts answers into the threads that asked (docs/inbox-design.md §6). Null until the inbox is read. */
+  inboxDelivery: InboxDeliverer | null = null;
   /** Inbox items the person has opened. In memory only, like a tab's unread state. */
   readonly inboxSeen = new Set<string>();
   private conversations: Conversation[] = [];
@@ -175,6 +179,12 @@ export default class GrimoirePlugin extends Plugin {
   private unloading = false;
   private debugLogService: DebugLogService | null = null;
   private lastKnownTabManagerState: AppTabManagerState | null = null;
+  /**
+   * Every tab a save has seen since the plugin began to unload. Obsidian closes
+   * the chat views one after another then, and a view that has let go of its
+   * tabs is no longer there to be merged; these stand in for it.
+   */
+  private tabsKeptWhileUnloading: AppTabManagerState['openTabs'] | null = null;
   private pendingWhatsNewRelease: ChangelogRelease | null = null;
   private pendingWhatsNewVersion = '';
   private ribbonIconEl: HTMLElement | null = null;
@@ -433,6 +443,14 @@ export default class GrimoirePlugin extends Plugin {
         scope: 'plugin.onload',
       });
       await this.maybeShowWhatsNew();
+      // Answers that did not reach their thread before the last close go now:
+      // last, so the kernel and the views exist, and on layout-ready, which
+      // runs at once when the plugin is turned on in a running workspace.
+      // Delivery itself waits for the chat views to bring back their tabs (§6.3).
+      const workspace = this.app.workspace;
+      if (typeof workspace.onLayoutReady === 'function') {
+        workspace.onLayoutReady(() => { void this.deliverWaitingInboxAnswers(); });
+      }
     } catch (error) {
       await this.writeDebugLog({
         event: 'onload.failed',
@@ -472,6 +490,20 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
+  /**
+   * Obsidian runs this before it closes the plugin's views, and `onunload` only
+   * after them, so this is where the plugin first knows that a view closing is
+   * the plugin stopping rather than the user closing that view.
+   */
+  unload(): void {
+    this.keepTabsWhileUnloading();
+    super.unload();
+  }
+
+  private keepTabsWhileUnloading(): void {
+    this.tabsKeptWhileUnloading ??= [];
+  }
+
   onunload(): void {
     // Recorded before anything else, and synchronously. `onload` is async and
     // this is not withheld until it finishes, so unload can land while settings
@@ -480,6 +512,8 @@ export default class GrimoirePlugin extends Plugin {
     // that is gone, and the next reload would put a second registry on the same
     // control store: the dual ownership the host exists to prevent.
     this.unloading = true;
+    this.keepTabsWhileUnloading();
+    this.inboxDelivery?.dispose();
     this.recordDebugLog({
       event: 'unload',
       level: 'info',
@@ -863,6 +897,68 @@ export default class GrimoirePlugin extends Plugin {
       if (isInboxView(leaf.view)) leaf.view.refresh();
     }
     for (const view of this.getAllViews()) view.refreshInboxCount();
+  }
+
+  /**
+   * Sends an answered or dismissed item to the thread that asked, reopening it
+   * if its tab is closed. Its outcome is on the item, where the row reads it.
+   */
+  deliverInboxItem(id: string): Promise<void> {
+    const delivery = this.inboxDelivery;
+    if (!delivery) return Promise.resolve();
+    return delivery.deliver(id).then(() => undefined, (error: unknown) => {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    });
+  }
+
+  private async deliverWaitingInboxAnswers(): Promise<void> {
+    try {
+      await this.whenChatViewsReady();
+      await this.inboxDelivery?.deliverWaiting();
+    } catch (error) {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    }
+  }
+
+  /** Resolves once every open chat view has brought back the tabs it had. */
+  async whenChatViewsReady(): Promise<void> {
+    await Promise.all(this.getAllViews().map(view => view.whenRestored()));
+  }
+
+  /**
+   * Loads each chat view Obsidian deferred, without showing it, and waits for
+   * every chat view to bring back its tabs. A view in the background stays
+   * deferred until it is shown, and until then its tabs are not open anywhere:
+   * inbox delivery loads them before it resumes a conversation, which may be
+   * one of them (`docs/inbox-design.md` §2, §6.2).
+   */
+  async loadChatViews(): Promise<void> {
+    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE);
+    await Promise.all(leaves.map(leaf => (leaf.isDeferred ? leaf.loadIfDeferred() : Promise.resolve())));
+    await this.whenChatViewsReady();
+  }
+
+  private isInboxViewVisible(): boolean {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_INBOX)
+      .some(leaf => leaf.view.containerEl.isShown());
+  }
+
+  private inboxDeliveryHost(): InboxDeliveryHost {
+    const inbox = (): InboxStore | null => this.inbox;
+    return {
+      get inbox() { return inbox(); },
+      getAllViews: () => this.getAllViews(),
+      findConversationAcrossViews: id => this.findConversationAcrossViews(id),
+      getConversationById: id => this.getConversationById(id),
+      getHistoryHydration: id => this.getHistoryHydration(id),
+      activateView: () => this.activateView(),
+      whenChatViewsReady: () => this.whenChatViewsReady(),
+      loadChatViews: () => this.loadChatViews(),
+      isProviderEnabled: providerId => providerCatalog().isEnabled(this.settings, providerId),
+      reportError: (id, kind, error) => {
+        this.recordDebugLog({ data: { id, kind }, error, event: 'inbox.deliveryError', level: 'warn', scope: 'plugin' });
+      },
+    };
   }
 
   /** The person has read the report of set-aside and unreadable inbox files. */
@@ -1487,6 +1583,12 @@ export default class GrimoirePlugin extends Plugin {
     const store = new InboxStore(new VaultDurableStorage(adapter));
     this.inbox = store;
     store.onChange(() => this.refreshInboxViews());
+    store.onRegistered(item => noticeNewInboxItem({
+      settings: this.settings,
+      isInboxViewVisible: () => this.isInboxViewVisible(),
+      notify: text => { new Notice(text); },
+    }, item));
+    this.inboxDelivery = new InboxDeliverer(this.inboxDeliveryHost());
     try {
       const quarantined = await quarantineEmptyInboxRecords(adapter);
       this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));
@@ -1733,9 +1835,39 @@ export default class GrimoirePlugin extends Plugin {
     return this.conversations.map(c => c.title);
   }
 
+  /**
+   * Saves the tab state every chat view restores from. There is one, so it
+   * keeps the tabs of the other open views as well: a view that restored after
+   * another left out the conversations that one holds (a conversation is
+   * mounted once, `docs/inbox-design.md` §2), and saving only its own tabs
+   * would drop them at the next start.
+   *
+   * While the plugin unloads it also keeps the tabs of views that already
+   * closed: their close is the plugin stopping, and the next start restores
+   * them. A view the user closes while the plugin runs drops its tabs.
+   */
   async persistTabManagerState(state: AppTabManagerState): Promise<void> {
-    this.lastKnownTabManagerState = state;
-    await this.storage.setTabManagerState(state);
+    const merged = this.withTabsOfOtherViews(state);
+    if (this.tabsKeptWhileUnloading) this.tabsKeptWhileUnloading = merged.openTabs;
+    this.lastKnownTabManagerState = merged;
+    await this.storage.setTabManagerState(merged);
+  }
+
+  private withTabsOfOtherViews(state: AppTabManagerState): AppTabManagerState {
+    const tabIds = new Set(state.openTabs.map(tab => tab.tabId));
+    const conversationIds = new Set(state.openTabs.flatMap(tab => tab.conversationId ? [tab.conversationId] : []));
+    const others: AppTabManagerState['openTabs'] = [];
+    const candidates = [
+      ...this.getAllViews().flatMap(view => view.getTabManager()?.getPersistedState().openTabs ?? []),
+      ...(this.tabsKeptWhileUnloading ?? []),
+    ];
+    for (const tab of candidates) {
+      if (tabIds.has(tab.tabId) || (tab.conversationId && conversationIds.has(tab.conversationId))) continue;
+      tabIds.add(tab.tabId);
+      if (tab.conversationId) conversationIds.add(tab.conversationId);
+      others.push(tab);
+    }
+    return others.length > 0 ? { ...state, openTabs: [...state.openTabs, ...others] } : state;
   }
 
   getView(): GrimoireView | null {

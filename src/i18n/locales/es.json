@@ -847,15 +847,30 @@
         "state": {
           "open": "Esperándote",
           "overdue": "Vencido",
-          "saved": "Guardado. Aún no enviado al hilo",
-          "dismissed": "Marcado como innecesario. Aún no enviado al hilo",
+          "saved": "Esperando para enviarse a {thread}",
+          "dismissed": "Marcado como no necesario. Esperando para enviarse a {thread}",
           "sending": "Enviando a {thread}",
           "sent": "Enviado a {thread}",
-          "failed": "No se pudo entregar",
+          "failed": "No se pudo entregar a {thread}",
           "skipped": "No enviado: la conversación ya no existe",
           "withdrawn": "Retirado por el hilo",
           "orphaned": "La conversación fue eliminada"
-        }
+        },
+        "failedReason": "Motivo: {reason}",
+        "deliveryError": {
+          "closed": "La pestaña se cerró antes de que entrara la respuesta.",
+          "notTaken": "El hilo no aceptó el mensaje.",
+          "noTab": "No se pudo abrir la conversación en una pestaña.",
+          "notBound": "No se pudo cargar la conversación en su pestaña.",
+          "noInput": "Esta pestaña no puede recibir mensajes.",
+          "providerOff": "{provider} está desactivado en la configuración.",
+          "sendFailed": "No se pudo enviar el mensaje. Los detalles están en el registro de depuración.",
+          "unreadable": "Un reinicio cortó el envío y no se pudo leer la conversación para saber si llegó. Grimoire no lo reenviará por su cuenta: revisa el hilo y reintenta solo si la respuesta no está.",
+          "interrupted": "Un reinicio cortó el envío."
+        },
+        "retry": "Reintentar",
+        "retryLabel": "Reintentar el envío a {thread}",
+        "newItemNotice": "Un hilo te ha preguntado algo: {question}"
       }
     }
   },
@@ -1113,6 +1128,10 @@
     "humanInbox": {
       "name": "Bandeja de entrada (Human inbox)",
       "desc": "Permite que los hilos de Claude te hagan preguntas y te encarguen tareas en la vista de bandeja de entrada. Al desactivarla, las herramientas desaparecen en el siguiente turno; los elementos existentes se conservan."
+    },
+    "humanInboxNotice": {
+      "name": "Avisar de nuevos elementos en la bandeja",
+      "desc": "Muestra un aviso cuando un hilo te pregunta algo y la vista de la bandeja no está a la vista. Desactivado por defecto: muchos hilos, muchos avisos."
     },
     "tabBarPosition": {
       "name": "Posición de la barra de pestañas",

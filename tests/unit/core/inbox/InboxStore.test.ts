@@ -258,6 +258,9 @@ describe('InboxStore', () => {
       await other.load();
       env.advance(1000);
       await other.answer('item-0', { text: 'done' });
+      // Delivered as well, so there is nothing left for orphaning to change.
+      await other.beginDelivery('item-0');
+      await other.markDelivered('item-0');
       const before = env.adapter.files.get(path('item-0'));
       env.advance(1000);
       const listener = jest.fn();
@@ -266,10 +269,98 @@ describe('InboxStore', () => {
       await env.store.orphanConversation('conv-dev');
 
       expect(env.adapter.files.get(path('item-0'))).toBe(before);
-      expect(JSON.parse(before!)).toMatchObject({ revision: 2, payload: { status: 'answered' } });
+      expect(JSON.parse(before!)).toMatchObject({ revision: 4, payload: { status: 'answered', delivery: { state: 'delivered' } } });
       expect(listener).not.toHaveBeenCalled();
       expect(env.store.entries()[0]).toMatchObject({ item: { status: 'answered' }, updatedAt: T0 + 1000 });
     });
+
+    it('skips the delivery of an answer that had not reached it, and keeps the answer', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Answered, not sent' }, origin, TODAY);
+      await store.register({ kind: 'task', question: 'Sending failed' }, origin, TODAY);
+      await store.answer('item-0', { text: 'done' });
+      await store.answer('item-1', {});
+      await store.beginDelivery('item-1');
+      await store.markDeliveryFailed('item-1', 'closed');
+
+      await store.orphanConversation('conv-dev');
+
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        payload: { status: 'answered', answer: { text: 'done' }, delivery: { state: 'skipped' } },
+      });
+      expect(JSON.parse(adapter.files.get(path('item-1'))!)).toMatchObject({
+        payload: { delivery: { state: 'skipped', attempts: 1 } },
+      });
+    });
+  });
+
+  describe('delivery', () => {
+    async function answeredItem() {
+      const env = setup();
+      await env.store.load();
+      await env.store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+      await env.store.answer('item-0', { text: 'done' });
+      return env;
+    }
+
+    it('writes the attempt before the send, then the outcome', async () => {
+      const { store, adapter, advance } = await answeredItem();
+
+      advance(10);
+      await expect(store.beginDelivery('item-0')).resolves.toMatchObject({ ok: true });
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        payload: { delivery: { state: 'delivering', attempts: 1, lastAttemptAt: T0 + 10 } },
+      });
+
+      advance(10);
+      await store.markDelivered('item-0');
+      expect(store.get('item-0')).toMatchObject({ delivery: { state: 'delivered', deliveredAt: T0 + 20 } });
+    });
+
+    it('refuses a second begin while one is under way', async () => {
+      const { store } = await answeredItem();
+
+      await store.beginDelivery('item-0');
+
+      await expect(store.beginDelivery('item-0')).resolves.toMatchObject({ ok: false, reason: 'not-open' });
+    });
+
+    it('records a failure with its reason, and a retry may begin again', async () => {
+      const { store } = await answeredItem();
+      await store.beginDelivery('item-0');
+
+      await store.markDeliveryFailed('item-0', 'provider-off');
+      expect(store.get('item-0')).toMatchObject({
+        delivery: { state: 'failed', lastError: 'provider-off' },
+      });
+
+      await expect(store.beginDelivery('item-0')).resolves.toMatchObject({
+        ok: true,
+        item: { delivery: { state: 'delivering', attempts: 2 } },
+      });
+    });
+
+    it('skips a delivery whose conversation is gone', async () => {
+      const { store } = await answeredItem();
+
+      await store.skipDelivery('item-0');
+
+      expect(store.get('item-0')).toMatchObject({ status: 'answered', delivery: { state: 'skipped' } });
+    });
+  });
+
+  it('tells registration listeners about a new item, and not about a duplicate', async () => {
+    const { store } = setup();
+    await store.load();
+    const registered = jest.fn();
+    store.onRegistered(registered);
+
+    await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+    await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+    expect(registered).toHaveBeenCalledTimes(1);
+    expect(registered).toHaveBeenCalledWith(expect.objectContaining({ id: 'item-0', question: 'Log in' }));
   });
 
   describe('the person', () => {

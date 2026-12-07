@@ -18,13 +18,17 @@ import { planInboxRegistration } from './registration';
 import { INBOX_RECORD_SCHEMA } from './schema';
 import {
   answerInboxItem,
+  beginInboxDelivery,
+  failInboxDelivery,
+  finishInboxDelivery,
   type InboxTransition,
   isInboxItemExpired,
   isInboxItemFinished,
   orphanInboxItem,
+  skipInboxDelivery,
   withdrawInboxItem,
 } from './transitions';
-import type { InboxEntry, InboxItem, InboxOrigin, UnreadableInboxRecord } from './types';
+import type { InboxDeliveryError, InboxEntry, InboxItem, InboxOrigin, UnreadableInboxRecord } from './types';
 
 export const INBOX_PATH = `${GRIMOIRE_STORAGE_PATH}/inbox`;
 
@@ -67,6 +71,7 @@ export class InboxStore {
   private unreadableRecords: UnreadableInboxRecord[] = [];
   private loaded = false;
   private readonly listeners = new Set<() => void>();
+  private readonly registrationListeners = new Set<(item: InboxItem) => void>();
   /** Registrations one at a time, so two together count each other against the limits. */
   private registrationQueue: Promise<unknown> = Promise.resolve();
 
@@ -111,6 +116,17 @@ export class InboxStore {
 
   unreadable(): UnreadableInboxRecord[] {
     return [...this.unreadableRecords];
+  }
+
+  /** The item as this store last read or wrote it. */
+  get(id: string): InboxItem | undefined {
+    return this.cache.get(id)?.item;
+  }
+
+  /** Called once for each new item a thread registers; never for a duplicate. Returns the unsubscribe. */
+  onRegistered(listener: (item: InboxItem) => void): () => void {
+    this.registrationListeners.add(listener);
+    return () => this.registrationListeners.delete(listener);
   }
 
   /** Called after any item changes. Returns the unsubscribe. */
@@ -176,19 +192,39 @@ export class InboxStore {
     return this.change(id, item => withdrawInboxItem(item, 'person', this.now()));
   }
 
+  /** §6.3 step 2: written before the send. Refused unless the delivery is pending or failed. */
+  async beginDelivery(id: string): Promise<ChangeResult> {
+    return this.change(id, item => beginInboxDelivery(item, this.now()));
+  }
+
+  /** The message is in the conversation (§6.3 step 3). */
+  async markDelivered(id: string): Promise<ChangeResult> {
+    return this.change(id, item => finishInboxDelivery(item, this.now()));
+  }
+
+  /** The attempt did not land (§6.3 step 4). `error` is the kind, a code; the row puts it in words. */
+  async markDeliveryFailed(id: string, error: InboxDeliveryError): Promise<ChangeResult> {
+    return this.change(id, item => failInboxDelivery(item, error));
+  }
+
+  /** The origin conversation is gone: nothing is sent, the answer stays (§3.3). */
+  async skipDelivery(id: string): Promise<ChangeResult> {
+    return this.change(id, item => skipInboxDelivery(item));
+  }
+
   /**
-   * The origin conversation was deleted: its open items become orphaned and its
-   * finished ones are removed at once (§3.6). Items whose answer has not yet
-   * reached the thread are left as they are, for a person to see.
+   * The origin conversation was deleted: its open items become orphaned, an
+   * answer that had not reached it has its delivery skipped (the answer stays,
+   * for a person to see), and its finished items are removed at once (§3.6).
    */
   async orphanConversation(conversationId: string): Promise<void> {
     if (!this.loaded) return;
     for (const [id, entry] of [...this.cache]) {
       if (entry.item.origin.conversationId !== conversationId) continue;
-      if (entry.item.status === 'open') {
-        await this.change(id, item => ({ ok: true, item: orphanInboxItem(item) }));
-      } else if (isInboxItemFinished(entry.item)) {
+      if (isInboxItemFinished(entry.item)) {
         await this.removeEntry(id, entry);
+      } else {
+        await this.change(id, item => ({ ok: true, item: orphanInboxItem(item) }));
       }
     }
   }
@@ -241,6 +277,7 @@ export class InboxStore {
       };
     }
     this.notify();
+    this.notifyRegistered(plan.item);
     return registered(plan.item, false);
   }
 
@@ -296,6 +333,16 @@ export class InboxStore {
     this.cache.delete(id);
     this.notify();
     return true;
+  }
+
+  private notifyRegistered(item: InboxItem): void {
+    for (const listener of this.registrationListeners) {
+      try {
+        listener(item);
+      } catch {
+        // A listener that throws must not undo a registration that landed.
+      }
+    }
   }
 
   private notify(): void {

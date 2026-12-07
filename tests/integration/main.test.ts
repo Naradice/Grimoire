@@ -145,6 +145,25 @@ describe('GrimoirePlugin', () => {
   });
 
   describe('onload', () => {
+    it('delivers waiting inbox answers once the layout is ready, after the views are registered', async () => {
+      // docs/inbox-design.md §6.3: answers that had not reached their thread
+      // go at the next start. Registered last, because onLayoutReady runs at
+      // once when the plugin is turned on in a running workspace.
+      let ready: (() => void) | null = null;
+      mockApp.workspace.onLayoutReady = jest.fn((callback: () => void) => { ready = callback; });
+      const registerView = jest.spyOn(plugin, 'registerView');
+
+      await plugin.onload();
+
+      expect(mockApp.workspace.onLayoutReady).toHaveBeenCalledTimes(1);
+      expect(registerView.mock.invocationCallOrder.at(-1))
+        .toBeLessThan(mockApp.workspace.onLayoutReady.mock.invocationCallOrder[0]);
+      const deliverWaiting = jest.spyOn(plugin.inboxDelivery!, 'deliverWaiting').mockResolvedValue(undefined);
+      ready!();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(deliverWaiting).toHaveBeenCalledTimes(1);
+    });
+
     it('should initialize settings with defaults', async () => {
       await plugin.onload();
 
@@ -650,6 +669,123 @@ describe('GrimoirePlugin', () => {
       plugin.settings.chatViewPlacement = 'main-tab';
 
       await expect(plugin.activateView()).resolves.not.toThrow();
+    });
+  });
+
+  describe('loadChatViews', () => {
+    it('loads each deferred chat view without revealing it, then waits for every view to restore its tabs', async () => {
+      // A deferred leaf holds a placeholder until it is loaded; then its view
+      // is the chat view, which restores its tabs.
+      let restored = false;
+      const chatView = {
+        getTabManager: () => null,
+        whenRestored: jest.fn(async () => { restored = true; }),
+      };
+      const deferredLeaf: { isDeferred: boolean; view: unknown; loadIfDeferred: jest.Mock } = {
+        isDeferred: true,
+        view: {},
+        loadIfDeferred: jest.fn(async () => {
+          deferredLeaf.isDeferred = false;
+          deferredLeaf.view = chatView;
+        }),
+      };
+      const loadedLeaf = { isDeferred: false, view: { getTabManager: () => null, whenRestored: async () => undefined }, loadIfDeferred: jest.fn() };
+      await plugin.onload();
+      mockApp.workspace.getLeavesOfType.mockReturnValue([loadedLeaf, deferredLeaf]);
+
+      await plugin.loadChatViews();
+
+      expect(mockApp.workspace.getLeavesOfType).toHaveBeenCalledWith(VIEW_TYPE_GRIMOIRE);
+      expect(deferredLeaf.loadIfDeferred).toHaveBeenCalledTimes(1);
+      expect(loadedLeaf.loadIfDeferred).not.toHaveBeenCalled();
+      expect(chatView.whenRestored).toHaveBeenCalled();
+      expect(restored).toBe(true);
+      expect(mockApp.workspace.revealLeaf).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('persistTabManagerState', () => {
+    it('keeps the tabs of the other chat views, so a view that left them out does not drop them at the next start', async () => {
+      // The first view holds conv-a; the second restored after it, left conv-a
+      // out (mounted once), and has a blank tab of its own.
+      const holder = {
+        getTabManager: () => ({
+          getPersistedState: () => ({
+            openTabs: [{ tabId: 'tab-a', conversationId: 'conv-a' }, { tabId: 'tab-c', conversationId: 'conv-c' }],
+            activeTabId: 'tab-a',
+          }),
+        }),
+      };
+      const later = {
+        getTabManager: () => ({
+          getPersistedState: () => ({ openTabs: [{ tabId: 'blank-1', conversationId: null }], activeTabId: 'blank-1' }),
+        }),
+      };
+      await plugin.onload();
+      mockApp.workspace.getLeavesOfType.mockReturnValue([{ view: holder }, { view: later }]);
+      const save = jest.spyOn(plugin.storage, 'setTabManagerState').mockResolvedValue(undefined);
+
+      await plugin.persistTabManagerState({
+        // A stale copy of conv-c in the saving view is kept once, as its own.
+        openTabs: [{ tabId: 'blank-1', conversationId: null }, { tabId: 'tab-c2', conversationId: 'conv-c' }],
+        activeTabId: 'blank-1',
+      });
+
+      expect(save).toHaveBeenCalledWith({
+        openTabs: [
+          { tabId: 'blank-1', conversationId: null },
+          { tabId: 'tab-c2', conversationId: 'conv-c' },
+          { tabId: 'tab-a', conversationId: 'conv-a' },
+        ],
+        activeTabId: 'blank-1',
+      });
+    });
+
+    describe('when the views close one after another', () => {
+      // Startup gathers the tabs in the first view; the second holds a blank one.
+      const holderState = {
+        openTabs: [{ tabId: 'tab-a', conversationId: 'conv-a' }],
+        activeTabId: 'tab-a',
+      };
+      const blankState = { openTabs: [{ tabId: 'blank-1', conversationId: null }], activeTabId: 'blank-1' };
+
+      async function closeHolderThenLater(): Promise<jest.SpyInstance> {
+        let holderTabs: unknown = { getPersistedState: () => holderState };
+        const holder = { getTabManager: () => holderTabs };
+        const later = { getTabManager: () => ({ getPersistedState: () => blankState }) };
+        mockApp.workspace.getLeavesOfType.mockReturnValue([{ view: holder }, { view: later }]);
+        const save = jest.spyOn(plugin.storage, 'setTabManagerState').mockResolvedValue(undefined);
+
+        // The first view saves as it closes, then lets go of its tabs; the
+        // second saves after it, with only its blank tab left alive.
+        await plugin.persistTabManagerState(holderState);
+        holderTabs = null;
+        await plugin.persistTabManagerState(blankState);
+        return save;
+      }
+
+      it('keeps the tabs of a view that closed first while the plugin unloads', async () => {
+        await plugin.onload();
+        plugin.unload();
+
+        const save = await closeHolderThenLater();
+
+        expect(save).toHaveBeenLastCalledWith({
+          openTabs: [
+            { tabId: 'blank-1', conversationId: null },
+            { tabId: 'tab-a', conversationId: 'conv-a' },
+          ],
+          activeTabId: 'blank-1',
+        });
+      });
+
+      it('drops the tabs of a view the user closed while the plugin keeps running', async () => {
+        await plugin.onload();
+
+        const save = await closeHolderThenLater();
+
+        expect(save).toHaveBeenLastCalledWith(blankState);
+      });
     });
   });
 

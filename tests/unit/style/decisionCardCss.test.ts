@@ -45,10 +45,13 @@ function namesClass(selector: string, cls: string): boolean {
   return new RegExp(`\\.${cls}(?![\\w-])`).test(selector);
 }
 
-/** Rules that fill a choice or "Not needed" with the accent. */
+/** The inbox's plain buttons: a choice, "Not needed", and Retry on a failed delivery. */
+const PLAIN_INBOX_BUTTONS = ['grimoire-inbox-dismiss', 'grimoire-inbox-opt', 'grimoire-inbox-retry'];
+
+/** Rules that fill a choice, "Not needed" or Retry with the accent. */
 function filledChoiceRules(rules: readonly CssRule[]): string[] {
   return rules
-    .filter(rule => namesClass(rule.selector, 'grimoire-inbox-dismiss') || namesClass(rule.selector, 'grimoire-inbox-opt'))
+    .filter(rule => PLAIN_INBOX_BUTTONS.some(cls => namesClass(rule.selector, cls)))
     .filter(rule => /background(-color)?\s*:[^;]*var\(--grimoire-accent/.test(rule.body))
     .map(rule => rule.selector);
 }
@@ -166,6 +169,7 @@ describe('decision cards', () => {
     const lift = '.grimoire-inbox-row.is-expanded .grimoire-inbox-card';
     const dismissFill = '.grimoire-inbox-actions .grimoire-inbox-dismiss';
     const optionFill = '.grimoire-inbox-opts .grimoire-inbox-opt:hover';
+    const retryFill = '.grimoire-inbox-row .grimoire-inbox-retry';
 
     // The two QA found getting past the gate, and a hover fill on a choice.
     expect(liftedCardRules(cssRules(`${sheet}\n${lift} { box-shadow: var(--grimoire-lift-2); }`))).toEqual([lift]);
@@ -173,6 +177,9 @@ describe('decision cards', () => {
       .toEqual([dismissFill]);
     expect(filledChoiceRules(cssRules(`${sheet}\n${optionFill} { background-color: var(--grimoire-accent); }`)))
       .toEqual([optionFill]);
+    // Retry is a second try of an answer already sent, not a second answer.
+    expect(filledChoiceRules(cssRules(`${sheet}\n${retryFill} { background: var(--grimoire-accent); }`)))
+      .toEqual([retryFill]);
   });
 
   /*

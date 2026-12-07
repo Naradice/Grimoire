@@ -847,15 +847,30 @@
         "state": {
           "open": "Wartet auf Sie",
           "overdue": "Überfällig",
-          "saved": "Gespeichert. Noch nicht an den Thread gesendet",
-          "dismissed": "Als nicht nötig markiert. Noch nicht an den Thread gesendet",
+          "saved": "Wartet auf das Senden an {thread}",
+          "dismissed": "Als nicht nötig markiert. Wartet auf das Senden an {thread}",
           "sending": "Wird an {thread} gesendet",
           "sent": "An {thread} gesendet",
-          "failed": "Zustellung fehlgeschlagen",
+          "failed": "Konnte nicht an {thread} zugestellt werden",
           "skipped": "Nicht gesendet: das Gespräch existiert nicht mehr",
           "withdrawn": "Vom Thread zurückgezogen",
           "orphaned": "Das Gespräch wurde gelöscht"
-        }
+        },
+        "failedReason": "Grund: {reason}",
+        "deliveryError": {
+          "closed": "Der Tab wurde geschlossen, bevor die Antwort ankam.",
+          "notTaken": "Der Thread hat die Nachricht nicht angenommen.",
+          "noTab": "Die Unterhaltung konnte nicht in einem Tab geöffnet werden.",
+          "notBound": "Die Unterhaltung konnte nicht in ihren Tab geladen werden.",
+          "noInput": "Dieser Tab kann keine Nachrichten annehmen.",
+          "providerOff": "{provider} ist in den Einstellungen ausgeschaltet.",
+          "sendFailed": "Die Nachricht konnte nicht gesendet werden. Details stehen im Debug-Log.",
+          "unreadable": "Ein Neustart hat das Senden unterbrochen, und die Unterhaltung konnte nicht gelesen werden, um zu prüfen, ob es ankam. Grimoire sendet nicht von selbst erneut: Prüfe den Thread und wiederhole nur, wenn die Antwort dort fehlt.",
+          "interrupted": "Ein Neustart hat das Senden unterbrochen."
+        },
+        "retry": "Erneut versuchen",
+        "retryLabel": "Erneut an {thread} senden",
+        "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}"
       }
     }
   },
@@ -1113,6 +1128,10 @@
     "humanInbox": {
       "name": "Posteingang (Human inbox)",
       "desc": "Claude-Threads dürfen Ihnen in der Posteingangsansicht Fragen stellen und Aufgaben geben. Ausschalten entfernt die Werkzeuge ab dem nächsten Zug; vorhandene Einträge bleiben."
+    },
+    "humanInboxNotice": {
+      "name": "Bei neuen Posteingangs-Einträgen benachrichtigen",
+      "desc": "Zeigt einen Hinweis, wenn ein Thread dich etwas fragt, während die Posteingangsansicht nicht sichtbar ist. Standardmäßig aus: viele Threads bedeuten viele Hinweise."
     },
     "tabBarPosition": {
       "name": "Tab-Leiste Position",

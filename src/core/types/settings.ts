@@ -298,6 +298,11 @@ export interface GrimoireSettings {
    * Grimoire inbox (`ask_human`). On by default.
    */
   humanInboxEnabled: boolean;
+  /**
+   * Whether a new inbox item raises a notice while the Inbox view is not in
+   * sight. Off by default: a fleet of threads would make it noise.
+   */
+  humanInboxNotice: boolean;
   deferMathRenderingDuringStreaming: boolean;
   chatViewPlacement: ChatViewPlacement;
 
