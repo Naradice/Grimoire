@@ -1052,6 +1052,26 @@ describe('TabManager - Conversation Management', () => {
       expect(switchSpy).toHaveBeenCalledWith('tab-with-conv');
     });
 
+    it('opens a stored conversation unfocused with its stored role, and leaves the tab unbound until shown', async () => {
+      // docs/inbox-design.md §9 step 3, the probes behind resuming a closed
+      // thread. The role comes with the stored conversation (Tab.createTab
+      // takes it from there). But a tab opened with `activate: false` is not
+      // switched to, so its chat state holds no conversation yet: a send from
+      // it would carry no native session. Delivery binds it first.
+      const role = { notePath: 'Roles/PM.md' };
+      plugin.getConversationById.mockResolvedValue({ id: 'conv-closed', role });
+      const initialActiveTabId = manager.getActiveTabId();
+
+      const tab = await manager.createTab('conv-closed', undefined, { activate: false, bypassTabLimit: true });
+
+      expect(mockCreateTab).toHaveBeenLastCalledWith(expect.objectContaining({
+        conversation: { id: 'conv-closed', role },
+      }));
+      expect(manager.getActiveTabId()).toBe(initialActiveTabId);
+      expect(tab?.controllers.conversationController.switchTo).not.toHaveBeenCalled();
+      expect(tab?.state.currentConversationId).toBeNull();
+    });
+
     it('should create a background tab without switching focus', async () => {
       plugin.getConversationById.mockResolvedValue({ id: 'conv-background' });
       const initialActiveTabId = manager.getActiveTabId();

@@ -655,6 +655,31 @@ describe('Tab - Creation', () => {
       expect(tab.conversationId).toBe('conv-session');
     });
 
+    it('restores the thread role from the conversation, over a role passed for a blank tab', () => {
+      // docs/inbox-design.md §2 and §9 step 3: resuming a closed thread opens
+      // it with `createTab(conversationId)`. A resumed PM without its role
+      // would lose its role text and `start_thread`, so this is what the
+      // inbox's resume relies on rather than passing the role itself.
+      const role = { notePath: 'Roles/PM.md', parent: { conversationId: 'conv-pmp' } };
+      const options = createMockOptions({
+        conversation: {
+          id: 'conv-role',
+          providerId: 'claude',
+          title: 'PM',
+          messages: [],
+          sessionId: 'session-1',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          role,
+        },
+        role: { notePath: 'Roles/Other.md' },
+      });
+
+      const tab = createTab(options);
+
+      expect(tab.role).toEqual(role);
+    });
+
     it('should restore orchestrator mode from the conversation', () => {
       const options = createMockOptions({
         conversation: {
