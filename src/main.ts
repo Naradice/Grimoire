@@ -974,11 +974,12 @@ export default class GrimoirePlugin extends Plugin {
     return conversationId ? this.backgroundWork.get(conversationId) ?? 0 : 0;
   }
 
-  setBackgroundWork(conversationId: string, count: number): void {
+  /** `answering`: part of the count is a turn the agent is writing on its own (see `reportBackgroundWork`). */
+  setBackgroundWork(conversationId: string, count: number, answering = false): void {
     if (count > 0) this.backgroundWork.set(conversationId, count);
     else this.backgroundWork.delete(conversationId);
     for (const view of this.getAllViews()) {
-      view.getTabManager()?.backgroundWorkChanged(conversationId, count);
+      view.getTabManager()?.backgroundWorkChanged(conversationId, count, answering);
     }
   }
 

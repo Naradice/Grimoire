@@ -2755,7 +2755,146 @@ describe('TabManager - Callback Wiring', () => {
         }
       });
 
-      it('is finished after the grace when nothing calls it back', async () => {
+      // T-020: the CLI's own recall turn is held by the backend and never makes
+      // the tab stream; it shows only as the count rising again with `answering`.
+      it('is not finished while it is writing the reply it was called back for (recall within the grace)', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0);
+          jest.advanceTimersByTime(1000);
+          background.set('conv-qa', 1);
+          manager.backgroundWorkChanged('conv-qa', 1, true);
+          jest.advanceTimersByTime(90_000);
+          expect(finished).not.toHaveBeenCalled();
+
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0, false);
+          jest.advanceTimersByTime(10_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+          jest.advanceTimersByTime(300_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('waits for a recall that is slower than a few seconds to begin', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0);
+          jest.advanceTimersByTime(8000);
+          expect(finished).not.toHaveBeenCalled();
+
+          background.set('conv-qa', 1);
+          manager.backgroundWorkChanged('conv-qa', 1, true);
+          background.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', 0, false);
+          jest.advanceTimersByTime(10_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('keeps waiting when the reply it was called back for starts more background work', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          // npm ci ends; the recall starts the build in the background and ends.
+          manager.backgroundWorkChanged('conv-qa', 0);
+          manager.backgroundWorkChanged('conv-qa', 1, true);
+          manager.backgroundWorkChanged('conv-qa', 2, true);
+          manager.backgroundWorkChanged('conv-qa', 1, false);
+          jest.advanceTimersByTime(300_000);
+          expect(finished).not.toHaveBeenCalled();
+
+          // The build ends, and the second recall writes the report.
+          manager.backgroundWorkChanged('conv-qa', 0);
+          jest.advanceTimersByTime(5000);
+          manager.backgroundWorkChanged('conv-qa', 1, true);
+          jest.advanceTimersByTime(60_000);
+          expect(finished).not.toHaveBeenCalled();
+          manager.backgroundWorkChanged('conv-qa', 0, false);
+          jest.advanceTimersByTime(300_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('waits again when a task ended while it was writing its reply', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+
+          manager.backgroundWorkChanged('conv-qa', 1, true);  // a task ends and the recall begins in one step
+          manager.backgroundWorkChanged('conv-qa', 2, true);  // it starts one more
+          manager.backgroundWorkChanged('conv-qa', 1, true);  // which ends while the reply is written
+          manager.backgroundWorkChanged('conv-qa', 0, false); // the reply ends
+          jest.advanceTimersByTime(20_000);
+          expect(finished).not.toHaveBeenCalled();             // the CLI will call it back again
+
+          manager.backgroundWorkChanged('conv-qa', 1, true);
+          manager.backgroundWorkChanged('conv-qa', 0, false);
+          jest.advanceTimersByTime(10_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('is finished once, at the end of its turn, when it has nothing in the background', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          background.delete('conv-qa');
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+          expect(finished).toHaveBeenCalledTimes(1);
+          manager.backgroundWorkChanged('conv-qa', 0);
+          jest.advanceTimersByTime(300_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('is finished at once when it is stopped with nothing in the background', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, background } = await setup();
+          background.delete('conv-qa');
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          // Stop: the turn ends early, the same edge as any other end.
+          captured.onStreamingChanged(false);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('is finished, once, after a longer limit when nothing calls it back', async () => {
         jest.useFakeTimers();
         try {
           const { captured, manager, background } = await setup();
@@ -2766,7 +2905,11 @@ describe('TabManager - Callback Wiring', () => {
           background.delete('conv-qa');
           manager.backgroundWorkChanged('conv-qa', 0);
           jest.advanceTimersByTime(10000);
+          expect(finished).not.toHaveBeenCalled();
+          jest.advanceTimersByTime(60000);
 
+          expect(finished).toHaveBeenCalledTimes(1);
+          jest.advanceTimersByTime(300000);
           expect(finished).toHaveBeenCalledTimes(1);
         } finally {
           jest.useRealTimers();

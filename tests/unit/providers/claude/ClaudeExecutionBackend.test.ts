@@ -1114,7 +1114,7 @@ describe('ClaudeExecutionBackend', () => {
     fixture.query.emit(backgroundTasksChanged(['tests-running']));
     await flushPromises();
     expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(
-      { kind: 'conversation', ownerId: 'claude-tests' }, 1,
+      { kind: 'conversation', ownerId: 'claude-tests' }, 1, false,
     );
     fixture.query.emit(resultMessage('message-1', 'started them', 'result-1'));
     await turn;
@@ -1123,7 +1123,7 @@ describe('ClaudeExecutionBackend', () => {
     fixture.query.emit(backgroundTasksChanged([]));
     await flushPromises();
     expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(
-      { kind: 'conversation', ownerId: 'claude-tests' }, 0,
+      { kind: 'conversation', ownerId: 'claude-tests' }, 0, false,
     );
   });
 
@@ -2191,6 +2191,22 @@ describe('Claude turns the CLI starts on its own', () => {
         scope: 'session', text: 'The background work finished.', providerMessageId: 'assistant-auto',
       }]);
       expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('reports a turn it is writing on its own as work that is still answering', async () => {
+    const { fixture } = await afterFirstTurn();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    try {
+      fixture.query.emit(cliInit('init-auto'));
+      fixture.query.emit(said('Reporting.', 'assistant-auto'));
+      await flushPromises(30);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 1, true);
+      fixture.query.emit(notificationResult('Reporting.', 'result-auto'));
+      await flushPromises(30);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
     } finally {
       await fixture.backend.dispose();
     }
