@@ -145,6 +145,25 @@ describe('GrimoirePlugin', () => {
   });
 
   describe('onload', () => {
+    it('delivers waiting inbox answers once the layout is ready, after the views are registered', async () => {
+      // docs/inbox-design.md §6.3: answers that had not reached their thread
+      // go at the next start. Registered last, because onLayoutReady runs at
+      // once when the plugin is turned on in a running workspace.
+      let ready: (() => void) | null = null;
+      mockApp.workspace.onLayoutReady = jest.fn((callback: () => void) => { ready = callback; });
+      const registerView = jest.spyOn(plugin, 'registerView');
+
+      await plugin.onload();
+
+      expect(mockApp.workspace.onLayoutReady).toHaveBeenCalledTimes(1);
+      expect(registerView.mock.invocationCallOrder.at(-1))
+        .toBeLessThan(mockApp.workspace.onLayoutReady.mock.invocationCallOrder[0]);
+      const deliverWaiting = jest.spyOn(plugin.inboxDelivery!, 'deliverWaiting').mockResolvedValue(undefined);
+      ready!();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(deliverWaiting).toHaveBeenCalledTimes(1);
+    });
+
     it('should initialize settings with defaults', async () => {
       await plugin.onload();
 

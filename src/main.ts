@@ -208,12 +208,6 @@ export default class GrimoirePlugin extends Plugin {
     try {
       await this.loadSettings();
       await this.startHumanInbox();
-      // Answers that did not reach their thread before the last close go now,
-      // once the workspace — and the tabs it brings back — is in place (§6.3).
-      const workspace = this.app.workspace;
-      if (typeof workspace.onLayoutReady === 'function') {
-        workspace.onLayoutReady(() => { void this.deliverWaitingInboxAnswers(); });
-      }
       this.followRenamedProjectFolders();
       await this.startExecutionKernel();
       this.startProviderWorkspaces();
@@ -443,6 +437,14 @@ export default class GrimoirePlugin extends Plugin {
         scope: 'plugin.onload',
       });
       await this.maybeShowWhatsNew();
+      // Answers that did not reach their thread before the last close go now:
+      // last, so the kernel and the views exist, and on layout-ready, which
+      // runs at once when the plugin is turned on in a running workspace.
+      // Delivery itself waits for the chat views to bring back their tabs (§6.3).
+      const workspace = this.app.workspace;
+      if (typeof workspace.onLayoutReady === 'function') {
+        workspace.onLayoutReady(() => { void this.deliverWaitingInboxAnswers(); });
+      }
     } catch (error) {
       await this.writeDebugLog({
         event: 'onload.failed',
