@@ -847,15 +847,19 @@
         "state": {
           "open": "En attente de vous",
           "overdue": "En retard",
-          "saved": "Enregistré. Pas encore envoyé au fil",
-          "dismissed": "Marqué comme inutile. Pas encore envoyé au fil",
+          "saved": "En attente d’envoi à {thread}",
+          "dismissed": "Marqué comme inutile. En attente d’envoi à {thread}",
           "sending": "Envoi à {thread}",
           "sent": "Envoyé à {thread}",
-          "failed": "Livraison impossible",
+          "failed": "Impossible de remettre à {thread}",
           "skipped": "Non envoyé : la conversation n’existe plus",
           "withdrawn": "Retiré par le fil",
           "orphaned": "La conversation a été supprimée"
-        }
+        },
+        "failedReason": "Raison : {reason}",
+        "retry": "Réessayer",
+        "retryLabel": "Renvoyer à {thread}",
+        "newItemNotice": "Un fil vous a posé une question : {question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "Boîte de réception (Human inbox)",
       "desc": "Permet aux fils Claude de vous poser des questions et de vous confier des tâches dans la vue Boîte de réception. La désactiver retire les outils au tour suivant ; les éléments existants restent."
+    },
+    "humanInboxNotice": {
+      "name": "Notifier les nouveaux éléments de la boîte de réception",
+      "desc": "Affiche un avis quand un fil vous pose une question alors que la vue Boîte de réception n’est pas visible. Désactivé par défaut : beaucoup de fils, beaucoup d’avis."
     },
     "tabBarPosition": {
       "name": "Position de la barre d'onglets",

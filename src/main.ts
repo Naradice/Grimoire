@@ -91,6 +91,8 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
+import { InboxDeliverer, type InboxDeliveryHost } from './features/chat/inbox/deliverInboxAnswer';
+import { noticeNewInboxItem } from './features/chat/inbox/inboxNotice';
 import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
@@ -150,6 +152,8 @@ export default class GrimoirePlugin extends Plugin {
    * the Inbox view and then forgotten (docs/inbox-design.md §7.1).
    */
   inboxProblems: InboxProblem[] = [];
+  /** Puts answers into the threads that asked (docs/inbox-design.md §6). Null until the inbox is read. */
+  inboxDelivery: InboxDeliverer | null = null;
   /** Inbox items the person has opened. In memory only, like a tab's unread state. */
   readonly inboxSeen = new Set<string>();
   private conversations: Conversation[] = [];
@@ -204,6 +208,12 @@ export default class GrimoirePlugin extends Plugin {
     try {
       await this.loadSettings();
       await this.startHumanInbox();
+      // Answers that did not reach their thread before the last close go now,
+      // once the workspace — and the tabs it brings back — is in place (§6.3).
+      const workspace = this.app.workspace;
+      if (typeof workspace.onLayoutReady === 'function') {
+        workspace.onLayoutReady(() => { void this.deliverWaitingInboxAnswers(); });
+      }
       this.followRenamedProjectFolders();
       await this.startExecutionKernel();
       this.startProviderWorkspaces();
@@ -480,6 +490,7 @@ export default class GrimoirePlugin extends Plugin {
     // that is gone, and the next reload would put a second registry on the same
     // control store: the dual ownership the host exists to prevent.
     this.unloading = true;
+    this.inboxDelivery?.dispose();
     this.recordDebugLog({
       event: 'unload',
       level: 'info',
@@ -863,6 +874,52 @@ export default class GrimoirePlugin extends Plugin {
       if (isInboxView(leaf.view)) leaf.view.refresh();
     }
     for (const view of this.getAllViews()) view.refreshInboxCount();
+  }
+
+  /**
+   * Sends an answered or dismissed item to the thread that asked, reopening it
+   * if its tab is closed. Its outcome is on the item, where the row reads it.
+   */
+  deliverInboxItem(id: string): Promise<void> {
+    const delivery = this.inboxDelivery;
+    if (!delivery) return Promise.resolve();
+    return delivery.deliver(id).then(() => undefined, (error: unknown) => {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    });
+  }
+
+  private async deliverWaitingInboxAnswers(): Promise<void> {
+    try {
+      await this.whenChatViewsReady();
+      await this.inboxDelivery?.deliverWaiting();
+    } catch (error) {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    }
+  }
+
+  /** Resolves once every open chat view has brought back the tabs it had. */
+  async whenChatViewsReady(): Promise<void> {
+    await Promise.all(this.getAllViews().map(view => view.whenRestored()));
+  }
+
+  private isInboxViewVisible(): boolean {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_INBOX)
+      .some(leaf => leaf.view.containerEl.isShown());
+  }
+
+  private inboxDeliveryHost(): InboxDeliveryHost {
+    const inbox = (): InboxStore | null => this.inbox;
+    return {
+      get inbox() { return inbox(); },
+      getAllViews: () => this.getAllViews(),
+      findConversationAcrossViews: id => this.findConversationAcrossViews(id),
+      getConversationById: id => this.getConversationById(id),
+      getHistoryHydration: id => this.getHistoryHydration(id),
+      activateView: () => this.activateView(),
+      whenChatViewsReady: () => this.whenChatViewsReady(),
+      isProviderEnabled: providerId => providerCatalog().isEnabled(this.settings, providerId),
+      providerName: providerId => providerCatalog().displayNameOrId(providerId),
+    };
   }
 
   /** The person has read the report of set-aside and unreadable inbox files. */
@@ -1487,6 +1544,12 @@ export default class GrimoirePlugin extends Plugin {
     const store = new InboxStore(new VaultDurableStorage(adapter));
     this.inbox = store;
     store.onChange(() => this.refreshInboxViews());
+    store.onRegistered(item => noticeNewInboxItem({
+      settings: this.settings,
+      isInboxViewVisible: () => this.isInboxViewVisible(),
+      notify: text => { new Notice(text); },
+    }, item));
+    this.inboxDelivery = new InboxDeliverer(this.inboxDeliveryHost());
     try {
       const quarantined = await quarantineEmptyInboxRecords(adapter);
       this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));

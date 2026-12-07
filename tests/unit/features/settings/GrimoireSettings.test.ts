@@ -244,6 +244,31 @@ describe('GrimoireSettingTab general tab settings', () => {
     expect(tab.getSettingDefinitions().length).toBeGreaterThan(0);
   });
 
+  it('offers a notice for new inbox items, off by default (docs/inbox-design.md §5.2)', async () => {
+    const plugin = createSettingsPlugin();
+    const tab = new GrimoireSettingTab({ hotkeyManager: {} } as any, plugin);
+    const container = createMockEl('div');
+    (tab as any).containerEl = createMockEl('div');
+
+    (tab as any).renderGeneralTab(container);
+
+    const row = container.querySelectorAll('.setting-item')
+      .find((item: any) => collectText(item).includes('Notify on new inbox items'));
+    expect(row).toBeDefined();
+    const findInput = (el: any): any => (String(el.tagName).toUpperCase() === 'INPUT'
+      ? el
+      : (el.children ?? []).map(findInput).find(Boolean));
+    const toggle = findInput(row);
+    expect(toggle.checked).toBe(false);
+
+    toggle.checked = true;
+    toggle.dispatchEvent('change');
+    await Promise.resolve();
+
+    expect(plugin.settings.humanInboxNotice).toBe(true);
+    expect(plugin.saveSettings).toHaveBeenCalled();
+  });
+
   it('renders the debug logging toggle in the Advanced General section', () => {
     const plugin = createSettingsPlugin({ debugLoggingEnabled: false });
     const app: any = { hotkeyManager: {} };

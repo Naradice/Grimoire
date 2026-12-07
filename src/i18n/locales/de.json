@@ -847,15 +847,19 @@
         "state": {
           "open": "Wartet auf Sie",
           "overdue": "Überfällig",
-          "saved": "Gespeichert. Noch nicht an den Thread gesendet",
-          "dismissed": "Als nicht nötig markiert. Noch nicht an den Thread gesendet",
+          "saved": "Wartet auf das Senden an {thread}",
+          "dismissed": "Als nicht nötig markiert. Wartet auf das Senden an {thread}",
           "sending": "Wird an {thread} gesendet",
           "sent": "An {thread} gesendet",
-          "failed": "Zustellung fehlgeschlagen",
+          "failed": "Konnte nicht an {thread} zugestellt werden",
           "skipped": "Nicht gesendet: das Gespräch existiert nicht mehr",
           "withdrawn": "Vom Thread zurückgezogen",
           "orphaned": "Das Gespräch wurde gelöscht"
-        }
+        },
+        "failedReason": "Grund: {reason}",
+        "retry": "Erneut versuchen",
+        "retryLabel": "Erneut an {thread} senden",
+        "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "Posteingang (Human inbox)",
       "desc": "Claude-Threads dürfen Ihnen in der Posteingangsansicht Fragen stellen und Aufgaben geben. Ausschalten entfernt die Werkzeuge ab dem nächsten Zug; vorhandene Einträge bleiben."
+    },
+    "humanInboxNotice": {
+      "name": "Bei neuen Posteingangs-Einträgen benachrichtigen",
+      "desc": "Zeigt einen Hinweis, wenn ein Thread dich etwas fragt, während die Posteingangsansicht nicht sichtbar ist. Standardmäßig aus: viele Threads bedeuten viele Hinweise."
     },
     "tabBarPosition": {
       "name": "Tab-Leiste Position",

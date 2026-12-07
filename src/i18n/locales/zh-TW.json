@@ -847,15 +847,19 @@
         "state": {
           "open": "等待你處理",
           "overdue": "已逾期",
-          "saved": "已儲存。尚未傳送給執行緒",
-          "dismissed": "已標記為不需要。尚未傳送給執行緒",
+          "saved": "等待傳送給 {thread}",
+          "dismissed": "已標記為不需要。等待傳送給 {thread}",
           "sending": "正在傳送到 {thread}",
           "sent": "已傳送到 {thread}",
-          "failed": "無法送達",
+          "failed": "無法送達 {thread}",
           "skipped": "未傳送：對話已不存在",
           "withdrawn": "執行緒已撤回",
           "orphaned": "對話已被刪除"
-        }
+        },
+        "failedReason": "原因：{reason}",
+        "retry": "重試",
+        "retryLabel": "重新傳送給 {thread}",
+        "newItemNotice": "有執行緒向你提問：{question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "收件匣（Human inbox）",
       "desc": "允許 Claude 執行緒在收件匣檢視中向你提問或交給你任務。關閉後，從下一輪起移除這些工具；收件匣中已有的事項會保留。"
+    },
+    "humanInboxNotice": {
+      "name": "收件匣有新項目時通知",
+      "desc": "當收件匣檢視不在視野中時，如有執行緒向你提問則顯示通知。預設關閉：執行緒多時通知也會很多。"
     },
     "tabBarPosition": {
       "name": "標籤列位置",

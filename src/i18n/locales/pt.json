@@ -847,15 +847,19 @@
         "state": {
           "open": "Esperando por você",
           "overdue": "Atrasado",
-          "saved": "Salvo. Ainda não enviado ao thread",
-          "dismissed": "Marcado como desnecessário. Ainda não enviado ao thread",
+          "saved": "Aguardando envio para {thread}",
+          "dismissed": "Marcado como não necessário. Aguardando envio para {thread}",
           "sending": "Enviando para {thread}",
           "sent": "Enviado para {thread}",
-          "failed": "Não foi possível entregar",
+          "failed": "Não foi possível entregar a {thread}",
           "skipped": "Não enviado: a conversa não existe mais",
           "withdrawn": "Retirado pelo thread",
           "orphaned": "A conversa foi excluída"
-        }
+        },
+        "failedReason": "Motivo: {reason}",
+        "retry": "Tentar de novo",
+        "retryLabel": "Tentar enviar de novo para {thread}",
+        "newItemNotice": "Uma thread perguntou algo a você: {question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "Caixa de entrada (Human inbox)",
       "desc": "Permite que os threads do Claude façam perguntas e passem tarefas a você na visualização da caixa de entrada. Desativar remove as ferramentas no próximo turno; os itens existentes permanecem."
+    },
+    "humanInboxNotice": {
+      "name": "Avisar sobre novos itens na caixa de entrada",
+      "desc": "Mostra um aviso quando uma thread pergunta algo e a visualização da caixa de entrada não está à vista. Desativado por padrão: muitas threads, muitos avisos."
     },
     "tabBarPosition": {
       "name": "Posição da barra de abas",

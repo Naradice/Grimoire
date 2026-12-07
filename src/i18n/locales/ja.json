@@ -847,15 +847,19 @@
         "state": {
           "open": "回答待ち",
           "overdue": "期限切れ",
-          "saved": "保存しました。まだスレッドに送っていません",
-          "dismissed": "不要にしました。まだスレッドに送っていません",
+          "saved": "{thread} に送るのを待っています",
+          "dismissed": "不要にしました。{thread} に送るのを待っています",
           "sending": "{thread} に送信中",
           "sent": "{thread} に送りました",
-          "failed": "届けられませんでした",
+          "failed": "{thread} に届けられませんでした",
           "skipped": "送っていません：会話がありません",
           "withdrawn": "スレッドが取り下げました",
           "orphaned": "会話が削除されました"
-        }
+        },
+        "failedReason": "理由：{reason}",
+        "retry": "もう一度送る",
+        "retryLabel": "{thread} にもう一度送る",
+        "newItemNotice": "スレッドから質問が来ました：{question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "受信箱（Human inbox）",
       "desc": "Claude のスレッドが、受信箱ビューであなたに質問や作業を頼めるようにします。オフにすると次のターンからツールが外れます。受信箱にある項目は残ります。"
+    },
+    "humanInboxNotice": {
+      "name": "受信箱の新しい項目を知らせる",
+      "desc": "受信箱のビューが見えていないときに、スレッドから質問が来たら通知を出します。既定はオフ（スレッドが多いと通知も多くなるため）。"
     },
     "tabBarPosition": {
       "name": "タブバーの位置",

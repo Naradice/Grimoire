@@ -103,6 +103,7 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
     getConversationById: async id => conversations.get(id) ?? null,
     getHistoryHydration: () => ({ outcome: 'complete' }),
     activateView: jest.fn(async () => undefined),
+    whenChatViewsReady: async () => undefined,
     isProviderEnabled: id => enabled.has(id),
     providerName: id => (id === 'claude' ? 'Claude' : id),
   };
@@ -175,6 +176,24 @@ describe('delivering an answer (docs/inbox-design.md §6.2)', () => {
     expect(tab.controllers.conversationController.switchTo.mock.invocationCallOrder[0])
       .toBeLessThan(tab.controllers.inputController.sendMessage.mock.invocationCallOrder[0]);
     expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+
+  it('waits for a revealed chat view to restore its tabs, and uses a restored tab rather than mounting a second', async () => {
+    // Revealing a chat view that Obsidian had not loaded yet starts its
+    // restore; the conversation may be one of the tabs it brings back, and a
+    // conversation is mounted once.
+    const env = await setup();
+    let restore: () => void = () => undefined;
+    env.host.activateView.mockImplementation(async () => {
+      restore = () => { env.manager.tabs.push(fakeTab(env.conversations, 'conv-dev', { bound: false })); };
+    });
+    env.host.whenChatViewsReady = async () => { restore(); };
+    const id = await answered(env.store);
+
+    await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
+
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(env.manager.tabs).toHaveLength(1);
   });
 
   it('binds an open tab that was restored but never shown before sending to it', async () => {

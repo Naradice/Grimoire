@@ -1068,7 +1068,7 @@ describe('TabManager - Conversation Management', () => {
         conversation: { id: 'conv-closed', role },
       }));
       expect(manager.getActiveTabId()).toBe(initialActiveTabId);
-      expect(tab?.controllers.conversationController.switchTo).not.toHaveBeenCalled();
+      expect(tab?.controllers.conversationController?.switchTo).not.toHaveBeenCalled();
       expect(tab?.state.currentConversationId).toBeNull();
     });
 

@@ -395,6 +395,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.conversations',
   'settings.autoTitle.name',
   'settings.humanInbox.name',
+  'settings.humanInboxNotice.name',
   'settings.content',
   'settings.userName.name',
   'settings.deferMathRenderingDuringStreaming.name',
@@ -2045,6 +2046,20 @@ export class GrimoireSettingTab extends PluginSettingTab {
             this.plugin.settings.humanInboxEnabled = value;
             await this.plugin.saveSettings();
             this.plugin.refreshInboxViews?.();
+          })
+      );
+
+    // Off by default (docs/inbox-design.md §5.2): a notice per item from a
+    // fleet of threads is the noise the Inbox view exists to avoid.
+    new Setting(container)
+      .setName(t('settings.humanInboxNotice.name'))
+      .setDesc(t('settings.humanInboxNotice.desc'))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.humanInboxNotice === true)
+          .onChange(async (value) => {
+            this.plugin.settings.humanInboxNotice = value;
+            await this.plugin.saveSettings();
           })
       );
 

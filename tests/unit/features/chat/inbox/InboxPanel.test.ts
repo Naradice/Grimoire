@@ -68,6 +68,7 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
       return { ok: true as const };
     }),
     dismiss: jest.fn(async () => ({ ok: true as const })),
+    retry: jest.fn(async () => ({ ok: true as const })),
     openLink: jest.fn(),
     linkExists: link => link.startsWith('Notes/'),
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
@@ -98,6 +99,61 @@ function key(target: Element, keyName: string, init: KeyboardEventInit = {}): vo
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('InboxPanel', () => {
+  describe('delivery (docs/inbox-design.md §5.3, §6.5)', () => {
+    const delivery = (state: 'delivering' | 'delivered' | 'failed', extra: Record<string, unknown> = {}) => ({
+      state, attempts: 1, lastAttemptAt: 5, deliveredAt: state === 'delivered' ? 6 : 0, ...extra,
+    });
+    const answeredItem = (id: string, value: ReturnType<typeof delivery>) => item(id, {
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: 5 },
+      delivery: value,
+    });
+
+    it('says where the answer stands in words: sending, sent', () => {
+      const { rootEl } = setup([
+        entry(answeredItem('sending', delivery('delivering'))),
+      ]);
+      expect(rootEl.querySelector('[data-item-id="sending"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('Sending to PM · agent-bridge');
+      expect(rootEl.querySelector('[data-item-id="sending"] button')).toBeNull();
+    });
+
+    it('shows a failed delivery with its reason and a Retry button in words, which retries', async () => {
+      const { rootEl, deps } = setup([
+        entry(answeredItem('failed', delivery('failed', { lastError: 'Claude is turned off in settings.' }))),
+      ]);
+      const row = rootEl.querySelector('[data-item-id="failed"]')!;
+
+      expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Could not deliver to PM · agent-bridge');
+      expect(row.querySelector('.grimoire-inbox-row-error')?.textContent).toBe('Why: Claude is turned off in settings.');
+      const retry = row.querySelector<HTMLButtonElement>('button.grimoire-inbox-retry')!;
+      expect(retry.textContent).toBe('Retry');
+      expect(retry.getAttribute('aria-label')).toBe('Retry sending to PM · agent-bridge');
+      expect(retry.classList.contains('grimoire-primary-action')).toBe(false);
+
+      retry.click();
+      await flush();
+
+      expect(deps.retry).toHaveBeenCalledWith('failed');
+    });
+
+    it('keeps focus on Retry when another item changes under it', () => {
+      const failed = entry(answeredItem('failed', delivery('failed', { lastError: 'x' })));
+      const { rootEl, setEntries } = setup([failed]);
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-retry')!.focus();
+
+      setEntries([failed, entry(item('new'))]);
+
+      expect(document.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-retry'));
+    });
+
+    it('offers no Retry where nothing failed', () => {
+      const { rootEl } = setup([entry(answeredItem('sent', delivery('delivered')))]);
+
+      expect(rootEl.querySelector('button.grimoire-inbox-retry')).toBeNull();
+    });
+  });
+
   beforeEach(() => {
     setLocale('en');
     document.body.innerHTML = '';
@@ -281,7 +337,7 @@ describe('InboxPanel', () => {
     expect(rootEl.querySelectorAll('.grimoire-inbox-card button[role="radio"]')[1].getAttribute('aria-checked')).toBe('true');
   });
 
-  it('sends a choice together with a written note, and then says the answer is only saved', async () => {
+  it('sends a choice together with a written note, and then says the answer is waiting to go to the thread', async () => {
     const { rootEl, deps } = setup([entry(item('one'))]);
     header(rootEl, 'one').click();
     rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[1].click();
@@ -294,7 +350,7 @@ describe('InboxPanel', () => {
 
     expect(deps.answer).toHaveBeenCalledWith('one', { optionId: 'b', text: 'but log it' });
     const row = rootEl.querySelector('[data-item-id="one"]')!;
-    expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Saved. Not yet sent to the thread');
+    expect(row.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Waiting to be sent to PM · agent-bridge');
     expect(row.querySelector('.grimoire-inbox-row-answer')?.textContent).toBe('Chosen: Fail fast · Written: but log it');
     // No open row is left, so focus lands on the heading.
     expect(document.activeElement).toBe(rootEl.querySelector('.grimoire-inbox-heading'));

@@ -847,15 +847,19 @@
         "state": {
           "open": "Waiting for you",
           "overdue": "Overdue",
-          "saved": "Saved. Not yet sent to the thread",
-          "dismissed": "Marked not needed. Not yet sent to the thread",
+          "saved": "Waiting to be sent to {thread}",
+          "dismissed": "Marked not needed. Waiting to be sent to {thread}",
           "sending": "Sending to {thread}",
           "sent": "Sent to {thread}",
-          "failed": "Could not deliver",
+          "failed": "Could not deliver to {thread}",
           "skipped": "Not sent: the conversation is gone",
           "withdrawn": "Withdrawn by the thread",
           "orphaned": "The conversation was deleted"
-        }
+        },
+        "failedReason": "Why: {reason}",
+        "retry": "Retry",
+        "retryLabel": "Retry sending to {thread}",
+        "newItemNotice": "A thread asked you something: {question}"
       }
     }
   },
@@ -1113,6 +1117,10 @@
     "humanInbox": {
       "name": "Human inbox",
       "desc": "Let Claude threads ask you questions and hand you tasks in the Inbox view. Turning it off removes the tools from the next turn; items already in the inbox stay."
+    },
+    "humanInboxNotice": {
+      "name": "Notify on new inbox items",
+      "desc": "Show a notice when a thread asks you something while the Inbox view is not in sight. Off by default: many threads make many notices."
     },
     "tabBarPosition": {
       "name": "Tab bar position",

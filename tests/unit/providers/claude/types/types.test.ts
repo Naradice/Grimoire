@@ -119,6 +119,7 @@ describe('types.ts', () => {
         showPanelLabels: false,
         enableAutoScroll: true,
         humanInboxEnabled: true,
+        humanInboxNotice: false,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {
@@ -187,6 +188,7 @@ describe('types.ts', () => {
         showPanelLabels: false,
         enableAutoScroll: true,
         humanInboxEnabled: true,
+        humanInboxNotice: false,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {
@@ -256,6 +258,7 @@ describe('types.ts', () => {
         showPanelLabels: false,
         enableAutoScroll: false,
         humanInboxEnabled: true,
+        humanInboxNotice: false,
         deferMathRenderingDuringStreaming: true,
         chatViewPlacement: 'right-sidebar',
         hiddenProviderCommands: {

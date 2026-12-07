@@ -162,6 +162,8 @@ export class GrimoireView extends ItemView {
   private tabMenuButtonEl: HTMLElement | null = null;
   private historyButtonEl: HTMLElement | null = null;
   private inboxButton: InboxHeaderButton | null = null;
+  /** Settles when this view has finished bringing back its tabs, or given up. Made on first ask. */
+  private restoredGate: { readonly promise: Promise<void>; readonly resolve: () => void } | null = null;
 
   // Header elements
   private historyDropdown: HTMLElement | null = null;
@@ -288,7 +290,34 @@ export class GrimoireView extends ItemView {
     });
   }
 
+  /**
+   * Resolves once `onOpen` has restored this view's tabs, or failed to. Inbox
+   * delivery waits on it before mounting a conversation: a view revealed just
+   * now may be about to bring that conversation back itself, and a
+   * conversation is mounted once.
+   */
+  whenRestored(): Promise<void> {
+    return this.restoredSignal().promise;
+  }
+
+  private restoredSignal(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+    if (!this.restoredGate) {
+      let resolve: () => void = () => undefined;
+      const promise = new Promise<void>(settle => { resolve = settle; });
+      this.restoredGate = { promise, resolve };
+    }
+    return this.restoredGate;
+  }
+
   async onOpen() {
+    try {
+      await this.openView();
+    } finally {
+      this.restoredSignal().resolve();
+    }
+  }
+
+  private async openView(): Promise<void> {
     await this.recordOpenEvent('onOpen.started', {
       hasContainer: !!this.containerEl,
       hasContent: !!this.contentEl,

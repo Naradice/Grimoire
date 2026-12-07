@@ -63,6 +63,8 @@ export interface InboxDeliveryHost {
   getHistoryHydration(id: string): { readonly outcome: string } | undefined;
   /** Reveals the chat view, creating one where the settings place it when none is open (§6.2). */
   activateView(): Promise<void>;
+  /** Resolves once every chat view has finished bringing back the tabs it had. */
+  whenChatViewsReady(): Promise<void>;
   isProviderEnabled(providerId: string): boolean;
   providerName(providerId: string): string;
 }
@@ -240,6 +242,11 @@ export class InboxDeliverer {
     }
     if (!await this.host.getConversationById(conversationId)) return 'gone';
     await this.host.activateView();
+    // A view revealed just now may still be restoring its tabs, and this
+    // conversation may be one of them: a conversation is mounted once.
+    await this.host.whenChatViewsReady();
+    const restored = this.findOpenTab(conversationId);
+    if (restored) return restored;
     const manager = this.host.getAllViews()
       .map(view => view.getTabManager())
       .find((candidate): candidate is InboxDeliveryTabManager => candidate !== null);

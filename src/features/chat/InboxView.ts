@@ -51,8 +51,14 @@ export class InboxView extends ItemView {
         return project ? getProjectLabel(project) : undefined;
       },
       vaultLabel: () => t('chat.ui.projects.vault'),
-      answer: (id, answer) => settle(plugin.inbox?.answer(id, answer)),
-      dismiss: id => settle(plugin.inbox?.dismiss(id)),
+      // Saved first, then sent: the answer is safe on the item before the
+      // thread is looked for, and the row says where it stands (§6.3).
+      answer: async (id, answer) => thenDeliver(plugin, id, await settle(plugin.inbox?.answer(id, answer))),
+      dismiss: async id => thenDeliver(plugin, id, await settle(plugin.inbox?.dismiss(id))),
+      retry: id => {
+        void plugin.deliverInboxItem(id);
+        return Promise.resolve({ ok: true as const });
+      },
       openLink: link => void this.app.workspace.openLinkText(link, '', 'tab'),
       linkExists: link => this.app.metadataCache.getFirstLinkpathDest(link.split('#')[0] ?? link, '') !== null,
       renderMarkdown: (markdown, el) => {
@@ -80,6 +86,12 @@ async function settle(
   if (!pending) return { ok: false, message: t('chat.ui.inbox.notReady') };
   const result = await pending;
   return result.ok ? { ok: true } : { ok: false, message: result.message ?? '' };
+}
+
+/** Starts the delivery of what was just saved, without holding the card open for it. */
+function thenDeliver(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
+  if (saved.ok) void plugin.deliverInboxItem(id);
+  return saved;
 }
 
 export function isInboxView(view: unknown): view is InboxView {
