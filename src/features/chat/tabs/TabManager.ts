@@ -21,6 +21,7 @@ import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/executio
 import type { ChatMessage, Conversation, SlashCommand, TitleSource } from '../../../core/types';
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
+import type { BackgroundWork } from '../../../main';
 import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
 import { notifyAfterTurnEnded, notifyParentOfFinishedChild } from '../roles/notifyParentThread';
@@ -332,11 +333,12 @@ export class TabManager implements TabManagerInterface {
           this.awaitingBackground.delete(tab.id);
           this.cancelRecallWait(tab.id);
         } else if (this.streamedTabs.delete(tab.id)) {
-          const count = this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0;
-          if (count > 0) {
+          const work = this.backgroundWorkOf(tab);
+          if (work.count > 0) {
             // Its tests are still running: it has not finished, and is told of
-            // when the work ends (`backgroundWorkChanged`).
-            this.awaitingBackground.set(tab.id, { count, answering: false, recallDue: false });
+            // when the work ends (`backgroundWorkChanged`). The reply it is called
+            // back for may already have begun, reported before this turn ended.
+            this.awaitingBackground.set(tab.id, { count: work.count, answering: work.answering, recallDue: false });
           } else {
             this.finishedTurn(tab);
           }
@@ -769,6 +771,10 @@ export class TabManager implements TabManagerInterface {
     return tab.state.currentConversationId ?? tab.conversationId;
   }
 
+  private backgroundWorkOf(tab: TabData): BackgroundWork {
+    return this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? { count: 0, answering: false };
+  }
+
   private cancelRecallWait(tabId: TabId): void {
     const timer = this.recallTimers.get(tabId);
     if (timer === undefined) return;
@@ -812,6 +818,7 @@ export class TabManager implements TabManagerInterface {
           this.recallTimers.delete(tab.id);
           if (tab.state.isStreaming || !this.awaitingBackground.delete(tab.id)) return;
           this.finishedTurn(tab);
+          this.refreshThreadsPanel();
         }, wait.recallDue ? RECALL_WAIT_MS : REPLY_SETTLE_MS));
       }
     }
@@ -826,7 +833,8 @@ export class TabManager implements TabManagerInterface {
     ));
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
-      const background = (this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0;
+      // Waiting to be called back, or for that reply to settle, is still work.
+      const background = this.backgroundWorkOf(tab).count > 0 || this.awaitingBackground.has(tab.id);
       const parentOwner = parentId ? ownerOfConversation(parentId) : undefined;
       const parentTitle = parentOwner ? getTabTitle(parentOwner, this.plugin) : undefined;
       const project = getOpenProjects(this.plugin.settings.contextEngine)
@@ -1006,6 +1014,10 @@ export class TabManager implements TabManagerInterface {
   private async removeTab(tab: TabData): Promise<void> {
     // Out of the map first, so nothing picks a tab that is being torn down.
     this.tabs.delete(tab.id);
+    // A thread closed while it waited on its background work is not told to its
+    // parent as finished later, after it is gone.
+    this.awaitingBackground.delete(tab.id);
+    this.cancelRecallWait(tab.id);
     this.warmRuntimes.remove(tab.id);
     this.providerCommandWarmups.delete(tab.id);
     this.providerCommandCache.delete(tab.id);

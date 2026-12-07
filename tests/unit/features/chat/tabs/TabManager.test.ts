@@ -2701,11 +2701,20 @@ describe('TabManager - Callback Wiring', () => {
         });
         const background = new Map<string, number>([['conv-qa', 1]]);
         const plugin = createMockPlugin();
-        plugin.getBackgroundWork = (id: string) => background.get(id) ?? 0;
+        const answeringIds = new Set<string>();
+        plugin.getBackgroundWork = (id: string) => ({ count: background.get(id) ?? 0, answering: answeringIds.has(id) });
         plugin.getAllViews = () => [];
         const manager = new TabManager(plugin, createMockMcpManager(), createMockEl(), createMockView(), {});
         await manager.createTab();
-        return { captured, manager, background };
+        /** What the plugin does when the session reports: keep it, then tell the tabs. */
+        const report = (count: number, answering = false) => {
+          if (count > 0) background.set('conv-qa', count);
+          else background.delete('conv-qa');
+          if (answering && count > 0) answeringIds.add('conv-qa');
+          else answeringIds.delete('conv-qa');
+          manager.backgroundWorkChanged('conv-qa', count, answering);
+        };
+        return { captured, manager, background, report };
       }
 
       it('is listed as working in the background, and not as finished', async () => {
@@ -2719,17 +2728,41 @@ describe('TabManager - Callback Wiring', () => {
         expect(manager.getAllTabs()[0].hasUnread).not.toBe(true);
       });
 
-      it('is finished once the work is gone', async () => {
-        const { captured, manager, background } = await setup();
-        captured.onStreamingChanged(true);
-        captured.onStreamingChanged(false);
+      it('is finished once the work is gone, and listed in the background until then', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup();
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
 
-        background.delete('conv-qa');
-        manager.backgroundWorkChanged('conv-qa', 0);
+          report(0);
+          // Waiting to be called back is still work (T-023).
+          expect(manager.getThreadItems()[0]).toMatchObject({ state: 'working', background: true, canClose: false });
 
-        // The open tab, so there is nobody to be told it is unread.
-        expect(manager.getThreadItems()[0]).toMatchObject({ state: 'idle', canClose: false });
-        expect(manager.getThreadItems()[0].background).toBeUndefined();
+          jest.advanceTimersByTime(60_000);
+          // The open tab, so there is nobody to be told it is unread.
+          expect(manager.getThreadItems()[0]).toMatchObject({ state: 'idle', canClose: false });
+          expect(manager.getThreadItems()[0].background).toBeUndefined();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('is not told as finished after it is closed while it waits', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+          report(0);
+
+          await (manager as any).removeTab(manager.getAllTabs()[0]);
+          jest.advanceTimersByTime(300_000);
+          expect(finished).not.toHaveBeenCalled();
+        } finally {
+          jest.useRealTimers();
+        }
       });
 
       it('waits to be called back before it counts as finished, and not at all if it is', async () => {
@@ -2757,7 +2790,7 @@ describe('TabManager - Callback Wiring', () => {
 
       // T-020: the CLI's own recall turn is held by the backend and never makes
       // the tab stream; it shows only as the count rising again with `answering`.
-      it('is not finished while it is writing the reply it was called back for (recall within the grace)', async () => {
+      it('is not finished while it is writing the reply it was called back for (recall within a few seconds)', async () => {
         jest.useFakeTimers();
         try {
           const { captured, manager, background } = await setup();
@@ -2856,6 +2889,28 @@ describe('TabManager - Callback Wiring', () => {
           manager.backgroundWorkChanged('conv-qa', 1, true);
           manager.backgroundWorkChanged('conv-qa', 0, false);
           jest.advanceTimersByTime(10_000);
+          expect(finished).toHaveBeenCalledTimes(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      // T-023: the recall can begin before the tab's own turn has finished ending.
+      it('is finished 4 seconds after a reply that began before its turn ended', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup();
+          const finished = jest.spyOn(manager as any, 'finishedTurn');
+          captured.onStreamingChanged(true);
+          report(1, true);  // the task ends and the recall begins, while the tab still streams
+          captured.onStreamingChanged(false);
+          jest.advanceTimersByTime(30_000);
+          expect(finished).not.toHaveBeenCalled();
+
+          report(0, false); // the reply ends
+          jest.advanceTimersByTime(5000);
+          expect(finished).toHaveBeenCalledTimes(1);
+          jest.advanceTimersByTime(300_000);
           expect(finished).toHaveBeenCalledTimes(1);
         } finally {
           jest.useRealTimers();

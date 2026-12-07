@@ -138,6 +138,16 @@ function formatHistoryModelFallbackLabel(model: string): string {
     .replace(/\b\w/g, letter => letter.toUpperCase());
 }
 
+/** What a conversation still has going once its turn ended, as its session last reported it. */
+export interface BackgroundWork {
+  /** Background commands, sub agents and self-started turns, the reply being written included. */
+  readonly count: number;
+  /** Part of the count is a turn the CLI began by itself, usually the agent called back to report. */
+  readonly answering: boolean;
+}
+
+const NO_BACKGROUND_WORK: BackgroundWork = { count: 0, answering: false };
+
 export default class GrimoirePlugin extends Plugin {
   settings!: GrimoireSettings;
   storage!: SharedAppStorage;
@@ -967,16 +977,16 @@ export default class GrimoirePlugin extends Plugin {
     this.refreshInboxViews();
   }
 
-  private readonly backgroundWork = new Map<string, number>();
+  private readonly backgroundWork = new Map<string, BackgroundWork>();
 
-  /** How much work a conversation still has going after its turn ended; 0 where none. */
-  getBackgroundWork(conversationId: string | null | undefined): number {
-    return conversationId ? this.backgroundWork.get(conversationId) ?? 0 : 0;
+  /** How much work a conversation still has going after its turn ended; a count of 0 where none. */
+  getBackgroundWork(conversationId: string | null | undefined): BackgroundWork {
+    return (conversationId ? this.backgroundWork.get(conversationId) : undefined) ?? NO_BACKGROUND_WORK;
   }
 
   /** `answering`: part of the count is a turn the agent is writing on its own (see `reportBackgroundWork`). */
   setBackgroundWork(conversationId: string, count: number, answering = false): void {
-    if (count > 0) this.backgroundWork.set(conversationId, count);
+    if (count > 0) this.backgroundWork.set(conversationId, { count, answering });
     else this.backgroundWork.delete(conversationId);
     for (const view of this.getAllViews()) {
       view.getTabManager()?.backgroundWorkChanged(conversationId, count, answering);
