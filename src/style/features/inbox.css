@@ -218,6 +218,20 @@ button.grimoire-inbox-row-header:hover {
   color: var(--grimoire-ink-muted);
 }
 
+/*
+ * An answer that only waits for its thread goes quiet: the person has nothing
+ * left to do with it. It stays in the list and keeps its words; a row that
+ * still needs the person (open, or failed with Retry) keeps its ink.
+ */
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-title {
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-glyph,
+.grimoire-inbox-row.is-awaiting-delivery .grimoire-inbox-row-answer {
+  color: var(--grimoire-ink-faint);
+}
+
 /* Why a delivery failed: words, in ink, never a hue on its own (§6.5). */
 .grimoire-inbox-row-error {
   color: var(--grimoire-ink-muted);

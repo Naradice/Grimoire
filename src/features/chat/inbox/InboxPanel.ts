@@ -11,6 +11,7 @@ import {
   inboxDeliveryErrorReason,
   type InboxLane,
   inboxRowState,
+  isInboxItemAwaitingDelivery,
   isInboxItemOverdue,
 } from './inboxList';
 
@@ -225,6 +226,7 @@ export class InboxPanel {
     });
     row.toggleClass('is-unread', unread);
     row.toggleClass('is-expanded', this.expandedId === item.id);
+    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item));
 
     // Only an open item is a control: there is nothing left to do with the rest.
     const line = open

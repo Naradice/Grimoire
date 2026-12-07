@@ -4,6 +4,7 @@ import {
   countCollapsed,
   countUnanswered,
   inboxRowState,
+  isInboxItemAwaitingDelivery,
   isInboxItemListed,
 } from '@/features/chat/inbox/inboxList';
 
@@ -130,5 +131,47 @@ describe('the inbox list', () => {
     expect(states).toEqual([
       'open', 'overdue', 'open', 'saved', 'dismissed', 'sending', 'sent', 'failed', 'skipped', 'withdrawn', 'orphaned',
     ]);
+  });
+
+  it('quiets only what waits for the thread, never what still needs the person', () => {
+    const byId = (value: InboxItem) => [value.id, isInboxItemAwaitingDelivery(value)] as const;
+    const states = Object.fromEntries([
+      item('open'),
+      item('overdue', { dueAt: '2026-12-06' }),
+      answered('saved'),
+      item('dismissed', { status: 'withdrawn', withdrawn: { at: 1, by: 'person' }, delivery: pending }),
+      answered('sending', { delivery: { ...pending, state: 'delivering' } }),
+      answered('failed', { delivery: { ...pending, state: 'failed', lastError: 'closed' } }),
+      answered('unreadable', { delivery: { ...pending, state: 'failed', lastError: 'unreadable' } }),
+      answered('sent', { delivery: { ...pending, state: 'delivered' } }),
+      answered('skipped', { delivery: { ...pending, state: 'skipped' } }),
+      item('withdrawn', { status: 'withdrawn', withdrawn: { at: 1, by: 'thread' } }),
+      item('orphaned', { status: 'orphaned' }),
+    ].map(byId));
+
+    expect(states).toEqual({
+      open: false,
+      overdue: false,
+      saved: true,
+      dismissed: true,
+      sending: true,
+      failed: false,
+      unreadable: false,
+      sent: false,
+      skipped: false,
+      withdrawn: false,
+      orphaned: false,
+    });
+  });
+
+  it('keeps a quieted answer in the list, under the open items and with a failed one', () => {
+    const entries = [
+      entry(answered('saved'), 10),
+      entry(item('open')),
+      entry(answered('failed', { delivery: { ...pending, state: 'failed', lastError: 'x' } }), 9),
+    ];
+
+    expect(laneIds(entries)).toEqual(['Vault:open,saved,failed']);
+    expect(countCollapsed(entries.map(value => value.item))).toBe(0);
   });
 });

@@ -95,6 +95,18 @@ export function isInboxItemListed(item: InboxItem): boolean {
   return state === 'pending' || state === 'delivering' || state === 'failed';
 }
 
+/**
+ * Whether the person is done with the item and only the thread has yet to get
+ * it: answered (or dismissed) and on its way, not failed. The row stays in the
+ * list, quieted, so it reads as "nothing left for you" (D4, 2026-12-08). An
+ * open item and a failed delivery still need the person and are never quieted.
+ */
+export function isInboxItemAwaitingDelivery(item: InboxItem): boolean {
+  if (item.status === 'open') return false;
+  const state = item.delivery?.state;
+  return state === 'pending' || state === 'delivering';
+}
+
 /** How many items wait for the person: the count the headings and the header button show. */
 export function countUnanswered(items: readonly InboxItem[]): number {
   return items.filter(item => item.status === 'open').length;

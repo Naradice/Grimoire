@@ -549,7 +549,9 @@ Where the implementation departs from the memo, deliberately:
 - What collapses behind the one button is what is **finished** — delivered, withdrawn by the thread,
   orphaned — and the button says `Show N finished`. An answer that has not yet reached its thread
   stays in the list under the open items, because the person must be able to see that it has not
-  landed, and a failed delivery is never hidden (§6.5 of the memo).
+  landed, and a failed delivery is never hidden (§6.5 of the memo). Such a row is quieted
+  (`is-awaiting-delivery`: the question in muted ink, the glyph and the answer in faint ink) so it
+  reads as nothing left for the person; an open row and a failed one with `Retry` keep their ink.
 - There is no separate `Waiting — the conversation is being reopened` line (memo §5.3). While a closed
   thread is reopened for delivery, the row keeps what it said — `Waiting to be sent to <thread>` for a
   new answer, the failure line during a Retry — and says `Sending to <thread>` once the conversation is

@@ -168,6 +168,43 @@ describe('InboxPanel', () => {
       expect(document.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-retry'));
     });
 
+    it('quiets a row that only waits for the thread, and keeps a row that needs the person as it was', () => {
+      const pendingDelivery = { state: 'pending' as const, attempts: 0, lastAttemptAt: 0, deliveredAt: 0 };
+      const { rootEl } = setup([
+        entry(item('open')),
+        entry(item('saved', { status: 'answered', answer: { optionId: 'a', answeredAt: 5 }, delivery: pendingDelivery })),
+        entry(item('dismissed', { status: 'withdrawn', withdrawn: { at: 5, by: 'person' }, delivery: pendingDelivery })),
+        entry(answeredItem('sending', delivery('delivering'))),
+        entry(answeredItem('failed', delivery('failed', { lastError: 'closed' }))),
+      ]);
+      const quiet = (id: string) => rootEl.querySelector(`[data-item-id="${id}"]`)?.classList.contains('is-awaiting-delivery');
+
+      expect(quiet('saved')).toBe(true);
+      expect(quiet('dismissed')).toBe(true);
+      expect(quiet('sending')).toBe(true);
+      expect(quiet('open')).toBe(false);
+      expect(quiet('failed')).toBe(false);
+      // Still in the list, still saying where it stands, in the same words.
+      expect(rootEl.querySelector('[data-item-id="saved"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('Waiting to be sent to PM · agent-bridge');
+      expect(rootEl.querySelector('[data-item-id="failed"] button.grimoire-inbox-retry')).not.toBeNull();
+      expect(rootEl.querySelector('.grimoire-inbox-toggle')).toBeNull();
+    });
+
+    it('quiets an answer as soon as it is sent, and lets it stand out again when its delivery fails', async () => {
+      const { rootEl, setEntries } = setup([entry(item('q'))]);
+      header(rootEl, 'q').click();
+      rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')[0].click();
+      rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-primary-action')!.click();
+      await flush();
+
+      expect(rootEl.querySelector('[data-item-id="q"]')?.classList.contains('is-awaiting-delivery')).toBe(true);
+
+      setEntries([entry(answeredItem('q', delivery('failed', { lastError: 'closed' })))]);
+
+      expect(rootEl.querySelector('[data-item-id="q"]')?.classList.contains('is-awaiting-delivery')).toBe(false);
+    });
+
     it('offers no Retry where nothing failed', () => {
       const { rootEl } = setup([entry(answeredItem('sent', delivery('delivered')))]);
 
