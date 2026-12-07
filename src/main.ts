@@ -82,6 +82,7 @@ import type {
 } from './core/types';
 import {
   VIEW_TYPE_GRIMOIRE,
+  VIEW_TYPE_GRIMOIRE_INBOX,
   VIEW_TYPE_GRIMOIRE_THREADS,
 } from './core/types';
 import {
@@ -90,6 +91,8 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
+import type { InboxProblem } from './features/chat/inbox/InboxPanel';
+import { InboxView, isInboxView } from './features/chat/InboxView';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
 import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
 import { type InlineEditContext, InlineEditModal } from './features/inline-edit/ui/InlineEditModal';
@@ -142,6 +145,13 @@ export default class GrimoirePlugin extends Plugin {
    * unavailable rather than guessing.
    */
   inbox: InboxStore | null = null;
+  /**
+   * Inbox files set aside or left unread at load, told to the person once in
+   * the Inbox view and then forgotten (docs/inbox-design.md §7.1).
+   */
+  inboxProblems: InboxProblem[] = [];
+  /** Inbox items the person has opened. In memory only, like a tab's unread state. */
+  readonly inboxSeen = new Set<string>();
   private conversations: Conversation[] = [];
   private unloadedConversations = new Map<string, ConversationMeta>();
   private readonly conversationLoads = new Map<string, Promise<Conversation | null>>();
@@ -220,6 +230,10 @@ export default class GrimoirePlugin extends Plugin {
         VIEW_TYPE_GRIMOIRE_THREADS,
         (leaf) => new ThreadsView(leaf, this)
       );
+      this.registerView(
+        VIEW_TYPE_GRIMOIRE_INBOX,
+        (leaf) => new InboxView(leaf, this)
+      );
       await this.writeDebugLog({
         event: 'view.registered',
         level: 'info',
@@ -258,6 +272,14 @@ export default class GrimoirePlugin extends Plugin {
         name: t('plugin.openThreadsView'),
         callback: () => {
           void this.activateThreadsView();
+        },
+      });
+
+      this.registerShellCommand({
+        id: 'open-inbox-view',
+        name: t('plugin.openInboxView'),
+        callback: () => {
+          void this.activateInboxView();
         },
       });
 
@@ -821,6 +843,34 @@ export default class GrimoirePlugin extends Plugin {
     if (leaf) await revealWorkspaceLeaf(workspace, leaf);
   }
 
+  /** Opens the person's inbox, in the right sidebar unless it is already open (§5.1). */
+  async activateInboxView(): Promise<void> {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_INBOX)[0];
+    if (!leaf) {
+      const newLeaf = workspace.getRightLeaf(false);
+      if (newLeaf) {
+        await newLeaf.setViewState({ type: VIEW_TYPE_GRIMOIRE_INBOX, active: true });
+        leaf = newLeaf;
+      }
+    }
+    if (leaf) await revealWorkspaceLeaf(workspace, leaf);
+  }
+
+  /** Redraws the inbox wherever it shows: its own view and each chat header's count. */
+  refreshInboxViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_INBOX)) {
+      if (isInboxView(leaf.view)) leaf.view.refresh();
+    }
+    for (const view of this.getAllViews()) view.refreshInboxCount();
+  }
+
+  /** The person has read the report of set-aside and unreadable inbox files. */
+  dismissInboxProblems(): void {
+    this.inboxProblems = [];
+    this.refreshInboxViews();
+  }
+
   private readonly backgroundWork = new Map<string, number>();
 
   /** How much work a conversation still has going after its turn ended; 0 where none. */
@@ -841,6 +891,9 @@ export default class GrimoirePlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)) {
       if (isThreadsView(leaf.view)) leaf.view.refresh();
     }
+    // A tab that took another conversation may now be waiting on the person, or
+    // no longer: the waiting line follows the same signal the list of threads does.
+    for (const view of this.getAllViews()) view.refreshInboxCount();
   }
 
   private getLeafForPlacement(placement: ChatViewPlacement): WorkspaceLeaf | null {
@@ -1433,8 +1486,10 @@ export default class GrimoirePlugin extends Plugin {
     const adapter = this.storage.getAdapter();
     const store = new InboxStore(new VaultDurableStorage(adapter));
     this.inbox = store;
+    store.onChange(() => this.refreshInboxViews());
     try {
       const quarantined = await quarantineEmptyInboxRecords(adapter);
+      this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));
       if (quarantined.length > 0) {
         this.recordDebugLog({
           data: { count: quarantined.length },
@@ -1446,6 +1501,10 @@ export default class GrimoirePlugin extends Plugin {
       await store.load();
       const removed = await store.sweep();
       const unreadable = store.unreadable();
+      this.inboxProblems = [
+        ...this.inboxProblems,
+        ...unreadable.map(record => ({ path: record.path, reason: record.reason })),
+      ];
       if (removed.length > 0 || unreadable.length > 0) {
         this.recordDebugLog({
           data: { removed: removed.length, unreadable: unreadable.map(record => record.path) },

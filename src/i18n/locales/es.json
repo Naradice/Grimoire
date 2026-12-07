@@ -805,6 +805,57 @@
         "thisProject": "Solo este proyecto",
         "unread": "Terminado, sin leer",
         "working": "Trabajando"
+      },
+      "inbox": {
+        "heading": "Bandeja de entrada",
+        "count": "{count} sin responder",
+        "laneCount": "{count} abiertos",
+        "empty": "Nada te está esperando.",
+        "notReady": "No se pudo leer la bandeja de entrada. Los elementos aparecerán aquí cuando se pueda.",
+        "disabled": "La bandeja de entrada está desactivada en la configuración: los hilos no pueden preguntarte nada nuevo. Los elementos que ya están aquí aún se pueden responder.",
+        "kindDecision": "Decisión",
+        "kindTask": "Tarea",
+        "due": "Vence el {date}",
+        "overdue": "Vencido desde el {date}",
+        "openItem": "{kind}: {question}",
+        "unreadItem": "Nuevo. {kind}: {question}",
+        "recommended": "Recomendado",
+        "freeformLabel": "O escribe una respuesta",
+        "answerLabel": "Tu respuesta",
+        "noteLabel": "Nota (opcional)",
+        "send": "Enviar respuesta",
+        "markDone": "Marcar como hecha",
+        "dismiss": "No hace falta",
+        "keymap": "↑↓ moverse · 1–6 elegir · ⏎ enviar · esc cerrar",
+        "keymapTask": "⏎ marcar como hecha · esc cerrar",
+        "keymapField": "{mod}⏎ enviar · ⏎ nueva línea · esc cerrar",
+        "keymapFieldTask": "{mod}⏎ marcar como hecha · ⏎ nueva línea · esc cerrar",
+        "needAnswer": "Elige una opción o escribe una respuesta.",
+        "saveFailed": "No se guardó la respuesta: {message}",
+        "chosen": "Elegido: {label}",
+        "written": "Escrito: {text}",
+        "showCollapsed": "Mostrar {count} terminados",
+        "hideCollapsed": "Ocultar terminados",
+        "problems": "{count} archivo(s) de la bandeja necesitan revisión",
+        "problemFuture": "{path}: escrito por un Grimoire más nuevo, sin tocar",
+        "problemCorrupt": "{path}: no se puede leer, se deja donde está",
+        "problemQuarantined": "{path}: vacío, apartado",
+        "problemsDismiss": "Descartar",
+        "headerButton": "Bandeja de entrada: {count} sin responder",
+        "waiting": "Esperando a la persona: {question}",
+        "waitingMore": "Esperando a la persona: {question} (+{count} más)",
+        "state": {
+          "open": "Esperándote",
+          "overdue": "Vencido",
+          "saved": "Guardado. Aún no enviado al hilo",
+          "dismissed": "Marcado como innecesario. Aún no enviado al hilo",
+          "sending": "Enviando a {thread}",
+          "sent": "Enviado a {thread}",
+          "failed": "No se pudo entregar",
+          "skipped": "No enviado: la conversación ya no existe",
+          "withdrawn": "Retirado por el hilo",
+          "orphaned": "La conversación fue eliminada"
+        }
       }
     }
   },
@@ -1058,6 +1109,10 @@
     "showPanelLabels": {
       "name": "Mostrar nombres de panel",
       "desc": "Nombra cada panel en el selector sobre la conversación. El panel activo siempre se nombra; los demás son iconos hasta que actives esto."
+    },
+    "humanInbox": {
+      "name": "Bandeja de entrada (Human inbox)",
+      "desc": "Permite que los hilos de Claude te hagan preguntas y te encarguen tareas en la vista de bandeja de entrada. Al desactivarla, las herramientas desaparecen en el siguiente turno; los elementos existentes se conservan."
     },
     "tabBarPosition": {
       "name": "Posición de la barra de pestañas",
@@ -1727,7 +1782,8 @@
     "environmentRestartFailed": "Se aplicaron los cambios de entorno, pero no se pudieron reiniciar {count} pestañas afectadas.",
     "environmentAppliedRebuild": "Variables de entorno aplicadas. Las sesiones se reconstruirán con el próximo mensaje.",
     "environmentApplied": "Variables de entorno aplicadas.",
-    "openThreadsView": "Abrir la vista de hilos"
+    "openThreadsView": "Abrir la vista de hilos",
+    "openInboxView": "Abrir la bandeja de entrada"
   },
   "shared": {
     "slashCommands": {

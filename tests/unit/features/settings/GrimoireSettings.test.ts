@@ -215,6 +215,35 @@ describe('GrimoireSettingTab general tab settings', () => {
     expect(container.querySelector('.grimoire-slider-value')?.textContent).toBe('5');
   });
 
+  it('turns the human inbox on and off from General, and redraws the inbox', async () => {
+    const plugin = createSettingsPlugin();
+    plugin.refreshInboxViews = jest.fn();
+    const tab = new GrimoireSettingTab({ hotkeyManager: {} } as any, plugin);
+    const container = createMockEl('div');
+    (tab as any).containerEl = createMockEl('div');
+
+    (tab as any).renderGeneralTab(container);
+
+    const row = container.querySelectorAll('.setting-item')
+      .find((item: any) => collectText(item).includes('Human inbox'));
+    expect(row).toBeDefined();
+    expect(collectText(row)).toContain('Let Claude threads ask you questions');
+    const findInput = (el: any): any => (String(el.tagName).toUpperCase() === 'INPUT'
+      ? el
+      : (el.children ?? []).map(findInput).find(Boolean));
+    const toggle = findInput(row);
+    expect(toggle.checked).toBe(true);
+
+    toggle.checked = false;
+    toggle.dispatchEvent('change');
+    await Promise.resolve();
+
+    expect(plugin.settings.humanInboxEnabled).toBe(false);
+    expect(plugin.saveSettings).toHaveBeenCalled();
+    expect(plugin.refreshInboxViews).toHaveBeenCalled();
+    expect(tab.getSettingDefinitions().length).toBeGreaterThan(0);
+  });
+
   it('renders the debug logging toggle in the Advanced General section', () => {
     const plugin = createSettingsPlugin({ debugLoggingEnabled: false });
     const app: any = { hotkeyManager: {} };

@@ -139,6 +139,7 @@ records use, so the existing atomic-write, revision and quarantine rules apply u
     "id": "<id>",
     "kind": "decision",                  // "decision" | "task"
     "status": "open",                    // see 3.2
+    "title": "Retry policy",             // short label for the row (§4.2); the question, shortened, when the thread gave none
     "question": "Which retry policy?",   // ≤ 300 chars, one line to read
     "detail": "…",                       // optional, ≤ 2000 chars, markdown
     "options": [                         // decision only; 2–6
@@ -241,7 +242,7 @@ each other: `revision` is checked on write.
 - `answered` / `withdrawn`, delivery `delivered` or `skipped`: kept **30 days**, then deleted at the
   next plugin start. (Decided.) Long enough for the person to look back and
   for the person to look back; short enough that the folder does not become a second
-  archive.
+  archive. `orphaned` is finished too, and is deleted 30 days after it ended the same way.
 - Delivery `failed`: never auto-deleted. A failed delivery is something a person must see.
 - Deleting a conversation marks its open items `orphaned` in the same operation and deletes
   terminal ones at once (D4's "deleting the chat deletes its traces"). Orphaned items are shown only
@@ -558,7 +559,7 @@ Add to the Storage Boundaries table in `AGENTS.md`:
 | Path | Owner |
 |---|---|
 | `.grimoire/inbox/<id>.json` | Grimoire-owned human inbox: one record per question or task a thread registered for a person, as a versioned envelope `{ schemaVersion, recordId, revision, updatedAt, payload }` — the question, its options, the person's answer, and the delivery state of that answer. Not a second transcript: it holds said text the product is about (the question and the answer), never prompts, tool output or secrets. Terminal items are deleted 30 days after they end; open items never expire. A build that does not read these files must neither depend on them nor break on their presence |
-| `.grimoire/inbox-quarantine/` | Zero-byte or unreadable inbox files moved aside before the store is first read, reported once |
+| `.grimoire/inbox-quarantine/` | Zero-byte inbox files moved aside before the store is first read, reported once |
 
 `.grimoire/` is already Grimoire-owned; no legacy migration is involved (the repository rule).
 

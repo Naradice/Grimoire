@@ -805,6 +805,57 @@
         "thisProject": "Só este projeto",
         "unread": "Concluída, não lida",
         "working": "Trabalhando"
+      },
+      "inbox": {
+        "heading": "Caixa de entrada",
+        "count": "{count} sem resposta",
+        "laneCount": "{count} abertos",
+        "empty": "Nada está esperando por você.",
+        "notReady": "Não foi possível ler a caixa de entrada. Os itens aparecerão aqui quando for possível.",
+        "disabled": "A caixa de entrada está desativada nas configurações: os threads não podem perguntar nada novo. Os itens que já estão aqui ainda podem ser respondidos.",
+        "kindDecision": "Decisão",
+        "kindTask": "Tarefa",
+        "due": "Prazo {date}",
+        "overdue": "Atrasado desde {date}",
+        "openItem": "{kind}: {question}",
+        "unreadItem": "Novo. {kind}: {question}",
+        "recommended": "Recomendado",
+        "freeformLabel": "Ou escreva uma resposta",
+        "answerLabel": "Sua resposta",
+        "noteLabel": "Nota (opcional)",
+        "send": "Enviar resposta",
+        "markDone": "Marcar como feita",
+        "dismiss": "Não é necessário",
+        "keymap": "↑↓ navegar · 1–6 escolher · ⏎ enviar · esc fechar",
+        "keymapTask": "⏎ marcar como feita · esc fechar",
+        "keymapField": "{mod}⏎ enviar · ⏎ nova linha · esc fechar",
+        "keymapFieldTask": "{mod}⏎ marcar como feita · ⏎ nova linha · esc fechar",
+        "needAnswer": "Escolha uma opção ou escreva uma resposta.",
+        "saveFailed": "A resposta não foi salva: {message}",
+        "chosen": "Escolhido: {label}",
+        "written": "Escrito: {text}",
+        "showCollapsed": "Mostrar {count} concluídos",
+        "hideCollapsed": "Ocultar concluídos",
+        "problems": "{count} arquivo(s) da caixa de entrada precisam de atenção",
+        "problemFuture": "{path}: escrito por um Grimoire mais novo, mantido como está",
+        "problemCorrupt": "{path}: ilegível, mantido no lugar",
+        "problemQuarantined": "{path}: vazio, movido para o lado",
+        "problemsDismiss": "Dispensar",
+        "headerButton": "Caixa de entrada: {count} sem resposta",
+        "waiting": "Aguardando a pessoa: {question}",
+        "waitingMore": "Aguardando a pessoa: {question} (+{count} mais)",
+        "state": {
+          "open": "Esperando por você",
+          "overdue": "Atrasado",
+          "saved": "Salvo. Ainda não enviado ao thread",
+          "dismissed": "Marcado como desnecessário. Ainda não enviado ao thread",
+          "sending": "Enviando para {thread}",
+          "sent": "Enviado para {thread}",
+          "failed": "Não foi possível entregar",
+          "skipped": "Não enviado: a conversa não existe mais",
+          "withdrawn": "Retirado pelo thread",
+          "orphaned": "A conversa foi excluída"
+        }
       }
     }
   },
@@ -1058,6 +1109,10 @@
     "showPanelLabels": {
       "name": "Mostrar nomes dos painéis",
       "desc": "Nomeia cada painel no seletor acima da conversa. O painel atual é sempre nomeado; os outros ficam como ícones até você ativar isto."
+    },
+    "humanInbox": {
+      "name": "Caixa de entrada (Human inbox)",
+      "desc": "Permite que os threads do Claude façam perguntas e passem tarefas a você na visualização da caixa de entrada. Desativar remove as ferramentas no próximo turno; os itens existentes permanecem."
     },
     "tabBarPosition": {
       "name": "Posição da barra de abas",
@@ -1727,7 +1782,8 @@
     "environmentRestartFailed": "As alterações de ambiente foram aplicadas, mas não foi possível reiniciar {count} abas afetadas.",
     "environmentAppliedRebuild": "Variáveis de ambiente aplicadas. As sessões serão recriadas na próxima mensagem.",
     "environmentApplied": "Variáveis de ambiente aplicadas.",
-    "openThreadsView": "Abrir a vista de threads"
+    "openThreadsView": "Abrir a vista de threads",
+    "openInboxView": "Abrir a caixa de entrada"
   },
   "shared": {
     "slashCommands": {

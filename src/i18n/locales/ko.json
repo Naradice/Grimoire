@@ -805,6 +805,57 @@
         "thisProject": "이 프로젝트만",
         "unread": "완료, 읽지 않음",
         "working": "작업 중"
+      },
+      "inbox": {
+        "heading": "받은 편지함",
+        "count": "답하지 않은 항목 {count}개",
+        "laneCount": "{count}개 열림",
+        "empty": "기다리고 있는 항목이 없습니다.",
+        "notReady": "받은 편지함을 읽을 수 없습니다. 읽을 수 있게 되면 여기에 항목이 표시됩니다.",
+        "disabled": "설정에서 받은 편지함이 꺼져 있습니다. 스레드가 새로 질문할 수 없습니다. 이미 있는 항목에는 답할 수 있습니다.",
+        "kindDecision": "결정",
+        "kindTask": "작업",
+        "due": "기한 {date}",
+        "overdue": "{date}부터 기한 지남",
+        "openItem": "{kind}: {question}",
+        "unreadItem": "새 항목. {kind}: {question}",
+        "recommended": "추천",
+        "freeformLabel": "또는 답을 직접 쓰기",
+        "answerLabel": "내 답변",
+        "noteLabel": "메모(선택)",
+        "send": "답변 보내기",
+        "markDone": "완료로 표시",
+        "dismiss": "필요 없음",
+        "keymap": "↑↓ 이동 · 1–6 선택 · ⏎ 보내기 · esc 닫기",
+        "keymapTask": "⏎ 완료로 표시 · esc 닫기",
+        "keymapField": "{mod}⏎ 보내기 · ⏎ 줄 바꿈 · esc 닫기",
+        "keymapFieldTask": "{mod}⏎ 완료로 표시 · ⏎ 줄 바꿈 · esc 닫기",
+        "needAnswer": "선택지를 고르거나 답을 쓰세요.",
+        "saveFailed": "답변을 저장하지 못했습니다: {message}",
+        "chosen": "선택: {label}",
+        "written": "작성: {text}",
+        "showCollapsed": "끝난 항목 {count}개 보기",
+        "hideCollapsed": "끝난 항목 숨기기",
+        "problems": "확인이 필요한 받은 편지함 파일 {count}개",
+        "problemFuture": "{path}: 더 새로운 Grimoire가 작성함, 그대로 둠",
+        "problemCorrupt": "{path}: 읽을 수 없음, 그 자리에 둠",
+        "problemQuarantined": "{path}: 비어 있어 옮겨 둠",
+        "problemsDismiss": "닫기",
+        "headerButton": "받은 편지함: 답하지 않은 항목 {count}개",
+        "waiting": "사람의 답을 기다리는 중: {question}",
+        "waitingMore": "사람의 답을 기다리는 중: {question} (외 {count}개)",
+        "state": {
+          "open": "답변 대기 중",
+          "overdue": "기한 지남",
+          "saved": "저장했습니다. 아직 스레드에 보내지 않았습니다",
+          "dismissed": "필요 없음으로 표시했습니다. 아직 스레드에 보내지 않았습니다",
+          "sending": "{thread}(으)로 보내는 중",
+          "sent": "{thread}(으)로 보냈습니다",
+          "failed": "전달하지 못했습니다",
+          "skipped": "보내지 않음: 대화가 없습니다",
+          "withdrawn": "스레드가 철회했습니다",
+          "orphaned": "대화가 삭제되었습니다"
+        }
       }
     }
   },
@@ -1058,6 +1109,10 @@
     "showPanelLabels": {
       "name": "패널 이름 표시",
       "desc": "대화 위 전환기에서 각 패널의 이름을 표시합니다. 현재 패널은 항상 이름이 나오고, 나머지는 켜기 전까지 아이콘으로만 표시됩니다."
+    },
+    "humanInbox": {
+      "name": "받은 편지함(Human inbox)",
+      "desc": "Claude 스레드가 받은 편지함 보기에서 질문하거나 작업을 맡길 수 있게 합니다. 끄면 다음 턴부터 도구가 빠지며, 이미 있는 항목은 남습니다."
     },
     "tabBarPosition": {
       "name": "탭 바 위치",
@@ -1727,7 +1782,8 @@
     "environmentRestartFailed": "환경 변경이 적용되었지만 영향을 받은 탭 {count}개를 다시 시작하지 못했습니다.",
     "environmentAppliedRebuild": "환경 변수가 적용되었습니다. 다음 메시지에서 세션을 다시 만듭니다.",
     "environmentApplied": "환경 변수가 적용되었습니다.",
-    "openThreadsView": "스레드 보기 열기"
+    "openThreadsView": "스레드 보기 열기",
+    "openInboxView": "받은 편지함 보기 열기"
   },
   "shared": {
     "slashCommands": {

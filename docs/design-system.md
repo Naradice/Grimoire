@@ -318,7 +318,8 @@ animated a surface that had just appeared, which is where motion is least welcom
   the active tab does not shrink, and the strip scrolls to keep it in view. A scrolled strip keeps
   the add control at its end and turns with the mouse wheel. The accessible name and tooltip carry
   the number and the whole title at either width.
-- **Right**: the context meter, then history, then the tab menu, at `gap: 2px`. The meter is a 14px
+- **Right**: the context meter, then history, then the tab menu, at `gap: 2px`. While a thread waits
+  on the reader, the inbox's count sits between the meter and history (§11.6a); at zero it is gone. The meter is a 14px
   ring with a 2px stroke and a monospace 11px percentage, drawn as a conic gradient with an inner
   disc rather than a radial mask — Obsidian's CSS review rates `css-masks` as partially supported
   against its compatibility baseline, and a warning there is a product score. At 0% it is a hollow
@@ -513,6 +514,47 @@ row and the thread outline use for "this one". Choices keep their words, always,
 sits under them in monospace 10px: `↑↓ navigate · ⏎ select · esc cancel`.
 
 Only one action on the card is filled. Two filled buttons make neither of them the answer.
+
+### 11.6a Inbox — the same decision, asked from the sidebar
+
+The human inbox ([`docs/inbox-design.md`](inbox-design.md) §5) is a view of its own in the right
+sidebar, `src/features/chat/InboxView.ts` with `src/style/features/inbox.css`. Its card **is** the
+decision shape of §11.6 — glyph (`message-circle-question`, or `square-check` for a task), the
+question, the material (`detail` as markdown, `links` as note buttons), numbered choices, one filled
+action (`Send answer` / `Mark done`) and `Not needed` as words on the ground. A choice is the 32px row
+with the key in monospace and the 1.5px accent rule for "chosen"; the keyboard map is the last line,
+`↑↓ navigate · 1–6 choose · ⏎ send · esc close`. `decisionCardCss.test.ts` holds it to the same rules
+as the other two cards.
+
+What is new:
+
+- **The grouped list.** A lane per project (the vault's own scope in a lane named for the vault), a
+  lane being a heading with its own open count, stacked, because the sidebar is narrow. The lane that
+  holds the most pressing item comes first. A row is the Threads row's shape: a 6px state dot, the
+  kind's glyph, the question, and a meta line `kind · thread · due` in words — kind is never colour
+  alone. Unread (never opened) opens the dot out to a ring, the tab bar's mark for "waiting on you".
+- **The count.** In the view's heading (an `aria-live="polite"` region, so the change is heard), on
+  each lane's heading, and on an inbox button in the chat header beside history. Obsidian has no
+  badge for a sidebar tab, so those three are the places.
+- **The delivery line.** A row that has been answered says where the answer stands, in words. Until
+  delivery exists (inbox step 3) that is `Saved. Not yet sent to the thread`.
+
+Where the implementation departs from the memo, deliberately:
+
+- The header button is hidden entirely at zero rather than showing an empty count: the header is
+  dense chrome, and the command palette's `Open inbox view` is the way in when nothing waits.
+- What collapses behind the one button is what is **finished** — delivered, withdrawn by the thread,
+  orphaned — and the button says `Show N finished`. An answer that has not yet reached its thread
+  stays in the list under the open items, because the person must be able to see that it has not
+  landed, and a failed delivery is never hidden (§6.5 of the memo).
+- In the answer field, Enter is a new line and Mod+Enter sends; Enter sends from anywhere else on the
+  card.
+- Rendered against the real `app.css` (§16) on both themes before this landed. The render found what
+  the gates cannot: the host centres a button's content, so the row headers and the unchosen choices
+  drew centred until their rules said `justify-content: flex-start`, and a long link widened the
+  card past its lane until the card took `min-width: 0`.
+- The drawing has no screen `3d` yet. The view was built from this description and the memo; the
+  drawing is still to be made (it is a bundled file that is not edited by hand here).
 
 ### 11.7 Context management
 
@@ -732,7 +774,8 @@ Two things that rule learnt about itself, both by being broken on purpose:
 - **A fallback hides a missing dependency**, so the dependency rule reads the token layer's text
   rather than its resolution.
 
-`tests/unit/style/decisionCardCss.test.ts` holds the one shape of §11.6 across both decision sheets.
+`tests/unit/style/decisionCardCss.test.ts` holds the one shape of §11.6 across the decision sheets,
+the inbox's (§11.6a) included.
 
 `npm run review:css` holds Obsidian's community review baseline: no `!important`, and no feature on
 the partial-support denylist in `scripts/reviewCss.js`. Review scores CSS against a compatibility

@@ -138,10 +138,14 @@ describe('GrimoireView tab controls', () => {
     expect(tabMenuButton?.getAttribute('tabindex')).toBe('0');
     expect(tabMenuButton?.getAttribute('aria-haspopup')).toBe('menu');
 
-    // Reading order: how much context is spent, then the two things to do.
+    // Reading order: how much context is spent, what waits for the reader (the
+    // inbox, hidden while nothing does), then the two things to do.
+    const inboxButton = nav.querySelector('.grimoire-inbox-btn');
+    expect(inboxButton?.hidden).toBe(true);
     expect(actions?.children.indexOf(meter)).toBe(0);
-    expect(actions?.children.indexOf(historyButton)).toBe(1);
-    expect(actions?.children.indexOf(tabMenuButton)).toBe(2);
+    expect(actions?.children.indexOf(inboxButton)).toBe(1);
+    expect(actions?.children.indexOf(historyButton)).toBe(2);
+    expect(actions?.children.indexOf(tabMenuButton)).toBe(3);
     expect(appearanceButton).toBeNull();
   });
 

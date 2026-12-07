@@ -805,6 +805,57 @@
         "thisProject": "Nur dieses Projekt",
         "unread": "Fertig, ungelesen",
         "working": "Arbeitet"
+      },
+      "inbox": {
+        "heading": "Posteingang",
+        "count": "{count} unbeantwortet",
+        "laneCount": "{count} offen",
+        "empty": "Nichts wartet auf Sie.",
+        "notReady": "Der Posteingang konnte nicht gelesen werden. Einträge erscheinen hier, sobald das gelingt.",
+        "disabled": "Der Posteingang ist in den Einstellungen ausgeschaltet: Threads können Sie nichts Neues fragen. Vorhandene Einträge lassen sich noch beantworten.",
+        "kindDecision": "Entscheidung",
+        "kindTask": "Aufgabe",
+        "due": "Fällig am {date}",
+        "overdue": "Überfällig seit {date}",
+        "openItem": "{kind}: {question}",
+        "unreadItem": "Neu. {kind}: {question}",
+        "recommended": "Empfohlen",
+        "freeformLabel": "Oder eine Antwort schreiben",
+        "answerLabel": "Ihre Antwort",
+        "noteLabel": "Notiz (optional)",
+        "send": "Antwort senden",
+        "markDone": "Als erledigt markieren",
+        "dismiss": "Nicht nötig",
+        "keymap": "↑↓ bewegen · 1–6 wählen · ⏎ senden · esc schließen",
+        "keymapTask": "⏎ erledigt · esc schließen",
+        "keymapField": "{mod}⏎ senden · ⏎ neue Zeile · esc schließen",
+        "keymapFieldTask": "{mod}⏎ erledigt · ⏎ neue Zeile · esc schließen",
+        "needAnswer": "Wählen Sie eine Option oder schreiben Sie eine Antwort.",
+        "saveFailed": "Die Antwort wurde nicht gespeichert: {message}",
+        "chosen": "Gewählt: {label}",
+        "written": "Geschrieben: {text}",
+        "showCollapsed": "{count} erledigte anzeigen",
+        "hideCollapsed": "Erledigte ausblenden",
+        "problems": "{count} Posteingangsdatei(en) brauchen einen Blick",
+        "problemFuture": "{path}: von einem neueren Grimoire geschrieben, unverändert",
+        "problemCorrupt": "{path}: nicht lesbar, an Ort und Stelle belassen",
+        "problemQuarantined": "{path}: leer, beiseitegelegt",
+        "problemsDismiss": "Schließen",
+        "headerButton": "Posteingang: {count} unbeantwortet",
+        "waiting": "Wartet auf die Person: {question}",
+        "waitingMore": "Wartet auf die Person: {question} (+{count} weitere)",
+        "state": {
+          "open": "Wartet auf Sie",
+          "overdue": "Überfällig",
+          "saved": "Gespeichert. Noch nicht an den Thread gesendet",
+          "dismissed": "Als nicht nötig markiert. Noch nicht an den Thread gesendet",
+          "sending": "Wird an {thread} gesendet",
+          "sent": "An {thread} gesendet",
+          "failed": "Zustellung fehlgeschlagen",
+          "skipped": "Nicht gesendet: das Gespräch existiert nicht mehr",
+          "withdrawn": "Vom Thread zurückgezogen",
+          "orphaned": "Das Gespräch wurde gelöscht"
+        }
       }
     }
   },
@@ -1058,6 +1109,10 @@
     "showPanelLabels": {
       "name": "Bereichsnamen anzeigen",
       "desc": "Benennt jeden Bereich im Umschalter über dem Verlauf. Der aktive Bereich wird immer benannt; die übrigen bleiben Symbole, bis du dies einschaltest."
+    },
+    "humanInbox": {
+      "name": "Posteingang (Human inbox)",
+      "desc": "Claude-Threads dürfen Ihnen in der Posteingangsansicht Fragen stellen und Aufgaben geben. Ausschalten entfernt die Werkzeuge ab dem nächsten Zug; vorhandene Einträge bleiben."
     },
     "tabBarPosition": {
       "name": "Tab-Leiste Position",
@@ -1727,7 +1782,8 @@
     "environmentRestartFailed": "Umgebungsänderungen wurden angewendet, aber {count} betroffene Tabs konnten nicht neu gestartet werden.",
     "environmentAppliedRebuild": "Umgebungsvariablen angewendet. Sitzungen werden bei der nächsten Nachricht neu aufgebaut.",
     "environmentApplied": "Umgebungsvariablen angewendet.",
-    "openThreadsView": "Thread-Ansicht öffnen"
+    "openThreadsView": "Thread-Ansicht öffnen",
+    "openInboxView": "Posteingang öffnen"
   },
   "shared": {
     "slashCommands": {

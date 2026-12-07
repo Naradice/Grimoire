@@ -1,0 +1,629 @@
+import { Platform, setIcon } from 'obsidian';
+
+import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
+import { t } from '../../../i18n/i18n';
+import { markDecorative } from '../../../shared/components/activatable';
+import {
+  buildInboxLanes,
+  countCollapsed,
+  countUnanswered,
+  INBOX_ROW_STATE_LABELS,
+  type InboxLane,
+  inboxRowState,
+  isInboxItemOverdue,
+} from './inboxList';
+
+/**
+ * The person's side of the inbox: the lanes, the rows and the card that answers
+ * one (`docs/inbox-design.md` §5).
+ *
+ * The card is the one decision shape (design-system §11.6): a glyph, the
+ * question, its material, numbered choices, one filled action. Answering only
+ * saves the answer; delivery to the thread is step 3, and the row says so.
+ */
+
+export type InboxActionResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+/** A file the store could not use, told to the person once (§7.1). */
+export interface InboxProblem {
+  readonly path: string;
+  readonly reason: 'future' | 'corrupt' | 'quarantined';
+}
+
+export interface InboxPanelDeps {
+  readonly rootEl: HTMLElement;
+  readonly getEntries: () => readonly InboxEntry[];
+  readonly getProblems: () => readonly InboxProblem[];
+  /** The person has read the report; it is not shown again. */
+  readonly dismissProblems: () => void;
+  readonly isReady: () => boolean;
+  /** The Human inbox setting. Off, threads cannot add items; the ones here can still be answered. */
+  readonly isEnabled: () => boolean;
+  /** `YYYY-MM-DD` in the person's calendar. */
+  readonly today: () => string;
+  readonly projectLabel: (projectId: string) => string | undefined;
+  readonly vaultLabel: () => string;
+  readonly answer: (
+    id: string,
+    answer: { readonly optionId?: string; readonly text?: string },
+  ) => Promise<InboxActionResult>;
+  readonly dismiss: (id: string) => Promise<InboxActionResult>;
+  readonly openLink: (link: string) => void;
+  readonly linkExists: (link: string) => boolean;
+  readonly renderMarkdown: (markdown: string, el: HTMLElement) => void;
+  /** Ids the person has opened. In memory only, like a tab's unread state. */
+  readonly seen: Set<string>;
+}
+
+const PROBLEM_LABELS = {
+  future: 'chat.ui.inbox.problemFuture',
+  corrupt: 'chat.ui.inbox.problemCorrupt',
+  quarantined: 'chat.ui.inbox.problemQuarantined',
+} as const;
+
+/** Choices are numbered 1–6, which is also the most a decision may offer. */
+const MAX_KEYED_CHOICES = 6;
+
+interface Draft {
+  optionId?: string;
+  text: string;
+}
+
+type FocusControl = 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'toggle' | 'problems' | 'other';
+
+interface FocusSpot {
+  /** The row the focus was in; null for the controls outside the rows. */
+  readonly itemId: string | null;
+  readonly control: FocusControl;
+  /** Which choice or link, for the controls a row has several of. */
+  readonly key: string | null;
+  readonly selection: {
+    readonly start: number;
+    readonly end: number;
+    readonly direction: 'forward' | 'backward' | 'none';
+  } | null;
+}
+
+let nextPanelId = 0;
+
+export class InboxPanel {
+  private readonly headingEl: HTMLElement;
+  private readonly countEl: HTMLElement;
+  private readonly bodyEl: HTMLElement;
+  private readonly idPrefix = `grimoire-inbox-${nextPanelId++}`;
+  private expandedId: string | null = null;
+  private showAll = false;
+  private readonly drafts = new Map<string, Draft>();
+  private readonly errors = new Map<string, string>();
+  private sendingId: string | null = null;
+
+  constructor(private readonly deps: InboxPanelDeps) {
+    const root = deps.rootEl;
+    root.empty();
+    root.addClass('grimoire-inbox');
+    // The heading takes focus when the last open item is answered, so focus is
+    // never left on <body>.
+    this.headingEl = root.createDiv({ cls: 'grimoire-panel-section-heading grimoire-inbox-heading', attr: { tabindex: '-1' } });
+    this.headingEl.createSpan({ text: t('chat.ui.inbox.heading') });
+    // Kept across redraws so a screen reader hears the count change.
+    this.countEl = this.headingEl.createSpan({
+      cls: 'grimoire-panel-section-count grimoire-inbox-count',
+      attr: { 'aria-live': 'polite' },
+    });
+    this.bodyEl = root.createDiv({ cls: 'grimoire-inbox-body' });
+  }
+
+  /**
+   * Redraws the view. The store changes under the person (another thread asks,
+   * withdraws, a setting flips), so focus and the caret are carried over the
+   * redraw rather than dropped on <body> (§5.4).
+   */
+  update(): void {
+    const focus = this.captureFocus();
+    this.render();
+    if (focus) this.restoreFocus(focus);
+  }
+
+  private render(): void {
+    const entries = this.deps.getEntries();
+    const items = entries.map(entry => entry.item);
+    this.countEl.setText(t('chat.ui.inbox.count', { count: countUnanswered(items) }));
+    if (this.expandedId && !items.some(item => item.id === this.expandedId && item.status === 'open')) {
+      this.expandedId = null;
+    }
+
+    const body = this.bodyEl;
+    body.empty();
+    this.renderProblems();
+    if (!this.deps.isReady()) {
+      this.note(t('chat.ui.inbox.notReady'));
+      return;
+    }
+    if (!this.deps.isEnabled()) this.note(t('chat.ui.inbox.disabled'));
+
+    const lanes = buildInboxLanes(entries, {
+      showAll: this.showAll,
+      today: this.deps.today(),
+      projectLabel: this.deps.projectLabel,
+      vaultLabel: this.deps.vaultLabel(),
+    });
+    if (lanes.length === 0 && this.deps.isEnabled()) this.note(t('chat.ui.inbox.empty'));
+    for (const lane of lanes) this.renderLane(lane);
+
+    const collapsed = countCollapsed(items);
+    if (collapsed > 0 || this.showAll) {
+      const toggle = body.createEl('button', {
+        cls: 'grimoire-inbox-toggle',
+        text: this.showAll ? t('chat.ui.inbox.hideCollapsed') : t('chat.ui.inbox.showCollapsed', { count: collapsed }),
+        attr: { type: 'button', 'aria-pressed': String(this.showAll) },
+      });
+      toggle.addEventListener('click', () => {
+        this.showAll = !this.showAll;
+        this.update();
+      });
+    }
+  }
+
+  private note(text: string): void {
+    this.bodyEl.createDiv({ cls: 'grimoire-inbox-note', text });
+  }
+
+  private renderProblems(): void {
+    const problems = this.deps.getProblems();
+    if (problems.length === 0) return;
+    const report = this.bodyEl.createDiv({ cls: 'grimoire-inbox-problems', attr: { role: 'status' } });
+    report.createDiv({ cls: 'grimoire-inbox-problems-title', text: t('chat.ui.inbox.problems', { count: problems.length }) });
+    const list = report.createEl('ul', { cls: 'grimoire-inbox-problems-list' });
+    for (const problem of problems) {
+      list.createEl('li', { text: t(PROBLEM_LABELS[problem.reason], { path: problem.path }) });
+    }
+    const dismiss = report.createEl('button', {
+      cls: 'grimoire-inbox-problems-dismiss',
+      text: t('chat.ui.inbox.problemsDismiss'),
+      attr: { type: 'button' },
+    });
+    dismiss.addEventListener('click', () => {
+      this.deps.dismissProblems();
+      this.update();
+      this.headingEl.focus();
+    });
+  }
+
+  private renderLane(lane: InboxLane): void {
+    const headingId = `${this.idPrefix}-lane-${lane.projectId ?? 'vault'}`;
+    const section = this.bodyEl.createEl('section', {
+      cls: 'grimoire-inbox-lane',
+      attr: { 'aria-labelledby': headingId },
+    });
+    const heading = section.createDiv({ cls: 'grimoire-inbox-lane-heading', attr: { id: headingId } });
+    heading.createSpan({ cls: 'grimoire-inbox-lane-label', text: lane.label });
+    heading.createSpan({
+      cls: 'grimoire-inbox-lane-count',
+      text: t('chat.ui.inbox.laneCount', { count: lane.openCount }),
+    });
+    for (const item of lane.items) this.renderRow(section, item);
+  }
+
+  private kindWord(item: InboxItem): string {
+    return t(item.kind === 'task' ? 'chat.ui.inbox.kindTask' : 'chat.ui.inbox.kindDecision');
+  }
+
+  private renderRow(parent: HTMLElement, item: InboxItem): void {
+    const today = this.deps.today();
+    const state = inboxRowState(item, today);
+    const open = item.status === 'open';
+    const unread = open && !this.deps.seen.has(item.id);
+    const row = parent.createDiv({
+      cls: 'grimoire-inbox-row',
+      attr: { 'data-item-id': item.id, 'data-state': state, 'data-kind': item.kind },
+    });
+    row.toggleClass('is-unread', unread);
+    row.toggleClass('is-expanded', this.expandedId === item.id);
+
+    // Only an open item is a control: there is nothing left to do with the rest.
+    const line = open
+      ? row.createEl('button', {
+        cls: 'grimoire-inbox-row-header',
+        attr: {
+          type: 'button',
+          'aria-expanded': String(this.expandedId === item.id),
+          'aria-label': t(unread ? 'chat.ui.inbox.unreadItem' : 'chat.ui.inbox.openItem', {
+            kind: this.kindWord(item),
+            question: item.question,
+          }),
+        },
+      })
+      : row.createDiv({ cls: 'grimoire-inbox-row-header' });
+    line.createSpan({ cls: 'grimoire-inbox-dot' });
+    const glyph = line.createSpan({ cls: 'grimoire-inbox-row-glyph' });
+    setIcon(glyph, item.kind === 'task' ? 'square-check' : 'message-circle-question');
+    markDecorative(glyph);
+    line.createSpan({ cls: 'grimoire-inbox-row-title', text: item.question });
+    if (open) line.addEventListener('click', () => this.toggle(item.id));
+
+    const meta = [this.kindWord(item), item.origin.threadTitle];
+    if (open) {
+      if (item.dueAt) {
+        meta.push(isInboxItemOverdue(item, today)
+          ? t('chat.ui.inbox.overdue', { date: item.dueAt })
+          : t('chat.ui.inbox.due', { date: item.dueAt }));
+      }
+    } else {
+      meta.push(t(INBOX_ROW_STATE_LABELS[state], { thread: item.origin.threadTitle }));
+    }
+    row.createDiv({ cls: 'grimoire-inbox-row-meta', text: meta.join(' · ') });
+
+    const summary = this.answerSummary(item);
+    if (summary) row.createDiv({ cls: 'grimoire-inbox-row-answer', text: summary });
+
+    if (open && this.expandedId === item.id) this.renderCard(row, item);
+  }
+
+  private answerSummary(item: InboxItem): string | null {
+    if (!item.answer) return null;
+    const parts: string[] = [];
+    const option = item.options?.find(candidate => candidate.id === item.answer?.optionId);
+    if (option) parts.push(t('chat.ui.inbox.chosen', { label: option.label }));
+    if (item.answer.text) parts.push(t('chat.ui.inbox.written', { text: item.answer.text }));
+    return parts.length > 0 ? parts.join(' · ') : null;
+  }
+
+  private toggle(id: string): void {
+    if (this.expandedId === id) {
+      this.collapse(id);
+      return;
+    }
+    this.expandedId = id;
+    this.deps.seen.add(id);
+    this.update();
+    this.focusFirstControl(id);
+  }
+
+  private collapse(id: string): void {
+    this.expandedId = null;
+    this.update();
+    this.rowHeader(id)?.focus();
+  }
+
+  private rowEl(id: string): HTMLElement | null {
+    // Compared rather than put in a selector: an id is a thread's text until validated.
+    return [...this.deps.rootEl.querySelectorAll<HTMLElement>('.grimoire-inbox-row')]
+      .find(row => row.getAttribute('data-item-id') === id) ?? null;
+  }
+
+  private rowHeader(id: string): HTMLButtonElement | null {
+    return this.rowEl(id)?.querySelector<HTMLButtonElement>('button.grimoire-inbox-row-header') ?? null;
+  }
+
+  private focusFirstControl(id: string): void {
+    const card = this.rowEl(id)?.querySelector<HTMLElement>('.grimoire-inbox-card');
+    const target = card?.querySelector<HTMLElement>('button[role="radio"][tabindex="0"]')
+      ?? card?.querySelector<HTMLElement>('textarea')
+      ?? card?.querySelector<HTMLElement>('button.grimoire-primary-action');
+    target?.focus();
+  }
+
+  private draftOf(id: string): Draft {
+    let draft = this.drafts.get(id);
+    if (!draft) {
+      draft = { text: '' };
+      this.drafts.set(id, draft);
+    }
+    return draft;
+  }
+
+  private renderCard(row: HTMLElement, item: InboxItem): void {
+    const draft = this.draftOf(item.id);
+    const questionId = `${this.idPrefix}-q-${item.id}`;
+    const card = row.createDiv({
+      cls: 'grimoire-inbox-card',
+      attr: { role: 'group', 'aria-labelledby': questionId },
+    });
+
+    const head = card.createDiv({ cls: 'grimoire-inbox-card-head' });
+    const glyph = head.createSpan({ cls: 'grimoire-inbox-glyph' });
+    setIcon(glyph, item.kind === 'task' ? 'square-check' : 'message-circle-question');
+    markDecorative(glyph);
+    head.createDiv({ cls: 'grimoire-inbox-question', text: item.question, attr: { id: questionId } });
+
+    if (item.detail) {
+      const detail = card.createDiv({ cls: 'grimoire-inbox-detail' });
+      this.deps.renderMarkdown(item.detail, detail);
+    }
+    if (item.links && item.links.length > 0) {
+      const links = card.createDiv({ cls: 'grimoire-inbox-links' });
+      for (const link of item.links) {
+        if (this.deps.linkExists(link)) {
+          const button = links.createEl('button', { cls: 'grimoire-inbox-link', text: link, attr: { type: 'button' } });
+          button.addEventListener('click', () => this.deps.openLink(link));
+        } else {
+          // The link was true when written; a path that moved is shown, not hidden.
+          links.createSpan({ cls: 'grimoire-inbox-link is-unresolved', text: link });
+        }
+      }
+    }
+
+    const options = item.kind === 'decision' ? (item.options ?? []) : [];
+    let choiceButtons: HTMLButtonElement[] = [];
+    if (options.length > 0) {
+      const group = card.createDiv({
+        cls: 'grimoire-inbox-opts',
+        attr: { role: 'radiogroup', 'aria-labelledby': questionId },
+      });
+      const focusIndex = Math.max(0, options.findIndex(option => option.id === draft.optionId));
+      choiceButtons = options.map((option, index) => {
+        const chosen = option.id === draft.optionId;
+        const button = group.createEl('button', {
+          cls: 'grimoire-inbox-opt',
+          attr: {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': String(chosen),
+            tabindex: index === focusIndex ? '0' : '-1',
+            'data-option-id': option.id,
+          },
+        });
+        button.toggleClass('is-selected', chosen);
+        if (index < MAX_KEYED_CHOICES) {
+          button.createSpan({ cls: 'grimoire-inbox-opt-key', text: String(index + 1) });
+        }
+        const words = button.createSpan({ cls: 'grimoire-inbox-opt-words' });
+        words.createSpan({ cls: 'grimoire-inbox-opt-label', text: option.label });
+        if (option.recommended) {
+          words.createSpan({ cls: 'grimoire-inbox-opt-recommended', text: t('chat.ui.inbox.recommended') });
+        }
+        if (option.description) {
+          words.createSpan({ cls: 'grimoire-inbox-opt-desc', text: option.description });
+        }
+        // Choosing never sends: sending is the explicit action below (§5.3).
+        button.addEventListener('click', () => this.choose(item, index, choiceButtons));
+        return button;
+      });
+    }
+
+    const takesText = item.kind === 'task' || item.allowFreeform;
+    let textarea: HTMLTextAreaElement | null = null;
+    if (takesText) {
+      const fieldId = `${this.idPrefix}-text-${item.id}`;
+      const labelKey = item.kind === 'task'
+        ? 'chat.ui.inbox.noteLabel'
+        : options.length > 0 ? 'chat.ui.inbox.freeformLabel' : 'chat.ui.inbox.answerLabel';
+      card.createEl('label', { cls: 'grimoire-inbox-field-label', text: t(labelKey), attr: { for: fieldId } });
+      textarea = card.createEl('textarea', { cls: 'grimoire-inbox-field', attr: { id: fieldId, rows: '2' } });
+      textarea.value = draft.text;
+      const field = textarea;
+      field.addEventListener('input', () => {
+        draft.text = field.value;
+      });
+    }
+
+    const error = this.errors.get(item.id);
+    if (error) card.createDiv({ cls: 'grimoire-inbox-error', text: error, attr: { role: 'alert' } });
+
+    const actions = card.createDiv({ cls: 'grimoire-inbox-actions' });
+    const sending = this.sendingId === item.id;
+    const send = actions.createEl('button', {
+      cls: 'grimoire-primary-action',
+      text: t(item.kind === 'task' ? 'chat.ui.inbox.markDone' : 'chat.ui.inbox.send'),
+      attr: { type: 'button' },
+    });
+    send.disabled = sending;
+    send.addEventListener('click', () => void this.send(item));
+    const dismiss = actions.createEl('button', {
+      cls: 'grimoire-inbox-dismiss',
+      text: t('chat.ui.inbox.dismiss'),
+      attr: { type: 'button' },
+    });
+    dismiss.disabled = sending;
+    dismiss.addEventListener('click', () => void this.dismiss(item));
+
+    // In the field Enter is a new line and Mod+Enter sends, so the hints say so
+    // while it has focus.
+    const hints = card.createDiv({ cls: 'grimoire-inbox-hints' });
+    const keyHints = t(item.kind === 'task' ? 'chat.ui.inbox.keymapTask' : 'chat.ui.inbox.keymap');
+    const fieldHints = t(item.kind === 'task' ? 'chat.ui.inbox.keymapFieldTask' : 'chat.ui.inbox.keymapField', {
+      mod: Platform.isMacOS ? '⌘' : 'Ctrl+',
+    });
+    const showHints = (): void => {
+      hints.setText(textarea && card.ownerDocument.activeElement === textarea ? fieldHints : keyHints);
+    };
+    showHints();
+    if (textarea) {
+      textarea.addEventListener('focus', showHints);
+      textarea.addEventListener('blur', showHints);
+    }
+
+    card.addEventListener('keydown', event => this.onCardKey(event, item, choiceButtons, textarea));
+  }
+
+  private choose(item: InboxItem, index: number, buttons: readonly HTMLButtonElement[]): void {
+    const option = item.options?.[index];
+    if (!option) return;
+    this.draftOf(item.id).optionId = option.id;
+    this.errors.delete(item.id);
+    buttons.forEach((button, at) => {
+      const chosen = at === index;
+      button.setAttribute('aria-checked', String(chosen));
+      button.setAttribute('tabindex', chosen ? '0' : '-1');
+      button.toggleClass('is-selected', chosen);
+    });
+    buttons[index]?.focus();
+  }
+
+  private onCardKey(
+    event: KeyboardEvent,
+    item: InboxItem,
+    choices: readonly HTMLButtonElement[],
+    textarea: HTMLTextAreaElement | null,
+  ): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.collapse(item.id);
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (textarea && target === textarea) {
+      // The field keeps Enter and digits as text; Mod+Enter sends from it.
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void this.send(item);
+      }
+      return;
+    }
+    const at = choices.findIndex(choice => choice === target);
+    if (/^[1-6]$/.test(event.key) && choices.length > 0) {
+      const index = Number(event.key) - 1;
+      if (index < choices.length) {
+        event.preventDefault();
+        this.choose(item, index, choices);
+      }
+      return;
+    }
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && at >= 0) {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      this.choose(item, (at + step + choices.length) % choices.length, choices);
+      return;
+    }
+    // Enter on a choice sends it; on the other buttons it is their own press.
+    if (event.key === 'Enter' && (at >= 0 || target?.classList.contains('grimoire-inbox-card'))) {
+      event.preventDefault();
+      if (at >= 0) this.choose(item, at, choices);
+      void this.send(item);
+    }
+  }
+
+  /**
+   * The open row after this one, in the order drawn: where focus goes after
+   * answering. Only rows below count; after the last one focus goes to the
+   * heading rather than jumping back to the top.
+   */
+  private nextOpenId(id: string): string | null {
+    const ids = [...this.deps.rootEl.querySelectorAll<HTMLElement>('.grimoire-inbox-row')]
+      .filter(row => row.querySelector('button.grimoire-inbox-row-header'))
+      .map(row => row.getAttribute('data-item-id'));
+    const at = ids.indexOf(id);
+    if (at < 0) return null;
+    return ids.slice(at + 1).find((candidate): candidate is string => !!candidate && candidate !== id) ?? null;
+  }
+
+  /** Where focus is inside the body, in terms that survive a redraw. */
+  private captureFocus(): FocusSpot | null {
+    // Compared by tag, not `instanceof`: a popout window has its own HTMLElement.
+    const active = this.deps.rootEl.ownerDocument.activeElement as HTMLElement | null;
+    if (!active || !this.bodyEl.contains(active)) return null;
+    const row = active.closest<HTMLElement>('.grimoire-inbox-row');
+    const itemId = row?.getAttribute('data-item-id') ?? null;
+    const isField = active.tagName === 'TEXTAREA';
+    let control: FocusControl = 'other';
+    let key: string | null = null;
+    if (isField) control = 'field';
+    else if (active.matches('button.grimoire-inbox-opt')) {
+      control = 'option';
+      key = active.getAttribute('data-option-id');
+    } else if (active.matches('button.grimoire-inbox-link')) {
+      control = 'link';
+      key = active.textContent;
+    } else if (active.matches('button.grimoire-inbox-row-header')) control = 'header';
+    else if (active.matches('button.grimoire-primary-action')) control = 'send';
+    else if (active.matches('button.grimoire-inbox-dismiss')) control = 'dismiss';
+    else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
+    else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
+    const field = active as HTMLTextAreaElement;
+    return {
+      itemId,
+      control,
+      key,
+      selection: isField
+        ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection }
+        : null,
+    };
+  }
+
+  /**
+   * Puts focus back where it was before a redraw (§5.4: never left on <body>).
+   * When that control is gone, the heading takes it.
+   */
+  private restoreFocus(spot: FocusSpot): void {
+    const target = this.findFocusTarget(spot) ?? this.headingEl;
+    target.focus();
+    if (spot.selection && target.tagName === 'TEXTAREA') {
+      (target as HTMLTextAreaElement)
+        .setSelectionRange(spot.selection.start, spot.selection.end, spot.selection.direction);
+    }
+  }
+
+  private findFocusTarget(spot: FocusSpot): HTMLElement | null {
+    const scope: HTMLElement | null = spot.itemId ? this.rowEl(spot.itemId) : this.bodyEl;
+    if (!scope) return null;
+    let found: HTMLElement | null = null;
+    switch (spot.control) {
+      case 'field': found = scope.querySelector('textarea'); break;
+      case 'option':
+        found = [...scope.querySelectorAll<HTMLElement>('button.grimoire-inbox-opt')]
+          .find(button => button.getAttribute('data-option-id') === spot.key) ?? null;
+        break;
+      case 'link':
+        found = [...scope.querySelectorAll<HTMLElement>('button.grimoire-inbox-link')]
+          .find(button => button.textContent === spot.key) ?? null;
+        break;
+      case 'header': found = scope.querySelector('button.grimoire-inbox-row-header'); break;
+      case 'send': found = scope.querySelector('button.grimoire-primary-action'); break;
+      case 'dismiss': found = scope.querySelector('button.grimoire-inbox-dismiss'); break;
+      case 'toggle': found = scope.querySelector('button.grimoire-inbox-toggle'); break;
+      case 'problems': found = scope.querySelector('button.grimoire-inbox-problems-dismiss'); break;
+      case 'other': found = null; break;
+    }
+    if (found && !(found as HTMLButtonElement).disabled) return found;
+    // The row is still here but the control is not (a link, a card now closed): its header.
+    return spot.itemId ? scope.querySelector<HTMLElement>('button.grimoire-inbox-row-header') : null;
+  }
+
+  private async send(item: InboxItem): Promise<void> {
+    if (this.sendingId) return;
+    const draft = this.draftOf(item.id);
+    const text = draft.text.trim();
+    const answer = {
+      ...(draft.optionId ? { optionId: draft.optionId } : {}),
+      ...(text ? { text } : {}),
+    };
+    if (item.kind === 'decision' && !answer.optionId && !answer.text) {
+      this.errors.set(item.id, t('chat.ui.inbox.needAnswer'));
+      this.update();
+      this.focusFirstControl(item.id);
+      return;
+    }
+    await this.settle(item, () => this.deps.answer(item.id, answer));
+  }
+
+  private async dismiss(item: InboxItem): Promise<void> {
+    if (this.sendingId) return;
+    await this.settle(item, () => this.deps.dismiss(item.id));
+  }
+
+  private async settle(item: InboxItem, act: () => Promise<InboxActionResult>): Promise<void> {
+    const next = this.nextOpenId(item.id);
+    this.sendingId = item.id;
+    this.errors.delete(item.id);
+    this.update();
+    let result: InboxActionResult;
+    try {
+      result = await act();
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    this.sendingId = null;
+    if (!result.ok) {
+      this.errors.set(item.id, t('chat.ui.inbox.saveFailed', { message: result.message }));
+      this.update();
+      this.focusFirstControl(item.id);
+      return;
+    }
+    this.drafts.delete(item.id);
+    if (this.expandedId === item.id) this.expandedId = null;
+    this.update();
+    const target = next ? this.rowHeader(next) : null;
+    (target ?? this.headingEl).focus();
+  }
+}
