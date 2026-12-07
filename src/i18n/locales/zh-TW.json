@@ -828,6 +828,8 @@
         "dismiss": "不需要",
         "keymap": "↑↓ 移動 · 1–6 選擇 · ⏎ 傳送 · esc 關閉",
         "keymapTask": "⏎ 標記為完成 · esc 關閉",
+        "keymapField": "{mod}⏎ 傳送 · ⏎ 換行 · esc 關閉",
+        "keymapFieldTask": "{mod}⏎ 標記為完成 · ⏎ 換行 · esc 關閉",
         "needAnswer": "請選擇一個選項或寫下回答。",
         "saveFailed": "回答未儲存：{message}",
         "chosen": "已選：{label}",

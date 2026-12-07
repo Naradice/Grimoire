@@ -828,6 +828,8 @@
         "dismiss": "Pas nécessaire",
         "keymap": "↑↓ naviguer · 1–6 choisir · ⏎ envoyer · échap fermer",
         "keymapTask": "⏎ marquer comme fait · échap fermer",
+        "keymapField": "{mod}⏎ envoyer · ⏎ nouvelle ligne · échap fermer",
+        "keymapFieldTask": "{mod}⏎ marquer comme fait · ⏎ nouvelle ligne · échap fermer",
         "needAnswer": "Choisissez une option ou écrivez une réponse.",
         "saveFailed": "La réponse n’a pas été enregistrée : {message}",
         "chosen": "Choisi : {label}",

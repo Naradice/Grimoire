@@ -828,6 +828,8 @@
         "dismiss": "不要",
         "keymap": "↑↓ 移動 · 1–6 選ぶ · ⏎ 送る · esc 閉じる",
         "keymapTask": "⏎ 完了にする · esc 閉じる",
+        "keymapField": "{mod}⏎ 送る · ⏎ 改行 · esc 閉じる",
+        "keymapFieldTask": "{mod}⏎ 完了にする · ⏎ 改行 · esc 閉じる",
         "needAnswer": "選択肢を選ぶか、答えを書いてください。",
         "saveFailed": "答えを保存できませんでした：{message}",
         "chosen": "選んだもの：{label}",

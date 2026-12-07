@@ -828,6 +828,8 @@
         "dismiss": "필요 없음",
         "keymap": "↑↓ 이동 · 1–6 선택 · ⏎ 보내기 · esc 닫기",
         "keymapTask": "⏎ 완료로 표시 · esc 닫기",
+        "keymapField": "{mod}⏎ 보내기 · ⏎ 줄 바꿈 · esc 닫기",
+        "keymapFieldTask": "{mod}⏎ 완료로 표시 · ⏎ 줄 바꿈 · esc 닫기",
         "needAnswer": "선택지를 고르거나 답을 쓰세요.",
         "saveFailed": "답변을 저장하지 못했습니다: {message}",
         "chosen": "선택: {label}",

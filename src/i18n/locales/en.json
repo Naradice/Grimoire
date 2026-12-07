@@ -828,6 +828,8 @@
         "dismiss": "Not needed",
         "keymap": "↑↓ navigate · 1–6 choose · ⏎ send · esc close",
         "keymapTask": "⏎ mark done · esc close",
+        "keymapField": "{mod}⏎ send · ⏎ new line · esc close",
+        "keymapFieldTask": "{mod}⏎ mark done · ⏎ new line · esc close",
         "needAnswer": "Choose an option or write an answer.",
         "saveFailed": "The answer was not saved: {message}",
         "chosen": "Chosen: {label}",

@@ -181,6 +181,96 @@ describe('InboxPanel', () => {
     expect(document.activeElement).toBe(header(rootEl, 'two'));
   });
 
+  it.each([
+    ['first', 'one', 'two'],
+    ['middle', 'two', 'three'],
+    ['last', 'three', null],
+  ])('after answering the %s open row, focus moves forward, never back to the top', async (_where, answered, next) => {
+    const { rootEl, deps } = setup([
+      entry(item('one')),
+      entry(item('two', { createdAt: 1 })),
+      entry(item('three', { createdAt: 2 })),
+    ]);
+    header(rootEl, answered).click();
+
+    key(document.activeElement!, 'Enter');
+    await flush();
+
+    expect(deps.answer).toHaveBeenCalledWith(answered, { optionId: 'a' });
+    expect(document.activeElement).toBe(next ? header(rootEl, next) : rootEl.querySelector('.grimoire-inbox-heading'));
+  });
+
+  it('keeps focus, caret and draft in the field when another item changes while typing', () => {
+    const one = entry(item('one'));
+    const { rootEl, setEntries } = setup([one]);
+    header(rootEl, 'one').click();
+    const textarea = rootEl.querySelector('textarea')!;
+    textarea.focus();
+    textarea.value = 'half typed';
+    textarea.dispatchEvent(new Event('input'));
+    textarea.setSelectionRange(4, 4);
+
+    // Another thread asks something: the store changes and the view redraws.
+    setEntries([one, entry(item('two', { createdAt: 1 }))]);
+
+    const redrawn = rootEl.querySelector('textarea')!;
+    expect(redrawn).not.toBe(textarea);
+    expect(document.activeElement).toBe(redrawn);
+    expect(redrawn.value).toBe('half typed');
+    expect([redrawn.selectionStart, redrawn.selectionEnd]).toEqual([4, 4]);
+  });
+
+  it('keeps focus on the same choice when the view redraws', () => {
+    const one = entry(item('one'));
+    const { rootEl, setEntries } = setup([one]);
+    header(rootEl, 'one').click();
+    key(document.activeElement!, '2');
+
+    setEntries([one, entry(item('two', { createdAt: 1 }))]);
+
+    const choices = [...rootEl.querySelectorAll<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')];
+    expect(document.activeElement).toBe(choices[1]);
+    expect(choices[1].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps focus on a row that stays, and on the heading when the focused row goes', () => {
+    const one = entry(item('one'));
+    const two = entry(item('two', { createdAt: 1 }));
+    const { rootEl, setEntries } = setup([one, two]);
+    header(rootEl, 'two').focus();
+
+    setEntries([one, two, entry(item('three', { createdAt: 2 }))]);
+    expect(document.activeElement).toBe(header(rootEl, 'two'));
+
+    setEntries([one]);
+    expect(document.activeElement).toBe(rootEl.querySelector('.grimoire-inbox-heading'));
+  });
+
+  it('does not take focus when it was outside the view', () => {
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    const { setEntries } = setup([entry(item('one'))]);
+    outside.focus();
+
+    setEntries([entry(item('one')), entry(item('two', { createdAt: 1 }))]);
+
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it('shows Mod+Enter in the key hints while the text field has focus', () => {
+    const { rootEl } = setup([entry(item('one'))]);
+    header(rootEl, 'one').click();
+    const hints = () => rootEl.querySelector('.grimoire-inbox-hints')!.textContent;
+    expect(hints()).toBe('↑↓ navigate · 1–6 choose · ⏎ send · esc close');
+
+    rootEl.querySelector('textarea')!.focus();
+    // The test mock says macOS.
+    expect(hints()).toBe('⌘⏎ send · ⏎ new line · esc close');
+
+    rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button[role="radio"]')!.focus();
+    expect(hints()).toBe('↑↓ navigate · 1–6 choose · ⏎ send · esc close');
+  });
+
   it('does not send when a choice is pressed with the mouse', () => {
     const { rootEl, deps } = setup([entry(item('one'))]);
     header(rootEl, 'one').click();
@@ -277,6 +367,10 @@ describe('InboxPanel', () => {
     expect(rootEl.querySelector('[role="radiogroup"]')).toBeNull();
     const textarea = rootEl.querySelector('textarea')!;
     expect(rootEl.querySelector(`label[for="${textarea.id}"]`)?.textContent).toBe('Note (optional)');
+    // Focus starts in the note, where Enter is a new line.
+    expect(document.activeElement).toBe(textarea);
+    expect(rootEl.querySelector('.grimoire-inbox-hints')?.textContent).toBe('⌘⏎ mark done · ⏎ new line · esc close');
+    rootEl.querySelector<HTMLButtonElement>('button.grimoire-primary-action')!.focus();
     expect(rootEl.querySelector('.grimoire-inbox-hints')?.textContent).toBe('⏎ mark done · esc close');
     rootEl.querySelector<HTMLButtonElement>('button.grimoire-primary-action')!.click();
     await flush();

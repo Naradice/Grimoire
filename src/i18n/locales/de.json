@@ -828,6 +828,8 @@
         "dismiss": "Nicht nötig",
         "keymap": "↑↓ bewegen · 1–6 wählen · ⏎ senden · esc schließen",
         "keymapTask": "⏎ erledigt · esc schließen",
+        "keymapField": "{mod}⏎ senden · ⏎ neue Zeile · esc schließen",
+        "keymapFieldTask": "{mod}⏎ erledigt · ⏎ neue Zeile · esc schließen",
         "needAnswer": "Wählen Sie eine Option oder schreiben Sie eine Antwort.",
         "saveFailed": "Die Antwort wurde nicht gespeichert: {message}",
         "chosen": "Gewählt: {label}",

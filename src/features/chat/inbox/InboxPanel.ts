@@ -1,4 +1,4 @@
-import { setIcon } from 'obsidian';
+import { Platform, setIcon } from 'obsidian';
 
 import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
 import { t } from '../../../i18n/i18n';
@@ -69,6 +69,21 @@ interface Draft {
   text: string;
 }
 
+type FocusControl = 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'toggle' | 'problems' | 'other';
+
+interface FocusSpot {
+  /** The row the focus was in; null for the controls outside the rows. */
+  readonly itemId: string | null;
+  readonly control: FocusControl;
+  /** Which choice or link, for the controls a row has several of. */
+  readonly key: string | null;
+  readonly selection: {
+    readonly start: number;
+    readonly end: number;
+    readonly direction: 'forward' | 'backward' | 'none';
+  } | null;
+}
+
 let nextPanelId = 0;
 
 export class InboxPanel {
@@ -98,7 +113,18 @@ export class InboxPanel {
     this.bodyEl = root.createDiv({ cls: 'grimoire-inbox-body' });
   }
 
+  /**
+   * Redraws the view. The store changes under the person (another thread asks,
+   * withdraws, a setting flips), so focus and the caret are carried over the
+   * redraw rather than dropped on <body> (§5.4).
+   */
   update(): void {
+    const focus = this.captureFocus();
+    this.render();
+    if (focus) this.restoreFocus(focus);
+  }
+
+  private render(): void {
     const entries = this.deps.getEntries();
     const items = entries.map(entry => entry.item);
     this.countEl.setText(t('chat.ui.inbox.count', { count: countUnanswered(items) }));
@@ -391,10 +417,21 @@ export class InboxPanel {
     dismiss.disabled = sending;
     dismiss.addEventListener('click', () => void this.dismiss(item));
 
-    card.createDiv({
-      cls: 'grimoire-inbox-hints',
-      text: t(item.kind === 'task' ? 'chat.ui.inbox.keymapTask' : 'chat.ui.inbox.keymap'),
+    // In the field Enter is a new line and Mod+Enter sends, so the hints say so
+    // while it has focus.
+    const hints = card.createDiv({ cls: 'grimoire-inbox-hints' });
+    const keyHints = t(item.kind === 'task' ? 'chat.ui.inbox.keymapTask' : 'chat.ui.inbox.keymap');
+    const fieldHints = t(item.kind === 'task' ? 'chat.ui.inbox.keymapFieldTask' : 'chat.ui.inbox.keymapField', {
+      mod: Platform.isMacOS ? '⌘' : 'Ctrl+',
     });
+    const showHints = (): void => {
+      hints.setText(textarea && card.ownerDocument.activeElement === textarea ? fieldHints : keyHints);
+    };
+    showHints();
+    if (textarea) {
+      textarea.addEventListener('focus', showHints);
+      textarea.addEventListener('blur', showHints);
+    }
 
     card.addEventListener('keydown', event => this.onCardKey(event, item, choiceButtons, textarea));
   }
@@ -457,14 +494,90 @@ export class InboxPanel {
     }
   }
 
-  /** The open row after this one, in the order drawn: where focus goes after answering. */
+  /**
+   * The open row after this one, in the order drawn: where focus goes after
+   * answering. Only rows below count; after the last one focus goes to the
+   * heading rather than jumping back to the top.
+   */
   private nextOpenId(id: string): string | null {
     const ids = [...this.deps.rootEl.querySelectorAll<HTMLElement>('.grimoire-inbox-row')]
       .filter(row => row.querySelector('button.grimoire-inbox-row-header'))
       .map(row => row.getAttribute('data-item-id'));
     const at = ids.indexOf(id);
-    const rest = [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))];
-    return rest.find((candidate): candidate is string => !!candidate && candidate !== id) ?? null;
+    if (at < 0) return null;
+    return ids.slice(at + 1).find((candidate): candidate is string => !!candidate && candidate !== id) ?? null;
+  }
+
+  /** Where focus is inside the body, in terms that survive a redraw. */
+  private captureFocus(): FocusSpot | null {
+    // Compared by tag, not `instanceof`: a popout window has its own HTMLElement.
+    const active = this.deps.rootEl.ownerDocument.activeElement as HTMLElement | null;
+    if (!active || !this.bodyEl.contains(active)) return null;
+    const row = active.closest<HTMLElement>('.grimoire-inbox-row');
+    const itemId = row?.getAttribute('data-item-id') ?? null;
+    const isField = active.tagName === 'TEXTAREA';
+    let control: FocusControl = 'other';
+    let key: string | null = null;
+    if (isField) control = 'field';
+    else if (active.matches('button.grimoire-inbox-opt')) {
+      control = 'option';
+      key = active.getAttribute('data-option-id');
+    } else if (active.matches('button.grimoire-inbox-link')) {
+      control = 'link';
+      key = active.textContent;
+    } else if (active.matches('button.grimoire-inbox-row-header')) control = 'header';
+    else if (active.matches('button.grimoire-primary-action')) control = 'send';
+    else if (active.matches('button.grimoire-inbox-dismiss')) control = 'dismiss';
+    else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
+    else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
+    const field = active as HTMLTextAreaElement;
+    return {
+      itemId,
+      control,
+      key,
+      selection: isField
+        ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection }
+        : null,
+    };
+  }
+
+  /**
+   * Puts focus back where it was before a redraw (§5.4: never left on <body>).
+   * When that control is gone, the heading takes it.
+   */
+  private restoreFocus(spot: FocusSpot): void {
+    const target = this.findFocusTarget(spot) ?? this.headingEl;
+    target.focus();
+    if (spot.selection && target.tagName === 'TEXTAREA') {
+      (target as HTMLTextAreaElement)
+        .setSelectionRange(spot.selection.start, spot.selection.end, spot.selection.direction);
+    }
+  }
+
+  private findFocusTarget(spot: FocusSpot): HTMLElement | null {
+    const scope: HTMLElement | null = spot.itemId ? this.rowEl(spot.itemId) : this.bodyEl;
+    if (!scope) return null;
+    let found: HTMLElement | null = null;
+    switch (spot.control) {
+      case 'field': found = scope.querySelector('textarea'); break;
+      case 'option':
+        found = [...scope.querySelectorAll<HTMLElement>('button.grimoire-inbox-opt')]
+          .find(button => button.getAttribute('data-option-id') === spot.key) ?? null;
+        break;
+      case 'link':
+        found = [...scope.querySelectorAll<HTMLElement>('button.grimoire-inbox-link')]
+          .find(button => button.textContent === spot.key) ?? null;
+        break;
+      case 'header': found = scope.querySelector('button.grimoire-inbox-row-header'); break;
+      case 'send': found = scope.querySelector('button.grimoire-primary-action'); break;
+      case 'dismiss': found = scope.querySelector('button.grimoire-inbox-dismiss'); break;
+      case 'toggle': found = scope.querySelector('button.grimoire-inbox-toggle'); break;
+      case 'problems': found = scope.querySelector('button.grimoire-inbox-problems-dismiss'); break;
+      case 'other': found = null; break;
+    }
+    if (found && !(found as HTMLButtonElement).disabled) return found;
+    // The row is still here but the control is not (a link, a card now closed): its header.
+    return spot.itemId ? scope.querySelector<HTMLElement>('button.grimoire-inbox-row-header') : null;
   }
 
   private async send(item: InboxItem): Promise<void> {
