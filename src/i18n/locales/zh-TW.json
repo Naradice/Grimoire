@@ -805,6 +805,53 @@
         "thisProject": "僅此專案",
         "unread": "已完成，未讀",
         "working": "工作中"
+      },
+      "inbox": {
+        "heading": "收件匣",
+        "count": "{count} 則未回答",
+        "laneCount": "{count} 則待處理",
+        "empty": "沒有等待你處理的事項。",
+        "notReady": "無法讀取收件匣。可以讀取後，事項會顯示在這裡。",
+        "disabled": "收件匣已在設定中關閉：執行緒無法再向你提出新問題。已有的事項仍可回答。",
+        "kindDecision": "決定",
+        "kindTask": "任務",
+        "due": "{date} 到期",
+        "overdue": "自 {date} 起逾期",
+        "openItem": "{kind}：{question}",
+        "unreadItem": "新。{kind}：{question}",
+        "recommended": "推薦",
+        "freeformLabel": "或寫下回答",
+        "answerLabel": "你的回答",
+        "noteLabel": "備註（選填）",
+        "send": "傳送回答",
+        "markDone": "標記為完成",
+        "dismiss": "不需要",
+        "keymap": "↑↓ 移動 · 1–6 選擇 · ⏎ 傳送 · esc 關閉",
+        "keymapTask": "⏎ 標記為完成 · esc 關閉",
+        "needAnswer": "請選擇一個選項或寫下回答。",
+        "saveFailed": "回答未儲存：{message}",
+        "chosen": "已選：{label}",
+        "written": "已寫：{text}",
+        "showCollapsed": "顯示 {count} 則已結束",
+        "hideCollapsed": "隱藏已結束",
+        "problems": "{count} 個收件匣檔案需要查看",
+        "problemFuture": "{path}：由較新版本的 Grimoire 寫入，未更動",
+        "problemCorrupt": "{path}：無法讀取，保留在原處",
+        "problemQuarantined": "{path}：為空，已移到一旁",
+        "problemsDismiss": "關閉",
+        "headerButton": "收件匣：{count} 則未回答",
+        "state": {
+          "open": "等待你處理",
+          "overdue": "已逾期",
+          "saved": "已儲存。尚未傳送給執行緒",
+          "dismissed": "已標記為不需要。尚未傳送給執行緒",
+          "sending": "正在傳送到 {thread}",
+          "sent": "已傳送到 {thread}",
+          "failed": "無法送達",
+          "skipped": "未傳送：對話已不存在",
+          "withdrawn": "執行緒已撤回",
+          "orphaned": "對話已被刪除"
+        }
       }
     }
   },
@@ -1058,6 +1105,10 @@
     "showPanelLabels": {
       "name": "顯示面板名稱",
       "desc": "在對話上方的切換器中為每個面板顯示名稱。目前面板一律顯示名稱，其餘面板在開啟前只顯示圖示。"
+    },
+    "humanInbox": {
+      "name": "收件匣（Human inbox）",
+      "desc": "允許 Claude 執行緒在收件匣檢視中向你提問或交給你任務。關閉後，從下一輪起移除這些工具；收件匣中已有的事項會保留。"
     },
     "tabBarPosition": {
       "name": "標籤列位置",
@@ -1727,7 +1778,8 @@
     "environmentRestartFailed": "環境變更已套用，但有 {count} 個受影響的分頁無法重新啟動。",
     "environmentAppliedRebuild": "已套用環境變數。工作階段將在下一則訊息時重建。",
     "environmentApplied": "已套用環境變數。",
-    "openThreadsView": "開啟執行緒檢視"
+    "openThreadsView": "開啟執行緒檢視",
+    "openInboxView": "開啟收件匣檢視"
   },
   "shared": {
     "slashCommands": {

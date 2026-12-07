@@ -805,6 +805,53 @@
         "thisProject": "このプロジェクトだけ",
         "unread": "完了・未読",
         "working": "作業中"
+      },
+      "inbox": {
+        "heading": "受信箱",
+        "count": "未回答 {count} 件",
+        "laneCount": "{count} 件",
+        "empty": "あなたを待っているものはありません。",
+        "notReady": "受信箱を読み込めませんでした。読み込めると、ここに項目が出ます。",
+        "disabled": "設定で受信箱がオフです。スレッドは新しく質問できません。ここにある項目には答えられます。",
+        "kindDecision": "判断",
+        "kindTask": "作業",
+        "due": "期限 {date}",
+        "overdue": "{date} から期限切れ",
+        "openItem": "{kind}：{question}",
+        "unreadItem": "新着。{kind}：{question}",
+        "recommended": "おすすめ",
+        "freeformLabel": "または文章で答える",
+        "answerLabel": "あなたの答え",
+        "noteLabel": "メモ（任意）",
+        "send": "答えを送る",
+        "markDone": "完了にする",
+        "dismiss": "不要",
+        "keymap": "↑↓ 移動 · 1–6 選ぶ · ⏎ 送る · esc 閉じる",
+        "keymapTask": "⏎ 完了にする · esc 閉じる",
+        "needAnswer": "選択肢を選ぶか、答えを書いてください。",
+        "saveFailed": "答えを保存できませんでした：{message}",
+        "chosen": "選んだもの：{label}",
+        "written": "書いたこと：{text}",
+        "showCollapsed": "終わった {count} 件を表示",
+        "hideCollapsed": "終わったものを隠す",
+        "problems": "確認が必要な受信箱のファイルが {count} 件あります",
+        "problemFuture": "{path}：新しい Grimoire が書いたもの。触っていません",
+        "problemCorrupt": "{path}：読めません。その場に残しています",
+        "problemQuarantined": "{path}：空のため退避しました",
+        "problemsDismiss": "閉じる",
+        "headerButton": "受信箱：未回答 {count} 件",
+        "state": {
+          "open": "回答待ち",
+          "overdue": "期限切れ",
+          "saved": "保存しました。まだスレッドに送っていません",
+          "dismissed": "不要にしました。まだスレッドに送っていません",
+          "sending": "{thread} に送信中",
+          "sent": "{thread} に送りました",
+          "failed": "届けられませんでした",
+          "skipped": "送っていません：会話がありません",
+          "withdrawn": "スレッドが取り下げました",
+          "orphaned": "会話が削除されました"
+        }
       }
     }
   },
@@ -1058,6 +1105,10 @@
     "showPanelLabels": {
       "name": "パネル名を表示",
       "desc": "会話の上の切り替えで各パネルに名前を表示します。開いているパネルは常に名前が出ます。ほかはオンにするまでアイコンのままです。"
+    },
+    "humanInbox": {
+      "name": "受信箱（Human inbox）",
+      "desc": "Claude のスレッドが、受信箱ビューであなたに質問や作業を頼めるようにします。オフにすると次のターンからツールが外れます。受信箱にある項目は残ります。"
     },
     "tabBarPosition": {
       "name": "タブバーの位置",
@@ -1727,7 +1778,8 @@
     "environmentRestartFailed": "環境の変更は適用されましたが、影響を受けた {count} 個のタブを再起動できませんでした。",
     "environmentAppliedRebuild": "環境変数を適用しました。次のメッセージでセッションを再構築します。",
     "environmentApplied": "環境変数を適用しました。",
-    "openThreadsView": "スレッド一覧を開く"
+    "openThreadsView": "スレッド一覧を開く",
+    "openInboxView": "受信箱ビューを開く"
   },
   "shared": {
     "slashCommands": {

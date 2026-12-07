@@ -243,6 +243,84 @@ describe('InboxStore', () => {
       expect(adapter.files.has(path('item-1'))).toBe(false);
       expect(JSON.parse(adapter.files.get(path('item-2'))!)).toMatchObject({ payload: { status: 'open' } });
     });
+
+    /*
+     * The store's memory said open, the disk said answered: someone answered it
+     * in between. Orphaning changes nothing about an answered item, so the
+     * record must not be rewritten — a rewrite moves `updatedAt`, which is both
+     * where retention counts from and what `inbox_status` reports as changed.
+     */
+    it('does not rewrite an item that is no longer open when it re-reads it', async () => {
+      const env = setup();
+      await env.store.load();
+      await env.store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+      const other = env.second();
+      await other.load();
+      env.advance(1000);
+      await other.answer('item-0', { text: 'done' });
+      const before = env.adapter.files.get(path('item-0'));
+      env.advance(1000);
+      const listener = jest.fn();
+      env.store.onChange(listener);
+
+      await env.store.orphanConversation('conv-dev');
+
+      expect(env.adapter.files.get(path('item-0'))).toBe(before);
+      expect(JSON.parse(before!)).toMatchObject({ revision: 2, payload: { status: 'answered' } });
+      expect(listener).not.toHaveBeenCalled();
+      expect(env.store.entries()[0]).toMatchObject({ item: { status: 'answered' }, updatedAt: T0 + 1000 });
+    });
+  });
+
+  describe('the person', () => {
+    it('answers an open item, which then waits for delivery', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register(
+        { kind: 'decision', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] },
+        origin,
+        TODAY,
+      );
+
+      const result = await store.answer('item-0', { optionId: 'b', text: 'and soon' });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        revision: 2,
+        payload: {
+          status: 'answered',
+          answer: { optionId: 'b', text: 'and soon', answeredAt: T0 },
+          delivery: { state: 'pending', attempts: 0 },
+        },
+      });
+    });
+
+    it('dismisses an open item as not needed, to be told to the thread', async () => {
+      const { store, adapter } = setup();
+      await store.load();
+      await store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+
+      const result = await store.dismiss('item-0');
+
+      expect(result).toMatchObject({ ok: true });
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        payload: { status: 'withdrawn', withdrawn: { by: 'person', at: T0 }, delivery: { state: 'pending' } },
+      });
+    });
+
+    it('cannot dismiss an item that was answered meanwhile', async () => {
+      const env = setup();
+      await env.store.load();
+      await env.store.register({ kind: 'task', question: 'Log in' }, origin, TODAY);
+      const other = env.second();
+      await other.load();
+      await other.answer('item-0', { text: 'done' });
+
+      const result = await env.store.dismiss('item-0');
+
+      expect(result).toMatchObject({ ok: false, reason: 'not-open' });
+      expect(JSON.parse(env.adapter.files.get(path('item-0'))!)).toMatchObject({ payload: { status: 'answered' } });
+    });
   });
 
   describe('children', () => {

@@ -805,6 +805,53 @@
         "thisProject": "This project only",
         "unread": "Finished, unread",
         "working": "Working"
+      },
+      "inbox": {
+        "heading": "Inbox",
+        "count": "{count} unanswered",
+        "laneCount": "{count} open",
+        "empty": "Nothing is waiting for you.",
+        "notReady": "The inbox could not be read. Items appear here once it can.",
+        "disabled": "Human inbox is turned off in settings: threads cannot ask you anything new. Items already here can still be answered.",
+        "kindDecision": "Decision",
+        "kindTask": "Task",
+        "due": "Due {date}",
+        "overdue": "Overdue since {date}",
+        "openItem": "{kind}: {question}",
+        "unreadItem": "New. {kind}: {question}",
+        "recommended": "Recommended",
+        "freeformLabel": "Or write an answer",
+        "answerLabel": "Your answer",
+        "noteLabel": "Note (optional)",
+        "send": "Send answer",
+        "markDone": "Mark done",
+        "dismiss": "Not needed",
+        "keymap": "↑↓ navigate · 1–6 choose · ⏎ send · esc close",
+        "keymapTask": "⏎ mark done · esc close",
+        "needAnswer": "Choose an option or write an answer.",
+        "saveFailed": "The answer was not saved: {message}",
+        "chosen": "Chosen: {label}",
+        "written": "Written: {text}",
+        "showCollapsed": "Show {count} finished",
+        "hideCollapsed": "Hide finished",
+        "problems": "{count} inbox file(s) need a look",
+        "problemFuture": "{path}: written by a newer Grimoire, left alone",
+        "problemCorrupt": "{path}: cannot be read, left where it is",
+        "problemQuarantined": "{path}: empty, moved aside",
+        "problemsDismiss": "Dismiss",
+        "headerButton": "Inbox: {count} unanswered",
+        "state": {
+          "open": "Waiting for you",
+          "overdue": "Overdue",
+          "saved": "Saved. Not yet sent to the thread",
+          "dismissed": "Marked not needed. Not yet sent to the thread",
+          "sending": "Sending to {thread}",
+          "sent": "Sent to {thread}",
+          "failed": "Could not deliver",
+          "skipped": "Not sent: the conversation is gone",
+          "withdrawn": "Withdrawn by the thread",
+          "orphaned": "The conversation was deleted"
+        }
       }
     }
   },
@@ -1058,6 +1105,10 @@
     "showPanelLabels": {
       "name": "Show panel labels",
       "desc": "Name every panel in the switch above the transcript. The panel you are in is always named; the others are glyphs until you turn this on."
+    },
+    "humanInbox": {
+      "name": "Human inbox",
+      "desc": "Let Claude threads ask you questions and hand you tasks in the Inbox view. Turning it off removes the tools from the next turn; items already in the inbox stay."
     },
     "tabBarPosition": {
       "name": "Tab bar position",
@@ -1727,7 +1778,8 @@
     "environmentRestartFailed": "Environment changes applied, but {count} affected tab(s) failed to restart.",
     "environmentAppliedRebuild": "Environment variables applied. Sessions will be rebuilt on next message.",
     "environmentApplied": "Environment variables applied.",
-    "openThreadsView": "Open threads view"
+    "openThreadsView": "Open threads view",
+    "openInboxView": "Open inbox view"
   },
   "shared": {
     "slashCommands": {

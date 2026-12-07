@@ -160,12 +160,20 @@ export class InboxStore {
     };
   }
 
-  /** The person's answer. The view that calls this arrives in step 2. */
+  /** The person's answer, from the Inbox view. It waits for delivery (§6.3 step 1). */
   async answer(
     id: string,
     answer: { readonly optionId?: string; readonly text?: string },
   ): Promise<ChangeResult> {
     return this.change(id, item => answerInboxItem(item, answer, this.now()));
+  }
+
+  /**
+   * The person's "not needed". Unlike a thread's withdraw, the thread is told:
+   * the dismissal waits for delivery as an answer does (§3.2).
+   */
+  async dismiss(id: string): Promise<ChangeResult> {
+    return this.change(id, item => withdrawInboxItem(item, 'person', this.now()));
   }
 
   /**
@@ -262,6 +270,9 @@ export class InboxStore {
       });
       const decided = transition(current.record.payload);
       if (!decided.ok) return decided;
+      // A transition that changed nothing writes nothing: a rewrite would move
+      // `updatedAt`, which retention counts from and `inbox_status` reports.
+      if (decided.item === current.record.payload) return decided;
       try {
         const record = await this.repository.save(id, decided.item, current.record.revision);
         this.cache.set(id, { item: record.payload, revision: record.revision, updatedAt: record.updatedAt });

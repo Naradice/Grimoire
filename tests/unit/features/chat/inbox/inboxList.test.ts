@@ -1,0 +1,134 @@
+import type { InboxEntry, InboxItem } from '@/core/inbox/types';
+import {
+  buildInboxLanes,
+  countCollapsed,
+  countUnanswered,
+  inboxRowState,
+  isInboxItemListed,
+} from '@/features/chat/inbox/inboxList';
+
+const TODAY = '2026-12-07';
+
+function item(id: string, extra: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id,
+    kind: 'decision',
+    status: 'open',
+    title: id,
+    question: `Question ${id}?`,
+    allowFreeform: true,
+    createdAt: 0,
+    origin: { conversationId: 'c', providerId: 'claude', threadTitle: 'PM' },
+    ...extra,
+  };
+}
+
+const entry = (value: InboxItem, updatedAt = value.createdAt): InboxEntry => ({ item: value, updatedAt });
+
+const pending = { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0 } as const;
+const answered = (id: string, extra: Partial<InboxItem> = {}) => item(id, {
+  status: 'answered',
+  answer: { text: 'yes', answeredAt: 5 },
+  delivery: pending,
+  ...extra,
+});
+
+const labels = { projectLabel: (id: string) => ({ p1: 'Alpha', p2: 'Beta' } as Record<string, string>)[id], vaultLabel: 'Vault' };
+
+function laneIds(entries: InboxEntry[], showAll = false) {
+  return buildInboxLanes(entries, { ...labels, showAll, today: TODAY })
+    .map(lane => `${lane.label}:${lane.items.map(value => value.id).join(',')}`);
+}
+
+describe('the inbox list', () => {
+  it('orders open items by due date, overdue first and undated last, then by when they were asked', () => {
+    const lanes = laneIds([
+      entry(item('undated-old', { createdAt: 1 })),
+      entry(item('later', { dueAt: '2026-12-20', createdAt: 2 })),
+      entry(item('undated-new', { createdAt: 3 })),
+      entry(item('overdue', { dueAt: '2026-12-01', createdAt: 4 })),
+      entry(item('soon-b', { dueAt: '2026-12-08', createdAt: 6 })),
+      entry(item('soon-a', { dueAt: '2026-12-08', createdAt: 5 })),
+    ]);
+
+    expect(lanes).toEqual(['Vault:overdue,soon-a,soon-b,later,undated-old,undated-new']);
+  });
+
+  it('splits items into a lane per project, the vault\'s own scope in a lane of its own', () => {
+    const lanes = laneIds([
+      entry(item('v1', { createdAt: 3 })),
+      entry(item('a1', { dueAt: '2026-12-09', origin: { ...item('x').origin, projectId: 'p1' } })),
+      entry(item('b1', { dueAt: '2026-12-08', origin: { ...item('x').origin, projectId: 'p2' } })),
+      entry(item('a2', { createdAt: 9, origin: { ...item('x').origin, projectId: 'p1' } })),
+    ]);
+
+    // The lane holding the most pressing item comes first.
+    expect(lanes).toEqual(['Beta:b1', 'Alpha:a1,a2', 'Vault:v1']);
+  });
+
+  it('names a lane by its id when the project is gone, rather than losing its items', () => {
+    const lanes = laneIds([entry(item('z', { origin: { ...item('x').origin, projectId: 'deleted' } }))]);
+
+    expect(lanes).toEqual(['deleted:z']);
+  });
+
+  it('keeps an answer that has not reached its thread in view, under the open items', () => {
+    const lanes = laneIds([
+      entry(answered('saved'), 10),
+      entry(item('open')),
+      entry(item('dismissed', { status: 'withdrawn', withdrawn: { at: 4, by: 'person' }, delivery: pending }), 11),
+      entry(answered('failed', { delivery: { ...pending, state: 'failed', lastError: 'x' } }), 9),
+    ]);
+
+    expect(lanes).toEqual(['Vault:open,dismissed,saved,failed']);
+  });
+
+  it('collapses what is finished, and collapses a lane with nothing left in it', () => {
+    const entries = [
+      entry(item('open', { origin: { ...item('x').origin, projectId: 'p1' } })),
+      entry(answered('delivered', { delivery: { ...pending, state: 'delivered', deliveredAt: 7 } }), 7),
+      entry(item('withdrawn', { status: 'withdrawn', withdrawn: { at: 3, by: 'thread' } }), 3),
+      entry(item('orphaned', { status: 'orphaned' }), 2),
+    ];
+
+    expect(laneIds(entries)).toEqual(['Alpha:open']);
+    expect(countCollapsed(entries.map(value => value.item))).toBe(3);
+    expect(laneIds(entries, true)).toEqual(['Alpha:open', 'Vault:delivered,withdrawn,orphaned']);
+  });
+
+  it('counts only what waits for an answer', () => {
+    expect(countUnanswered([
+      item('a'),
+      item('b', { kind: 'task' }),
+      answered('c'),
+      item('d', { status: 'orphaned' }),
+    ])).toBe(2);
+  });
+
+  it('lists an item while it is open or its delivery is unfinished', () => {
+    expect(isInboxItemListed(item('a'))).toBe(true);
+    expect(isInboxItemListed(answered('b'))).toBe(true);
+    expect(isInboxItemListed(answered('c', { delivery: { ...pending, state: 'skipped' } }))).toBe(false);
+    expect(isInboxItemListed(item('d', { status: 'withdrawn', withdrawn: { at: 1, by: 'thread' } }))).toBe(false);
+  });
+
+  it('says in words where every item stands', () => {
+    const states = [
+      item('open'),
+      item('overdue', { dueAt: '2026-12-06' }),
+      item('due-today', { dueAt: TODAY }),
+      answered('saved'),
+      item('dismissed', { status: 'withdrawn', withdrawn: { at: 1, by: 'person' }, delivery: pending }),
+      answered('sending', { delivery: { ...pending, state: 'delivering' } }),
+      answered('sent', { delivery: { ...pending, state: 'delivered' } }),
+      answered('failed', { delivery: { ...pending, state: 'failed' } }),
+      answered('skipped', { delivery: { ...pending, state: 'skipped' } }),
+      item('withdrawn', { status: 'withdrawn', withdrawn: { at: 1, by: 'thread' } }),
+      item('orphaned', { status: 'orphaned' }),
+    ].map(value => inboxRowState(value, TODAY));
+
+    expect(states).toEqual([
+      'open', 'overdue', 'open', 'saved', 'dismissed', 'sending', 'sent', 'failed', 'skipped', 'withdrawn', 'orphaned',
+    ]);
+  });
+});

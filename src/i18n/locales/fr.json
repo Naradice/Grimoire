@@ -805,6 +805,53 @@
         "thisProject": "Ce projet seulement",
         "unread": "Terminé, non lu",
         "working": "En cours"
+      },
+      "inbox": {
+        "heading": "Boîte de réception",
+        "count": "{count} sans réponse",
+        "laneCount": "{count} ouverts",
+        "empty": "Rien ne vous attend.",
+        "notReady": "La boîte de réception n’a pas pu être lue. Les éléments apparaîtront ici dès que possible.",
+        "disabled": "La boîte de réception est désactivée dans les paramètres : les fils ne peuvent plus vous poser de nouvelles questions. Les éléments déjà présents peuvent encore recevoir une réponse.",
+        "kindDecision": "Décision",
+        "kindTask": "Tâche",
+        "due": "Échéance le {date}",
+        "overdue": "En retard depuis le {date}",
+        "openItem": "{kind} : {question}",
+        "unreadItem": "Nouveau. {kind} : {question}",
+        "recommended": "Recommandé",
+        "freeformLabel": "Ou écrire une réponse",
+        "answerLabel": "Votre réponse",
+        "noteLabel": "Note (facultative)",
+        "send": "Envoyer la réponse",
+        "markDone": "Marquer comme fait",
+        "dismiss": "Pas nécessaire",
+        "keymap": "↑↓ naviguer · 1–6 choisir · ⏎ envoyer · échap fermer",
+        "keymapTask": "⏎ marquer comme fait · échap fermer",
+        "needAnswer": "Choisissez une option ou écrivez une réponse.",
+        "saveFailed": "La réponse n’a pas été enregistrée : {message}",
+        "chosen": "Choisi : {label}",
+        "written": "Écrit : {text}",
+        "showCollapsed": "Afficher {count} terminés",
+        "hideCollapsed": "Masquer les terminés",
+        "problems": "{count} fichier(s) de la boîte de réception à vérifier",
+        "problemFuture": "{path} : écrit par un Grimoire plus récent, laissé tel quel",
+        "problemCorrupt": "{path} : illisible, laissé en place",
+        "problemQuarantined": "{path} : vide, mis de côté",
+        "problemsDismiss": "Ignorer",
+        "headerButton": "Boîte de réception : {count} sans réponse",
+        "state": {
+          "open": "En attente de vous",
+          "overdue": "En retard",
+          "saved": "Enregistré. Pas encore envoyé au fil",
+          "dismissed": "Marqué comme inutile. Pas encore envoyé au fil",
+          "sending": "Envoi à {thread}",
+          "sent": "Envoyé à {thread}",
+          "failed": "Livraison impossible",
+          "skipped": "Non envoyé : la conversation n’existe plus",
+          "withdrawn": "Retiré par le fil",
+          "orphaned": "La conversation a été supprimée"
+        }
       }
     }
   },
@@ -1058,6 +1105,10 @@
     "showPanelLabels": {
       "name": "Afficher les noms des panneaux",
       "desc": "Nomme chaque panneau dans le sélecteur au-dessus de la conversation. Le panneau actif est toujours nommé ; les autres restent des icônes tant que ceci est désactivé."
+    },
+    "humanInbox": {
+      "name": "Boîte de réception (Human inbox)",
+      "desc": "Permet aux fils Claude de vous poser des questions et de vous confier des tâches dans la vue Boîte de réception. La désactiver retire les outils au tour suivant ; les éléments existants restent."
     },
     "tabBarPosition": {
       "name": "Position de la barre d'onglets",
@@ -1727,7 +1778,8 @@
     "environmentRestartFailed": "Les modifications d'environnement ont été appliquées, mais {count} onglets concernés n'ont pas pu redémarrer.",
     "environmentAppliedRebuild": "Variables d'environnement appliquées. Les sessions seront recréées au prochain message.",
     "environmentApplied": "Variables d'environnement appliquées.",
-    "openThreadsView": "Ouvrir la vue des fils"
+    "openThreadsView": "Ouvrir la vue des fils",
+    "openInboxView": "Ouvrir la boîte de réception"
   },
   "shared": {
     "slashCommands": {
