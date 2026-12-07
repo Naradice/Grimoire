@@ -536,8 +536,11 @@ What is new:
 - **The count.** In the view's heading (an `aria-live="polite"` region, so the change is heard), on
   each lane's heading, and on an inbox button in the chat header beside history. Obsidian has no
   badge for a sidebar tab, so those three are the places.
-- **The delivery line.** A row that has been answered says where the answer stands, in words. Until
-  delivery exists (inbox step 3) that is `Saved. Not yet sent to the thread`.
+- **The delivery line.** A row that has been answered says where the answer stands, in words:
+  `Waiting to be sent to <thread>`, `Sending to <thread>`, `Sent to <thread>`, or
+  `Could not deliver to <thread>` with a `Why: <reason>` line under it and a plain `Retry` button —
+  plain, because the person already sent the answer once and Retry only tries the delivery again; the
+  card's one filled action stays `Send answer`.
 
 Where the implementation departs from the memo, deliberately:
 
