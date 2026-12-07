@@ -672,6 +672,38 @@ describe('GrimoirePlugin', () => {
     });
   });
 
+  describe('loadChatViews', () => {
+    it('loads each deferred chat view without revealing it, then waits for every view to restore its tabs', async () => {
+      // A deferred leaf holds a placeholder until it is loaded; then its view
+      // is the chat view, which restores its tabs.
+      let restored = false;
+      const chatView = {
+        getTabManager: () => null,
+        whenRestored: jest.fn(async () => { restored = true; }),
+      };
+      const deferredLeaf: { isDeferred: boolean; view: unknown; loadIfDeferred: jest.Mock } = {
+        isDeferred: true,
+        view: {},
+        loadIfDeferred: jest.fn(async () => {
+          deferredLeaf.isDeferred = false;
+          deferredLeaf.view = chatView;
+        }),
+      };
+      const loadedLeaf = { isDeferred: false, view: { getTabManager: () => null, whenRestored: async () => undefined }, loadIfDeferred: jest.fn() };
+      await plugin.onload();
+      mockApp.workspace.getLeavesOfType.mockReturnValue([loadedLeaf, deferredLeaf]);
+
+      await plugin.loadChatViews();
+
+      expect(mockApp.workspace.getLeavesOfType).toHaveBeenCalledWith(VIEW_TYPE_GRIMOIRE);
+      expect(deferredLeaf.loadIfDeferred).toHaveBeenCalledTimes(1);
+      expect(loadedLeaf.loadIfDeferred).not.toHaveBeenCalled();
+      expect(chatView.whenRestored).toHaveBeenCalled();
+      expect(restored).toBe(true);
+      expect(mockApp.workspace.revealLeaf).not.toHaveBeenCalled();
+    });
+  });
+
   describe('loadSettings', () => {
     it('should merge saved data with defaults', async () => {
       // Mock grimoire-settings.json exists with custom values (Grimoire-specific settings)

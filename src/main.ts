@@ -904,6 +904,19 @@ export default class GrimoirePlugin extends Plugin {
     await Promise.all(this.getAllViews().map(view => view.whenRestored()));
   }
 
+  /**
+   * Loads each chat view Obsidian deferred, without showing it, and waits for
+   * every chat view to bring back its tabs. A view in the background stays
+   * deferred until it is shown, and until then its tabs are not open anywhere:
+   * inbox delivery loads them before it resumes a conversation, which may be
+   * one of them (`docs/inbox-design.md` §2, §6.2).
+   */
+  async loadChatViews(): Promise<void> {
+    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE);
+    await Promise.all(leaves.map(leaf => (leaf.isDeferred ? leaf.loadIfDeferred() : Promise.resolve())));
+    await this.whenChatViewsReady();
+  }
+
   private isInboxViewVisible(): boolean {
     return this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_INBOX)
       .some(leaf => leaf.view.containerEl.isShown());
@@ -919,6 +932,7 @@ export default class GrimoirePlugin extends Plugin {
       getHistoryHydration: id => this.getHistoryHydration(id),
       activateView: () => this.activateView(),
       whenChatViewsReady: () => this.whenChatViewsReady(),
+      loadChatViews: () => this.loadChatViews(),
       isProviderEnabled: providerId => providerCatalog().isEnabled(this.settings, providerId),
       reportError: (id, kind, error) => {
         this.recordDebugLog({ data: { id, kind }, error, event: 'inbox.deliveryError', level: 'warn', scope: 'plugin' });

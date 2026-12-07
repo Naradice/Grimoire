@@ -97,9 +97,9 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
     (options.conversations ?? ['conv-dev']).map(id => [id, { messages: [] }]),
   );
   const manager = fakeManager(conversations, options.tabs ?? []);
-  const views = [{ getTabManager: () => manager }];
+  const views: { getTabManager: () => InboxDeliveryTabManager | null }[] = [{ getTabManager: () => manager }];
   const enabled = new Set(['claude']);
-  const host: InboxDeliveryHost & { activateView: jest.Mock; reportError: jest.Mock } = {
+  const host: InboxDeliveryHost & { activateView: jest.Mock; loadChatViews: jest.Mock; reportError: jest.Mock } = {
     inbox: store,
     getAllViews: () => views,
     findConversationAcrossViews: () => null,
@@ -107,6 +107,7 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
     getHistoryHydration: () => ({ outcome: 'complete' }),
     activateView: jest.fn(async () => undefined),
     whenChatViewsReady: async () => undefined,
+    loadChatViews: jest.fn(async () => undefined),
     isProviderEnabled: id => enabled.has(id),
     reportError: jest.fn(),
   };
@@ -197,6 +198,42 @@ describe('delivering an answer (docs/inbox-design.md §6.2)', () => {
 
     expect(env.manager.createTab).not.toHaveBeenCalled();
     expect(env.manager.tabs).toHaveLength(1);
+  });
+
+  it('loads a chat view Obsidian deferred and sends to the tab it restores, rather than mounting the conversation a second time', async () => {
+    // A second chat view in the background is deferred: Obsidian has not
+    // loaded it, so it is not among the views and its tabs are not open yet.
+    // The conversation is one of the tabs it would bring back (§2: a
+    // conversation is mounted once).
+    const env = await setup();
+    const deferredManager = fakeManager(env.conversations);
+    env.host.loadChatViews.mockImplementation(async () => {
+      if (env.views.length > 1) return;
+      deferredManager.tabs.push(fakeTab(env.conversations, 'conv-dev', { bound: false }));
+      env.views.push({ getTabManager: () => deferredManager });
+    });
+    const id = await answered(env.store);
+
+    await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
+
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(deferredManager.createTab).not.toHaveBeenCalled();
+    expect(env.manager.tabs).toHaveLength(0);
+    const [restored] = deferredManager.tabs;
+    expect(restored.controllers.inputController.sendMessage).toHaveBeenCalledTimes(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+
+  it('does not load the deferred chat views when the conversation is already open', async () => {
+    const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
+    const tab = fakeTab(conversations, 'conv-dev');
+    const env = await setup({ tabs: [tab] });
+    env.conversations.set('conv-dev', conversations.get('conv-dev')!);
+    const id = await answered(env.store);
+
+    await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
+
+    expect(env.host.loadChatViews).not.toHaveBeenCalled();
   });
 
   it('binds an open tab that was restored but never shown before sending to it', async () => {

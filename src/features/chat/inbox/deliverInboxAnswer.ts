@@ -66,6 +66,13 @@ export interface InboxDeliveryHost {
   activateView(): Promise<void>;
   /** Resolves once every chat view has finished bringing back the tabs it had. */
   whenChatViewsReady(): Promise<void>;
+  /**
+   * Loads every chat view Obsidian has deferred (a view in the background is
+   * not loaded until it is shown, so its tabs are not open and it is not among
+   * `getAllViews()`), without showing it, and resolves once each has brought
+   * back its tabs.
+   */
+  loadChatViews(): Promise<void>;
   isProviderEnabled(providerId: string): boolean;
   /**
    * What an error said, for the debug log. The record keeps only the kind
@@ -225,16 +232,19 @@ export class InboxDeliverer {
     return null;
   }
 
-  /** §6.2, in order: an open tab, the tab another view has it in, or a resumed one. */
+  /**
+   * §6.2, in order: an open tab, the tab another view has it in, or a resumed
+   * one. A chat view Obsidian deferred is loaded before resuming: the
+   * conversation may be one of the tabs it brings back, and a conversation is
+   * mounted once (§2).
+   */
   private async locateTab(conversationId: string): Promise<InboxDeliveryTab | 'gone' | null> {
-    const open = this.findOpenTab(conversationId);
-    if (open) return open;
-    const across = this.host.findConversationAcrossViews(conversationId);
-    if (across) {
-      const tab = across.view.getTabManager()?.getAllTabs().find(candidate => candidate.id === across.tabId);
-      if (tab) return tab;
-    }
+    const mounted = this.findMountedTab(conversationId);
+    if (mounted) return mounted;
     if (!await this.host.getConversationById(conversationId)) return 'gone';
+    await this.host.loadChatViews();
+    const loaded = this.findMountedTab(conversationId);
+    if (loaded) return loaded;
     await this.host.activateView();
     // A view revealed just now may still be restoring its tabs, and this
     // conversation may be one of them: a conversation is mounted once.
@@ -246,6 +256,14 @@ export class InboxDeliverer {
       .find((candidate): candidate is InboxDeliveryTabManager => candidate !== null);
     if (!manager) return null;
     return manager.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true });
+  }
+
+  private findMountedTab(conversationId: string): InboxDeliveryTab | null {
+    const open = this.findOpenTab(conversationId);
+    if (open) return open;
+    const across = this.host.findConversationAcrossViews(conversationId);
+    if (!across) return null;
+    return across.view.getTabManager()?.getAllTabs().find(candidate => candidate.id === across.tabId) ?? null;
   }
 
   private isTabOpen(tab: InboxDeliveryTab): boolean {

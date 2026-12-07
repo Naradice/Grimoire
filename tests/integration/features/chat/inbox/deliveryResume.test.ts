@@ -116,6 +116,7 @@ async function loadPlugin(adapter: ReturnType<typeof createDurableInMemoryVaultA
     getHistoryHydration: () => ({ outcome: 'complete' }),
     activateView: async () => undefined,
     whenChatViewsReady: () => view.restoring,
+    loadChatViews: () => view.restoring,
     isProviderEnabled: () => true,
   };
   const plugin = {
