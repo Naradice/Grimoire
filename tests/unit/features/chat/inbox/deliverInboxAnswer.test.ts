@@ -1,7 +1,7 @@
 import { createDurableInMemoryVaultAdapter } from '@test/helpers/inMemoryVaultAdapter';
 
 import { VaultDurableStorage } from '@/app/storage/VaultDurableStorage';
-import { inboxMarker } from '@/core/inbox/delivery';
+import { inboxBatchMessage, inboxMarker } from '@/core/inbox/delivery';
 import { InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxDeliveryError, InboxOrigin } from '@/core/inbox/types';
 import {
@@ -117,10 +117,10 @@ async function setup(options: { tabs?: FakeTab[]; conversations?: string[] } = {
 
 const origin: InboxOrigin = { conversationId: 'conv-dev', providerId: 'claude', threadTitle: 'Developer' };
 
-async function answered(store: InboxStore, question = 'Which retry policy?'): Promise<string> {
+async function answered(store: InboxStore, question = 'Which retry policy?', from: InboxOrigin = origin): Promise<string> {
   const registered = await store.register(
     { kind: 'decision', question, options: [{ label: 'Retry 3x' }, { label: 'Never' }] },
-    origin,
+    from,
     TODAY,
   );
   if (!registered.ok) throw new Error(registered.message);
@@ -511,18 +511,198 @@ describe('after a restart (§6.3)', () => {
     expect(env.store.get(id)?.delivery?.state).toBe('failed');
   });
 
-  it('retries a failed delivery once per start, and a pending one', async () => {
+  it('retries a failed delivery once per start, and leaves a held answer for the person (§6.6)', async () => {
     const env = await setup();
     const failedId = await answered(env.store, 'First?');
-    const pendingId = await answered(env.store, 'Second?');
+    const heldId = await answered(env.store, 'Second?');
     await env.store.beginDelivery(failedId);
     await env.store.markDeliveryFailed(failedId, 'closed');
 
     await env.deliverer.deliverWaiting();
 
     expect(env.store.get(failedId)?.delivery?.state).toBe('delivered');
-    expect(env.store.get(pendingId)?.delivery?.state).toBe('delivered');
+    expect(env.store.get(heldId)?.delivery).toMatchObject({ state: 'pending', held: true, attempts: 0 });
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, heldId)).toBe(0);
     expect(env.manager.createTab).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sending a thread\'s answers together (§6.6)', () => {
+  const qa: InboxOrigin = { conversationId: 'conv-qa', providerId: 'claude', threadTitle: 'QA' };
+
+  async function threeHeld() {
+    const env = await setup({ conversations: ['conv-dev', 'conv-qa'] });
+    const first = await answered(env.store, 'Which retry policy?');
+    const second = await answered(env.store, 'Which log level?');
+    const other = await answered(env.store, 'Ship it?', qa);
+    return { env, first, second, other };
+  }
+
+  function sends(env: Awaited<ReturnType<typeof setup>>): string[] {
+    return env.manager.tabs.flatMap(tab => tab.controllers.inputController.sendMessage.mock.calls.map(call => call[0].content));
+  }
+
+  async function task(env: Awaited<ReturnType<typeof setup>>): Promise<string> {
+    const registered = await env.store.register({ kind: 'task', question: 'Tag the release' }, origin, TODAY);
+    if (!registered.ok) throw new Error(registered.message);
+    return registered.id;
+  }
+
+  it('sends the thread\'s held answers as one message, and each is delivered', async () => {
+    const { env, first, second, other } = await threeHeld();
+
+    await env.deliverer.sendHeld('conv-dev');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(sends(env)[0]).toBe([
+      '[Grimoire inbox] User\'s answers to your questions (2):',
+      `1. ${inboxMarker(first)} "Which retry policy?" — Chosen: Retry 3x`,
+      `2. ${inboxMarker(second)} "Which log level?" — Chosen: Retry 3x`,
+    ].join('\n'));
+    for (const id of [first, second]) {
+      expect(env.store.get(id)?.delivery).toMatchObject({ state: 'delivered', attempts: 1 });
+      expect(env.store.get(id)?.delivery?.held).toBeUndefined();
+    }
+    // Another thread's held answer is not part of it.
+    expect(env.store.get(other)?.delivery).toMatchObject({ state: 'pending', held: true });
+    expect(env.manager.createTab).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends one held answer alone with Send now, as the one-answer message', async () => {
+    const { env, first, second } = await threeHeld();
+
+    await expect(env.deliverer.deliver(second)).resolves.toBe('delivered');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(sends(env)[0].startsWith(`${inboxMarker(second)} User's answer/choice`)).toBe(true);
+    expect(env.store.get(first)?.delivery).toMatchObject({ state: 'pending', held: true });
+  });
+
+  it('sends nothing while the thread still has an open item, and everything held once it has none', async () => {
+    const env = await setup();
+    const first = await answered(env.store, 'Which retry policy?');
+    const open = await task(env);
+
+    await env.deliverer.sendHeldIfAllAnswered('conv-dev');
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(env.store.get(first)?.delivery).toMatchObject({ state: 'pending', held: true });
+
+    await env.store.answer(open, { text: 'done' });
+    await env.deliverer.sendHeldIfAllAnswered('conv-dev');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(env.store.get(first)?.delivery?.state).toBe('delivered');
+    expect(env.store.get(open)?.delivery?.state).toBe('delivered');
+  });
+
+  it('sends when the thread withdrew its last open item', async () => {
+    const env = await setup();
+    const first = await answered(env.store, 'Which retry policy?');
+    const open = await task(env);
+    await env.store.withdraw(open, 'conv-dev');
+
+    await env.deliverer.sendHeldIfAllAnswered('conv-dev');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(env.store.get(first)?.delivery?.state).toBe('delivered');
+  });
+
+  it('does nothing when nothing is held', async () => {
+    const env = await setup();
+
+    await env.deliverer.sendHeld('conv-dev');
+    await env.deliverer.sendHeldIfAllAnswered('conv-dev');
+
+    expect(env.manager.createTab).not.toHaveBeenCalled();
+    expect(env.host.activateView).not.toHaveBeenCalled();
+  });
+
+  it('shares the batch with a Send now of one of its answers that races it: one message', async () => {
+    const { env, first, second } = await threeHeld();
+
+    await Promise.all([env.deliverer.sendHeld('conv-dev'), env.deliverer.deliver(first)]);
+
+    expect(sends(env)).toHaveLength(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, first)).toBe(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, second)).toBe(1);
+  });
+
+  it('marks every answer of a batch that failed, each to be retried on its own', async () => {
+    const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
+    const tab = fakeTab(conversations, 'conv-dev');
+    tab.controllers.inputController.sendMessage.mockRejectedValue(new Error('runtime refused'));
+    const env = await setup({ tabs: [tab] });
+    env.conversations.set('conv-dev', conversations.get('conv-dev')!);
+    const first = await answered(env.store, 'Which retry policy?');
+    const second = await answered(env.store, 'Which log level?');
+
+    await env.deliverer.sendHeld('conv-dev');
+
+    expect(tab.controllers.inputController.sendMessage).toHaveBeenCalledTimes(1);
+    expect(env.store.get(first)?.delivery).toMatchObject({ state: 'failed', lastError: 'send-failed' });
+    expect(env.store.get(second)?.delivery).toMatchObject({ state: 'failed', lastError: 'send-failed' });
+  });
+
+  it('marks delivered without sending an answer whose marker is already in the transcript, and sends the rest', async () => {
+    const env = await setup();
+    const first = await answered(env.store, 'Which retry policy?');
+    const second = await answered(env.store, 'Which log level?');
+    env.conversations.get('conv-dev')!.messages.push({ role: 'user', content: `${inboxMarker(first)} …` });
+
+    await env.deliverer.sendHeld('conv-dev');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(sends(env)[0].startsWith(`${inboxMarker(second)} User's answer/choice`)).toBe(true);
+    expect(env.store.get(first)?.delivery?.state).toBe('delivered');
+    expect(env.store.get(second)?.delivery?.state).toBe('delivered');
+  });
+
+  it('a reload after the batch landed sends nothing again', async () => {
+    const { env, first, second } = await threeHeld();
+    await env.deliverer.sendHeld('conv-dev');
+
+    const restarted = new InboxDeliverer(env.host, { pollMs: 1 });
+    await restarted.deliverWaiting();
+
+    expect(sends(env)).toHaveLength(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, first)).toBe(1);
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, second)).toBe(1);
+  });
+
+  describe('a batch a restart cut off', () => {
+    async function cutOff() {
+      const env = await setup();
+      const first = await answered(env.store, 'Which retry policy?');
+      const second = await answered(env.store, 'Which log level?');
+      await env.store.beginDelivery(first);
+      await env.store.beginDelivery(second);
+      return { env, first, second };
+    }
+
+    it('is settled for each answer by its own marker: found in the one message, nothing is sent', async () => {
+      const { env, first, second } = await cutOff();
+      env.conversations.get('conv-dev')!.messages.push({
+        role: 'user',
+        content: inboxBatchMessage([env.store.get(first)!, env.store.get(second)!]),
+      });
+
+      await env.deliverer.deliverWaiting();
+
+      expect(env.store.get(first)?.delivery).toMatchObject({ state: 'delivered', attempts: 1 });
+      expect(env.store.get(second)?.delivery).toMatchObject({ state: 'delivered', attempts: 1 });
+      expect(env.manager.createTab).not.toHaveBeenCalled();
+    });
+
+    it('is sent again, answer by answer, when the transcript does not have it', async () => {
+      const { env, first, second } = await cutOff();
+
+      await env.deliverer.deliverWaiting();
+
+      expect(env.store.get(first)?.delivery).toMatchObject({ state: 'delivered', attempts: 2 });
+      expect(env.store.get(second)?.delivery).toMatchObject({ state: 'delivered', attempts: 2 });
+      expect(markerCount(env.conversations.get('conv-dev')!.messages, first)).toBe(1);
+      expect(markerCount(env.conversations.get('conv-dev')!.messages, second)).toBe(1);
+    });
   });
 });
 
