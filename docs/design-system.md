@@ -549,6 +549,10 @@ Where the implementation departs from the memo, deliberately:
   landed, and a failed delivery is never hidden (§6.5 of the memo).
 - In the answer field, Enter is a new line and Mod+Enter sends; Enter sends from anywhere else on the
   card.
+- Rendered against the real `app.css` (§16) on both themes before this landed. The render found what
+  the gates cannot: the host centres a button's content, so the row headers and the unchosen choices
+  drew centred until their rules said `justify-content: flex-start`, and a long link widened the
+  card past its lane until the card took `min-width: 0`.
 - The drawing has no screen `3d` yet. The view was built from this description and the memo; the
   drawing is still to be made (it is a bundled file that is not edited by hand here).
 

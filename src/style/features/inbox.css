@@ -124,8 +124,13 @@ button.grimoire-inbox-problems-dismiss {
   font-weight: var(--grimoire-weight-medium);
 }
 
+/*
+ * The host centres a button's content; a row reads from its leading edge.
+ * Found in a render against the real app.css (design-system §16), not by a gate.
+ */
 button.grimoire-inbox-row-header {
   appearance: none;
+  justify-content: flex-start;
   height: auto;
   padding: 0;
   border: 0;
@@ -218,6 +223,7 @@ button.grimoire-inbox-row-header:hover {
  */
 .grimoire-inbox-card {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: var(--grimoire-space-12);
   margin-top: var(--grimoire-space-4);
@@ -285,7 +291,10 @@ button.grimoire-inbox-link {
   box-shadow: none;
   font-family: inherit;
   font-size: inherit;
+  text-align: start;
   text-decoration: underline;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -310,6 +319,7 @@ button.grimoire-inbox-opt {
   width: 100%;
   min-width: 0;
   align-items: center;
+  justify-content: flex-start;
   height: 32px;
   gap: var(--grimoire-space-10);
   padding: 0 var(--grimoire-space-8);
@@ -381,6 +391,7 @@ button.grimoire-inbox-opt.is-selected {
 
 /* A line to write on, not a second box inside the card. */
 textarea.grimoire-inbox-field {
+  box-sizing: border-box;
   width: 100%;
   min-height: 32px;
   resize: vertical;
