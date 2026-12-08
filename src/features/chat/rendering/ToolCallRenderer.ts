@@ -1077,6 +1077,10 @@ function createToolElementStructure(
   if (toolCall.name === TOOL_BASH) {
     toolEl.addClass('grimoire-tool-call-bash');
   }
+  if (toolCall.name === TOOL_APPLY_PATCH) {
+    // A change the reader should see: `toolRunFold` never folds it.
+    toolEl.addClass('grimoire-tool-call-diff');
+  }
 
   const header = toolEl.createDiv({ cls: 'grimoire-tool-header grimoire-tool-step-row' });
   header.setAttribute('tabindex', '0');

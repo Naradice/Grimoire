@@ -12,8 +12,11 @@ import { setupCollapsible } from './collapsible';
  * 13 calls" — and opens in place.
  *
  * What a run is:
- * - Tool steps that sit next to each other in one answer: single calls, the
- *   search groups `ToolCallRenderer` already draws, and Write/Edit blocks.
+ * - Tool steps that sit next to each other in one answer: single calls and
+ *   the search groups `ToolCallRenderer` already draws.
+ * - A step that shows a change to a file is never folded, finished or not:
+ *   Write/Edit blocks and `apply_patch` calls. The change is what the reader
+ *   most needs to see, so it stays on screen and ends the run before it.
  * - Text the agent wrote ends a run, and so does anything else that is not a
  *   tool step: a subagent, a permission or question card, a plan, a progress
  *   block, the compaction boundary.
@@ -62,8 +65,8 @@ function isSettledToolCall(el: HTMLElement): boolean {
 
 function classifyItem(el: HTMLElement): ItemKind {
   if (isToolStepElement(el)) {
-    if (el.hasClass('grimoire-write-edit-block')) {
-      return el.hasClass('done') && !el.hasClass('error') ? 'foldable' : 'pinned';
+    if (el.hasClass('grimoire-write-edit-block') || el.hasClass('grimoire-tool-call-diff')) {
+      return 'pinned';
     }
     if (el.hasClass('grimoire-tool-group')) {
       /*

@@ -374,7 +374,9 @@ the chrome around it, because it is the thing being read.
   draw steps one at a time. The agent's prose ends a run; a thinking block between two steps does not,
   and is folded with them. A step that is running, failed, was refused, was cut off by the end of the
   turn, or waits for the reader's permission never folds: it ends the run above it and stays on
-  screen. Folding is the default and there is no setting for it. The drawing does not show this row
+  screen. Nor does a step that changed a file — a Write or Edit block, or an `apply_patch` call —
+  even once it has finished: the diff is the part of a turn the reader most needs to see, so it stays
+  open in the transcript and splits the run around it. Folding is the default and there is no setting for it. The drawing does not show this row
   yet.
 - **Diff.** Inline, on `--grimoire-code`, radius 4, `padding: 8px 10px`, monospace 11px at 1.6. The
   **sign carries the colour** and nothing else does: `−` in `--grimoire-error` with the line struck
