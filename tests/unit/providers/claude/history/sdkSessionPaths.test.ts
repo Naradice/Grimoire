@@ -8,7 +8,6 @@ import {
   encodeVaultPathForSDK,
   getSDKSessionPath,
   locateSDKSessions,
-  resetSDKSessionLocationsForTests,
 } from '@/providers/claude/history/sdkSessionPaths';
 import { ClaudeSubagentRecordReader } from '@/providers/claude/history/sdkSubagentRecords';
 
@@ -33,7 +32,6 @@ describe('sdkSessionPaths', () => {
   });
 
   afterEach(async () => {
-    resetSDKSessionLocationsForTests();
     await fs.rm(tempDir, { force: true, recursive: true });
   });
 

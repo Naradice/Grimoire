@@ -151,11 +151,6 @@ async function isPresent(filePath: string): Promise<boolean> {
   }
 }
 
-export function resetSDKSessionLocationsForTests(): void {
-  rememberedPaths.clear();
-  fileIndexes.clear();
-}
-
 export async function locateSDKSessions(
   vaultPath: string,
   sessionIds: string[],
