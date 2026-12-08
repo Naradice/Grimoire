@@ -1220,6 +1220,7 @@
       "vaultFiles": "Arquivos do cofre do espaço",
       "tags": "Tags do espaço",
       "externalPaths": "Caminhos externos do espaço",
+      "externalPathsDesc": "Um caminho absoluto por linha. Dado a todos os chats deste espaço. Pastas: o Claude Code, o Codex, o Gemini CLI e o Antigravity podem lê-las e, conforme o modo de permissão, gravar nelas. Os arquivos são anexados a cada mensagem, e a pasta que os contém é dada da mesma forma. Para um único chat, adicione o caminho em Contextos externos, na barra do chat.",
       "provider": "Provedor do espaço",
       "model": "Modelo do espaço",
       "untitled": "Espaço de trabalho sem título",

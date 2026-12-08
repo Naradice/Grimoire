@@ -1220,6 +1220,7 @@
       "vaultFiles": "Workspace vault files",
       "tags": "Workspace tags",
       "externalPaths": "Workspace external paths",
+      "externalPathsDesc": "One absolute path per line. Given to every chat in this workspace. Folders: Claude Code, Codex, Gemini CLI and Antigravity may read them and, depending on the permission mode, write to them. Files are attached to each message, and the folder holding each file is given the same way. For one chat only, add the path from External contexts in the chat toolbar instead.",
       "provider": "Workspace provider",
       "model": "Workspace model",
       "untitled": "Untitled workspace",

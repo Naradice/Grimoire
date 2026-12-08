@@ -1220,6 +1220,7 @@
       "vaultFiles": "工作區庫存檔案",
       "tags": "工作區標籤",
       "externalPaths": "工作區外部路徑",
+      "externalPathsDesc": "每行一個絕對路徑。會提供給此工作區的每個聊天。資料夾：Claude Code、Codex、Gemini CLI 和 Antigravity 可以讀取，並可能依權限模式寫入。檔案會附加到每則訊息，檔案所在的資料夾也會以同樣方式提供。若只給一個聊天，請改從聊天工具列的「外部脈絡」新增。",
       "provider": "工作區提供者",
       "model": "工作區模型",
       "untitled": "未命名工作區",
