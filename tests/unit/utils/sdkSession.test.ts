@@ -169,6 +169,9 @@ describe('sdkSession', () => {
   describe('deleteSDKSession', () => {
     it('deletes session file when it exists', async () => {
       mockExistsSync.mockReturnValue(true);
+      // An ordinary file in its own place: not a link, inside the projects.
+      mockFsPromises.lstat.mockResolvedValue({ isFile: () => true } as never);
+      mockFsPromises.realpath.mockImplementation((async (target: string) => target) as never);
       mockFsPromises.unlink.mockResolvedValue(undefined);
 
       await deleteSDKSession(VAULT_PATH, 'session-abc');
@@ -180,7 +183,7 @@ describe('sdkSession', () => {
 
     it('deletes a transcript stored under a project folder', async () => {
       const stored = path.join(PROJECTS_DIR, `${ENCODED_VAULT}-Projects-A`);
-      mockFsPromises.access.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      mockFsPromises.lstat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
       mockFsPromises.readdir.mockImplementation((async (directory: string) => (
         directory === PROJECTS_DIR
           ? [{ name: path.basename(stored), isFile: () => false, isDirectory: () => true }]
@@ -193,7 +196,7 @@ describe('sdkSession', () => {
     });
 
     it('does nothing when session file does not exist', async () => {
-      mockFsPromises.access.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      mockFsPromises.lstat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
       mockFsPromises.readdir.mockResolvedValue([] as never);
 
       await deleteSDKSession(VAULT_PATH, 'nonexistent');
@@ -203,6 +206,9 @@ describe('sdkSession', () => {
 
     it('fails silently when unlink throws', async () => {
       mockExistsSync.mockReturnValue(true);
+      // An ordinary file in its own place: not a link, inside the projects.
+      mockFsPromises.lstat.mockResolvedValue({ isFile: () => true } as never);
+      mockFsPromises.realpath.mockImplementation((async (target: string) => target) as never);
       mockFsPromises.unlink.mockRejectedValue(new Error('Permission denied'));
 
       // Should not throw

@@ -152,11 +152,16 @@ function fileIndexFor(projectsPath: string, fresh: boolean): { index: Promise<Se
  */
 async function isPresent(filePath: string, projectsRoot: () => Promise<string>): Promise<boolean> {
   try {
-    if (!(await fs.lstat(filePath)).isFile()) return false;
-    return isInside(await projectsRoot(), await fs.realpath(filePath));
+    return await isOrdinaryFileInside(filePath, projectsRoot);
   } catch {
     return false;
   }
+}
+
+/** `isPresent`, but a file system error (none there, no access) is thrown to the caller. */
+async function isOrdinaryFileInside(filePath: string, projectsRoot: () => Promise<string>): Promise<boolean> {
+  if (!(await fs.lstat(filePath)).isFile()) return false;
+  return isInside(await projectsRoot(), await fs.realpath(filePath));
 }
 
 /** `path.relative` compares Windows paths without case and with either separator. */
@@ -175,6 +180,9 @@ export async function locateSDKSessions(
 ): Promise<Map<string, SDKSessionLocation>> {
   const locations = new Map<string, SDKSessionLocation>();
   const unresolvedIds = new Set<string>();
+  const projectsPath = getSDKProjectsPath(context);
+  let realProjectsPath: Promise<string> | null = null;
+  const projectsRoot = (): Promise<string> => (realProjectsPath ??= fs.realpath(projectsPath));
 
   await Promise.all([...new Set(sessionIds)].map(async (sessionId) => {
     let sessionPath: string;
@@ -186,8 +194,14 @@ export async function locateSDKSessions(
     }
 
     try {
-      await fs.access(sessionPath);
-      locations.set(sessionId, { availability: 'available', sessionPath });
+      // Checked like a remembered place: a link here (the transcript, or the
+      // vault's folder) is not followed, and the session is looked for as if
+      // nothing were here; the walk does not follow links either.
+      if (await isOrdinaryFileInside(sessionPath, projectsRoot)) {
+        locations.set(sessionId, { availability: 'available', sessionPath });
+      } else {
+        unresolvedIds.add(sessionId);
+      }
     } catch (error) {
       if (hasFileSystemErrorCode(error, 'ENOENT')) {
         unresolvedIds.add(sessionId);
@@ -201,14 +215,11 @@ export async function locateSDKSessions(
     return locations;
   }
 
-  const projectsPath = getSDKProjectsPath(context);
   let remembered = rememberedPaths.get(projectsPath);
   if (!remembered) {
     remembered = new Map();
     rememberedPaths.set(projectsPath, remembered);
   }
-  let realProjectsPath: Promise<string> | null = null;
-  const projectsRoot = (): Promise<string> => (realProjectsPath ??= fs.realpath(projectsPath));
   const found = (sessionId: string, sessionPath: string): void => {
     remembered.set(sessionId, sessionPath);
     locations.set(sessionId, { availability: 'relocated', sessionPath });
