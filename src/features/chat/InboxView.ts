@@ -5,7 +5,7 @@ import { providerCatalog } from '../../core/providers/ProviderCatalog';
 import { VIEW_TYPE_GRIMOIRE_INBOX } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
-import { type InboxActionResult, InboxPanel } from './inbox/InboxPanel';
+import { type InboxActionResult, InboxPanel, type InboxPanelDeps } from './inbox/InboxPanel';
 import { localDateString } from './inbox/registerInboxItem';
 
 /**
@@ -52,14 +52,17 @@ export class InboxView extends ItemView {
         return project ? getProjectLabel(project) : undefined;
       },
       vaultLabel: () => t('chat.ui.projects.vault'),
-      // Saved first, then sent: the answer is safe on the item before the
-      // thread is looked for, and the row says where it stands (§6.3).
-      answer: async (id, answer) => thenDeliver(plugin, id, await settle(plugin.inbox?.answer(id, answer))),
-      dismiss: async id => thenDeliver(plugin, id, await settle(plugin.inbox?.dismiss(id))),
+      // Saved first, held: the answer is safe on the item before the thread is
+      // looked for (§6.3). It goes when the thread has nothing open left, or
+      // when the person sends it (§6.6).
+      answer: async (id, answer) => thenSendIfAllAnswered(plugin, id, await settle(plugin.inbox?.answer(id, answer))),
+      dismiss: async id => thenSendIfAllAnswered(plugin, id, await settle(plugin.inbox?.dismiss(id))),
       retry: id => {
         void plugin.deliverInboxItem(id);
         return Promise.resolve({ ok: true as const });
       },
+      ...inboxSendActions(plugin),
+      waitsInPausedQueue: id => plugin.inboxDelivery?.waitsInPausedQueue(id) ?? false,
       providerName: providerId => providerCatalog().displayNameOrId(providerId),
       openLink: link => void this.app.workspace.openLinkText(link, '', 'tab'),
       linkExists: link => this.app.metadataCache.getFirstLinkpathDest(link.split('#')[0] ?? link, '') !== null,
@@ -90,10 +93,28 @@ async function settle(
   return result.ok ? { ok: true } : { ok: false, message: result.message ?? '' };
 }
 
-/** Starts the delivery of what was just saved, without holding the card open for it. */
-function thenDeliver(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
-  if (saved.ok) void plugin.deliverInboxItem(id);
+/**
+ * After an answer is saved: when it was the thread's last open item, what is
+ * held for the thread goes now, without holding the card open for it (§6.6).
+ */
+function thenSendIfAllAnswered(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
+  const conversationId = plugin.inbox?.get(id)?.origin.conversationId;
+  if (saved.ok && conversationId) void plugin.sendHeldInboxAnswersIfAllAnswered(conversationId);
   return saved;
+}
+
+/**
+ * Send now and Send N (§6.6). Each resolves when its delivery does, so the
+ * panel keeps the button disabled while the answer is on its way, and a
+ * second click cannot start a second send.
+ */
+export function inboxSendActions(
+  plugin: Pick<GrimoirePlugin, 'deliverInboxItem' | 'sendHeldInboxAnswers'>,
+): Pick<InboxPanelDeps, 'sendNow' | 'sendHeld'> {
+  return {
+    sendNow: id => plugin.deliverInboxItem(id).then(() => ({ ok: true as const })),
+    sendHeld: conversationId => plugin.sendHeldInboxAnswers(conversationId).then(() => ({ ok: true as const })),
+  };
 }
 
 export function isInboxView(view: unknown): view is InboxView {

@@ -9,6 +9,7 @@ import {
   countUnanswered,
   INBOX_ROW_STATE_LABELS,
   inboxDeliveryErrorReason,
+  type InboxHeldThread,
   type InboxLane,
   inboxRowState,
   isInboxItemAwaitingDelivery,
@@ -52,6 +53,15 @@ export interface InboxPanelDeps {
   readonly dismiss: (id: string) => Promise<InboxActionResult>;
   /** Tries a failed delivery again (§6.3 step 4). */
   readonly retry: (id: string) => Promise<InboxActionResult>;
+  /** Sends one held answer alone, now (§6.6). */
+  readonly sendNow: (id: string) => Promise<InboxActionResult>;
+  /** Sends every held answer of the thread as one message (§6.6). */
+  readonly sendHeld: (conversationId: string) => Promise<InboxActionResult>;
+  /**
+   * Whether the item's delivery waits in a chat queue that is paused, and goes
+   * only when the person presses Resume there (T-033). Absent, never.
+   */
+  readonly waitsInPausedQueue?: (id: string) => boolean;
   /** The provider's name, for a reason that names it; the id when absent. */
   readonly providerName?: (providerId: string) => string;
   readonly openLink: (link: string) => void;
@@ -76,7 +86,8 @@ interface Draft {
 }
 
 type FocusControl =
-  | 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'retry' | 'toggle' | 'problems' | 'other';
+  | 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'retry' | 'sendNow' | 'sendHeld' | 'toggle'
+  | 'problems' | 'other';
 
 interface FocusSpot {
   /** The row the focus was in; null for the controls outside the rows. */
@@ -208,7 +219,36 @@ export class InboxPanel {
       cls: 'grimoire-inbox-lane-count',
       text: t('chat.ui.inbox.laneCount', { count: lane.openCount }),
     });
+    for (const thread of lane.heldThreads) this.renderHeldThread(section, thread);
     for (const item of lane.items) this.renderRow(section, item);
+  }
+
+  /**
+   * A thread with answers the person has not sent: its name, how many, and
+   * the one action that sends them as one message (§6.6). Plain, not filled:
+   * the answers were given already; this only says when they go.
+   */
+  private renderHeldThread(parent: HTMLElement, thread: InboxHeldThread): void {
+    const line = parent.createDiv({
+      cls: 'grimoire-inbox-held',
+      attr: { 'data-conversation-id': thread.conversationId },
+    });
+    line.createSpan({
+      cls: 'grimoire-inbox-held-label',
+      text: t('chat.ui.inbox.heldThread', { thread: thread.threadTitle, count: thread.count }),
+    });
+    const send = line.createEl('button', {
+      cls: 'grimoire-inbox-send-held',
+      text: t('chat.ui.inbox.sendHeld', { count: thread.count }),
+      attr: {
+        type: 'button',
+        'aria-label': t('chat.ui.inbox.sendHeldLabel', { thread: thread.threadTitle, count: thread.count }),
+      },
+    });
+    send.addEventListener('click', () => {
+      send.disabled = true;
+      void this.deps.sendHeld(thread.conversationId).finally(() => { send.disabled = false; });
+    });
   }
 
   private kindWord(item: InboxItem): string {
@@ -217,7 +257,7 @@ export class InboxPanel {
 
   private renderRow(parent: HTMLElement, item: InboxItem): void {
     const today = this.deps.today();
-    const state = inboxRowState(item, today);
+    const state = inboxRowState(item, today, this.deps.waitsInPausedQueue);
     const open = item.status === 'open';
     const unread = open && !this.deps.seen.has(item.id);
     const row = parent.createDiv({
@@ -226,7 +266,8 @@ export class InboxPanel {
     });
     row.toggleClass('is-unread', unread);
     row.toggleClass('is-expanded', this.expandedId === item.id);
-    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item));
+    // A paused queue waits on the person's Resume, so that row is not quieted.
+    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item) && state !== 'waitingPaused');
 
     // Only an open item is a control: there is nothing left to do with the rest.
     const line = open
@@ -264,6 +305,7 @@ export class InboxPanel {
     const summary = this.answerSummary(item);
     if (summary) row.createDiv({ cls: 'grimoire-inbox-row-answer', text: summary });
     if (state === 'failed') this.renderFailure(row, item);
+    if (state === 'held' || state === 'heldDismissed') this.renderSendNow(row, item);
 
     if (open && this.expandedId === item.id) this.renderCard(row, item);
   }
@@ -287,6 +329,19 @@ export class InboxPanel {
     retry.addEventListener('click', () => {
       retry.disabled = true;
       void this.deps.retry(item.id).finally(() => { retry.disabled = false; });
+    });
+  }
+
+  /** A held answer can go alone, ahead of the thread's others (§6.6). */
+  private renderSendNow(row: HTMLElement, item: InboxItem): void {
+    const now = row.createEl('button', {
+      cls: 'grimoire-inbox-send-now',
+      text: t('chat.ui.inbox.sendNow'),
+      attr: { type: 'button', 'aria-label': t('chat.ui.inbox.sendNowLabel', { thread: item.origin.threadTitle }) },
+    });
+    now.addEventListener('click', () => {
+      now.disabled = true;
+      void this.deps.sendNow(item.id).finally(() => { now.disabled = false; });
     });
   }
 
@@ -560,6 +615,11 @@ export class InboxPanel {
     else if (active.matches('button.grimoire-primary-action')) control = 'send';
     else if (active.matches('button.grimoire-inbox-dismiss')) control = 'dismiss';
     else if (active.matches('button.grimoire-inbox-retry')) control = 'retry';
+    else if (active.matches('button.grimoire-inbox-send-now')) control = 'sendNow';
+    else if (active.matches('button.grimoire-inbox-send-held')) {
+      control = 'sendHeld';
+      key = active.closest('.grimoire-inbox-held')?.getAttribute('data-conversation-id') ?? null;
+    }
     else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
     else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
     const field = active as HTMLTextAreaElement;
@@ -604,6 +664,12 @@ export class InboxPanel {
       case 'send': found = scope.querySelector('button.grimoire-primary-action'); break;
       case 'dismiss': found = scope.querySelector('button.grimoire-inbox-dismiss'); break;
       case 'retry': found = scope.querySelector('button.grimoire-inbox-retry'); break;
+      case 'sendNow': found = scope.querySelector('button.grimoire-inbox-send-now'); break;
+      case 'sendHeld':
+        found = [...scope.querySelectorAll<HTMLElement>('.grimoire-inbox-held')]
+          .find(line => line.getAttribute('data-conversation-id') === spot.key)
+          ?.querySelector<HTMLElement>('button.grimoire-inbox-send-held') ?? null;
+        break;
       case 'toggle': found = scope.querySelector('button.grimoire-inbox-toggle'); break;
       case 'problems': found = scope.querySelector('button.grimoire-inbox-problems-dismiss'); break;
       case 'other': found = null; break;

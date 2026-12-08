@@ -28,7 +28,7 @@ import {
 import { clearHistorySearch, type HistoryConversationOpenState } from './controllers/ConversationController';
 import { isClickInsideOverlay } from './historyOverlayClick';
 import { InboxHeaderButton } from './inbox/InboxHeaderButton';
-import { countUnanswered } from './inbox/inboxList';
+import { countHeld, countUnanswered } from './inbox/inboxList';
 import { renderInboxWaiting, waitingLineFor } from './inbox/inboxWaiting';
 import { ProjectBar } from './projects/ProjectBar';
 import { showAddProject, showProjectActions } from './projects/projectController';
@@ -652,9 +652,11 @@ export class GrimoireView extends ItemView {
    */
   refreshInboxCount(): void {
     const entries = this.plugin.inbox?.entries() ?? [];
+    const items = entries.map(entry => entry.item);
     this.inboxButton?.update(
-      countUnanswered(entries.map(entry => entry.item)),
+      countUnanswered(items),
       this.plugin.settings.humanInboxEnabled !== false,
+      countHeld(items),
     );
     for (const tab of this.tabManager?.getAllTabs() ?? []) {
       const el = tab.dom.inboxWaitingEl;

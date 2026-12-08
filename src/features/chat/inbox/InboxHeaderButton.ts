@@ -24,10 +24,16 @@ export class InboxHeaderButton {
     this.update(0, true);
   }
 
-  /** Hidden while nothing waits, and while the inbox is turned off. */
-  update(count: number, enabled: boolean): void {
-    this.el.hidden = !enabled || count === 0;
-    this.countEl.textContent = String(count);
-    this.el.setAttribute('aria-label', t('chat.ui.inbox.headerButton', { count }));
+  /**
+   * Hidden while nothing waits, and while the inbox is turned off. Answers the
+   * person has not sent yet are counted too, so they are not forgotten (§6.6).
+   */
+  update(count: number, enabled: boolean, held = 0): void {
+    const total = count + held;
+    this.el.hidden = !enabled || total === 0;
+    this.countEl.textContent = String(total);
+    this.el.setAttribute('aria-label', held > 0
+      ? t('chat.ui.inbox.headerButtonHeld', { count, held })
+      : t('chat.ui.inbox.headerButton', { count }));
   }
 }

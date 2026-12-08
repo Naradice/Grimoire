@@ -842,6 +842,7 @@
         "problemQuarantined": "{path}: leer, beiseitegelegt",
         "problemsDismiss": "Schließen",
         "headerButton": "Posteingang: {count} unbeantwortet",
+        "headerButtonHeld": "Posteingang: {count} unbeantwortet, {held} noch nicht gesendet",
         "waiting": "Wartet auf die Person: {question}",
         "waitingMore": "Wartet auf die Person: {question} (+{count} weitere)",
         "state": {
@@ -849,7 +850,10 @@
           "overdue": "Überfällig",
           "saved": "Wartet auf das Senden an {thread}",
           "dismissed": "Als nicht nötig markiert. Wartet auf das Senden an {thread}",
+          "held": "Noch nicht an {thread} gesendet",
+          "heldDismissed": "Als nicht nötig markiert. Noch nicht an {thread} gesendet",
           "sending": "Wird an {thread} gesendet",
+          "waitingPaused": "Wartet in der angehaltenen Warteschlange von {thread} (wird mit „Fortsetzen“ gesendet)",
           "sent": "An {thread} gesendet",
           "failed": "Konnte nicht an {thread} zugestellt werden",
           "skipped": "Nicht gesendet: das Gespräch existiert nicht mehr",
@@ -870,6 +874,11 @@
         },
         "retry": "Erneut versuchen",
         "retryLabel": "Erneut an {thread} senden",
+        "sendNow": "Jetzt senden",
+        "sendNowLabel": "Diese Antwort jetzt an {thread} senden",
+        "heldThread": "{thread}: {count} noch nicht gesendet",
+        "sendHeld": "{count} senden",
+        "sendHeldLabel": "Die zurückgehaltenen Antworten an {thread} zusammen senden ({count})",
         "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}"
       }
     }

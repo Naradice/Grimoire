@@ -1,4 +1,4 @@
-import { addIcon, setTooltip } from 'obsidian';
+import { addIcon, Plugin, setTooltip } from 'obsidian';
 
 import { providerCatalog } from '@/core/providers/ProviderCatalog';
 import { TOOL_SUBAGENT } from '@/core/tools/toolNames';
@@ -571,6 +571,22 @@ describe('GrimoirePlugin', () => {
         ) !== null);
 
       expect(stillPublished).toEqual([]);
+    });
+  });
+
+  describe('unload', () => {
+    it('calls the base unload, so Obsidian still tears down what the plugin registered', async () => {
+      await plugin.onload();
+      const baseUnload = jest.spyOn(Plugin.prototype, 'unload');
+
+      try {
+        plugin.unload();
+
+        expect(baseUnload).toHaveBeenCalledTimes(1);
+        expect(baseUnload.mock.contexts[0]).toBe(plugin);
+      } finally {
+        baseUnload.mockRestore();
+      }
     });
   });
 

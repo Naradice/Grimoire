@@ -74,6 +74,20 @@ describe('the host half of ask_human', () => {
     await expect(asker.withdraw(outcome.ok ? outcome.id : '')).resolves.toMatchObject({ ok: true });
   });
 
+  it('lets what is held for the thread go once it withdraws an item (docs/inbox-design.md §6.6)', async () => {
+    const { plugin, tab } = await setup();
+    const sendHeld = jest.fn(async () => undefined);
+    const host = { ...plugin, sendHeldInboxAnswersIfAllAnswered: sendHeld };
+    const asker = humanAskerFor(host as never, tab as never)!;
+    const outcome = await asker.ask({ kind: 'task', question: 'Log in to the dashboard' });
+
+    await asker.withdraw('no-such-item');
+    expect(sendHeld).not.toHaveBeenCalled();
+
+    await asker.withdraw(outcome.ok ? outcome.id : '');
+    expect(sendHeld).toHaveBeenCalledWith('conv-dev');
+  });
+
   it('refuses as unavailable while the store has not loaded', async () => {
     const { plugin, tab } = await setup({ loaded: false });
 

@@ -842,6 +842,7 @@
         "problemQuarantined": "{path}: empty, moved aside",
         "problemsDismiss": "Dismiss",
         "headerButton": "Inbox: {count} unanswered",
+        "headerButtonHeld": "Inbox: {count} unanswered, {held} not sent yet",
         "waiting": "Waiting for the person: {question}",
         "waitingMore": "Waiting for the person: {question} (+{count} more)",
         "state": {
@@ -849,7 +850,10 @@
           "overdue": "Overdue",
           "saved": "Waiting to be sent to {thread}",
           "dismissed": "Marked not needed. Waiting to be sent to {thread}",
+          "held": "Not sent yet to {thread}",
+          "heldDismissed": "Marked not needed. Not sent yet to {thread}",
           "sending": "Sending to {thread}",
+          "waitingPaused": "Waiting in {thread}'s paused queue (sent on Resume)",
           "sent": "Sent to {thread}",
           "failed": "Could not deliver to {thread}",
           "skipped": "Not sent: the conversation is gone",
@@ -870,6 +874,11 @@
         },
         "retry": "Retry",
         "retryLabel": "Retry sending to {thread}",
+        "sendNow": "Send now",
+        "sendNowLabel": "Send this answer to {thread} now",
+        "heldThread": "{thread}: {count} not sent yet",
+        "sendHeld": "Send {count}",
+        "sendHeldLabel": "Send the answers held for {thread}, together ({count})",
         "newItemNotice": "A thread asked you something: {question}"
       }
     }

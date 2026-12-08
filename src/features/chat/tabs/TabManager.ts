@@ -21,6 +21,7 @@ import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/executio
 import type { ChatMessage, Conversation, SlashCommand, TitleSource } from '../../../core/types';
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
+import type { BackgroundWork } from '../../../main';
 import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
 import { notifyAfterTurnEnded, notifyParentOfFinishedChild } from '../roles/notifyParentThread';
@@ -127,8 +128,24 @@ export const MAX_WARM_PROVIDER_RUNTIMES = 5;
 /**
  * TabManager coordinates multiple chat tabs.
  */
-/** How long a thread whose background work ended waits to be called back before it counts as finished. */
-const RECALL_GRACE_MS = 4000;
+/**
+ * How long a thread whose background work ended waits for the CLI to call it
+ * back. The recall is a whole new model turn, so its first word can take well
+ * over a few seconds; this is only the limit for one that never comes.
+ */
+const RECALL_WAIT_MS = 60_000;
+/** After the reply it was called back for, how long nothing more has to start before the thread counts as finished. */
+const REPLY_SETTLE_MS = 4000;
+
+/** What a thread whose turn ended with work in the background has been seen doing since. */
+interface BackgroundWait {
+  /** The last count its session reported, the reply it is writing included. */
+  count: number;
+  /** It is writing a turn the CLI began by itself. */
+  answering: boolean;
+  /** Some work ended and the reply that work calls for has not begun. */
+  recallDue: boolean;
+}
 
 export class TabManager implements TabManagerInterface {
   private plugin: GrimoirePlugin;
@@ -145,8 +162,8 @@ export class TabManager implements TabManagerInterface {
   /** Tabs that have started working, so only a turn ending is told to the parent. */
   private readonly streamedTabs = new Set<TabId>();
   /** Tabs whose turn ended while work they started in the background was still going. */
-  private readonly awaitingBackground = new Set<TabId>();
-  /** Tabs whose background work just ended, given a moment to be called back before they count as finished. */
+  private readonly awaitingBackground = new Map<TabId, BackgroundWait>();
+  /** Tabs whose background work is gone, waiting to be called back or for that reply to settle. */
   private readonly recallTimers = new Map<TabId, number>();
   private activeTabId: TabId | null = null;
   private callbacks: TabManagerCallbacks;
@@ -316,10 +333,12 @@ export class TabManager implements TabManagerInterface {
           this.awaitingBackground.delete(tab.id);
           this.cancelRecallWait(tab.id);
         } else if (this.streamedTabs.delete(tab.id)) {
-          if ((this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0) {
+          const work = this.backgroundWorkOf(tab);
+          if (work.count > 0) {
             // Its tests are still running: it has not finished, and is told of
-            // when the work ends (`backgroundWorkChanged`).
-            this.awaitingBackground.add(tab.id);
+            // when the work ends (`backgroundWorkChanged`). The reply it is called
+            // back for may already have begun, reported before this turn ended.
+            this.awaitingBackground.set(tab.id, { count: work.count, answering: work.answering, recallDue: false });
           } else {
             this.finishedTurn(tab);
           }
@@ -752,6 +771,10 @@ export class TabManager implements TabManagerInterface {
     return tab.state.currentConversationId ?? tab.conversationId;
   }
 
+  private backgroundWorkOf(tab: TabData): BackgroundWork {
+    return this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? { count: 0, answering: false };
+  }
+
   private cancelRecallWait(tabId: TabId): void {
     const timer = this.recallTimers.get(tabId);
     if (timer === undefined) return;
@@ -771,17 +794,33 @@ export class TabManager implements TabManagerInterface {
    * waiting on it is finished once it is gone, and the list of threads redraws
    * either way.
    */
-  backgroundWorkChanged(conversationId: string, count: number): void {
+  backgroundWorkChanged(conversationId: string, count: number, answering = false): void {
     const tab = this.getAllTabs().find(candidate => this.conversationOf(candidate) === conversationId);
     if (!tab) return;
-    if (count === 0 && !tab.state.isStreaming && this.awaitingBackground.delete(tab.id)) {
-      // The agent is usually called back to report on what ended; the child has
-      // not finished until that reply has, or its parent reads a half-written report.
+    const wait = this.awaitingBackground.get(tab.id);
+    if (wait && !tab.state.isStreaming) {
+      // The agent is called back to report on what ended, in a turn the CLI
+      // begins by itself. That turn never makes the tab stream: it shows only as
+      // the count rising again with `answering`. The child has not finished until
+      // that reply has, or its parent reads a half-written report.
+      const replyEnded = wait.answering && !answering;
+      if (answering && !wait.answering) {
+        wait.recallDue = false;
+      } else if (count < wait.count - (replyEnded ? 1 : 0)) {
+        // A command or sub agent ended, and calls for a reply of its own.
+        wait.recallDue = true;
+      }
+      wait.count = count;
+      wait.answering = answering;
       this.cancelRecallWait(tab.id);
-      this.recallTimers.set(tab.id, window.setTimeout(() => {
-        this.recallTimers.delete(tab.id);
-        if (!tab.state.isStreaming) this.finishedTurn(tab);
-      }, RECALL_GRACE_MS));
+      if (count === 0) {
+        this.recallTimers.set(tab.id, window.setTimeout(() => {
+          this.recallTimers.delete(tab.id);
+          if (tab.state.isStreaming || !this.awaitingBackground.delete(tab.id)) return;
+          this.finishedTurn(tab);
+          this.refreshThreadsPanel();
+        }, wait.recallDue ? RECALL_WAIT_MS : REPLY_SETTLE_MS));
+      }
     }
     this.refreshThreadsPanel();
   }
@@ -794,7 +833,8 @@ export class TabManager implements TabManagerInterface {
     ));
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
-      const background = (this.plugin.getBackgroundWork?.(this.conversationOf(tab)) ?? 0) > 0;
+      // Waiting to be called back, or for that reply to settle, is still work.
+      const background = this.backgroundWorkOf(tab).count > 0 || this.awaitingBackground.has(tab.id);
       const parentOwner = parentId ? ownerOfConversation(parentId) : undefined;
       const parentTitle = parentOwner ? getTabTitle(parentOwner, this.plugin) : undefined;
       const project = getOpenProjects(this.plugin.settings.contextEngine)
@@ -974,6 +1014,10 @@ export class TabManager implements TabManagerInterface {
   private async removeTab(tab: TabData): Promise<void> {
     // Out of the map first, so nothing picks a tab that is being torn down.
     this.tabs.delete(tab.id);
+    // A thread closed while it waited on its background work is not told to its
+    // parent as finished later, after it is gone.
+    this.awaitingBackground.delete(tab.id);
+    this.cancelRecallWait(tab.id);
     this.warmRuntimes.remove(tab.id);
     this.providerCommandWarmups.delete(tab.id);
     this.providerCommandCache.delete(tab.id);

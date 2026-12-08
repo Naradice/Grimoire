@@ -18,6 +18,8 @@ import type { TabData } from '../tabs/types';
 
 type InboxHostPlugin = Pick<GrimoirePlugin, 'settings' | 'getConversationSync'> & {
   readonly inbox?: InboxStore | null;
+  /** Sends what is held for the thread when nothing of it is open any more (§6.6). */
+  sendHeldInboxAnswersIfAllAnswered?(conversationId: string): Promise<void>;
 };
 
 type InboxHostTab = Pick<TabData, 'id' | 'providerId' | 'conversationId' | 'role'> & {
@@ -94,7 +96,11 @@ export function humanAskerFor(plugin: InboxHostPlugin, tab: InboxHostTab): Human
       if (!store) return storeMissing();
       const conversationId = conversationIdOf(tab);
       if (!conversationId) return noConversation();
-      return store.withdraw(id, conversationId);
+      const outcome = await store.withdraw(id, conversationId);
+      // Withdrawing the last open item leaves the thread waiting on nothing but
+      // what is held for it: that goes now (§6.6). Not awaited: the tool answers at once.
+      if (outcome.ok) void plugin.sendHeldInboxAnswersIfAllAnswered?.(conversationId);
+      return outcome;
     },
   };
 }
