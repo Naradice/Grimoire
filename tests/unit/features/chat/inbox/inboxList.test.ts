@@ -4,9 +4,11 @@ import {
   countCollapsed,
   countHeld,
   countUnanswered,
+  countUnread,
   inboxRowState,
   isInboxItemAwaitingDelivery,
   isInboxItemListed,
+  isInboxItemUnread,
 } from '@/features/chat/inbox/inboxList';
 
 const TODAY = '2026-12-07';
@@ -231,5 +233,42 @@ describe('held answers in the list (docs/inbox-design.md §6.6)', () => {
       { conversationId: 'qa', threadTitle: 'QA', count: 1 },
       { conversationId: 'dev', threadTitle: 'Developer', count: 2 },
     ]);
+  });
+});
+
+describe('unread items (docs/inbox-design.md §6.7, T-078)', () => {
+  const explained = (id: string, at: number) => item(id, {
+    clarifications: [
+      { by: 'person', text: 'What is B?', at: at - 10 },
+      { by: 'thread', text: 'B skips the retry.', at },
+    ],
+  });
+
+  it('is unread while open and never opened, read once opened', () => {
+    expect(isInboxItemUnread(item('a'), new Map())).toBe(true);
+    expect(isInboxItemUnread(item('a'), new Map([['a', 5]]))).toBe(false);
+  });
+
+  it('is unread again when the thread explains after the person last opened it', () => {
+    expect(isInboxItemUnread(explained('a', 100), new Map([['a', 50]]))).toBe(true);
+    expect(isInboxItemUnread(explained('a', 100), new Map([['a', 150]]))).toBe(false);
+  });
+
+  it('is not made unread by the person\'s own question', () => {
+    const asked = item('a', { clarifications: [{ by: 'person', text: 'What is B?', at: 100 }] });
+    expect(isInboxItemUnread(asked, new Map([['a', 50]]))).toBe(false);
+  });
+
+  it('is never unread once it is not open', () => {
+    expect(isInboxItemUnread({ ...explained('a', 100), status: 'answered' }, new Map())).toBe(false);
+  });
+
+  it('counts the unread items', () => {
+    expect(countUnread([
+      item('new'),
+      explained('explained', 100),
+      item('read'),
+      { ...item('done'), status: 'withdrawn' },
+    ], new Map([['explained', 50], ['read', 50]]))).toBe(2);
   });
 });

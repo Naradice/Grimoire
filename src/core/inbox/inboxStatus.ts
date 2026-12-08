@@ -1,11 +1,14 @@
 import type { InboxStatusOutcome } from './askHuman';
 import { isInboxItemFinished } from './transitions';
-import type { InboxEntry, InboxItem } from './types';
+import type { InboxClarification, InboxEntry, InboxItem } from './types';
 import { shortenText } from './validation';
 
 export const INBOX_STATUS_MAX_LINES = 30;
 const QUESTION_CHARS = 80;
 const ANSWER_CHARS = 120;
+const CLARIFICATION_CHARS = 120;
+/** The most of an item's talk one reply carries; the rest is counted. */
+const CLARIFICATION_LINES = 4;
 /** Without a cursor, finished items this recent are still shown. */
 const RECENT_MS = 24 * 60 * 60 * 1000;
 
@@ -31,6 +34,28 @@ function lineFor(item: InboxItem): string {
     ...(item.dueAt ? [`due ${item.dueAt}`] : []),
     ...(item.delivery ? [`delivery ${item.delivery.state}`] : []),
   ].join(' · ');
+}
+
+/** `2026-12-08T15:40Z`: minutes are enough to place a question against an answer. */
+function minuteOf(at: number): string {
+  return `${new Date(at).toISOString().slice(0, 16)}Z`;
+}
+
+/**
+ * The person's questions back and the thread's explanations said after
+ * `since` (all of them without a cursor), indented under the item's line:
+ * who, when, the text on one line (§6.7). Only the last few; the rest counted.
+ */
+function talkLines(item: InboxItem, since: number | undefined): string[] {
+  const said = (item.clarifications ?? []).filter(entry => since === undefined || entry.at > since);
+  if (said.length === 0) return [];
+  const shown = said.slice(-CLARIFICATION_LINES);
+  const earlier = said.length - shown.length;
+  return [
+    ...(earlier > 0 ? [`  (${earlier} earlier)`] : []),
+    ...shown.map((entry: InboxClarification) => `  ${entry.by === 'person' ? 'person asked' : 'thread explained'} ${
+      minuteOf(entry.at)}: ${shortenText(entry.text, CLARIFICATION_CHARS)}`),
+  ];
 }
 
 /**
@@ -79,7 +104,7 @@ export function summarizeChildInbox(
   }
 
   const cursor = page[page.length - 1].updatedAt;
-  const lines = page.map(entry => lineFor(entry.item));
+  const lines = page.flatMap(entry => [lineFor(entry.item), ...talkLines(entry.item, since)]);
   const more = selected.length - page.length;
   if (more > 0) {
     lines.push(`${more} more; call again with cursor ${cursor}.`);

@@ -812,6 +812,7 @@
       "inbox": {
         "heading": "Boîte de réception",
         "count": "{count} sans réponse",
+        "countUnread": "{count} sans réponse · {unread} nouveaux",
         "laneCount": "{count} ouverts",
         "empty": "Rien ne vous attend.",
         "notReady": "La boîte de réception n’a pas pu être lue. Les éléments apparaîtront ici dès que possible.",

@@ -1,5 +1,5 @@
 import { summarizeChildInbox } from '@/core/inbox/inboxStatus';
-import type { InboxEntry, InboxItem } from '@/core/inbox/types';
+import type { InboxClarification, InboxEntry, InboxItem } from '@/core/inbox/types';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 7, 12);
@@ -134,5 +134,58 @@ describe('summarizeChildInbox', () => {
     const seen = `${first.text}\n${second.text}`;
     expect(seen).toContain('b01');
     expect(seen).toContain('b02');
+  });
+
+  describe('questions asked back and explanations (§6.7, T-078)', () => {
+    const talk = [
+      { by: 'person' as const, text: 'What does B mean?', at: NOW - 3000 },
+      { by: 'thread' as const, text: 'B skips the retry.\nIt fails at once.', at: NOW - 1000 },
+    ];
+
+    it('lists the talk under the item: who, when, and the text on one line', () => {
+      const result = summarizeChildInbox([entry('i1', NOW - 1000, { clarifications: talk })], 'conv-pm', undefined, NOW);
+      const lines = result.text.split('\n');
+      const at = lines.findIndex(line => line.startsWith('i1 '));
+      expect(lines.slice(at + 1)).toEqual([
+        `  person asked ${new Date(NOW - 3000).toISOString().slice(0, 16)}Z: What does B mean?`,
+        `  thread explained ${new Date(NOW - 1000).toISOString().slice(0, 16)}Z: B skips the retry. It fails at once.`,
+      ]);
+    });
+
+    it('with a cursor gives only what was said after it', () => {
+      const result = summarizeChildInbox(
+        [entry('i1', NOW - 1000, { clarifications: talk })],
+        'conv-pm',
+        NOW - 2000,
+        NOW,
+      );
+      const talkLines = result.text.split('\n').filter(line => line.startsWith('  '));
+      expect(talkLines).toEqual([expect.stringContaining('thread explained')]);
+    });
+
+    it('shortens a long text to 120 characters', () => {
+      const long = [{ by: 'thread' as const, text: 'x'.repeat(500), at: NOW - 1000 }];
+      const result = summarizeChildInbox([entry('i1', NOW - 1000, { clarifications: long })], 'conv-pm', undefined, NOW);
+      const said = result.text.split('\n').find(line => line.startsWith('  thread'))!;
+      expect(said.split(': ')[1]).toHaveLength(120);
+      expect(said.endsWith('…')).toBe(true);
+    });
+
+    it('without a cursor keeps only the last 4, and says how many came before', () => {
+      const many = Array.from({ length: 6 }, (_, index): InboxClarification => ({
+        by: index % 2 === 0 ? 'person' : 'thread',
+        text: `said ${index}`,
+        at: NOW - 10_000 + index,
+      }));
+      const result = summarizeChildInbox([entry('i1', NOW - 1000, { clarifications: many })], 'conv-pm', undefined, NOW);
+      const talkLines = result.text.split('\n').filter(line => line.startsWith('  '));
+      expect(talkLines[0]).toBe('  (2 earlier)');
+      expect(talkLines.slice(1).map(line => line.split(': ')[1])).toEqual(['said 2', 'said 3', 'said 4', 'said 5']);
+    });
+
+    it('adds no line for an item with no talk', () => {
+      const result = summarizeChildInbox([entry('i1', NOW - 1000)], 'conv-pm', undefined, NOW);
+      expect(result.text.split('\n').filter(line => line.startsWith('  '))).toEqual([]);
+    });
   });
 });

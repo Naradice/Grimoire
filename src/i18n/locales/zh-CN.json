@@ -812,6 +812,7 @@
       "inbox": {
         "heading": "收件箱",
         "count": "{count} 条未回答",
+        "countUnread": "{count} 条未回答 · {unread} 条新内容",
         "laneCount": "{count} 条待处理",
         "empty": "没有等待你处理的事项。",
         "notReady": "无法读取收件箱。可以读取后，事项会显示在这里。",

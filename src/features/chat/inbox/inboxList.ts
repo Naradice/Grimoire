@@ -144,6 +144,29 @@ export function countUnanswered(items: readonly InboxItem[]): number {
 }
 
 /**
+ * When the person last opened each item, in memory only, like a tab's unread
+ * state: after a restart every open item is new again.
+ */
+export type InboxReadTimes = ReadonlyMap<string, number>;
+
+/**
+ * Whether an open item has something the person has not seen: it was never
+ * opened, or the thread explained it after the person last opened it (§6.7).
+ * The person's own question back never makes it unread.
+ */
+export function isInboxItemUnread(item: InboxItem, readAt: InboxReadTimes): boolean {
+  if (item.status !== 'open') return false;
+  const read = readAt.get(item.id);
+  if (read === undefined) return true;
+  return (item.clarifications ?? []).some(said => said.by === 'thread' && said.at > read);
+}
+
+/** How many open items are new to the person: the "new" in the view's heading. */
+export function countUnread(items: readonly InboxItem[], readAt: InboxReadTimes): number {
+  return items.filter(item => isInboxItemUnread(item, readAt)).length;
+}
+
+/**
  * How many answers the person saved and has not sent (§6.6). The header
  * button counts them with the unanswered items, so a thread is not left
  * waiting on an answer that was never sent.

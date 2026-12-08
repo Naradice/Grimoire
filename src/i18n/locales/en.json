@@ -812,6 +812,7 @@
       "inbox": {
         "heading": "Inbox",
         "count": "{count} unanswered",
+        "countUnread": "{count} unanswered · {unread} new",
         "laneCount": "{count} open",
         "empty": "Nothing is waiting for you.",
         "notReady": "The inbox could not be read. Items appear here once it can.",
