@@ -161,9 +161,18 @@ export function isInboxItemUnread(item: InboxItem, readAt: InboxReadTimes): bool
   return (item.clarifications ?? []).some(said => said.by === 'thread' && said.at > read);
 }
 
-/** How many open items are new to the person: the "new" in the view's heading. */
-export function countUnread(items: readonly InboxItem[], readAt: InboxReadTimes): number {
-  return items.filter(item => isInboxItemUnread(item, readAt)).length;
+/**
+ * How many open items are new to the person: the "new" in the view's heading.
+ * Only what came after `startedAt` (the plugin's start) counts — an item made
+ * after it, or one the thread explained after it — and only while unread.
+ * What was already waiting at the start keeps its dot on the row, but is not
+ * news: counting it made the heading say "5 unanswered · 5 new" (T-083).
+ */
+export function countUnread(items: readonly InboxItem[], readAt: InboxReadTimes, startedAt: number): number {
+  return items.filter(item => isInboxItemUnread(item, readAt) && (
+    item.createdAt > startedAt
+    || (item.clarifications ?? []).some(said => said.by === 'thread' && said.at > startedAt)
+  )).length;
 }
 
 /**

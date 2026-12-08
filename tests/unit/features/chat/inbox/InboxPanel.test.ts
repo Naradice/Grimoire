@@ -77,6 +77,8 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
     seen: new Map<string, number>(),
     now: () => 1000,
+    // Before every item the tests make, so each one came after the start.
+    startedAt: -1,
     ...overrides,
   };
   const panel = new InboxPanel(deps);
@@ -462,6 +464,26 @@ describe('InboxPanel', () => {
     expect(count.textContent).toBe('1 unanswered');
   });
 
+  it('right after the start says nothing is new, then counts what comes after it (T-083)', () => {
+    const { rootEl, setEntries } = setup([entry(item('one')), entry(item('two'))], { startedAt: 100 });
+    const count = rootEl.querySelector('.grimoire-inbox-count')!;
+    const isUnread = (id: string) => rootEl.querySelector(`[data-item-id="${id}"]`)!.classList.contains('is-unread');
+
+    // There before the start: the rows keep their dot, the heading has no "new".
+    expect(count.textContent).toBe('2 unanswered');
+    expect(isUnread('one')).toBe(true);
+
+    setEntries([entry(item('one')), entry(item('two')), entry(item('three', { createdAt: 200 }))]);
+    expect(count.textContent).toBe('3 unanswered · 1 new');
+
+    setEntries([
+      entry(item('one', { clarifications: [{ by: 'thread', text: 'B skips the retry.', at: 300 }] })),
+      entry(item('two')),
+      entry(item('three', { createdAt: 200 })),
+    ]);
+    expect(count.textContent).toBe('3 unanswered · 2 new');
+  });
+
   it('opens a row in place, as a labelled group of choices, and moves focus to the first choice', () => {
     const { rootEl } = setup([entry(item('one'))]);
 
@@ -823,6 +845,21 @@ describe('InboxPanel', () => {
       expect(deps.seen.get('one')).toBe(3000);
       expect(isUnread(rootEl)).toBe(false);
       expect(rootEl.querySelector('.grimoire-inbox-card')).not.toBeNull();
+    });
+
+    it('marks an open card read when the person closes it from its header (T-083)', () => {
+      const { rootEl, deps, setEntries } = setup([entry(asked)], { now: () => 1000 });
+      header(rootEl, 'one').click();
+      setEntries([entry(explained)]);
+      expect(isUnread(rootEl)).toBe(true);
+
+      deps.now = () => 3000;
+      header(rootEl, 'one').click();
+
+      expect(rootEl.querySelector('.grimoire-inbox-card')).toBeNull();
+      expect(deps.seen.get('one')).toBe(3000);
+      expect(isUnread(rootEl)).toBe(false);
+      expect(rootEl.querySelector('.grimoire-inbox-count')?.textContent).toBe('1 unanswered');
     });
 
     it('leaves held answers and Send N as they were (§6.6)', () => {

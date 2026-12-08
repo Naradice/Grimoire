@@ -81,6 +81,11 @@ export interface InboxPanelDeps {
   readonly seen: Map<string, number>;
   /** The clock read when a row is opened. Absent, `Date.now`. */
   now?: () => number;
+  /**
+   * When the plugin started. The heading's "new" counts only what came after
+   * it: an item made, or an item explained (T-083).
+   */
+  readonly startedAt: number;
 }
 
 const PROBLEM_LABELS = {
@@ -214,7 +219,7 @@ export class InboxPanel {
   /** Unanswered items, and how many of them are new to the person. */
   private setCount(items: readonly InboxItem[]): void {
     const count = countUnanswered(items);
-    const unread = countUnread(items, this.deps.seen);
+    const unread = countUnread(items, this.deps.seen, this.deps.startedAt);
     this.countEl.setText(unread > 0
       ? t('chat.ui.inbox.countUnread', { count, unread })
       : t('chat.ui.inbox.count', { count }));
@@ -406,7 +411,9 @@ export class InboxPanel {
     this.focusFirstControl(id);
   }
 
+  /** The person closed the card they had open: what was in it is read. */
   private collapse(id: string): void {
+    this.deps.seen.set(id, this.readTime());
     this.expandedId = null;
     this.update();
     this.rowHeader(id)?.focus();

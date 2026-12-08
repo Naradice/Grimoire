@@ -331,7 +331,7 @@ pushed to it.
 | Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
 | Arguments | `since` (optional number: the `cursor` the previous call returned; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
-| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations said after the cursor (§6.7). At most 30 lines, then "N more; call again with this cursor". No `detail`, no links, no option descriptions: the child that asked has those. |
+| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations said after the cursor (§6.7). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond, and not before an item whose talk, said before the page's cursor, the next page would no longer show — so it may hold fewer, or in that rare case more. No `detail`, no links, no option descriptions: the child that asked has those. |
 | Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
 | Effects | None. It does not mark anything read, does not deliver, does not touch the item. |
 
@@ -678,13 +678,21 @@ last: *You asked the thread* or *Explanation added* (design-system §11.6a).
 
 **Unread again (T-078).** The view keeps, in memory, when the person last opened each row; an
 explanation from the thread after that makes the row unread (the dot, "New." in its name) and counts
-it in the heading's "N new". Opening the row, or moving focus within its open card, reads it; focus
-put back by a redraw does not. The person's own question never makes it unread. Nothing is saved
+it in the heading's "N new". Opening the row, moving focus within its open card, or closing the card
+reads it; focus put back by a redraw does not.
+
+**What the heading calls new (T-083).** Only what came after the plugin started: an item made after
+it, or one the thread explained after it, while unread. What was already waiting at the start keeps
+the dot on its row but is not counted, so the heading right after a start reads "5 unanswered", not
+"5 unanswered · 5 new". The person's own question never makes it unread. Nothing is saved
 for this, and nothing about held answers or their sending changes.
 
 **For the parent (T-078).** `inbox_status` puts the talk under the item's line, indented:
 `person asked|thread explained <UTC minute>Z: <text, one line, ≤ 120 chars>`, only what was said
-after the cursor, at most the last 4 per item with `(N earlier)` above them.
+after the cursor, at most the last 4 per item with `(N earlier)` above them. Talk timed in the
+cursor's own millisecond is shown again rather than risk losing it. The store writes one change at a
+time, so no other item's write falls between an explanation's time and its own save; the cursor a
+parent holds is therefore never past an explanation it has not been shown (T-083).
 
 ## 7. Storage
 

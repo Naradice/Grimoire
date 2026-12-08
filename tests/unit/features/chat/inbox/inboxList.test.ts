@@ -269,6 +269,26 @@ describe('unread items (docs/inbox-design.md §6.7, T-078)', () => {
       explained('explained', 100),
       item('read'),
       { ...item('done'), status: 'withdrawn' },
-    ], new Map([['explained', 50], ['read', 50]]))).toBe(2);
+    ], new Map([['explained', 50], ['read', 50]]), -1)).toBe(2);
+  });
+
+  it('counts as new only what came after the start: a new item, or an explanation (T-083)', () => {
+    const START = 1000;
+    const before = (id: string) => item(id, { createdAt: 10 });
+    const explainedBefore = (id: string, at: number) => ({ ...explained(id, at), createdAt: 10 });
+    const count = (value: InboxItem, readAt: ReadonlyMap<string, number> = new Map()) => countUnread([value], readAt, START);
+
+    // There at the start and never opened: unread (the dot), but not new.
+    expect(isInboxItemUnread(before('old'), new Map())).toBe(true);
+    expect(count(before('old'))).toBe(0);
+    expect(count(explainedBefore('old', 500))).toBe(0);
+    // Created after the start.
+    expect(count(item('fresh', { createdAt: 1500 }))).toBe(1);
+    // There at the start, explained after it: new whether or not it was opened before.
+    expect(count(explainedBefore('later', 1500))).toBe(1);
+    expect(count(explainedBefore('later', 1500), new Map([['later', 1200]]))).toBe(1);
+    // Opened after the explanation: read.
+    expect(count(explainedBefore('later', 1500), new Map([['later', 1600]]))).toBe(0);
+    expect(count(item('fresh', { createdAt: 1500 }), new Map([['fresh', 1600]]))).toBe(0);
   });
 });

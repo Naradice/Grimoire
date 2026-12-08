@@ -187,5 +187,51 @@ describe('summarizeChildInbox', () => {
       const result = summarizeChildInbox([entry('i1', NOW - 1000)], 'conv-pm', undefined, NOW);
       expect(result.text.split('\n').filter(line => line.startsWith('  '))).toEqual([]);
     });
+
+    it('shortens full-width text by characters, each one counted once (T-083)', () => {
+      const long = [{ by: 'thread' as const, text: 'あ'.repeat(300), at: NOW - 1000 }];
+      const result = summarizeChildInbox([entry('i1', NOW - 1000, { clarifications: long })], 'conv-pm', undefined, NOW);
+      const said = result.text.split('\n').find(line => line.startsWith('  thread'))!.split(': ')[1];
+      expect(said).toBe(`${'あ'.repeat(119)}…`);
+    });
+
+    it('does not mix in the talk of another parent\'s children (T-083)', () => {
+      const result = summarizeChildInbox([
+        entry('mine', NOW - 1000, { clarifications: [{ by: 'thread', text: 'for my PM', at: NOW - 1000 }] }),
+        entry('theirs', NOW - 1000, { clarifications: [{ by: 'thread', text: 'for another PM', at: NOW - 1000 }] }, 'conv-other-pm'),
+      ], 'conv-pm', undefined, NOW);
+      expect(result.text).toContain('for my PM');
+      expect(result.text).not.toContain('for another PM');
+      expect(result.text).not.toContain('theirs');
+    });
+
+    it('keeps the talk of an item the cut leaves for the next page (T-083)', () => {
+      // i40 was explained before the first page's cursor, then changed again,
+      // so it sorts onto the second page: one of the pages must carry the talk.
+      const entries = Array.from({ length: 40 }, (_, index) => entry(`i${String(index).padStart(2, '0')}`, NOW - 100_000 + index));
+      entries.push(entry('i40', NOW - 50_000, {
+        clarifications: [{ by: 'thread', text: 'said before the cut', at: NOW - 100_000 + 5 }],
+      }));
+
+      const first = summarizeChildInbox(entries, 'conv-pm', NOW - 200_000, NOW);
+      const second = summarizeChildInbox(entries, 'conv-pm', first.cursor, NOW);
+      const both = `${first.text}\n${second.text}`;
+
+      expect(both).toContain('said before the cut');
+      const shown = both.split('\n').filter(line => /^i\d\d /.test(line)).map(line => line.slice(0, 3));
+      expect(new Set(shown).size).toBe(41);
+    });
+
+    it('keeps the talk on a cut page when there is no cursor yet (T-083)', () => {
+      const entries = Array.from({ length: 40 }, (_, index) => entry(`i${String(index).padStart(2, '0')}`, NOW - 100_000 + index));
+      entries.push(entry('i40', NOW - 50_000, {
+        clarifications: [{ by: 'thread', text: 'said long ago', at: NOW - 3 * HOUR }],
+      }));
+
+      const first = summarizeChildInbox(entries, 'conv-pm', undefined, NOW);
+      const second = summarizeChildInbox(entries, 'conv-pm', first.cursor, NOW);
+
+      expect(`${first.text}\n${second.text}`).toContain('said long ago');
+    });
   });
 });
