@@ -65,6 +65,7 @@ import { getEnhancedPath,parseEnvironmentVariables } from '@/utils/env';
 import { getVaultPath } from '@/utils/path';
 
 import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
+import type { ThreadCloser } from '../../../core/threads/threadClose';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
@@ -737,10 +738,19 @@ function summarizeRules(rules: readonly string[]): string {
 }
 
 function threadSpawnerFor(
-  adapter: { interactionCallbacks(): { readonly threadSpawner?: () => ThreadSpawner | null } } | undefined,
-): { threadSpawner?: ThreadSpawner } {
-  const spawner = adapter?.interactionCallbacks().threadSpawner?.();
-  return spawner ? { threadSpawner: spawner } : {};
+  adapter: {
+    interactionCallbacks(): {
+      readonly threadSpawner?: () => ThreadSpawner | null;
+      readonly threadCloser?: () => ThreadCloser | null;
+    };
+  } | undefined,
+): { threadSpawner?: ThreadSpawner; threadCloser?: ThreadCloser } {
+  const callbacks = adapter?.interactionCallbacks();
+  const spawner = callbacks?.threadSpawner?.();
+  if (!spawner) return {};
+  // Closing goes with starting: a thread that cannot start others has none to close.
+  const closer = callbacks?.threadCloser?.();
+  return closer ? { threadSpawner: spawner, threadCloser: closer } : { threadSpawner: spawner };
 }
 
 function inboxToolsFor(

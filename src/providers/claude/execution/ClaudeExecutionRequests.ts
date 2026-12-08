@@ -5,6 +5,7 @@ import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { createStopSubagentHook } from '@/providers/claude/hooks/SubagentHooks';
 
 import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
+import type { ThreadCloser } from '../../../core/threads/threadClose';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { ImageAttachment } from '../../../core/types';
 import {
@@ -52,6 +53,8 @@ export interface ClaudeExecutionRequest {
    * given after the first message changes what the next query offers.
    */
   readonly threadSpawner?: ThreadSpawner;
+  /** `close_thread`, offered where `start_thread` is. */
+  readonly threadCloser?: ThreadCloser;
   /** The human inbox tools, per turn for the same reason: the setting can change between turns. */
   readonly humanAsker?: HumanAsker;
   /** `inbox_status`, offered where `start_thread` is. */
@@ -111,6 +114,7 @@ export class ClaudeExecutionRequests implements ClaudeExecutionRequestResolver {
     const context = {
       ...environment.context,
       ...(request.threadSpawner ? { threadSpawner: request.threadSpawner } : {}),
+      ...(request.threadCloser ? { threadCloser: request.threadCloser } : {}),
       ...(request.humanAsker ? { humanAsker: request.humanAsker } : {}),
       ...(request.childInboxReader ? { childInboxReader: request.childInboxReader } : {}),
     };

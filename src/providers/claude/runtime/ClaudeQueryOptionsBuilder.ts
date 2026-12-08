@@ -12,6 +12,7 @@ import {
   type SystemPromptSettings,
 } from '../../../core/prompt/mainAgent';
 import type { AppPluginManager } from '../../../core/providers/types';
+import type { ThreadCloser } from '../../../core/threads/threadClose';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { GrimoireSettings, PermissionMode } from '../../../core/types/settings';
 import {
@@ -47,6 +48,8 @@ export interface QueryOptionsContext {
   project?: ClaudeProjectLaunch;
   /** Present where the thread may start others; offered to the model as a tool. */
   threadSpawner?: ThreadSpawner;
+  /** Present where `threadSpawner` is: `close_thread`. */
+  threadCloser?: ThreadCloser;
   /** Present while the human inbox is on: `ask_human` and `withdraw_human_request`. */
   humanAsker?: HumanAsker;
   /** Present where the thread may start others and the inbox is on: `inbox_status`. */
@@ -180,6 +183,7 @@ export class QueryOptionsBuilder {
     // put a person back in the loop the tool was written to take them out of.
     const capabilities = {
       ...(ctx.threadSpawner ? { threadSpawner: ctx.threadSpawner } : {}),
+      ...(ctx.threadCloser ? { threadCloser: ctx.threadCloser } : {}),
       ...(ctx.humanAsker ? { humanAsker: ctx.humanAsker } : {}),
       ...(ctx.childInboxReader ? { childInboxReader: ctx.childInboxReader } : {}),
     };

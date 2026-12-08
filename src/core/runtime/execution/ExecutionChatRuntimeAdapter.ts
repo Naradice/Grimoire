@@ -23,6 +23,7 @@ import type {
   ProviderWorkspaceSlots,
 } from '../../providers/ProviderModule';
 import type { ProviderCapabilities } from '../../providers/types';
+import type { ThreadCloser } from '../../threads/threadClose';
 import type { ThreadSpawner } from '../../threads/threadSpawn';
 import type { ChatMessage, StreamChunk } from '../../types/chat';
 import type { ProviderId } from '../../types/provider';
@@ -1490,6 +1491,8 @@ export interface ExecutionInteractionCallbacks {
    * Asked as each turn is prepared, because a role can be given between turns.
    */
   readonly threadSpawner?: () => ThreadSpawner | null;
+  /** What closes a finished thread this tab started; offered where the spawner is. */
+  readonly threadCloser?: () => ThreadCloser | null;
   /**
    * What registers and withdraws human inbox items for this tab's
    * conversation, or null while the inbox is off. Asked per turn like the

@@ -2,6 +2,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 
 import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
+import type { ThreadCloser } from '../../../core/threads/threadClose';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import {
   ASK_HUMAN_TOOL,
@@ -13,11 +14,18 @@ import {
   WITHDRAW_HUMAN_REQUEST_TOOL,
   withdrawHumanRequestTool,
 } from './inboxTools';
-import { START_THREAD_TOOL, startThreadTool, THREAD_TOOL_SERVER_NAME } from './threadTools';
+import {
+  CLOSE_THREAD_TOOL,
+  closeThreadTool,
+  START_THREAD_TOOL,
+  startThreadTool,
+  THREAD_TOOL_SERVER_NAME,
+} from './threadTools';
 
 /** What the thread may do on the plugin's in-process server, one capability per port. */
 export interface GrimoireToolCapabilities {
   readonly threadSpawner?: ThreadSpawner;
+  readonly threadCloser?: ThreadCloser;
   readonly humanAsker?: HumanAsker;
   readonly childInboxReader?: ChildInboxReader;
 }
@@ -32,6 +40,7 @@ export function createGrimoireToolServer(
 ): McpSdkServerConfigWithInstance | null {
   const tools = [
     ...(capabilities.threadSpawner ? [startThreadTool(capabilities.threadSpawner)] : []),
+    ...(capabilities.threadCloser ? [closeThreadTool(capabilities.threadCloser)] : []),
     ...(capabilities.humanAsker
       ? [
         askHumanTool(capabilities.humanAsker),
@@ -47,13 +56,15 @@ export function createGrimoireToolServer(
 
 /**
  * The names to allow outright. None of these acts outside Grimoire: starting a
- * thread is limited by its role, and registering or reading an inbox item only
+ * thread is limited by its role, closing one keeps its conversation and only
+ * takes a finished child of this thread, and registering or reading an inbox item only
  * writes `.grimoire/inbox/` — a permission prompt on either would put a person
  * back in the loop the tool exists to take them out of.
  */
 export function grimoireAllowedTools(capabilities: GrimoireToolCapabilities): string[] {
   return [
     ...(capabilities.threadSpawner ? [START_THREAD_TOOL] : []),
+    ...(capabilities.threadCloser ? [CLOSE_THREAD_TOOL] : []),
     ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL, CLARIFY_HUMAN_REQUEST_TOOL] : []),
     ...(capabilities.childInboxReader ? [INBOX_STATUS_TOOL] : []),
   ];

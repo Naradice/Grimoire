@@ -825,6 +825,16 @@ export class TabManager implements TabManagerInterface {
     this.refreshThreadsPanel();
   }
 
+  /**
+   * Whether the tab's session still has background work, or is waiting to be
+   * called back about work that ended: the thread is not finished yet.
+   */
+  isWorkingInBackground(tabId: TabId): boolean {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return false;
+    return this.backgroundWorkOf(tab).count > 0 || this.awaitingBackground.has(tab.id);
+  }
+
   /** Every open chat, for the list of threads. */
   getThreadItems(): ThreadListItem[] {
     const tabs = this.getAllTabs();
@@ -834,7 +844,7 @@ export class TabManager implements TabManagerInterface {
     return tabs.map(tab => {
       const parentId = tab.role?.parent?.conversationId;
       // Waiting to be called back, or for that reply to settle, is still work.
-      const background = this.backgroundWorkOf(tab).count > 0 || this.awaitingBackground.has(tab.id);
+      const background = this.isWorkingInBackground(tab.id);
       const parentOwner = parentId ? ownerOfConversation(parentId) : undefined;
       const parentTitle = parentOwner ? getTabTitle(parentOwner, this.plugin) : undefined;
       const project = getOpenProjects(this.plugin.settings.contextEngine)

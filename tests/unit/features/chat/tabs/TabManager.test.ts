@@ -2751,6 +2751,26 @@ describe('TabManager - Callback Wiring', () => {
         }
       });
 
+      it('says it is working in the background, for close_thread, until it is finished', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup({ withSibling: true });
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(true);
+
+          report(0);
+          // Waiting to be called back is still work.
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(true);
+
+          jest.advanceTimersByTime(60_000);
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(false);
+          expect(manager.isWorkingInBackground('no-such-tab')).toBe(false);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
       it('cannot be closed from the list while it waits, though it is not the last in its project', async () => {
         jest.useFakeTimers();
         try {
