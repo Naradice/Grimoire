@@ -27,6 +27,12 @@
   gap: var(--grimoire-space-2);
   overflow: auto hidden;
   scrollbar-width: none;
+  /*
+   * The scroller clips what spills past its box, and the tab's 2px focus ring
+   * spills on every side. Room for it, with the tabs left where they were.
+   */
+  padding: var(--grimoire-space-2);
+  margin-inline: calc(-1 * var(--grimoire-space-2));
 }
 
 .grimoire-project-tabs::-webkit-scrollbar {
@@ -58,8 +64,12 @@ button.grimoire-project-tab:hover {
   color: var(--grimoire-ink);
 }
 
+/*
+ * The token is the whole shadow, not a colour: nested inside another shadow
+ * the declaration is dropped and no ring is drawn.
+ */
 button.grimoire-project-tab:focus-visible {
-  box-shadow: 0 0 0 2px var(--grimoire-focus-ring);
+  box-shadow: var(--grimoire-focus-ring);
 }
 
 button.grimoire-project-tab.grimoire-project-tab--active {
