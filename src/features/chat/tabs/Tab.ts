@@ -52,6 +52,7 @@ import { childInboxReaderFor, humanAskerFor } from '../inbox/registerInboxItem';
 import { MessageRenderer } from '../rendering/MessageRenderer';
 import { cleanupThinkingBlock } from '../rendering/ThinkingBlockRenderer';
 import { findRewindContext } from '../rewind';
+import { closeChildThread } from '../roles/closeChildThread';
 import { spawnChildThread } from '../roles/spawnChildThread';
 import { SubagentManager } from '../services/SubagentManager';
 import { ChatState } from '../state/ChatState';
@@ -2004,6 +2005,10 @@ export function setupServiceCallbacks(tab: TabData, plugin: GrimoirePlugin): voi
     // and how many, is what that note says when the tool is called.
     threadSpawner: () => tab.role?.notePath
       ? args => spawnChildThread(plugin, tab, args)
+      : null,
+    // Closing a finished child goes with starting one.
+    threadCloser: () => tab.role?.notePath
+      ? args => closeChildThread(plugin, tab, args)
       : null,
 
     // Every thread may ask a person, while the inbox is on; only one that may

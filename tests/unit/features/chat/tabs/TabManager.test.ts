@@ -628,6 +628,31 @@ describe('TabManager - Tab Lifecycle', () => {
       expect(mockSave).toHaveBeenCalled();
     });
 
+    it('asks again after the save whether the tab may still close, and keeps it if not', async () => {
+      let finishSave: () => void = () => undefined;
+      const save = jest.fn(() => new Promise<void>(resolve => { finishSave = resolve; }));
+      const tabWithSave = createMockTabData({ id: 'tab-saving' });
+      tabWithSave.controllers.conversationController.save = save;
+      mockCreateTab.mockReturnValueOnce(tabWithSave);
+      const manager = createManager({ callbacks });
+      await manager.createTab();
+      await manager.createTab();
+      let mayClose = true;
+      const stillClosable = jest.fn(() => mayClose);
+
+      const closing = manager.closeTab('tab-saving', false, stillClosable);
+      await Promise.resolve();
+      expect(save).toHaveBeenCalled();
+      expect(stillClosable).not.toHaveBeenCalled();
+      mayClose = false;
+      finishSave();
+
+      await expect(closing).resolves.toBe(false);
+      expect(stillClosable).toHaveBeenCalledTimes(1);
+      expect(manager.getTab('tab-saving')).not.toBeNull();
+      expect(mockDestroyTab).not.toHaveBeenCalled();
+    });
+
     it('should switch to next tab when closing first tab', async () => {
       const manager = createManager({ callbacks });
 
@@ -2746,6 +2771,26 @@ describe('TabManager - Callback Wiring', () => {
           // The open tab, so there is nobody to be told it is unread.
           expect(manager.getThreadItems()[0]).toMatchObject({ state: 'idle', canClose: false });
           expect(manager.getThreadItems()[0].background).toBeUndefined();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('says it is working in the background, for close_thread, until it is finished', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup({ withSibling: true });
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(true);
+
+          report(0);
+          // Waiting to be called back is still work.
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(true);
+
+          jest.advanceTimersByTime(60_000);
+          expect(manager.isWorkingInBackground('qa-tab')).toBe(false);
+          expect(manager.isWorkingInBackground('no-such-tab')).toBe(false);
         } finally {
           jest.useRealTimers();
         }

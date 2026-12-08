@@ -1,6 +1,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
+import type { ThreadCloser } from '../../../core/threads/threadClose';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 
 /**
@@ -14,6 +15,7 @@ import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
  */
 export const THREAD_TOOL_SERVER_NAME = 'grimoire';
 export const START_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__start_thread`;
+export const CLOSE_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__close_thread`;
 
 /** The `start_thread` definition; `createGrimoireToolServer` puts it on the server. */
 export function startThreadTool(spawn: ThreadSpawner) {
@@ -52,6 +54,31 @@ export function startThreadTool(spawn: ThreadSpawner) {
           content: [{ type: 'text' as const, text: outcome.message }],
           isError: true,
         };
+    },
+  );
+}
+
+/**
+ * The `close_thread` definition, offered where `start_thread` is. Its text is
+ * short: it is paid for on every turn of every thread that may start others.
+ */
+export function closeThreadTool(close: ThreadCloser) {
+  return tool(
+    'close_thread',
+    'Close the tab of a thread you started that has finished. Its conversation is kept. '
+    + 'A thread that is still working is not closed.',
+    {
+      thread: z.string().describe('The id start_thread returned, or the thread title.'),
+    },
+    async (args) => {
+      const outcome = await close({ thread: args.thread });
+      if (!outcome.ok) {
+        return { content: [{ type: 'text' as const, text: outcome.message }], isError: true };
+      }
+      const inbox = outcome.openInboxItems > 0
+        ? ` It has ${outcome.openInboxItems} open inbox item(s); an answer reopens it.`
+        : '';
+      return { content: [{ type: 'text' as const, text: `Closed "${outcome.title}".${inbox}` }] };
     },
   );
 }
