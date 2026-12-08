@@ -760,7 +760,9 @@ class ClaudeExecutionSession implements ExecutionSession {
   private readonly backgroundTaskLevelIds = new Set<string>();
   /**
    * Tasks a stopped turn was waiting on that did not go on in the background.
-   * The CLI need not say they ended, so they are no longer counted as work.
+   * The CLI need not say they ended, so they are no longer counted as work, nor
+   * as work that keeps the process. Their owners stay in `tasks` and
+   * `liveTaskIds`, so a notification that does come late still closes them.
    */
   private readonly stoppedTaskIds = new Set<string>();
   /**
@@ -769,9 +771,10 @@ class ClaudeExecutionSession implements ExecutionSession {
    */
   private stoppedTurnInputIds: ReadonlySet<string> | undefined;
   /**
-   * Whether words naming no send may still be the stopped turn's: an older CLI
-   * names none, and neither does a turn the CLI begins by itself. Until the next
-   * result or notification they cannot be told apart.
+   * Whether words naming no send may still be the stopped turn's: a CLI names a
+   * send only on a turn's first frames, and a turn the CLI begins by itself names
+   * none. Until the next result they cannot be told apart; a task notification
+   * does not tell them apart either, since the tail may still be coming.
    */
   private stoppedTurnMayBeUnnamed = false;
   private reportedBackgroundWork = 0;
@@ -1555,13 +1558,8 @@ class ClaudeExecutionSession implements ExecutionSession {
         return;
       }
       if (message.subtype === 'task_notification') {
-        // The CLI may answer it with a turn of its own, which names no send.
-        // Words naming the stopped turn's sends are still its own.
-        this.stoppedTurnMayBeUnnamed = false;
-        if (this.heldTurnUnsure) {
-          this.heldTurnUnsure = false;
-          this.syncBackgroundWork();
-        }
+        // The CLI may answer it with a turn of its own, but what names no send
+        // may still be the stopped turn's tail: both wait, uncounted, for a result.
         this.handleTaskNotification(message);
         return;
       }
@@ -1840,7 +1838,8 @@ class ClaudeExecutionSession implements ExecutionSession {
   }
 
   private hasLiveNativeTasks(): boolean {
-    return this.liveTaskIds.size > 0
+    // A stopped turn's tasks are not counted as work, so they keep nothing either.
+    return [...this.liveTaskIds].some(taskId => !this.stoppedTaskIds.has(taskId))
       || this.backgroundTaskLevelIds.size > 0
       || this.taskFinalizations.size > 0;
   }

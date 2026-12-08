@@ -1163,6 +1163,88 @@ describe('ClaudeExecutionBackend', () => {
     await fixture.backend.dispose();
   });
 
+  it('lets a stopped sub agent that is never told of as ended neither block a restart nor keep the process', async () => {
+    const fixture = createFixture({
+      invocations: {
+        first: invocation('message-1'),
+        changed: { ...invocation('message-2'), restartFingerprint: 'startup-v2' },
+      },
+    });
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const run = session.createRun(request('1', 'first'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(taskStarted('foreground-agent', 'tool-foreground'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+    try {
+      // No task_notification for the stopped sub agent ever arrives.
+      const nextQuery = new FakeQuery();
+      fixture.factory.nextQuery = nextQuery;
+      const restarted = collectEvents(session.createRun(request('2', 'changed')));
+      await waitFor(() => fixture.factory.inputs.length === 2);
+      nextQuery.emit(initMessage('native-session'));
+      await waitFor(() => nextQuery.received.length === 1);
+      nextQuery.emit(resultMessage('message-2', 'restarted', 'result-2'));
+      expectTerminal(await restarted, 'succeeded', 'completed');
+      expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('lets a stopped sub agent that is never told of as ended not keep the process from suspending', async () => {
+    const fixture = createFixture();
+    const session = await createSession(fixture.backend, 'native-session');
+    const run = session.createRun(request('1', 'default'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(taskStarted('foreground-agent', 'tool-foreground'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('still closes a stopped sub agent for its turn when its notification comes late', async () => {
+    const fixture = createFixture();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const run = session.createRun(request('1', 'default'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(taskStarted('foreground-agent', 'tool-foreground'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      const reports = fixture.reportBackgroundWork.mock.calls.length;
+      fixture.query.emit(taskNotification('foreground-agent', 'stopped', 'tool-foreground'));
+      await flushPromises(30);
+      const statuses = observed.flatMap(({ event, scope }) => (
+        event.kind === 'native-agent-status' && event.nativeAgentKey === 'foreground-agent'
+          ? [{ status: event.status, runId: scope.kind === 'agent' ? scope.runId : undefined }]
+          : []
+      ));
+      // The owner was kept: the late notice is told to the run that started it.
+      expect(statuses.at(-1)).toEqual({ status: 'closed', runId: run.runId });
+      expect(fixture.reportBackgroundWork).toHaveBeenCalledTimes(reports);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+      expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
   it('exposes targetable native task cancellation only for an owned live task', async () => {
     const fixture = createFixture();
     const session = await createSession(fixture.backend, 'native-session');
@@ -2298,6 +2380,8 @@ describe('Claude turns the CLI starts on its own', () => {
     const fixture = setup();
     const owner = { kind: 'conversation', ownerId: 'claude-tests' };
     const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
     const run = session.createRun(request('1', 'first'));
     const turn = collectEvents(run);
     await waitFor(() => fixture.query.received.length === 1);
@@ -2309,11 +2393,18 @@ describe('Claude turns the CLI starts on its own', () => {
       await flushPromises(30);
       expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
 
-      // A turn the CLI begins by itself afterwards is still one.
+      // A turn the CLI begins by itself afterwards is still one, but it cannot be
+      // told from the stopped turn's tail until its result: it is not counted
+      // while written (a known limit), and its words are still published.
       fixture.query.emit(taskNotification('tests', 'completed', 'tool-tests'));
       fixture.query.emit(said('The tests finished.', 'assistant-auto'));
       await flushPromises(30);
-      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 1, true);
+      expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
+      fixture.query.emit(notificationResult('The tests finished.', 'result-auto'));
+      await flushPromises(30);
+      expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
+      expect(JSON.stringify(backgroundTurns(observed))).toContain('The tests finished.');
+      expect(await session.suspend?.()).toBe(true);
     } finally {
       await fixture.backend.dispose();
     }
@@ -2368,6 +2459,43 @@ describe('Claude turns the CLI starts on its own', () => {
     try {
       fixture.query.emit(taskNotification('agent', 'stopped', 'tool-agent'));
       fixture.query.emit(said('Half an answ', 'assistant-tail', 'message-1'));
+      await flushPromises(30);
+      // No result of the stopped turn follows: nothing may be left counting.
+      expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+      expect(backgroundTurns(observed)).toEqual([]);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  // A real CLI names the send only on a turn's first frames, so what a stopped
+  // turn still says names none (T-037, orders A and B).
+  it.each([
+    ['A: part of the tail before the notification', true],
+    ['B: all of the tail after the notification', false],
+  ])('does not count an unnamed tail of a stopped turn after its sub agent is told of as stopped (%s)', async (_label, tailBefore) => {
+    const fixture = setup();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const run = session.createRun(request('1', 'first'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(said('Let me ask a sub agent.', 'assistant-first', 'message-1'));
+    fixture.query.emit(taskStarted('agent', 'tool-agent'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      if (tailBefore) {
+        fixture.query.emit(said('Half an answ', 'assistant-tail'));
+        await flushPromises(30);
+      }
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+      fixture.query.emit(taskNotification('agent', 'stopped', 'tool-agent'));
+      fixture.query.emit(said('er, and the rest', 'assistant-tail-2'));
       await flushPromises(30);
       // No result of the stopped turn follows: nothing may be left counting.
       expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
