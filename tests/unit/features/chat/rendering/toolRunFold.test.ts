@@ -8,7 +8,11 @@ import {
   updateToolCallResult,
 } from '@/features/chat/rendering/ToolCallRenderer';
 import { foldToolRuns } from '@/features/chat/rendering/toolRunFold';
-import { renderStoredWriteEdit } from '@/features/chat/rendering/WriteEditRenderer';
+import {
+  createWriteEditBlock,
+  finalizeWriteEditBlock,
+  renderStoredWriteEdit,
+} from '@/features/chat/rendering/WriteEditRenderer';
 import { setLocale } from '@/i18n/i18n';
 
 jest.mock('obsidian', () => ({
@@ -95,20 +99,19 @@ describe('foldToolRuns', () => {
       expect(runBody(run).hasClass('grimoire-hidden')).toBe(true);
     });
 
-    it('counts every call of a search group, and folds Write/Edit blocks with the rest', () => {
+    it('counts every call of a search group', () => {
       const contentEl = createMockEl();
       renderStoredToolCallGroup(contentEl, [
         call('g1', { name: 'Grep', input: { pattern: 'a' } }),
         call('g2', { name: 'Grep', input: { pattern: 'b' } }),
       ]);
-      renderStoredWriteEdit(contentEl, call('e1', { name: 'Edit', input: { file_path: 'notes/x.md' } }));
       renderStoredToolCall(contentEl, call('r1'));
 
       foldToolRuns(contentEl);
 
       const [run] = runs(contentEl);
       expect(contentEl.children).toEqual([run]);
-      expect(headerText(run, 'grimoire-tool-count-chip')).toBe('4 calls');
+      expect(headerText(run, 'grimoire-tool-count-chip')).toBe('3 calls');
     });
 
     it('folds a thinking block that sits between two calls, but not one that trails them', () => {
@@ -218,6 +221,54 @@ describe('foldToolRuns', () => {
       expect(runs(contentEl)).toHaveLength(0);
     });
 
+    it.each([['Write'], ['Edit']])('a finished %s block: its change stays on screen and splits the run', (name) => {
+      const contentEl = createMockEl();
+      renderStoredToolCall(contentEl, call('a'));
+      renderStoredToolCall(contentEl, call('b'));
+      const edit = renderStoredWriteEdit(contentEl, call('e', { name, input: { file_path: 'notes/x.md' } }));
+      renderStoredToolCall(contentEl, call('c'));
+      renderStoredToolCall(contentEl, call('d'));
+
+      foldToolRuns(contentEl);
+
+      const found = runs(contentEl);
+      expect(found).toHaveLength(2);
+      expect(contentEl.children).toEqual([found[0], edit, found[1]]);
+    });
+
+    it('a finished apply_patch call, which shows its diff the same way', () => {
+      const contentEl = createMockEl();
+      renderStoredToolCall(contentEl, call('a'));
+      const patch = renderStoredToolCall(contentEl, call('p', {
+        name: 'apply_patch',
+        input: { patch: [
+          '*** Begin Patch',
+          '*** Update File: notes/x.md',
+          '@@',
+          '-old',
+          '+new',
+          '*** End Patch',
+        ].join('\n') },
+        result: 'Success',
+      }));
+      renderStoredToolCall(contentEl, call('b'));
+
+      foldToolRuns(contentEl);
+
+      expect(runs(contentEl)).toHaveLength(0);
+      expect(contentEl.children[1]).toBe(patch);
+    });
+
+    it('two finished edits in a row, which are not folded together', () => {
+      const contentEl = createMockEl();
+      renderStoredWriteEdit(contentEl, call('e1', { name: 'Edit' }));
+      renderStoredWriteEdit(contentEl, call('e2', { name: 'Write' }));
+
+      foldToolRuns(contentEl);
+
+      expect(runs(contentEl)).toHaveLength(0);
+    });
+
     it('a Write/Edit block that failed', () => {
       const contentEl = createMockEl();
       renderStoredToolCall(contentEl, call('a'));
@@ -271,6 +322,26 @@ describe('foldToolRuns', () => {
       expect(contentEl.children).toEqual(found);
       expect(runBody(found[0]).children).toEqual([elements.get('a'), elements.get('b'), elements.get('c')]);
       expect(headerText(found[0], 'grimoire-tool-count-chip')).toBe('3 calls');
+    });
+
+    it('leaves a streamed Write/Edit block on screen once it finishes', () => {
+      const contentEl = createMockEl();
+      renderStoredToolCall(contentEl, call('a'));
+      renderStoredToolCall(contentEl, call('b'));
+      const state = createWriteEditBlock(contentEl, call('e', { name: 'Edit', status: 'running' }));
+      renderStoredToolCall(contentEl, call('c'));
+      renderStoredToolCall(contentEl, call('d'));
+
+      foldToolRuns(contentEl);
+      let found = runs(contentEl);
+      expect(contentEl.children).toEqual([found[0], state.wrapperEl, found[1]]);
+
+      finalizeWriteEditBlock(state, false);
+      foldToolRuns(contentEl);
+
+      found = runs(contentEl);
+      expect(found).toHaveLength(2);
+      expect(contentEl.children).toEqual([found[0], state.wrapperEl, found[1]]);
     });
 
     it('keeps a fold the reader opened open when its run grows', () => {
