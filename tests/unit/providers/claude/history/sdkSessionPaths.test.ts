@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -322,6 +323,128 @@ describe('sdkSessionPaths', () => {
       } finally {
         await fs.unlink(linkedConfig).catch(() => fs.rmdir(linkedConfig));
       }
+    });
+  });
+
+  describe('a session under the vault root that is no longer an ordinary file there', () => {
+    const vaultPath = '/current/vault';
+    const vaultFolder = (): string => path.join(tempDir, 'projects', encodeVaultPathForSDK(vaultPath));
+
+    async function writeOutside(name: string): Promise<{ dir: string; file: string }> {
+      const dir = path.join(tempDir, 'outside');
+      const file = path.join(dir, name);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(file, '{"outside":true}\n', 'utf8');
+      return { dir, file };
+    }
+
+    function expectNotFound(location: unknown): void {
+      const { availability, sessionPath } = location as { availability: string; sessionPath?: string };
+      expect(sessionPath).toBeUndefined();
+      expect(availability).not.toBe('available');
+      expect(availability).not.toBe('relocated');
+    }
+
+    it('does not return a transcript under the vault root that is a link out of the projects', async () => {
+      const sessionPath = await writeSession(encodeVaultPathForSDK(vaultPath), 'session-1');
+      const outside = await writeOutside('session-1.jsonl');
+      await fs.rm(sessionPath);
+      try {
+        await fs.symlink(outside.file, sessionPath, 'file');
+      } catch (error) {
+        // A file symlink needs Developer Mode on Windows; a junction is also a link.
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        await fs.symlink(outside.dir, sessionPath, 'junction');
+      }
+      expect((await fs.lstat(sessionPath)).isSymbolicLink()).toBe(true);
+
+      expectNotFound(await locateOne(vaultPath, 'session-1'));
+    });
+
+    it('does not return a transcript whose vault folder is a link out of the projects', async () => {
+      const outside = await writeOutside('session-1.jsonl');
+      await fs.mkdir(path.join(tempDir, 'projects'), { recursive: true });
+      await fs.symlink(outside.dir, vaultFolder(), process.platform === 'win32' ? 'junction' : 'dir');
+      expect((await fs.lstat(path.join(vaultFolder(), 'session-1.jsonl'))).isFile()).toBe(true);
+
+      expectNotFound(await locateOne(vaultPath, 'session-1'));
+    });
+
+    it('finds the ordinary file elsewhere when the one under the vault root is a link', async () => {
+      const outside = await writeOutside('session-1.jsonl');
+      await fs.mkdir(path.join(tempDir, 'projects'), { recursive: true });
+      await fs.symlink(outside.dir, vaultFolder(), process.platform === 'win32' ? 'junction' : 'dir');
+      const elsewhere = await writeSession('project-a', 'session-1');
+
+      await expect(locateOne(vaultPath, 'session-1'))
+        .resolves.toEqual({ availability: 'relocated', sessionPath: elsewhere });
+    });
+
+    /** Locates a session under the vault root, with the config folder written as `configDir`. */
+    async function locateDirect(configDir: string): Promise<{ answer: unknown; expected: unknown; reads: jest.Mock }> {
+      await writeSession(encodeVaultPathForSDK(vaultPath), 'session-1');
+      const context = { environment: { CLAUDE_CONFIG_DIR: configDir } };
+      const sessionPath = getSDKSessionPath(vaultPath, 'session-1', context);
+      const reads = countDirectoryReads();
+      const answer = await locateSDKSessions(vaultPath, ['session-1'], context);
+      return { answer, expected: new Map([['session-1', { availability: 'available', sessionPath }]]), reads };
+    }
+
+    it('still answers directly when the config folder itself is reached through a link', async () => {
+      const linkedConfig = path.join(os.tmpdir(), `${path.basename(tempDir)}-link`);
+      await fs.symlink(tempDir, linkedConfig, process.platform === 'win32' ? 'junction' : 'dir');
+      try {
+        const direct = await locateDirect(linkedConfig);
+        expect(direct.answer).toEqual(direct.expected);
+        expect(direct.reads).not.toHaveBeenCalled();
+      } finally {
+        await fs.unlink(linkedConfig).catch(() => fs.rmdir(linkedConfig));
+      }
+    });
+
+    describeOnWindows('on Windows', () => {
+      it('still answers directly when the drive letter is in lower case', async () => {
+        const direct = await locateDirect(tempDir[0].toLowerCase() + tempDir.slice(1));
+        expect(direct.answer).toEqual(direct.expected);
+        expect(direct.reads).not.toHaveBeenCalled();
+      });
+
+      it('still answers directly when the drive letter is in upper case', async () => {
+        const direct = await locateDirect(tempDir[0].toUpperCase() + tempDir.slice(1));
+        expect(direct.answer).toEqual(direct.expected);
+        expect(direct.reads).not.toHaveBeenCalled();
+      });
+
+      it('still answers directly when the config folder is written in another case', async () => {
+        const direct = await locateDirect(tempDir.toUpperCase());
+        expect(direct.answer).toEqual(direct.expected);
+        expect(direct.reads).not.toHaveBeenCalled();
+      });
+
+      it('still answers directly when the config folder is written with forward slashes', async () => {
+        const direct = await locateDirect(`${tempDir.split(path.sep).join('/')}/`);
+        expect(direct.answer).toEqual(direct.expected);
+        expect(direct.reads).not.toHaveBeenCalled();
+      });
+
+      it('still answers directly when the config folder is written by its short (8.3) name', async () => {
+        const longConfig = path.join(tempDir, 'a very long config folder name');
+        await fs.mkdir(longConfig);
+        // `for %~sI` prints the short name; volumes without short names print the long one.
+        const shortConfig = spawnSync('cmd.exe', ['/d', '/s', '/c', `for %I in ("${longConfig}") do @echo %~sI`], {
+          encoding: 'utf8',
+          windowsVerbatimArguments: true,
+        }).stdout.trim();
+        const originalTempDir = tempDir;
+        tempDir = longConfig;
+        try {
+          const direct = await locateDirect(shortConfig);
+          expect(direct.answer).toEqual(direct.expected);
+          expect(direct.reads).not.toHaveBeenCalled();
+        } finally {
+          tempDir = originalTempDir;
+        }
+      });
     });
   });
 });
