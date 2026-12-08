@@ -739,6 +739,38 @@ describe('GrimoirePlugin', () => {
     });
   });
 
+  describe('findConversationAcrossViews', () => {
+    function viewWith(tabs: unknown[]) {
+      return { getTabManager: () => ({ getAllTabs: () => tabs }) };
+    }
+
+    it('finds a tab by the conversation its chat state holds, before the tab id caught up with it', async () => {
+      await plugin.onload();
+      const tab = { id: 'tab-1', conversationId: null, state: { currentConversationId: 'conv-z' } };
+      const view = viewWith([tab]);
+      jest.spyOn(plugin, 'getAllViews').mockReturnValue([view] as never);
+
+      expect(plugin.findConversationAcrossViews('conv-z')).toEqual({ view, tabId: 'tab-1' });
+    });
+
+    it('does not take a tab that has moved on from the conversation for it', async () => {
+      await plugin.onload();
+      const tab = { id: 'tab-1', conversationId: 'conv-old', state: { currentConversationId: 'conv-new' } };
+      jest.spyOn(plugin, 'getAllViews').mockReturnValue([viewWith([tab])] as never);
+
+      expect(plugin.findConversationAcrossViews('conv-old')).toBeNull();
+    });
+
+    it('still finds a tab restored and not yet bound, by the id it holds', async () => {
+      await plugin.onload();
+      const tab = { id: 'tab-1', conversationId: 'conv-a', state: { currentConversationId: null } };
+      const view = viewWith([tab]);
+      jest.spyOn(plugin, 'getAllViews').mockReturnValue([view] as never);
+
+      expect(plugin.findConversationAcrossViews('conv-a')).toEqual({ view, tabId: 'tab-1' });
+    });
+  });
+
   describe('persistTabManagerState', () => {
     it('keeps the tabs of the other chat views, so a view that left them out does not drop them at the next start', async () => {
       // The first view holds conv-a; the second restored after it, left conv-a

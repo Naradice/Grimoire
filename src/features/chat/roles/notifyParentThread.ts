@@ -39,6 +39,12 @@ const pending = new Map<string, Map<string, string>>();
 const timers = new Map<string, number>();
 /** Parents whose tab is being bound before the notice goes; a second flush waits for it. */
 const binding = new Set<string>();
+/**
+ * Tabs whose loading was given up on at the limit but has not returned. A
+ * second loading of the same tab would run beside the first; the first, when it
+ * returns bound, brings the call back here instead.
+ */
+const loadingLate = new WeakSet<TabData>();
 
 function findParent(plugin: GrimoirePlugin, parentConversationId: string): TabData | null {
   for (const view of plugin.getAllViews()) {
@@ -72,6 +78,8 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   }
   // Told when it stops: stopping brings the call back here.
   if (parent.state.isStreaming) return;
+  // Its loading given up on is still running: when it binds, it calls back here.
+  if (loadingLate.has(parent)) return;
   if (parent.state.currentConversationId === parentConversationId) {
     send(parentConversationId, parent);
     return;
@@ -80,7 +88,12 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   // and a notice sent from it would start a new one without the parent's
   // session. It is loaded first, as an inbox answer's tab is, without showing it.
   binding.add(parentConversationId);
-  void bindWithin(parent, parentConversationId, BIND_WAIT_MS).then(bound => {
+  const onLateBound = () => {
+    // Loaded after the limit: send now rather than at the next chance. The usual
+    // rules decide, so a tab closed or reopened meanwhile is not sent into.
+    if (pending.has(parentConversationId)) scheduleFlush(plugin, parentConversationId);
+  };
+  void bindWithin(parent, parentConversationId, BIND_WAIT_MS, onLateBound).then(bound => {
     binding.delete(parentConversationId);
     if (!bound.ok) {
       // Kept: the next child to finish, or the parent's next turn ending, tries again.
@@ -91,6 +104,8 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
         scope: 'threads',
         ...(bound.error !== undefined ? { error: bound.error } : {}),
       });
+      // No tab is open for the parent: dropped, as for a parent closed before the flush.
+      if (!findParent(plugin, parentConversationId)) pending.delete(parentConversationId);
       return;
     }
     // The tab open for the parent now: the one bound may have been closed and
@@ -107,13 +122,32 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
 
 type BoundWithin = BindOutcome & { readonly timedOut?: true };
 
-/** Binds the tab, or gives up after `waitMs`; a loading that returns later is not waited for. */
-function bindWithin(parent: TabData, conversationId: string, waitMs: number): Promise<BoundWithin> {
+/**
+ * Binds the tab, or gives up after `waitMs`. A loading that returns later is not
+ * waited for; until it returns the tab is not loaded again, and if it binds,
+ * `onLateBound` is called.
+ */
+function bindWithin(
+  parent: TabData,
+  conversationId: string,
+  waitMs: number,
+  onLateBound: () => void,
+): Promise<BoundWithin> {
   return new Promise(resolve => {
-    const timer = window.setTimeout(() => resolve({ ok: false, timedOut: true }), waitMs);
+    let gaveUp = false;
+    const timer = window.setTimeout(() => {
+      gaveUp = true;
+      loadingLate.add(parent);
+      resolve({ ok: false, timedOut: true });
+    }, waitMs);
     void bindTabToConversation(parent, conversationId).then(bound => {
-      window.clearTimeout(timer);
-      resolve(bound);
+      if (!gaveUp) {
+        window.clearTimeout(timer);
+        resolve(bound);
+        return;
+      }
+      loadingLate.delete(parent);
+      if (bound.ok) onLateBound();
     });
   });
 }

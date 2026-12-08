@@ -165,6 +165,8 @@ export class TabManager implements TabManagerInterface {
    * conversation is mounted once).
    */
   private readonly mounting = new Map<string, number>();
+  /** The latest of those `createTab` calls, per conversation, for an opening that waits for its tab. */
+  private readonly mounts = new Map<string, Promise<TabData | null>>();
   /** Tabs that have started working, so only a turn ending is told to the parent. */
   private readonly streamedTabs = new Set<TabId>();
   /** Tabs whose turn ended while work they started in the background was still going. */
@@ -278,13 +280,16 @@ export class TabManager implements TabManagerInterface {
     options: CreateTabOptions = {},
   ): Promise<TabData | null> {
     if (conversationId) this.mounting.set(conversationId, (this.mounting.get(conversationId) ?? 0) + 1);
+    const mount = this.mountTab(conversationId, tabId, options);
+    if (conversationId) this.mounts.set(conversationId, mount);
     try {
-      return await this.mountTab(conversationId, tabId, options);
+      return await mount;
     } finally {
       if (conversationId) {
         const left = (this.mounting.get(conversationId) ?? 1) - 1;
         if (left > 0) this.mounting.set(conversationId, left);
         else this.mounting.delete(conversationId);
+        if (this.mounts.get(conversationId) === mount) this.mounts.delete(conversationId);
       }
     }
   }
@@ -686,7 +691,8 @@ export class TabManager implements TabManagerInterface {
     }
     await source.controllers.conversationController?.save();
     const original = this.plugin.getConversationSync(source.conversationId);
-    if (!original) return null;
+    // Thrown for the reason given above: `null` would read as the tab limit.
+    if (!original) throw new Error('Could not find the conversation to duplicate it.');
     const duplicateConversation = await this.plugin.createConversation({
       providerId: original.providerId,
       model: original.model,
@@ -1112,11 +1118,10 @@ export class TabManager implements TabManagerInterface {
       : options.activate ?? true;
 
     // Check if conversation is already open in this view's tabs
-    for (const tab of this.tabs.values()) {
-      if (tab.conversationId === conversationId) {
-        await this.switchToTab(tab.id);
-        return;
-      }
+    const open = this.findTabHolding(conversationId);
+    if (open) {
+      await this.switchToTab(open.id);
+      return;
     }
 
     // Check if conversation is open in another view (split workspace scenario)
@@ -1129,6 +1134,12 @@ export class TabManager implements TabManagerInterface {
       await crossViewResult.view.getTabManager()?.switchToTab(crossViewResult.tabId);
       return;
     }
+
+    // Held where the checks above do not look: a tab still being mounted, here
+    // or in another view (restoring, or resumed by an inbox answer), or one
+    // whose chat state holds the conversation before its id caught up. That
+    // tab is shown when it is there, rather than a second one opened (§2).
+    if (await this.showTabHeldElsewhere(conversationId)) return;
 
     if (activate) {
       await this.showProjectOfConversation(conversationId);
@@ -1335,11 +1346,42 @@ export class TabManager implements TabManagerInterface {
 
   /** Whether a tab here has the conversation, or is opening it. */
   holdsConversation(conversationId: string): boolean {
-    if (this.mounting.has(conversationId)) return true;
+    return this.mounting.has(conversationId) || this.findTabHolding(conversationId) !== null;
+  }
+
+  /** The tab here that has the conversation, read as `holdsConversation` reads it. */
+  findTabHolding(conversationId: string): TabData | null {
     for (const tab of this.tabs.values()) {
-      if ((tab.state.currentConversationId ?? tab.conversationId) === conversationId) return true;
+      if ((tab.state.currentConversationId ?? tab.conversationId) === conversationId) return tab;
     }
-    return false;
+    return null;
+  }
+
+  /** The tab a `createTab` here is mounting for the conversation, once it is there; `null` if none is. */
+  whenMounted(conversationId: string): Promise<TabData | null> | null {
+    return this.mounts.get(conversationId) ?? null;
+  }
+
+  /**
+   * Shows the tab that holds or is mounting the conversation, in this view or
+   * another; `false` when none does, or the mounting gave no tab.
+   */
+  private async showTabHeldElsewhere(conversationId: string): Promise<boolean> {
+    const holders: { manager: TabManager; view: TabManagerViewHost | null }[] = [
+      { manager: this, view: null },
+      ...this.plugin.getAllViews()
+        .filter(view => view !== this.view)
+        .map(view => ({ manager: view.getTabManager(), view }))
+        .filter((holder): holder is { manager: TabManager; view: typeof holder.view } => holder.manager !== null),
+    ];
+    const holder = holders.find(candidate => candidate.manager.holdsConversation(conversationId));
+    if (!holder) return false;
+    if (holder.view) await revealWorkspaceLeaf(this.plugin.app.workspace, holder.view.leaf);
+    const tab = holder.manager.findTabHolding(conversationId)
+      ?? await holder.manager.whenMounted(conversationId);
+    if (!tab || !holder.manager.getTab(tab.id)) return false;
+    await holder.manager.switchToTab(tab.id);
+    return true;
   }
 
   private isHeldByAnotherView(conversationId: string): boolean {

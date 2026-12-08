@@ -1942,12 +1942,14 @@ export default class GrimoirePlugin extends Plugin {
       const tabManager = view.getTabManager();
       if (!tabManager) continue;
 
-      const tabs = tabManager.getAllTabs();
-      for (const tab of tabs) {
-        if (tab.conversationId === conversationId) {
-          return { view, tabId: tab.id };
-        }
-      }
+      // Read as `TabManager.holdsConversation` reads it: the conversation the
+      // tab's chat state holds, or the id a tab restored and not yet bound holds.
+      // A tab still being mounted has no id to give; `TabManager.openConversation`
+      // waits for it through `holdsConversation` and `whenMounted`.
+      const tab = tabManager.getAllTabs().find(candidate => (
+        (candidate.state.currentConversationId ?? candidate.conversationId) === conversationId
+      ));
+      if (tab) return { view, tabId: tab.id };
     }
     return null;
   }

@@ -884,6 +884,28 @@ describe('TabManager - Browser-style tab actions', () => {
     await expect(manager.duplicateTab(tab!.id)).resolves.toBeNull();
     expect(manager.getTabCount()).toBe(1);
   });
+
+  it('fails the duplicate, rather than answering as if the tab limit was reached, when the conversation is not found', async () => {
+    const createConversation = jest.fn();
+    const plugin = createMockPlugin({
+      getConversationById: jest.fn().mockResolvedValue({ id: 'conv-1' }),
+      // Gone from the store, for instance deleted while the tab was open.
+      getConversationSync: jest.fn().mockReturnValue(null),
+      createConversation,
+    });
+    const manager = createManager({ plugin });
+    mockCreateTab.mockImplementation((config: any) => createMockTabData({
+      id: 'tab-1',
+      conversationId: config.conversation?.id ?? null,
+      state: { currentConversationId: config.conversation?.id ?? null },
+    }));
+    const source = await manager.createTab('conv-1');
+
+    // `null` is what the view reads as "no room for another tab".
+    await expect(manager.duplicateTab(source!.id)).rejects.toThrow();
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(manager.getTabCount()).toBe(1);
+  });
 });
 
 describe('TabManager - Tab Queries', () => {
@@ -1598,6 +1620,65 @@ describe('TabManager - restoring in two views', () => {
 
     expect(holding([first, second], 'conv-b')).toBe(1);
     expect(second.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-b']);
+  });
+
+  describe('opening a conversation from the history', () => {
+    it('does not open it a second time while another view is still mounting it', async () => {
+      const { first, second } = twoViews();
+      await second.restoreState({ openTabs: [], activeTabId: null });
+
+      // The first view is opening conv-a now (a restore, or an inbox answer resuming it).
+      const mounting = first.createTab('conv-a', 'tab-a', { activate: false });
+      await second.openConversation('conv-a', { preferNewTab: true });
+      await mounting;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(first.getAllTabs().map(tab => tab.id)).toContain('tab-a');
+      expect(second.getAllTabs().some(tab => tab.conversationId === 'conv-a')).toBe(false);
+    });
+
+    it('shows the other view and its tab once the mounting there ends', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      const plugin = (first as any).plugin;
+
+      const mounting = first.createTab('conv-a', 'tab-a', { activate: false });
+      await second.openConversation('conv-a', { preferNewTab: true });
+      await mounting;
+
+      expect(plugin.app.workspace.revealLeaf).toHaveBeenCalledWith({ id: 'leaf-1' });
+      expect(first.getActiveTabId()).toBe('tab-a');
+    });
+
+    it('does not open it a second time while this view is still mounting it', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+
+      const mounting = first.createTab('conv-a', 'tab-a', { activate: false });
+      await first.openConversation('conv-a', { preferNewTab: true });
+      await mounting;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(first.getActiveTabId()).toBe('tab-a');
+    });
+
+    it('finds a tab in another view by the conversation its chat state holds', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      const plugin = (first as any).plugin;
+      // Bound to conv-z, before the tab's own id was brought in line with it.
+      const other = second.getAllTabs()[0];
+      other.state.currentConversationId = 'conv-z';
+      const created = mockCreateTab.mock.calls.length;
+
+      await first.openConversation('conv-z', { preferNewTab: true });
+
+      expect(mockCreateTab).toHaveBeenCalledTimes(created);
+      expect(plugin.app.workspace.revealLeaf).toHaveBeenCalledWith({ id: 'leaf-2' });
+      expect(second.getActiveTabId()).toBe(other.id);
+    });
   });
 });
 
