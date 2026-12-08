@@ -47,9 +47,15 @@ function setup(options: {
     const held = tab as { conversationId: string; state: { currentConversationId: string | null } };
     return (held.state.currentConversationId ?? held.conversationId) === id;
   };
+  /** Ends the opening of a conversation `mounting` has; until then its mounting does not return. */
+  const mounted = new Map<string, () => void>();
+  const whenMounted = (id: string) => (mounting.has(id)
+    ? new Promise<void>(resolve => { mounted.set(id, resolve); })
+    : null);
   const manager = {
     getAllTabs: () => tabs,
     holdsConversation: (id: string) => mounting.has(id) || tabs.some(tab => holds(tab, id)),
+    whenMounted,
   };
   const recordDebugLog = jest.fn();
   const plugin = { getAllViews: () => [{ getTabManager: () => manager }], recordDebugLog };
@@ -57,7 +63,7 @@ function setup(options: {
     title,
     role: { notePath: 'Roles/Developer.md', ...(parentId ? { parent: { conversationId: parentId } } : {}) },
   });
-  return { plugin, parent, tabs, mounting, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
+  return { plugin, parent, tabs, mounting, mounted, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
 }
 
 describe('telling a parent its children finished', () => {
@@ -503,6 +509,23 @@ describe('telling a parent its children finished', () => {
     mounting.delete(conversationId);
     tabs.push(parent);
     notifyAfterTurnEnded(plugin as never, parent as never);
+    await jest.advanceTimersByTimeAsync(5000);
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the notice kept for a parent being opened again once its tab is mounted', async () => {
+    const { plugin, tabs, parent, mounting, mounted, sendMessage, child, conversationId } = setup({ parentOpen: false });
+    mounting.add(conversationId);
+
+    notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // Mounted: no turn of it has to end for the notice to go.
+    mounting.delete(conversationId);
+    tabs.push(parent);
+    mounted.get(conversationId)?.();
     await jest.advanceTimersByTimeAsync(5000);
 
     expect(sendMessage).toHaveBeenCalledTimes(1);

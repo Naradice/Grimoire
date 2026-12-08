@@ -164,17 +164,41 @@ const OPEN_WAIT_MS = 60_000;
 /**
  * The opening under way for each conversation, per plugin, so that it is shared
  * by every view: a second `openConversation` of it waits for the first and then
- * shows the tab the first opened. Settled values only; they never reject.
+ * shows the tab the first opened. Only the call that opens records it and takes
+ * it away, when that opening ends; a call that only waits does neither, so one
+ * that gave up waiting does not let a later one open it beside the first (§2).
+ * `done` never rejects.
  */
-const openings = new WeakMap<object, Map<string, Promise<void>>>();
+const openings = new WeakMap<object, Map<string, { readonly done: Promise<void> }>>();
 
-function openingsOf(plugin: object): Map<string, Promise<void>> {
+function openingsOf(plugin: object): Map<string, { readonly done: Promise<void> }> {
   let byConversation = openings.get(plugin);
   if (!byConversation) {
     byConversation = new Map();
     openings.set(plugin, byConversation);
   }
   return byConversation;
+}
+
+/** When each conversation was last said to be still opening, per plugin. */
+const stillOpeningSaid = new WeakMap<object, Map<string, number>>();
+
+/**
+ * Says the conversation is still opening, unless that was said within
+ * `OPEN_WAIT_MS`: waiting for a mounting and waiting for the opening that
+ * waits for it give up at about the same time, and one Notice is enough.
+ */
+function sayStillOpening(plugin: object, conversationId: string): void {
+  let said = stillOpeningSaid.get(plugin);
+  if (!said) {
+    said = new Map();
+    stillOpeningSaid.set(plugin, said);
+  }
+  const now = Date.now();
+  const last = said.get(conversationId);
+  if (last !== undefined && now - last < OPEN_WAIT_MS) return;
+  said.set(conversationId, now);
+  new Notice(t('chat.ui.tabs.openStillLoading'));
 }
 
 const TIMED_OUT = Symbol('timedOut');
@@ -1172,26 +1196,30 @@ export class TabManager implements TabManagerInterface {
     // Checking and opening is one step per conversation, across views: two
     // openings at once would both pass the checks and both mount it (§2).
     const underWay = openingsOf(this.plugin);
-    const before = underWay.get(conversationId);
-    const run = (async () => {
-      if (before && await within(before, OPEN_WAIT_MS) === TIMED_OUT) {
-        new Notice(t('chat.ui.tabs.openStillLoading'));
+    const deadline = Date.now() + OPEN_WAIT_MS;
+    // Waits for the opening under way, and for one begun by another caller that
+    // waited with it, up to one limit in all.
+    for (let before = underWay.get(conversationId); before; before = underWay.get(conversationId)) {
+      if (await within(before.done, Math.max(0, deadline - Date.now())) === TIMED_OUT) {
+        sayStillOpening(this.plugin, conversationId);
         return;
       }
-      await this.openConversationNow(conversationId, options);
-    })();
-    const settled = run.then(() => undefined, () => undefined);
-    underWay.set(conversationId, settled);
+    }
+    let ended: () => void = () => undefined;
+    const opening = { done: new Promise<void>(resolve => { ended = resolve; }) };
+    underWay.set(conversationId, opening);
     try {
-      await run;
+      await this.openConversationNow(conversationId, options, deadline);
     } finally {
-      if (underWay.get(conversationId) === settled) underWay.delete(conversationId);
+      if (underWay.get(conversationId) === opening) underWay.delete(conversationId);
+      ended();
     }
   }
 
   private async openConversationNow(
     conversationId: string,
     options: boolean | OpenConversationOptions,
+    deadline: number,
   ): Promise<void> {
     const preferNewTab = typeof options === 'boolean'
       ? options
@@ -1222,7 +1250,7 @@ export class TabManager implements TabManagerInterface {
     // or in another view (restoring, or resumed by an inbox answer), or one
     // whose chat state holds the conversation before its id caught up. That
     // tab is shown when it is there, rather than a second one opened (§2).
-    if (await this.showTabHeldElsewhere(conversationId)) return;
+    if (await this.showTabHeldElsewhere(conversationId, deadline)) return;
 
     if (activate) {
       await this.showProjectOfConversation(conversationId);
@@ -1449,10 +1477,11 @@ export class TabManager implements TabManagerInterface {
   /**
    * Shows the tab that holds or is mounting the conversation, in this view or
    * another; `false` when none does, or the mounting gave no tab or failed.
-   * A mounting that has not given its tab within `OPEN_WAIT_MS` is said so and
-   * counts as shown: a second tab is not opened beside it (§2).
+   * A mounting that has not given its tab by `deadline` (the opening's limit,
+   * `OPEN_WAIT_MS`) is said so and counts as shown: a second tab is not opened
+   * beside it (§2).
    */
-  private async showTabHeldElsewhere(conversationId: string): Promise<boolean> {
+  private async showTabHeldElsewhere(conversationId: string, deadline: number): Promise<boolean> {
     const holders: { manager: TabManager; view: TabManagerViewHost | null }[] = [
       { manager: this, view: null },
       ...this.plugin.getAllViews()
@@ -1466,9 +1495,9 @@ export class TabManager implements TabManagerInterface {
     let tab = holder.manager.findTabHolding(conversationId);
     if (!tab) {
       const mounted = holder.manager.whenMounted(conversationId);
-      const waited = mounted ? await within(mounted, OPEN_WAIT_MS) : null;
+      const waited = mounted ? await within(mounted, Math.max(0, deadline - Date.now())) : null;
       if (waited === TIMED_OUT) {
-        new Notice(t('chat.ui.tabs.openStillLoading'));
+        sayStillOpening(this.plugin, conversationId);
         return true;
       }
       tab = waited;

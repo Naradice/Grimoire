@@ -65,6 +65,31 @@ function isParentHeld(plugin: GrimoirePlugin, parentConversationId: string): boo
   return plugin.getAllViews().some(view => view.getTabManager()?.holdsConversation(parentConversationId) ?? false);
 }
 
+/** Parents kept for a view opening them again, waiting for that tab to be mounted. */
+const awaitingMount = new Set<string>();
+
+/**
+ * Keeps the notice for a parent a view is opening again, and tries again once
+ * that tab is mounted, rather than at the next child finishing or turn ending.
+ * Dropped when no view holds the parent.
+ */
+function keepForReopenedParent(plugin: GrimoirePlugin, parentConversationId: string): void {
+  if (!isParentHeld(plugin, parentConversationId)) {
+    pending.delete(parentConversationId);
+    return;
+  }
+  if (awaitingMount.has(parentConversationId)) return;
+  const mounted = plugin.getAllViews()
+    .map(view => view.getTabManager()?.whenMounted(parentConversationId) ?? null)
+    .find(candidate => candidate !== null);
+  if (!mounted) return;
+  awaitingMount.add(parentConversationId);
+  void mounted.then(() => {
+    awaitingMount.delete(parentConversationId);
+    if (pending.has(parentConversationId)) scheduleFlush(plugin, parentConversationId);
+  });
+}
+
 function noticeText(titles: readonly string[]): string {
   const named = titles.map(title => `"${title}"`).join(', ');
   return titles.length === 1
@@ -83,7 +108,7 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   const parent = findParent(plugin, parentConversationId);
   if (!parent) {
     // Being opened again: kept for the next chance, once its tab is there.
-    if (!isParentHeld(plugin, parentConversationId)) pending.delete(parentConversationId);
+    keepForReopenedParent(plugin, parentConversationId);
     return;
   }
   // Told when it stops: stopping brings the call back here.
@@ -115,7 +140,7 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
         ...(bound.error !== undefined ? { error: bound.error } : {}),
       });
       // No view holds the parent: dropped, as for a parent closed before the flush.
-      if (!isParentHeld(plugin, parentConversationId)) pending.delete(parentConversationId);
+      keepForReopenedParent(plugin, parentConversationId);
       return;
     }
     // The tab open for the parent now: the one bound may have been closed and
