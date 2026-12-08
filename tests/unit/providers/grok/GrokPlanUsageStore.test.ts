@@ -1,6 +1,12 @@
+import { pinDateLocale } from '@test/helpers/pinDateLocale';
+
 import { GrokPlanUsageStore, grokPlanUsageStore } from '@/providers/grok/app/GrokPlanUsageStore';
 
 describe('GrokPlanUsageStore', () => {
+  // The reset label is formatted in the user's locale; pin it so the
+  // assertions below do not depend on the machine's locale and time zone.
+  pinDateLocale();
+
   beforeEach(() => {
     grokPlanUsageStore.reset();
   });
@@ -108,8 +114,8 @@ describe('GrokPlanUsageStore', () => {
         label: 'Weekly',
         pct: 12,
         pctKnown: true,
-        reset: expect.stringMatching(/Jul/),
-        resetAt: expect.any(Number),
+        reset: 'Jul 20',
+        resetAt: Date.parse('2026-07-20T17:37:13.518Z'),
       }],
     });
   });

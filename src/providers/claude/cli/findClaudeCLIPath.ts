@@ -125,8 +125,13 @@ function getNpmGlobalPrefix(): string | null {
     const appDataNpm = process.env.APPDATA
       ? path.join(process.env.APPDATA, 'npm')
       : null;
-    if (appDataNpm && fs.existsSync(appDataNpm)) {
-      return appDataNpm;
+    try {
+      if (appDataNpm && fs.existsSync(appDataNpm)) {
+        return appDataNpm;
+      }
+    } catch {
+      // Inaccessible path: fall through as if there were no npm prefix,
+      // the same way isExistingFile treats an unreadable candidate.
     }
   }
 

@@ -35,7 +35,10 @@ describe('Pi native history', () => {
       const vault = join(root, 'vault');
       const alias = join(root, 'alias');
       mkdirSync(vault);
-      symlinkSync(vault, alias, 'dir');
+      // A directory junction on Windows: a 'dir' symlink there needs Developer
+      // Mode or admin rights and fails with EPERM. Other platforms ignore the
+      // type and make an ordinary symlink, so the test is the same everywhere.
+      symlinkSync(vault, alias, 'junction');
       const sessionFile = join(root, 'session.jsonl');
       writeFileSync(sessionFile, [{ ...header, cwd: vault }, message('u', null, 'user', 'Hello')].map(row => JSON.stringify(row)).join('\n'));
       const map = join(root, 'map.json');

@@ -1,3 +1,5 @@
+import { pinDateLocale } from '@test/helpers/pinDateLocale';
+
 import {
   parseGrokBillingResponse,
   parseGrokCreditsConfigMessage,
@@ -9,6 +11,10 @@ const SAMPLE_MESSAGE = Uint8Array.from(Buffer.from(
 ));
 
 describe('GrokBillingFetcher', () => {
+  // The reset label is formatted in the user's locale; pin it so the
+  // assertions below do not depend on the machine's locale and time zone.
+  pinDateLocale();
+
   it('parses the unified weekly usage returned by the current Grok billing API', () => {
     expect(parseGrokBillingResponse({
       config: {
@@ -28,8 +34,8 @@ describe('GrokBillingFetcher', () => {
         label: 'Weekly',
         pct: 0,
         pctKnown: true,
-        reset: expect.stringMatching(/Jul/),
-        resetAt: expect.any(Number),
+        reset: 'Jul 20',
+        resetAt: Date.parse('2026-07-20T17:37:13.518Z'),
       }],
     });
   });
