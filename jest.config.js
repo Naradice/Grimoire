@@ -2,6 +2,11 @@
 const baseConfig = {
   preset: 'ts-jest',
   testEnvironment: 'node',
+  // Inside the checkout (and ignored with node_modules) rather than the shared
+  // `%TEMP%\jest`. Several worktrees run Jest at once, and on Windows one
+  // run writing the shared cache made another's read of it fail with EPERM, which
+  // took a whole suite down before any test in it ran.
+  cacheDirectory: '<rootDir>/node_modules/.cache/jest',
   transform: {
     '^.+\\.tsx?$': ['ts-jest', { tsconfig: 'tsconfig.jest.json' }],
     '^.+@opencode[/\\\\]client[/\\\\].+\\.js$': ['ts-jest', {

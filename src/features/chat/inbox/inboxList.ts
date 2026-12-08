@@ -1,5 +1,4 @@
 import { inboxDeliveryErrorCode } from '../../../core/inbox/delivery';
-import { inboxDeliveryIsHeld } from '../../../core/inbox/held';
 import type { InboxDeliveryError, InboxEntry, InboxItem } from '../../../core/inbox/types';
 import type { TranslationKey } from '../../../i18n/types';
 
@@ -17,10 +16,7 @@ export type InboxRowState =
   | 'overdue'
   | 'saved'
   | 'dismissed'
-  | 'held'
-  | 'heldDismissed'
   | 'sending'
-  | 'waitingPaused'
   | 'sent'
   | 'failed'
   | 'skipped'
@@ -32,10 +28,7 @@ export const INBOX_ROW_STATE_LABELS: Record<InboxRowState, TranslationKey> = {
   overdue: 'chat.ui.inbox.state.overdue',
   saved: 'chat.ui.inbox.state.saved',
   dismissed: 'chat.ui.inbox.state.dismissed',
-  held: 'chat.ui.inbox.state.held',
-  heldDismissed: 'chat.ui.inbox.state.heldDismissed',
   sending: 'chat.ui.inbox.state.sending',
-  waitingPaused: 'chat.ui.inbox.state.waitingPaused',
   sent: 'chat.ui.inbox.state.sent',
   failed: 'chat.ui.inbox.state.failed',
   skipped: 'chat.ui.inbox.state.skipped',
@@ -76,24 +69,12 @@ export function isInboxItemOverdue(item: InboxItem, today: string): boolean {
   return item.status === 'open' && item.dueAt !== undefined && item.dueAt < today;
 }
 
-/**
- * Where the item stands. `waitsInPausedQueue` is what the delivery under way
- * knows and the record does not: the message waits in a chat queue that is
- * paused (a failed turn, Stop), and goes only when the person presses Resume
- * there (T-033). The record stays `delivering`: nothing failed, and nothing
- * may be sent again.
- */
-export function inboxRowState(
-  item: InboxItem,
-  today: string,
-  waitsInPausedQueue: (id: string) => boolean = () => false,
-): InboxRowState {
+export function inboxRowState(item: InboxItem, today: string): InboxRowState {
   if (item.status === 'open') return isInboxItemOverdue(item, today) ? 'overdue' : 'open';
   if (item.status === 'orphaned') return 'orphaned';
   if (item.status === 'withdrawn' && item.withdrawn?.by !== 'person') return 'withdrawn';
-  if (inboxDeliveryIsHeld(item)) return item.status === 'withdrawn' ? 'heldDismissed' : 'held';
   switch (item.delivery?.state) {
-    case 'delivering': return waitsInPausedQueue(item.id) ? 'waitingPaused' : 'sending';
+    case 'delivering': return 'sending';
     case 'delivered': return 'sent';
     case 'failed': return 'failed';
     case 'skipped': return 'skipped';
@@ -131,15 +112,6 @@ export function countUnanswered(items: readonly InboxItem[]): number {
   return items.filter(item => item.status === 'open').length;
 }
 
-/**
- * How many answers the person saved and has not sent (§6.6). The header
- * button counts them with the unanswered items, so a thread is not left
- * waiting on an answer that was never sent.
- */
-export function countHeld(items: readonly InboxItem[]): number {
-  return items.filter(inboxDeliveryIsHeld).length;
-}
-
 /** How many items "show all" would add. */
 export function countCollapsed(items: readonly InboxItem[]): number {
   return items.filter(item => !isInboxItemListed(item)).length;
@@ -169,34 +141,12 @@ function compareEntries(a: InboxEntry, b: InboxEntry): number {
   return b.updatedAt - a.updatedAt;
 }
 
-/** A thread with answers the person has not sent yet: the line that offers "Send N" (§6.6). */
-export interface InboxHeldThread {
-  readonly conversationId: string;
-  readonly threadTitle: string;
-  readonly count: number;
-}
-
 export interface InboxLane {
   /** The project, or null for the vault's own scope. */
   readonly projectId: string | null;
   readonly label: string;
   readonly openCount: number;
   readonly items: readonly InboxItem[];
-  /** In the order the threads' rows are drawn. */
-  readonly heldThreads: readonly InboxHeldThread[];
-}
-
-function heldThreadsOf(items: readonly InboxItem[]): InboxHeldThread[] {
-  const threads = new Map<string, InboxHeldThread>();
-  for (const item of items) {
-    if (!inboxDeliveryIsHeld(item)) continue;
-    const id = item.origin.conversationId;
-    const known = threads.get(id);
-    threads.set(id, known
-      ? { ...known, count: known.count + 1 }
-      : { conversationId: id, threadTitle: item.origin.threadTitle, count: 1 });
-  }
-  return [...threads.values()];
 }
 
 export interface InboxLaneOptions {
@@ -227,6 +177,5 @@ export function buildInboxLanes(entries: readonly InboxEntry[], options: InboxLa
     label: projectId === null ? options.vaultLabel : options.projectLabel(projectId) ?? projectId,
     openCount: countUnanswered(items),
     items,
-    heldThreads: heldThreadsOf(items),
   }));
 }

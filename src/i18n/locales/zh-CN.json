@@ -842,7 +842,6 @@
         "problemQuarantined": "{path}：为空，已移到一旁",
         "problemsDismiss": "关闭",
         "headerButton": "收件箱：{count} 条未回答",
-        "headerButtonHeld": "收件箱：{count} 条未回答，{held} 条尚未发送",
         "waiting": "等待用户回答：{question}",
         "waitingMore": "等待用户回答：{question}（另有 {count} 条）",
         "state": {
@@ -850,10 +849,7 @@
           "overdue": "已逾期",
           "saved": "等待发送给 {thread}",
           "dismissed": "已标记为不需要。等待发送给 {thread}",
-          "held": "尚未发送给 {thread}",
-          "heldDismissed": "已标记为不需要。尚未发送给 {thread}",
           "sending": "正在发送到 {thread}",
-          "waitingPaused": "在 {thread} 已暂停的队列中等待（点“继续”后发送）",
           "sent": "已发送到 {thread}",
           "failed": "无法送达 {thread}",
           "skipped": "未发送：对话已不存在",
@@ -874,11 +870,6 @@
         },
         "retry": "重试",
         "retryLabel": "重新发送给 {thread}",
-        "sendNow": "立即发送",
-        "sendNowLabel": "立即将此回答发送给 {thread}",
-        "heldThread": "{thread}：{count} 条尚未发送",
-        "sendHeld": "发送 {count} 条",
-        "sendHeldLabel": "将 {thread} 的待发送回答一起发送（{count} 条）",
         "newItemNotice": "有线程向你提问：{question}"
       }
     }

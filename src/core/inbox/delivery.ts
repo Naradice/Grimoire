@@ -40,30 +40,6 @@ export function inboxDeliveryMessage(item: InboxItem): string {
   ].join('\n');
 }
 
-/** What one entry of a message that carries several answers says after its question (§6.6). */
-function batchEntryReply(item: InboxItem): string {
-  if (item.status === 'withdrawn') return 'not needed. You may stop waiting for it.';
-  const written = item.answer?.text ? [`Written: ${item.answer.text}`] : [];
-  if (item.kind === 'task') return ['the task is done.', ...written].join('; ');
-  const option = item.options?.find(candidate => candidate.id === item.answer?.optionId);
-  return [...(option ? [`Chosen: ${option.label}`] : []), ...written].join('; ');
-}
-
-/**
- * Several answers to one thread, as one message (§6.6). Each entry keeps its
- * item's marker, so each is found in the transcript on its own (§6.3); the
- * header names no item. One answer is the §6.1 message.
- */
-export function inboxBatchMessage(items: readonly InboxItem[]): string {
-  if (items.length === 1) return inboxDeliveryMessage(items[0]);
-  const entries = items.map((item, index) => {
-    const entry = `${index + 1}. ${inboxMarker(item.id)} ${quoted(item.question)} — ${batchEntryReply(item)}`;
-    // Lines after the first are indented, so the numbering stays readable.
-    return entry.split('\n').join('\n   ');
-  });
-  return [`[Grimoire inbox] User's answers to your questions (${items.length}):`, ...entries].join('\n');
-}
-
 /** The part of a chat message the search reads; any transcript's messages fit it. */
 export interface InboxTranscriptMessage {
   readonly role: string;

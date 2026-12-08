@@ -1,8 +1,9 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { recordAcpWire } from '@test/helpers/recordAcpWire';
+import { removeTemporaryDirectory } from '@test/helpers/removeTemporaryDirectory';
 
 /**
  * What the recorder writes down about a turn it did not see answered.
@@ -80,6 +81,10 @@ describe('the ACP wire recorder', () => {
   let script: string;
   let fixturePath: string;
 
+  // Each test's vault is made inside its own workspace rather than the shared
+  // temp folder: the "leaves no vault behind" rows compare a listing before
+  // and after, and another Jest run (another worktree, or this suite started
+  // twice) creating and removing its own vaults there changed that listing.
   beforeEach(() => {
     workspace = mkdtempSync(join(tmpdir(), 'grimoire-wire-recorder-'));
     script = join(workspace, 'fake-acp-cli.js');
@@ -87,8 +92,8 @@ describe('the ACP wire recorder', () => {
     writeFileSync(script, FAKE_CLI);
   });
 
-  afterEach(() => {
-    rmSync(workspace, { force: true, recursive: true });
+  afterEach(async () => {
+    await removeTemporaryDirectory(workspace);
   });
 
   /** Short enough to keep the suite quick; the recorder's own defaults are minutes. */
@@ -99,6 +104,11 @@ describe('the ACP wire recorder', () => {
     turnMs: 4_000,
     graceMs: 200,
     shutdownMs: 300,
+    // The windows above are slept through; this bounds how long past them the
+    // fake CLI may take to answer `initialize` and `session/new`. Under a
+    // loaded parallel run a fresh Node process missed the 200ms/400ms windows,
+    // and the recording said the session had been refused.
+    startupCapMs: 30_000,
   };
 
   function record(mode: 'answers' | 'empty' | 'silent' | 'stubborn'): Promise<Record<string, unknown>> {
@@ -108,6 +118,7 @@ describe('the ACP wire recorder', () => {
       args: [script, mode],
       transport: 'stdio JSON-RPC 2.0 (fake)',
       fixturePath,
+      vaultParent: workspace,
       timings,
     });
   }
@@ -164,7 +175,7 @@ describe('the ACP wire recorder', () => {
     // Windows refuses; waiting for the process instead is only safe if the
     // wait ends. Without the escalation this row hangs until the suite's own
     // timeout.
-    const vaults = (): string[] => readdirSync(tmpdir())
+    const vaults = (): string[] => readdirSync(workspace)
       .filter(entry => entry.startsWith('grimoire-fake-wire-'));
     const before = vaults();
 
@@ -175,7 +186,7 @@ describe('the ACP wire recorder', () => {
   });
 
   it('says which CLI it could not start, and leaves no vault behind', async () => {
-    const vaults = (): string[] => readdirSync(tmpdir())
+    const vaults = (): string[] => readdirSync(workspace)
       .filter(entry => entry.startsWith('grimoire-fake-wire-'));
     const before = vaults();
 
@@ -185,6 +196,7 @@ describe('the ACP wire recorder', () => {
       args: [],
       transport: 'stdio JSON-RPC 2.0 (fake)',
       fixturePath,
+      vaultParent: workspace,
       timings,
     })).rejects.toThrow(/no-such-cli/);
 

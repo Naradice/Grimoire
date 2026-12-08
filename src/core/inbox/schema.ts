@@ -89,7 +89,6 @@ function decodeDelivery(value: unknown): InboxDelivery {
     lastAttemptAt: number(fields.lastAttemptAt, 'delivery.lastAttemptAt'),
     ...(lastError !== undefined ? { lastError } : {}),
     deliveredAt: number(fields.deliveredAt, 'delivery.deliveredAt'),
-    ...(fields.held === true ? { held: true as const } : {}),
   };
 }
 

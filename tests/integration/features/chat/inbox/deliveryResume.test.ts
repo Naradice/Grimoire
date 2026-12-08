@@ -219,47 +219,4 @@ describe('delivering to a closed thread, across a reload', () => {
     expect(runtime.turns).toHaveLength(1);
     expect(second.inbox.get(asked.id)?.delivery).toMatchObject({ state: 'delivered', attempts: 1 });
   });
-  it('holds two answers across a reload without sending them, then sends them as one message, once (§6.6)', async () => {
-    const adapter = createDurableInMemoryVaultAdapter();
-    const runtime = new FakeRuntime();
-    runtime.conversations.set('conv-dev', { providerId: 'claude', title: 'Developer', messages: [] });
-    const first = await loadPlugin(adapter, runtime);
-    const asker = humanAskerFor(first.plugin as never, {
-      id: 'tab-1', providerId: 'claude', conversationId: 'conv-dev', state: { currentConversationId: 'conv-dev' },
-    })!;
-    const one = await asker.ask({ kind: 'decision', question: 'Which retry policy?', options: [{ label: 'Retry 3x' }, { label: 'Never' }] });
-    const two = await asker.ask({ kind: 'task', question: 'Sign in to the dashboard' });
-    const three = await asker.ask({ kind: 'task', question: 'Tag the release' });
-    if (!one.ok || !two.ok || !three.ok) throw new Error('not registered');
-    await first.inbox.answer(one.id, { optionId: 'a' });
-    await first.inbox.answer(two.id, {});
-    // One item is still open: nothing goes on its own.
-    await first.deliverer.sendHeldIfAllAnswered('conv-dev');
-    expect(runtime.turns).toHaveLength(0);
-
-    // Reload: the start-up pass does not send what the person has not sent.
-    first.deliverer.dispose();
-    const second = await loadPlugin(adapter, runtime);
-    await second.deliverer.deliverWaiting();
-    expect(runtime.turns).toHaveLength(0);
-    expect(second.inbox.get(one.id)?.delivery).toMatchObject({ state: 'pending', held: true });
-
-    // The last open item is answered: everything held goes, as one message.
-    await second.inbox.answer(three.id, { text: 'v2.1.0' });
-    await second.deliverer.sendHeldIfAllAnswered('conv-dev');
-
-    expect(runtime.turns).toHaveLength(1);
-    const transcript = runtime.conversations.get('conv-dev')!.messages;
-    for (const id of [one.id, two.id, three.id]) {
-      expect(markers(transcript, id)).toBe(1);
-      expect(second.inbox.get(id)?.delivery).toMatchObject({ state: 'delivered', attempts: 1 });
-    }
-
-    // And another reload sends nothing again.
-    second.deliverer.dispose();
-    const third = await loadPlugin(adapter, runtime);
-    await third.deliverer.deliverWaiting();
-    await third.deliverer.sendHeldIfAllAnswered('conv-dev');
-    expect(runtime.turns).toHaveLength(1);
-  });
 });

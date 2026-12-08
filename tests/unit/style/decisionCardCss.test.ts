@@ -45,17 +45,8 @@ function namesClass(selector: string, cls: string): boolean {
   return new RegExp(`\\.${cls}(?![\\w-])`).test(selector);
 }
 
-/**
- * The inbox's plain buttons: a choice, "Not needed", Retry on a failed
- * delivery, and Send now / Send N for held answers (§6.6).
- */
-const PLAIN_INBOX_BUTTONS = [
-  'grimoire-inbox-dismiss',
-  'grimoire-inbox-opt',
-  'grimoire-inbox-retry',
-  'grimoire-inbox-send-now',
-  'grimoire-inbox-send-held',
-];
+/** The inbox's plain buttons: a choice, "Not needed", and Retry on a failed delivery. */
+const PLAIN_INBOX_BUTTONS = ['grimoire-inbox-dismiss', 'grimoire-inbox-opt', 'grimoire-inbox-retry'];
 
 /** Rules that fill a choice, "Not needed" or Retry with the accent. */
 function filledChoiceRules(rules: readonly CssRule[]): string[] {
@@ -189,13 +180,6 @@ describe('decision cards', () => {
     // Retry is a second try of an answer already sent, not a second answer.
     expect(filledChoiceRules(cssRules(`${sheet}\n${retryFill} { background: var(--grimoire-accent); }`)))
       .toEqual([retryFill]);
-    // Send now and Send N say when answers already given go (§6.6), not a new answer.
-    const sendNowFill = '.grimoire-inbox-row .grimoire-inbox-send-now';
-    const sendHeldFill = '.grimoire-inbox-held .grimoire-inbox-send-held';
-    expect(filledChoiceRules(cssRules(`${sheet}\n${sendNowFill} { background: var(--grimoire-accent); }`)))
-      .toEqual([sendNowFill]);
-    expect(filledChoiceRules(cssRules(`${sheet}\n${sendHeldFill} { background: var(--grimoire-accent); }`)))
-      .toEqual([sendHeldFill]);
   });
 
   /*

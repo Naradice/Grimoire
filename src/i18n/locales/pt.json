@@ -842,7 +842,6 @@
         "problemQuarantined": "{path}: vazio, movido para o lado",
         "problemsDismiss": "Dispensar",
         "headerButton": "Caixa de entrada: {count} sem resposta",
-        "headerButtonHeld": "Caixa de entrada: {count} sem resposta, {held} ainda não enviado(s)",
         "waiting": "Aguardando a pessoa: {question}",
         "waitingMore": "Aguardando a pessoa: {question} (+{count} mais)",
         "state": {
@@ -850,10 +849,7 @@
           "overdue": "Atrasado",
           "saved": "Aguardando envio para {thread}",
           "dismissed": "Marcado como não necessário. Aguardando envio para {thread}",
-          "held": "Ainda não enviado para {thread}",
-          "heldDismissed": "Marcado como não necessário. Ainda não enviado para {thread}",
           "sending": "Enviando para {thread}",
-          "waitingPaused": "Aguardando na fila pausada de {thread} (enviado com \"Retomar\")",
           "sent": "Enviado para {thread}",
           "failed": "Não foi possível entregar a {thread}",
           "skipped": "Não enviado: a conversa não existe mais",
@@ -874,11 +870,6 @@
         },
         "retry": "Tentar de novo",
         "retryLabel": "Tentar enviar de novo para {thread}",
-        "sendNow": "Enviar agora",
-        "sendNowLabel": "Enviar esta resposta para {thread} agora",
-        "heldThread": "{thread}: {count} ainda não enviado(s)",
-        "sendHeld": "Enviar {count}",
-        "sendHeldLabel": "Enviar juntas as respostas retidas para {thread} ({count})",
         "newItemNotice": "Uma thread perguntou algo a você: {question}"
       }
     }

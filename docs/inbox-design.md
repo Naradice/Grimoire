@@ -207,7 +207,7 @@ notice (so the thread does not wait for ever), with the same delivery machine. D
 ### 3.3 Delivery state
 
 ```
-pending ──▶ delivering ──▶ delivered        (pending may be held: not sent until the person sends it, §6.6)
+pending ──▶ delivering ──▶ delivered
    ▲            │
    │            └──▶ failed ──(retry, manual or on next start)──▶ pending
    └──── skipped (origin gone: the answer stays on the item, nothing is sent)
@@ -535,12 +535,6 @@ Other guards:
 ### 6.4 A thread that is mid-turn, or whose process is gone
 
 - Mid-turn: the message is queued by the input controller and delivered at the turn boundary.
-- The queue is paused (T-033, added 2026-12-08): the turn before it failed, the person pressed Stop,
-  or the answer's own turn failed as it began and was put back first. The queue then sends nothing
-  until the person presses Resume. The delivery stays `delivering` — it is not failed, and Retry is
-  not offered, which would queue a second copy — and the row says it waits in the thread's paused
-  queue and goes on Resume. Only the running delivery knows this (in memory). Resumed, it is
-  delivered as before; removed from the queue, it ends `failed` / `not-taken`.
 - Process gone, conversation present: the resume path above; the provider relaunches.
 - The provider is disabled in settings: `createTab` cannot bind; delivery `failed` with the reason
   shown ("Claude is turned off"). The answer waits on the item.
@@ -555,65 +549,6 @@ digest to the PM, so an answer costs exactly one turn — the one that has to ac
 
 Every failure ends as a visible row state with a reason in words and one action (`Retry`), never as a
 console message and never as nothing. A failure never blocks answering other items.
-
-### 6.6 Sending a thread's answers together (B1, added 2026-12-08)
-
-Until now every answer was its own message, so three answers to one thread woke it three times, and
-each turn re-read the whole conversation. The person chose (2026-12-08, "D-B: 案1") to hold answers
-and send a thread's answers as **one message**, while still being able to send one at once.
-
-**Held.** An answer or a dismissal is saved as before (`answered` / `withdrawn` by the person,
-`delivery.state = pending`) and also marked `delivery.held: true` — "not sent yet". Nothing looks
-for the thread while an answer is held. The row shows it quieted, as the step-2 "saved" row was, and
-says *Not sent yet*.
-
-`held` is an optional field on the delivery, not a new state, so a build that does not know it reads
-a held answer as `pending` and sends it at its next start: what that build always did. The
-schema version does not change.
-
-**How held answers leave**, each a person's act or its direct consequence:
-
-1. **Send N** beside the thread's name in the view: every held answer of that thread goes as
-   one message. Lanes are projects, not threads, so the name is a line of its own at the top of
-   the lane, drawn only while the thread has something held (design-system §11.6a).
-2. **Send now** on a held row: that one answer goes alone, as the §6.1 message.
-3. **Automatically when the thread has nothing open left**: the moment the thread's last open item
-   is answered, dismissed, or withdrawn by the thread, its held answers go together. So a thread
-   that asked one thing gets its answer at once, as before, and a person who answers everything
-   never has to press anything.
-
-Beginning a delivery (`delivering`, §6.3 step 2) clears `held`, in the same write.
-
-**What does not send a held answer**: the start-up pass (§6.3) and a retry. The start-up pass
-resends only what had begun (`delivering`) or failed; a held answer waits for the person even
-across restarts. So that a held answer is not forgotten, the chat header's Inbox button counts
-**unanswered items plus held answers** (the view's own heading still counts unanswered items).
-
-**The message.** One answer is the §6.1 message, unchanged. Two or more:
-
-```
-[Grimoire inbox] User's answers to your questions (3):
-1. [Grimoire inbox <id1>] "<question1>" — Chosen: A
-2. [Grimoire inbox <id2>] "<question2>" — Written: ...
-3. [Grimoire inbox <id3>] "<question3>" — the task is done.
-```
-
-- Each entry keeps its own `[Grimoire inbox <id>]`, so §6.3 works per item unchanged: each item
-  is `delivering` before the send, `delivered` when its marker is in the transcript, and a restart
-  in between is settled for each item by its own marker. The header line carries no id, so it
-  matches no item.
-- An entry says `Chosen: <label>`, `Written: <text>` (both, joined by `; `, when there are both),
-  `the task is done.` for a task, or `not needed. You may stop waiting for it.` for a dismissal.
-  Lines after the first of a written answer are indented, so the numbering stays readable.
-- The header says "User's answers", in words, for the same reason §6.1 says "User's answer/choice".
-
-**Order and locks.** A batch is one delivery: it takes the per-conversation turn of §6.2 once, and
-holds the per-item lock of §6.3 for every item in it, so a Send now or Retry racing it shares it.
-An item another delivery already holds is left out of the batch. If the batch fails, each item in
-it is `failed` with the same reason and is retried one by one (Retry, or the next start).
-
-**Not changed**: where the message goes (§6.2), the per-item record, what the parent is told
-(§6.4b), and `TabManager`.
 
 ## 7. Storage
 

@@ -138,16 +138,6 @@ function formatHistoryModelFallbackLabel(model: string): string {
     .replace(/\b\w/g, letter => letter.toUpperCase());
 }
 
-/** What a conversation still has going once its turn ended, as its session last reported it. */
-export interface BackgroundWork {
-  /** Background commands, sub agents and self-started turns, the reply being written included. */
-  readonly count: number;
-  /** Part of the count is a turn the CLI began by itself, usually the agent called back to report. */
-  readonly answering: boolean;
-}
-
-const NO_BACKGROUND_WORK: BackgroundWork = { count: 0, answering: false };
-
 export default class GrimoirePlugin extends Plugin {
   settings!: GrimoireSettings;
   storage!: SharedAppStorage;
@@ -921,27 +911,6 @@ export default class GrimoirePlugin extends Plugin {
     });
   }
 
-  /** Sends every answer held for the thread as one message (§6.6). */
-  sendHeldInboxAnswers(conversationId: string): Promise<void> {
-    const delivery = this.inboxDelivery;
-    if (!delivery) return Promise.resolve();
-    return delivery.sendHeld(conversationId).catch((error: unknown) => {
-      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
-    });
-  }
-
-  /**
-   * Sends what is held for the thread once nothing of it is open any more: its
-   * last item was answered, dismissed or withdrawn (§6.6).
-   */
-  sendHeldInboxAnswersIfAllAnswered(conversationId: string): Promise<void> {
-    const delivery = this.inboxDelivery;
-    if (!delivery) return Promise.resolve();
-    return delivery.sendHeldIfAllAnswered(conversationId).catch((error: unknown) => {
-      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
-    });
-  }
-
   private async deliverWaitingInboxAnswers(): Promise<void> {
     try {
       await this.whenChatViewsReady();
@@ -989,7 +958,6 @@ export default class GrimoirePlugin extends Plugin {
       reportError: (id, kind, error) => {
         this.recordDebugLog({ data: { id, kind }, error, event: 'inbox.deliveryError', level: 'warn', scope: 'plugin' });
       },
-      onPausedQueueChange: () => this.refreshInboxViews(),
     };
   }
 
@@ -999,19 +967,18 @@ export default class GrimoirePlugin extends Plugin {
     this.refreshInboxViews();
   }
 
-  private readonly backgroundWork = new Map<string, BackgroundWork>();
+  private readonly backgroundWork = new Map<string, number>();
 
-  /** How much work a conversation still has going after its turn ended; a count of 0 where none. */
-  getBackgroundWork(conversationId: string | null | undefined): BackgroundWork {
-    return (conversationId ? this.backgroundWork.get(conversationId) : undefined) ?? NO_BACKGROUND_WORK;
+  /** How much work a conversation still has going after its turn ended; 0 where none. */
+  getBackgroundWork(conversationId: string | null | undefined): number {
+    return conversationId ? this.backgroundWork.get(conversationId) ?? 0 : 0;
   }
 
-  /** `answering`: part of the count is a turn the agent is writing on its own (see `reportBackgroundWork`). */
-  setBackgroundWork(conversationId: string, count: number, answering = false): void {
-    if (count > 0) this.backgroundWork.set(conversationId, { count, answering });
+  setBackgroundWork(conversationId: string, count: number): void {
+    if (count > 0) this.backgroundWork.set(conversationId, count);
     else this.backgroundWork.delete(conversationId);
     for (const view of this.getAllViews()) {
-      view.getTabManager()?.backgroundWorkChanged(conversationId, count, answering);
+      view.getTabManager()?.backgroundWorkChanged(conversationId, count);
     }
   }
 

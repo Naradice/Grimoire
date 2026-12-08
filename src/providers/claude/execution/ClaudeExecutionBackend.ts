@@ -291,12 +291,9 @@ export interface ClaudeExecutionBackendContext {
   /**
    * How much work a conversation's session still has going once its turn has
    * ended. Zero means nothing is left; the host reads a thread that still has
-   * some as working. `answering` is true while part of that count is a turn
-   * the CLI began by itself (usually the agent called back to report on work
-   * that ended): that turn never makes the tab stream, so this is how the host
-   * knows the agent is still writing.
+   * some as working.
    */
-  readonly reportBackgroundWork?: (owner: ExecutionOwner, count: number, answering: boolean) => void;
+  readonly reportBackgroundWork?: (owner: ExecutionOwner, count: number) => void;
   /**
    * Why the SDK connection went away, for the debug log and nothing else.
    *
@@ -759,7 +756,6 @@ class ClaudeExecutionSession implements ExecutionSession {
   private readonly liveTaskIds = new Set<string>();
   private readonly backgroundTaskLevelIds = new Set<string>();
   private reportedBackgroundWork = 0;
-  private reportedAnswering = false;
   private readonly completedTaskIds = new Set<string>();
   private readonly seenResultMessageIds = new Set<string>();
   private readonly taskFinalizations = new Map<string, NativeTaskFinalization>();
@@ -1753,13 +1749,11 @@ class ClaudeExecutionSession implements ExecutionSession {
    * itself that has not been published yet. Only changes are reported.
    */
   private syncBackgroundWork(): void {
-    const answering = this.heldTurn !== undefined;
     const count = new Set([...this.liveTaskIds, ...this.backgroundTaskLevelIds]).size
-      + (answering ? 1 : 0);
-    if (count === this.reportedBackgroundWork && answering === this.reportedAnswering) return;
+      + (this.heldTurn ? 1 : 0);
+    if (count === this.reportedBackgroundWork) return;
     this.reportedBackgroundWork = count;
-    this.reportedAnswering = answering;
-    this.context.reportBackgroundWork?.(this.config.owner, count, answering);
+    this.context.reportBackgroundWork?.(this.config.owner, count);
   }
 
   private hasLiveNativeTasks(): boolean {

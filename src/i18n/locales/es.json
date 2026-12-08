@@ -842,7 +842,6 @@
         "problemQuarantined": "{path}: vacío, apartado",
         "problemsDismiss": "Descartar",
         "headerButton": "Bandeja de entrada: {count} sin responder",
-        "headerButtonHeld": "Bandeja: {count} sin responder, {held} sin enviar",
         "waiting": "Esperando a la persona: {question}",
         "waitingMore": "Esperando a la persona: {question} (+{count} más)",
         "state": {
@@ -850,10 +849,7 @@
           "overdue": "Vencido",
           "saved": "Esperando para enviarse a {thread}",
           "dismissed": "Marcado como no necesario. Esperando para enviarse a {thread}",
-          "held": "Aún no enviado a {thread}",
-          "heldDismissed": "Marcado como no necesario. Aún no enviado a {thread}",
           "sending": "Enviando a {thread}",
-          "waitingPaused": "Esperando en la cola en pausa de {thread} (se envía con «Reanudar»)",
           "sent": "Enviado a {thread}",
           "failed": "No se pudo entregar a {thread}",
           "skipped": "No enviado: la conversación ya no existe",
@@ -874,11 +870,6 @@
         },
         "retry": "Reintentar",
         "retryLabel": "Reintentar el envío a {thread}",
-        "sendNow": "Enviar ahora",
-        "sendNowLabel": "Enviar esta respuesta a {thread} ahora",
-        "heldThread": "{thread}: {count} sin enviar",
-        "sendHeld": "Enviar {count}",
-        "sendHeldLabel": "Enviar juntas las respuestas retenidas para {thread} ({count})",
         "newItemNotice": "Un hilo te ha preguntado algo: {question}"
       }
     }

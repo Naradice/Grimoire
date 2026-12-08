@@ -2,7 +2,6 @@ import type { InboxEntry, InboxItem } from '@/core/inbox/types';
 import {
   buildInboxLanes,
   countCollapsed,
-  countHeld,
   countUnanswered,
   inboxRowState,
   isInboxItemAwaitingDelivery,
@@ -174,62 +173,5 @@ describe('the inbox list', () => {
 
     expect(laneIds(entries)).toEqual(['Vault:open,saved,failed']);
     expect(countCollapsed(entries.map(value => value.item))).toBe(0);
-  });
-});
-
-describe('held answers in the list (docs/inbox-design.md §6.6)', () => {
-  const held = { ...pending, held: true } as const;
-  const dev = { conversationId: 'dev', providerId: 'claude', threadTitle: 'Developer' };
-  const qa = { conversationId: 'qa', providerId: 'claude', threadTitle: 'QA' };
-
-  it('says a held answer is not sent yet, and a held dismissal too', () => {
-    expect(inboxRowState(answered('a', { delivery: held }), TODAY)).toBe('held');
-    expect(inboxRowState(item('d', {
-      status: 'withdrawn',
-      withdrawn: { at: 5, by: 'person' },
-      delivery: held,
-    }), TODAY)).toBe('heldDismissed');
-    // A pending answer an earlier build saved still reads as waiting to be sent.
-    expect(inboxRowState(answered('p'), TODAY)).toBe('saved');
-  });
-
-  it('says a delivery waits in a paused queue only when the deliverer knows it does (T-033)', () => {
-    const delivering = { state: 'delivering', attempts: 1, lastAttemptAt: 5, deliveredAt: 0 } as const;
-    const value = answered('a', { delivery: delivering });
-
-    expect(inboxRowState(value, TODAY)).toBe('sending');
-    expect(inboxRowState(value, TODAY, id => id === 'a')).toBe('waitingPaused');
-    expect(inboxRowState(value, TODAY, () => false)).toBe('sending');
-    // Only a delivery under way waits in a queue.
-    expect(inboxRowState(answered('h', { delivery: held }), TODAY, () => true)).toBe('held');
-  });
-
-  it('lists a held answer, quieted: nothing is left to answer', () => {
-    const value = answered('a', { delivery: held });
-
-    expect(isInboxItemListed(value)).toBe(true);
-    expect(isInboxItemAwaitingDelivery(value)).toBe(true);
-  });
-
-  it('counts held answers on the header button with the unanswered ones', () => {
-    const items = [item('open'), answered('h1', { delivery: held }), answered('h2', { delivery: held }), answered('p')];
-
-    expect(countUnanswered(items)).toBe(1);
-    expect(countHeld(items)).toBe(2);
-  });
-
-  it('names each thread of a lane that has held answers, with how many, in the order its rows are drawn', () => {
-    const [lane] = buildInboxLanes([
-      entry(answered('qa-1', { origin: qa, delivery: held }), 30),
-      entry(answered('dev-1', { origin: dev, delivery: held }), 10),
-      entry(answered('dev-2', { origin: dev, delivery: held }), 20),
-      entry(answered('dev-sent', { origin: dev, delivery: { ...pending, state: 'delivering' } }), 40),
-      entry(item('dev-open', { origin: dev })),
-    ], { ...labels, showAll: false, today: TODAY });
-
-    expect(lane.heldThreads).toEqual([
-      { conversationId: 'qa', threadTitle: 'QA', count: 1 },
-      { conversationId: 'dev', threadTitle: 'Developer', count: 2 },
-    ]);
   });
 });

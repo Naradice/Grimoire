@@ -842,7 +842,6 @@
         "problemQuarantined": "{path}: пустой, перемещён в сторону",
         "problemsDismiss": "Скрыть",
         "headerButton": "Входящие: без ответа {count}",
-        "headerButtonHeld": "Входящие: без ответа — {count}, не отправлено — {held}",
         "waiting": "Ждёт ответа человека: {question}",
         "waitingMore": "Ждёт ответа человека: {question} (ещё {count})",
         "state": {
@@ -850,10 +849,7 @@
           "overdue": "Просрочено",
           "saved": "Ожидает отправки в {thread}",
           "dismissed": "Отмечено как ненужное. Ожидает отправки в {thread}",
-          "held": "Ещё не отправлено в {thread}",
-          "heldDismissed": "Отмечено как ненужное. Ещё не отправлено в {thread}",
           "sending": "Отправка в {thread}",
-          "waitingPaused": "Ждёт в приостановленной очереди {thread} (отправится по «Продолжить»)",
           "sent": "Отправлено в {thread}",
           "failed": "Не удалось доставить в {thread}",
           "skipped": "Не отправлено: разговора больше нет",
@@ -874,11 +870,6 @@
         },
         "retry": "Повторить",
         "retryLabel": "Повторить отправку в {thread}",
-        "sendNow": "Отправить сейчас",
-        "sendNowLabel": "Отправить этот ответ в {thread} сейчас",
-        "heldThread": "{thread}: не отправлено — {count}",
-        "sendHeld": "Отправить ({count})",
-        "sendHeldLabel": "Отправить отложенные ответы в {thread} вместе ({count})",
         "newItemNotice": "Тред задал вам вопрос: {question}"
       }
     }

@@ -842,7 +842,6 @@
         "problemQuarantined": "{path}：空のため退避しました",
         "problemsDismiss": "閉じる",
         "headerButton": "受信箱：未回答 {count} 件",
-        "headerButtonHeld": "受信箱：未回答 {count} 件、送る前 {held} 件",
         "waiting": "人の答え待ち：{question}",
         "waitingMore": "人の答え待ち：{question}（ほか {count} 件）",
         "state": {
@@ -850,10 +849,7 @@
           "overdue": "期限切れ",
           "saved": "{thread} に送るのを待っています",
           "dismissed": "不要にしました。{thread} に送るのを待っています",
-          "held": "{thread} にまだ送っていません",
-          "heldDismissed": "不要にしました。{thread} にまだ送っていません",
           "sending": "{thread} に送信中",
-          "waitingPaused": "{thread} の止まったキューで待っています（再開で送られます）",
           "sent": "{thread} に送りました",
           "failed": "{thread} に届けられませんでした",
           "skipped": "送っていません：会話がありません",
@@ -874,11 +870,6 @@
         },
         "retry": "もう一度送る",
         "retryLabel": "{thread} にもう一度送る",
-        "sendNow": "今すぐ送る",
-        "sendNowLabel": "この回答を今すぐ {thread} に送る",
-        "heldThread": "{thread}：送る前 {count} 件",
-        "sendHeld": "{count} 件を送る",
-        "sendHeldLabel": "{thread} の送る前の回答をまとめて送る（{count} 件）",
         "newItemNotice": "スレッドから質問が来ました：{question}"
       }
     }
