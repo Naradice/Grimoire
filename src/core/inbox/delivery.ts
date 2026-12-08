@@ -64,6 +64,36 @@ export function inboxBatchMessage(items: readonly InboxItem[]): string {
   return [`[Grimoire inbox] User's answers to your questions (${items.length}):`, ...entries].join('\n');
 }
 
+/** What follows the marker in a question the person asks back (§6.7). Not an answer. */
+const ASK_BACK_LEAD = ' Question from the person about your question ';
+
+/**
+ * The person's question about an open item, to the thread that asked it
+ * (§6.7). It starts with the item's marker so the thread knows which item, and
+ * says the item is still open, so the thread does not take it for the answer.
+ */
+export function inboxAskBackMessage(item: InboxItem, question: string): string {
+  return [
+    `${inboxMarker(item.id)}${ASK_BACK_LEAD}${quoted(item.question)}: ${question}`,
+    'The item is still open. Reply with clarify_human_request; the answer comes later as before.',
+  ].join('\n');
+}
+
+/**
+ * Whether the text carries the item's answer (or dismissal): the marker, not as
+ * the head of a question asked back. A question asked back carries the same
+ * marker and must not be taken for the answer, or the answer that follows it
+ * would be counted delivered and never sent (§6.3, §6.7).
+ */
+export function textCarriesInboxAnswer(text: string | undefined, id: string): boolean {
+  if (!text) return false;
+  const marker = inboxMarker(id);
+  for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + marker.length)) {
+    if (!text.startsWith(ASK_BACK_LEAD, at + marker.length)) return true;
+  }
+  return false;
+}
+
 /** The part of a chat message the search reads; any transcript's messages fit it. */
 export interface InboxTranscriptMessage {
   readonly role: string;
@@ -72,15 +102,15 @@ export interface InboxTranscriptMessage {
 }
 
 /**
- * Whether a user message in the transcript carries the item's marker.
+ * Whether a user message in the transcript carries the item's marker — as an
+ * answer: a question asked back about it does not count (§6.7).
  *
  * Both what was sent and what was shown are read: a provider may wrap the text
  * it sends in context, and the transcript may keep either.
  */
 export function transcriptHasInboxMarker(messages: readonly InboxTranscriptMessage[], id: string): boolean {
-  const marker = inboxMarker(id);
   return messages.some(message => message.role === 'user'
-    && ((message.content?.includes(marker) ?? false) || (message.displayContent?.includes(marker) ?? false)));
+    && (textCarriesInboxAnswer(message.content, id) || textCarriesInboxAnswer(message.displayContent, id)));
 }
 
 /**

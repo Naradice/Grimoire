@@ -71,6 +71,7 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
     retry: jest.fn(async () => ({ ok: true as const })),
     sendNow: jest.fn(async () => ({ ok: true as const })),
     sendHeld: jest.fn(async () => ({ ok: true as const })),
+    askBack: jest.fn(async () => ({ ok: true as const })),
     openLink: jest.fn(),
     linkExists: link => link.startsWith('Notes/'),
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
@@ -301,6 +302,120 @@ describe('InboxPanel', () => {
   beforeEach(() => {
     setLocale('en');
     document.body.innerHTML = '';
+  });
+
+  describe('asking the thread back (docs/inbox-design.md §6.7)', () => {
+    function openAsk(rootEl: HTMLElement, id = 'one'): HTMLTextAreaElement {
+      header(rootEl, id).click();
+      rootEl.querySelector<HTMLButtonElement>('.grimoire-inbox-card button.grimoire-inbox-ask-back')!.click();
+      return rootEl.querySelector<HTMLTextAreaElement>('textarea.grimoire-inbox-ask-field')!;
+    }
+
+    it('opens a labelled field in the card, and keeps one filled action', () => {
+      const { rootEl } = setup([entry(item('one'))]);
+      const field = openAsk(rootEl);
+
+      expect(rootEl.querySelector(`label[for="${field.id}"]`)?.textContent).toBe('Your question to PM · agent-bridge');
+      expect(rootEl.ownerDocument.activeElement).toBe(field);
+      expect(rootEl.querySelector('button.grimoire-inbox-ask-back')?.getAttribute('aria-expanded')).toBe('true');
+      expect(rootEl.querySelectorAll('.grimoire-inbox-card .grimoire-primary-action')).toHaveLength(1);
+    });
+
+    it('sends the question with Mod+Enter, keeps digits and Enter as text, and leaves the item open', async () => {
+      const askBack = jest.fn(async () => ({ ok: true as const }));
+      const { rootEl, deps } = setup([entry(item('one'))], { askBack });
+      const field = openAsk(rootEl);
+      key(field, '2');
+      key(field, 'Enter');
+      field.value = 'What does fail fast mean?';
+      field.dispatchEvent(new Event('input'));
+
+      expect(rootEl.querySelector('.grimoire-inbox-opt[aria-checked="true"]')).toBeNull();
+      expect(deps.answer).not.toHaveBeenCalled();
+      key(field, 'Enter', { ctrlKey: true });
+      await flush();
+
+      expect(askBack).toHaveBeenCalledWith('one', 'What does fail fast mean?');
+      expect(deps.answer).not.toHaveBeenCalled();
+      // The card stays open for the answer; the field closes and focus goes back to Ask back.
+      expect(rootEl.querySelector('.grimoire-inbox-card')).not.toBeNull();
+      expect(rootEl.querySelector('textarea.grimoire-inbox-ask-field')).toBeNull();
+      expect(rootEl.ownerDocument.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-ask-back'));
+    });
+
+    it('keeps the question and says why when it could not be sent', async () => {
+      const askBack = jest.fn(async () => ({ ok: false as const, message: 'The conversation is gone.' }));
+      const { rootEl } = setup([entry(item('one'))], { askBack });
+      const field = openAsk(rootEl);
+      field.value = 'Why?';
+      field.dispatchEvent(new Event('input'));
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-ask-send')!.click();
+      await flush();
+
+      const kept = rootEl.querySelector<HTMLTextAreaElement>('textarea.grimoire-inbox-ask-field')!;
+      expect(kept.value).toBe('Why?');
+      expect(rootEl.querySelector('.grimoire-inbox-ask [role="alert"]')?.textContent)
+        .toBe('The question was not sent: The conversation is gone.');
+    });
+
+    it('does not send an empty question', () => {
+      const askBack = jest.fn(async () => ({ ok: true as const }));
+      const { rootEl } = setup([entry(item('one'))], { askBack });
+      openAsk(rootEl);
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-ask-send')!.click();
+
+      expect(askBack).not.toHaveBeenCalled();
+      expect(rootEl.querySelector('.grimoire-inbox-ask [role="alert"]')?.textContent)
+        .toBe('The question was not sent: Write a question of at most 2000 characters.');
+    });
+
+    it('closes the field on Escape without closing the card', () => {
+      const { rootEl } = setup([entry(item('one'))]);
+      const field = openAsk(rootEl);
+      key(field, 'Escape');
+
+      expect(rootEl.querySelector('.grimoire-inbox-card')).not.toBeNull();
+      expect(rootEl.querySelector('textarea.grimoire-inbox-ask-field')).toBeNull();
+      expect(rootEl.ownerDocument.activeElement).toBe(rootEl.querySelector('button.grimoire-inbox-ask-back'));
+    });
+
+    it('shows the questions and explanations in the card, and on the row what came last', () => {
+      const asked = item('one', { clarifications: [{ by: 'person', text: 'What is fail fast?', at: 1 }] });
+      const { rootEl, setEntries } = setup([entry(asked)]);
+
+      expect(rootEl.querySelector('[data-item-id="one"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('You asked the thread');
+
+      setEntries([entry({
+        ...asked,
+        clarifications: [...asked.clarifications!, { by: 'thread', text: 'It stops at the first error.', at: 2 }],
+      })]);
+      expect(rootEl.querySelector('[data-item-id="one"] .grimoire-inbox-row-meta')?.textContent)
+        .toContain('Explanation added');
+
+      header(rootEl, 'one').click();
+      const said = [...rootEl.querySelectorAll('.grimoire-inbox-clarification')]
+        .map(el => [el.getAttribute('data-by'), el.textContent]);
+      expect(said).toEqual([
+        ['person', 'You askedWhat is fail fast?'],
+        ['thread', 'PM · agent-bridge addedIt stops at the first error.'],
+      ]);
+    });
+
+    it('carries focus and the caret in the question field over a redraw', () => {
+      const { rootEl, panel } = setup([entry(item('one'))]);
+      const field = openAsk(rootEl);
+      field.value = 'Why not';
+      field.dispatchEvent(new Event('input'));
+      field.setSelectionRange(3, 3);
+
+      panel.update();
+
+      const again = rootEl.querySelector<HTMLTextAreaElement>('textarea.grimoire-inbox-ask-field')!;
+      expect(rootEl.ownerDocument.activeElement).toBe(again);
+      expect(again.value).toBe('Why not');
+      expect(again.selectionStart).toBe(3);
+    });
   });
 
   it('builds every control from a button or a textarea', () => {

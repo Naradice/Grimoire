@@ -879,7 +879,23 @@
         "heldThread": "{thread}: 보내기 전 {count}개",
         "sendHeld": "{count}개 보내기",
         "sendHeldLabel": "{thread}에 보낼 답변을 한꺼번에 보내기 ({count}개)",
-        "newItemNotice": "스레드가 질문했습니다: {question}"
+        "newItemNotice": "스레드가 질문했습니다: {question}",
+        "askBack": "되묻기",
+        "askBackLabel": "이 항목에 대해 {thread}에 되묻기",
+        "askLabel": "{thread}에 보낼 질문",
+        "askSend": "질문 보내기",
+        "askCancel": "취소",
+        "keymapAsk": "{mod}⏎ 질문 보내기 · ⏎ 줄바꿈 · esc 취소",
+        "askedBack": "되물음",
+        "clarified": "설명이 추가됨",
+        "clarificationPerson": "내 질문",
+        "clarificationThread": "{thread}의 설명",
+        "askFailed": "질문을 보내지 못했습니다: {reason}",
+        "askError": {
+          "notOpen": "이 항목은 더 이상 열려 있지 않습니다.",
+          "invalid": "2000자 이내로 질문을 쓰세요.",
+          "gone": "대화가 더 이상 없습니다."
+        }
       }
     }
   },

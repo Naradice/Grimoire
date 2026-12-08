@@ -1,4 +1,5 @@
 import type { InboxDelivery, InboxDeliveryError, InboxItem } from './types';
+import { INBOX_LIMITS } from './validation';
 
 /** Terminal items are kept this long after they end (§3.6). */
 export const INBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -71,6 +72,33 @@ export function answerInboxItem(
       delivery: heldDelivery(),
     },
   };
+}
+
+/**
+ * The person asked the thread about an open item, or the thread explained it
+ * (§6.7). Nothing is answered: the item stays open and has no delivery.
+ */
+export function addInboxClarification(
+  item: InboxItem,
+  by: 'person' | 'thread',
+  text: string,
+  at: number,
+): InboxTransition {
+  if (item.status !== 'open') return notOpen(item);
+  const said = text.trim();
+  if (!said) return { ok: false, reason: 'invalid', message: 'The text is empty.' };
+  if (said.length > INBOX_LIMITS.clarification) {
+    return { ok: false, reason: 'invalid', message: `The text is longer than ${INBOX_LIMITS.clarification} characters.` };
+  }
+  const earlier = item.clarifications ?? [];
+  if (earlier.length >= INBOX_LIMITS.clarifications) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `Inbox item ${item.id} already has ${INBOX_LIMITS.clarifications} questions and explanations.`,
+    };
+  }
+  return { ok: true, item: { ...item, clarifications: [...earlier, { by, text: said, at }] } };
 }
 
 /**

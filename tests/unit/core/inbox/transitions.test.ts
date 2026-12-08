@@ -1,4 +1,5 @@
 import {
+  addInboxClarification,
   answerInboxItem,
   beginInboxDelivery,
   failInboxDelivery,
@@ -185,5 +186,48 @@ describe('delivery (§3.3, §6.3)', () => {
 
     expect(orphanInboxItem(answered())).toMatchObject({ status: 'answered', delivery: { state: 'skipped' } });
     expect(orphanInboxItem(delivered.item)).toBe(delivered.item);
+  });
+
+  describe('clarifications (B2, §6.7)', () => {
+    it('the person\'s question and the thread\'s answer are added, and the item stays open', () => {
+      const asked = addInboxClarification(decision(), 'person', '  What does "Never" mean?  ', T0 + 1);
+      expect(asked.ok).toBe(true);
+      if (!asked.ok) return;
+      expect(asked.item).toMatchObject({
+        status: 'open',
+        clarifications: [{ by: 'person', text: 'What does "Never" mean?', at: T0 + 1 }],
+      });
+      expect(asked.item.delivery).toBeUndefined();
+
+      const told = addInboxClarification(asked.item, 'thread', 'No retry at all.', T0 + 2);
+      expect(told.ok && told.item).toMatchObject({
+        status: 'open',
+        clarifications: [
+          { by: 'person', text: 'What does "Never" mean?', at: T0 + 1 },
+          { by: 'thread', text: 'No retry at all.', at: T0 + 2 },
+        ],
+      });
+    });
+
+    it('refuses on an item that is no longer open, and on empty or too long text', () => {
+      const done = answerInboxItem(decision(), { optionId: 'a' }, T0);
+      if (!done.ok) throw new Error(done.message);
+
+      expect(addInboxClarification(done.item, 'thread', 'late', T0)).toMatchObject({ ok: false, reason: 'not-open' });
+      expect(addInboxClarification(decision(), 'thread', '   ', T0)).toMatchObject({ ok: false, reason: 'invalid' });
+      expect(addInboxClarification(decision(), 'thread', 'x'.repeat(2001), T0))
+        .toMatchObject({ ok: false, reason: 'invalid' });
+    });
+
+    it('stops at 20 entries, so one item cannot grow without end', () => {
+      let item = decision();
+      for (let index = 0; index < 20; index += 1) {
+        const next = addInboxClarification(item, index % 2 ? 'thread' : 'person', `entry ${index}`, T0 + index);
+        if (!next.ok) throw new Error(next.message);
+        item = next.item;
+      }
+
+      expect(addInboxClarification(item, 'person', 'one more', T0)).toMatchObject({ ok: false, reason: 'invalid' });
+    });
   });
 });

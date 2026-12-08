@@ -88,6 +88,20 @@ describe('the host half of ask_human', () => {
     expect(sendHeld).toHaveBeenCalledWith('conv-dev');
   });
 
+  it('adds the thread\'s explanation to its own open item, which stays open (§6.7)', async () => {
+    const { plugin, tab, inbox } = await setup();
+    const sendHeld = jest.fn(async () => undefined);
+    const asker = humanAskerFor({ ...plugin, sendHeldInboxAnswersIfAllAnswered: sendHeld } as never, tab as never)!;
+    const outcome = await asker.ask({ kind: 'decision', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] });
+    const id = outcome.ok ? outcome.id : '';
+
+    await expect(asker.clarify(id, 'B skips the retry.')).resolves.toEqual({ ok: true, id });
+
+    expect(inbox.get(id)).toMatchObject({ status: 'open', clarifications: [{ by: 'thread', text: 'B skips the retry.' }] });
+    // Nothing closed, so nothing held is sent.
+    expect(sendHeld).not.toHaveBeenCalled();
+  });
+
   it('refuses as unavailable while the store has not loaded', async () => {
     const { plugin, tab } = await setup({ loaded: false });
 

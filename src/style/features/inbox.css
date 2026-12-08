@@ -536,9 +536,110 @@ button.grimoire-inbox-dismiss {
   cursor: pointer;
 }
 
-button.grimoire-inbox-dismiss:hover {
+button.grimoire-inbox-dismiss:hover:not(:disabled) {
   background: var(--grimoire-hover);
   color: var(--grimoire-ink);
+}
+
+/*
+ * Ask back (§6.7): plain, like Not needed - asking answers nothing and the
+ * item stays open. Its field's Send question and Cancel are plain too, so the
+ * card keeps one filled action. They name the element, so the focus ring and
+ * the disabled cursor are drawn here, as for the row actions (design-system §16).
+ * Not needed beside them had neither; a render against app.css showed it.
+ */
+button.grimoire-inbox-ask-back,
+button.grimoire-inbox-ask-send,
+button.grimoire-inbox-ask-cancel {
+  height: var(--grimoire-hit-l);
+  padding: 0 var(--grimoire-space-10);
+  border: 0;
+  border-radius: var(--grimoire-radius-1);
+  background: none;
+  color: var(--grimoire-ink-muted);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+button.grimoire-inbox-ask-back:hover:not(:disabled),
+button.grimoire-inbox-ask-send:hover:not(:disabled),
+button.grimoire-inbox-ask-cancel:hover:not(:disabled) {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+}
+
+button.grimoire-inbox-dismiss:focus-visible,
+button.grimoire-inbox-ask-back:focus-visible,
+button.grimoire-inbox-ask-send:focus-visible,
+button.grimoire-inbox-ask-cancel:focus-visible {
+  box-shadow: var(--grimoire-focus-ring);
+}
+
+button.grimoire-inbox-dismiss:disabled,
+button.grimoire-inbox-ask-back:disabled,
+button.grimoire-inbox-ask-send:disabled,
+button.grimoire-inbox-ask-cancel:disabled {
+  cursor: not-allowed;
+}
+
+/* The question to the thread: the card's own field shape, under a line of its own. */
+.grimoire-inbox-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--grimoire-space-12);
+  padding-top: var(--grimoire-space-12);
+  border-top: 1px solid var(--grimoire-line);
+}
+
+/*
+ * What was asked and explained before the answer (§6.7): a quiet column under
+ * the material, the speaker in meta type, the words in the detail's ink. The
+ * thread's explanation is marked by a line in the accent, not by a hue.
+ */
+.grimoire-inbox-clarifications {
+  display: flex;
+  flex-direction: column;
+  gap: var(--grimoire-space-8);
+}
+
+.grimoire-inbox-clarification {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--grimoire-space-2);
+  padding-inline-start: var(--grimoire-space-10);
+  border-inline-start: 2px solid var(--grimoire-line);
+}
+
+.grimoire-inbox-clarification[data-by="thread"] {
+  border-inline-start-color: var(--grimoire-accent-line);
+}
+
+.grimoire-inbox-clarification-who {
+  color: var(--grimoire-ink-faint);
+  font-size: var(--grimoire-text-xs);
+}
+
+.grimoire-inbox-clarification-text {
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.grimoire-inbox-clarification[data-by="thread"] .grimoire-inbox-clarification-text {
+  white-space: normal;
+}
+
+/* Rendered markdown brings a paragraph's margins; the column has its own gap. */
+.grimoire-inbox-clarification-text > :first-child {
+  margin-top: 0;
+}
+
+.grimoire-inbox-clarification-text > :last-child {
+  margin-bottom: 0;
 }
 
 /* The keyboard map is the card's last line, in the system's meta type. */

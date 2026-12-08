@@ -879,7 +879,23 @@
         "heldThread": "{thread}: {count} sin enviar",
         "sendHeld": "Enviar {count}",
         "sendHeldLabel": "Enviar juntas las respuestas retenidas para {thread} ({count})",
-        "newItemNotice": "Un hilo te ha preguntado algo: {question}"
+        "newItemNotice": "Un hilo te ha preguntado algo: {question}",
+        "askBack": "Preguntar",
+        "askBackLabel": "Preguntar a {thread} sobre este elemento",
+        "askLabel": "Tu pregunta para {thread}",
+        "askSend": "Enviar pregunta",
+        "askCancel": "Cancelar",
+        "keymapAsk": "{mod}⏎ enviar pregunta · ⏎ nueva línea · esc cancelar",
+        "askedBack": "Pregunta enviada",
+        "clarified": "Explicación añadida",
+        "clarificationPerson": "Preguntaste",
+        "clarificationThread": "{thread} añadió",
+        "askFailed": "La pregunta no se envió: {reason}",
+        "askError": {
+          "notOpen": "El elemento ya no está abierto.",
+          "invalid": "Escribe una pregunta de 2000 caracteres como máximo.",
+          "gone": "La conversación ya no existe."
+        }
       }
     }
   },

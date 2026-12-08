@@ -58,6 +58,11 @@ export interface InboxPanelDeps {
   /** Sends every held answer of the thread as one message (§6.6). */
   readonly sendHeld: (conversationId: string) => Promise<InboxActionResult>;
   /**
+   * Sends the person's question about an open item to the thread that asked it
+   * (§6.7). The item stays open. `message` says, in words, why it did not go.
+   */
+  readonly askBack: (id: string, question: string) => Promise<InboxActionResult>;
+  /**
    * Whether the item's delivery waits in a chat queue that is paused, and goes
    * only when the person presses Resume there (T-033). Absent, never.
    */
@@ -83,11 +88,17 @@ const MAX_KEYED_CHOICES = 6;
 interface Draft {
   optionId?: string;
   text: string;
+  /** The question-back field is open (§6.7). */
+  asking?: boolean;
+  askText?: string;
 }
 
 type FocusControl =
   | 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'retry' | 'sendNow' | 'sendHeld' | 'toggle'
-  | 'problems' | 'other';
+  | 'problems' | 'askBack' | 'askField' | 'askSend' | 'askCancel' | 'other';
+
+/** The answer's field, not the question-back field beside it. */
+const ANSWER_FIELD = 'textarea.grimoire-inbox-field:not(.grimoire-inbox-ask-field)';
 
 interface FocusSpot {
   /** The row the focus was in; null for the controls outside the rows. */
@@ -113,7 +124,10 @@ export class InboxPanel {
   private showAll = false;
   private readonly drafts = new Map<string, Draft>();
   private readonly errors = new Map<string, string>();
+  /** Why a question asked back did not go, by item. Shown in the question field. */
+  private readonly askErrors = new Map<string, string>();
   private sendingId: string | null = null;
+  private askingId: string | null = null;
 
   constructor(private readonly deps: InboxPanelDeps) {
     const root = deps.rootEl;
@@ -297,6 +311,9 @@ export class InboxPanel {
           ? t('chat.ui.inbox.overdue', { date: item.dueAt })
           : t('chat.ui.inbox.due', { date: item.dueAt }));
       }
+      // What came last of a talk about the item (§6.7), in words.
+      const last = item.clarifications?.[item.clarifications.length - 1];
+      if (last) meta.push(t(last.by === 'thread' ? 'chat.ui.inbox.clarified' : 'chat.ui.inbox.askedBack'));
     } else {
       meta.push(t(INBOX_ROW_STATE_LABELS[state], { thread: item.origin.threadTitle }));
     }
@@ -384,7 +401,7 @@ export class InboxPanel {
   private focusFirstControl(id: string): void {
     const card = this.rowEl(id)?.querySelector<HTMLElement>('.grimoire-inbox-card');
     const target = card?.querySelector<HTMLElement>('button[role="radio"][tabindex="0"]')
-      ?? card?.querySelector<HTMLElement>('textarea')
+      ?? card?.querySelector<HTMLElement>(ANSWER_FIELD)
       ?? card?.querySelector<HTMLElement>('button.grimoire-primary-action');
     target?.focus();
   }
@@ -428,6 +445,8 @@ export class InboxPanel {
         }
       }
     }
+
+    this.renderClarifications(card, item);
 
     const options = item.kind === 'decision' ? (item.options ?? []) : [];
     let choiceButtons: HTMLButtonElement[] = [];
@@ -502,6 +521,19 @@ export class InboxPanel {
     });
     dismiss.disabled = sending;
     dismiss.addEventListener('click', () => void this.dismiss(item));
+    // Plain, like Not needed: asking answers nothing, and the item stays open (§6.7).
+    const askBack = actions.createEl('button', {
+      cls: 'grimoire-inbox-ask-back',
+      text: t('chat.ui.inbox.askBack'),
+      attr: {
+        type: 'button',
+        'aria-expanded': String(draft.asking === true),
+        'aria-label': t('chat.ui.inbox.askBackLabel', { thread: item.origin.threadTitle }),
+      },
+    });
+    askBack.disabled = sending;
+    askBack.addEventListener('click', () => this.toggleAsk(item, !draft.asking));
+    if (draft.asking) this.renderAsk(card, item, draft);
 
     // In the field Enter is a new line and Mod+Enter sends, so the hints say so
     // while it has focus.
@@ -510,13 +542,16 @@ export class InboxPanel {
     const fieldHints = t(item.kind === 'task' ? 'chat.ui.inbox.keymapFieldTask' : 'chat.ui.inbox.keymapField', {
       mod: Platform.isMacOS ? '⌘' : 'Ctrl+',
     });
+    const askHints = t('chat.ui.inbox.keymapAsk', { mod: Platform.isMacOS ? '⌘' : 'Ctrl+' });
+    const askField = card.querySelector<HTMLTextAreaElement>('textarea.grimoire-inbox-ask-field');
     const showHints = (): void => {
-      hints.setText(textarea && card.ownerDocument.activeElement === textarea ? fieldHints : keyHints);
+      const active = card.ownerDocument.activeElement;
+      hints.setText(textarea && active === textarea ? fieldHints : askField && active === askField ? askHints : keyHints);
     };
     showHints();
-    if (textarea) {
-      textarea.addEventListener('focus', showHints);
-      textarea.addEventListener('blur', showHints);
+    for (const field of [textarea, askField]) {
+      field?.addEventListener('focus', showHints);
+      field?.addEventListener('blur', showHints);
     }
 
     card.addEventListener('keydown', event => this.onCardKey(event, item, choiceButtons, textarea));
@@ -604,7 +639,7 @@ export class InboxPanel {
     const isField = active.tagName === 'TEXTAREA';
     let control: FocusControl = 'other';
     let key: string | null = null;
-    if (isField) control = 'field';
+    if (isField) control = active.classList.contains('grimoire-inbox-ask-field') ? 'askField' : 'field';
     else if (active.matches('button.grimoire-inbox-opt')) {
       control = 'option';
       key = active.getAttribute('data-option-id');
@@ -620,6 +655,9 @@ export class InboxPanel {
       control = 'sendHeld';
       key = active.closest('.grimoire-inbox-held')?.getAttribute('data-conversation-id') ?? null;
     }
+    else if (active.matches('button.grimoire-inbox-ask-back')) control = 'askBack';
+    else if (active.matches('button.grimoire-inbox-ask-send')) control = 'askSend';
+    else if (active.matches('button.grimoire-inbox-ask-cancel')) control = 'askCancel';
     else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
     else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
     const field = active as HTMLTextAreaElement;
@@ -651,7 +689,11 @@ export class InboxPanel {
     if (!scope) return null;
     let found: HTMLElement | null = null;
     switch (spot.control) {
-      case 'field': found = scope.querySelector('textarea'); break;
+      case 'field': found = scope.querySelector(ANSWER_FIELD); break;
+      case 'askField': found = scope.querySelector('textarea.grimoire-inbox-ask-field'); break;
+      case 'askBack': found = scope.querySelector('button.grimoire-inbox-ask-back'); break;
+      case 'askSend': found = scope.querySelector('button.grimoire-inbox-ask-send'); break;
+      case 'askCancel': found = scope.querySelector('button.grimoire-inbox-ask-cancel'); break;
       case 'option':
         found = [...scope.querySelectorAll<HTMLElement>('button.grimoire-inbox-opt')]
           .find(button => button.getAttribute('data-option-id') === spot.key) ?? null;
@@ -677,6 +719,117 @@ export class InboxPanel {
     if (found && !(found as HTMLButtonElement).disabled) return found;
     // The row is still here but the control is not (a link, a card now closed): its header.
     return spot.itemId ? scope.querySelector<HTMLElement>('button.grimoire-inbox-row-header') : null;
+  }
+
+  /**
+   * The talk about the item so far (§6.7): the person's questions in plain
+   * text, the thread's explanations as markdown, as `detail` is.
+   */
+  private renderClarifications(card: HTMLElement, item: InboxItem): void {
+    const said = item.clarifications ?? [];
+    if (said.length === 0) return;
+    const list = card.createDiv({ cls: 'grimoire-inbox-clarifications' });
+    for (const entry of said) {
+      const line = list.createDiv({ cls: 'grimoire-inbox-clarification', attr: { 'data-by': entry.by } });
+      line.createDiv({
+        cls: 'grimoire-inbox-clarification-who',
+        text: entry.by === 'thread'
+          ? t('chat.ui.inbox.clarificationThread', { thread: item.origin.threadTitle })
+          : t('chat.ui.inbox.clarificationPerson'),
+      });
+      const words = line.createDiv({ cls: 'grimoire-inbox-clarification-text' });
+      if (entry.by === 'thread') this.deps.renderMarkdown(entry.text, words);
+      else words.setText(entry.text);
+    }
+  }
+
+  /** The question-back field: a label, the field, Send question and Cancel, both plain (§6.7). */
+  private renderAsk(card: HTMLElement, item: InboxItem, draft: Draft): void {
+    const form = card.createDiv({ cls: 'grimoire-inbox-ask' });
+    const fieldId = `${this.idPrefix}-ask-${item.id}`;
+    form.createEl('label', {
+      cls: 'grimoire-inbox-field-label',
+      text: t('chat.ui.inbox.askLabel', { thread: item.origin.threadTitle }),
+      attr: { for: fieldId },
+    });
+    const field = form.createEl('textarea', {
+      cls: 'grimoire-inbox-field grimoire-inbox-ask-field',
+      attr: { id: fieldId, rows: '2' },
+    });
+    field.value = draft.askText ?? '';
+    field.addEventListener('input', () => { draft.askText = field.value; });
+    // The field keeps its keys: digits, Enter and Escape are not the card's.
+    field.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.toggleAsk(item, false);
+      } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void this.ask(item);
+      }
+    });
+    const error = this.askErrors.get(item.id);
+    if (error) form.createDiv({ cls: 'grimoire-inbox-error', text: error, attr: { role: 'alert' } });
+    const buttons = form.createDiv({ cls: 'grimoire-inbox-actions' });
+    const asking = this.askingId === item.id;
+    const send = buttons.createEl('button', {
+      cls: 'grimoire-inbox-ask-send',
+      text: t('chat.ui.inbox.askSend'),
+      attr: { type: 'button' },
+    });
+    send.disabled = asking;
+    send.addEventListener('click', () => void this.ask(item));
+    const cancel = buttons.createEl('button', {
+      cls: 'grimoire-inbox-ask-cancel',
+      text: t('chat.ui.inbox.askCancel'),
+      attr: { type: 'button' },
+    });
+    cancel.disabled = asking;
+    cancel.addEventListener('click', () => this.toggleAsk(item, false));
+  }
+
+  private toggleAsk(item: InboxItem, open: boolean): void {
+    const draft = this.draftOf(item.id);
+    draft.asking = open;
+    this.askErrors.delete(item.id);
+    this.update();
+    const row = this.rowEl(item.id);
+    const target = open
+      ? row?.querySelector<HTMLElement>('textarea.grimoire-inbox-ask-field')
+      : row?.querySelector<HTMLElement>('button.grimoire-inbox-ask-back');
+    target?.focus();
+  }
+
+  /** Sends the question; the item stays open and the card with it. */
+  private async ask(item: InboxItem): Promise<void> {
+    if (this.askingId) return;
+    const draft = this.draftOf(item.id);
+    const question = (draft.askText ?? '').trim();
+    if (!question) {
+      this.askErrors.set(item.id, t('chat.ui.inbox.askFailed', { reason: t('chat.ui.inbox.askError.invalid') }));
+      this.update();
+      this.rowEl(item.id)?.querySelector<HTMLElement>('textarea.grimoire-inbox-ask-field')?.focus();
+      return;
+    }
+    this.askingId = item.id;
+    this.askErrors.delete(item.id);
+    this.update();
+    let result: InboxActionResult;
+    try {
+      result = await this.deps.askBack(item.id, question);
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    this.askingId = null;
+    if (!result.ok) {
+      this.askErrors.set(item.id, t('chat.ui.inbox.askFailed', { reason: result.message }));
+      this.update();
+      this.rowEl(item.id)?.querySelector<HTMLElement>('textarea.grimoire-inbox-ask-field')?.focus();
+      return;
+    }
+    draft.askText = '';
+    this.toggleAsk(item, false);
   }
 
   private async send(item: InboxItem): Promise<void> {

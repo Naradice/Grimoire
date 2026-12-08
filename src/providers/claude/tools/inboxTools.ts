@@ -18,6 +18,7 @@ const SERVER = 'grimoire';
 export const ASK_HUMAN_TOOL = `mcp__${SERVER}__ask_human`;
 export const WITHDRAW_HUMAN_REQUEST_TOOL = `mcp__${SERVER}__withdraw_human_request`;
 export const INBOX_STATUS_TOOL = `mcp__${SERVER}__inbox_status`;
+export const CLARIFY_HUMAN_REQUEST_TOOL = `mcp__${SERVER}__clarify_human_request`;
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: true };
 
@@ -103,6 +104,33 @@ export function withdrawHumanRequestTool(asker: HumanAsker) {
         const outcome = await asker.withdraw(args.id);
         return outcome.ok
           ? text(`Withdrew inbox item ${outcome.id}. The person will no longer see it as open.`)
+          : error(outcome.message);
+      } catch (cause) {
+        return error(`The inbox is unavailable (${cause instanceof Error ? cause.message : String(cause)}); nothing changed.`);
+      }
+    },
+  );
+}
+
+/**
+ * The thread's answer to a question the person asked back about an open item
+ * (`docs/inbox-design.md` §6.7). The description is short on purpose: every
+ * thread with the inbox reads it on every turn.
+ */
+export function clarifyHumanRequestTool(asker: HumanAsker) {
+  return tool(
+    'clarify_human_request',
+    'Answer a question the person asked about your open inbox item: the text is added to the item\'s '
+    + 'explanation. The item stays open.',
+    {
+      id: z.string().describe('The inbox item id.'),
+      detail: z.string().describe('Markdown, at most 2000 characters.'),
+    },
+    async (args) => {
+      try {
+        const outcome = await asker.clarify(args.id, args.detail);
+        return outcome.ok
+          ? text(`Added to inbox item ${outcome.id}. It is still open; the answer will arrive as before.`)
           : error(outcome.message);
       } catch (cause) {
         return error(`The inbox is unavailable (${cause instanceof Error ? cause.message : String(cause)}); nothing changed.`);

@@ -91,7 +91,11 @@ import {
   normalizeMaxTabs,
 } from './core/types/settings';
 import { GrimoireView } from './features/chat/GrimoireView';
-import { InboxDeliverer, type InboxDeliveryHost } from './features/chat/inbox/deliverInboxAnswer';
+import {
+  type InboxAskBackOutcome,
+  InboxDeliverer,
+  type InboxDeliveryHost,
+} from './features/chat/inbox/deliverInboxAnswer';
 import { noticeNewInboxItem } from './features/chat/inbox/inboxNotice';
 import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
@@ -918,6 +922,19 @@ export default class GrimoirePlugin extends Plugin {
     if (!delivery) return Promise.resolve();
     return delivery.deliver(id).then(() => undefined, (error: unknown) => {
       this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    });
+  }
+
+  /**
+   * Sends the person's question about an open item to its thread, now and
+   * alone (§6.7). The item stays open. Never rejects: a failure is an outcome.
+   */
+  askBackInboxItem(id: string, question: string): Promise<InboxAskBackOutcome> {
+    const delivery = this.inboxDelivery;
+    if (!delivery) return Promise.resolve({ ok: false, reason: 'not-open' });
+    return delivery.askBack(id, question).catch((error: unknown): InboxAskBackOutcome => {
+      this.recordDebugLog({ error, event: 'inbox.askBackFailed', level: 'warn', scope: 'plugin' });
+      return { ok: false, reason: 'no-input' };
     });
   }
 

@@ -1,4 +1,5 @@
 import {
+  inboxAskBackMessage,
   inboxDeliveryErrorCode,
   inboxDeliveryMessage,
   inboxDeliveryWaitsForPerson,
@@ -133,5 +134,27 @@ describe('the recorded reason of a failed delivery', () => {
     expect(inboxDeliveryWaitsForPerson(failed('unreadable'))).toBe(true);
     expect(inboxDeliveryWaitsForPerson(failed('closed'))).toBe(false);
     expect(inboxDeliveryWaitsForPerson(failed('runtime refused'))).toBe(false);
+  });
+
+  describe('asking back (B2, §6.7)', () => {
+    it('says whose question it is, about which question, and that the item is still open', () => {
+      expect(inboxAskBackMessage(item(), 'What does "Never" mean?')).toBe([
+        '[Grimoire inbox item-1] Question from the person about your question "Which retry policy?": '
+          + 'What does "Never" mean?',
+        'The item is still open. Reply with clarify_human_request; the answer comes later as before.',
+      ].join('\n'));
+    });
+
+    it('is not read as the answer: a later answer is still sent (§6.3)', () => {
+      const asked = inboxAskBackMessage(item(), 'Why?');
+
+      expect(transcriptHasInboxMarker([{ role: 'user', content: asked }], 'item-1')).toBe(false);
+      expect(transcriptHasInboxMarker([{ role: 'user', content: '<ctx/>', displayContent: asked }], 'item-1'))
+        .toBe(false);
+      expect(transcriptHasInboxMarker([
+        { role: 'user', content: asked },
+        { role: 'user', content: inboxDeliveryMessage(answered(item(), { optionId: 'a' })) },
+      ], 'item-1')).toBe(true);
+    });
   });
 });

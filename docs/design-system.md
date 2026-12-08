@@ -585,6 +585,20 @@ Where the implementation departs from the memo, deliberately:
   drew nothing and a disabled button kept the pointer and the hover wash. Retry, `Send now` and
   `Send N` now draw `--grimoire-focus-ring` on `:focus-visible`, wash only on `:hover:not(:disabled)`,
   and take `cursor: not-allowed` while disabled (the host's 0.7 fade stays).
+- **Ask back** (memo §6.7). The card's actions gain a plain `Ask back` after `Not needed`. It opens,
+  inside the card and under a hairline, the card's own field shape labelled `Your question to
+  <thread>`, with a plain `Send question` and `Cancel`: asking answers nothing, so the card keeps one
+  filled action, `Send answer`. In that field Enter is a new line, Mod+Enter sends the question and
+  Escape closes the field only (the card stays open); its keys never reach the choices. The talk so
+  far is drawn under the material as a quiet column — the speaker in meta type (`You asked`,
+  `<thread> added`), the words in the detail's ink, the person's as plain text and the thread's as
+  markdown — each entry on a 2px rule at its start: the line's colour for the person, the accent
+  line (40%) for the thread. The row's meta line ends with what came last, in words:
+  `You asked the thread` or `Explanation added`. Rendered against the real `app.css` (§16) on both
+  themes, at rest and forced into hover, focus-visible and disabled: the three buttons draw the
+  focus ring and give up the pointer and the wash while disabled, as the row actions do. The same
+  render showed `Not needed` beside them had neither — no ring on keyboard focus, and a pointer and
+  a wash while disabled — so it now has both.
 
 ### 11.7 Context management
 

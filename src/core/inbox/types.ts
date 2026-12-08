@@ -91,6 +91,17 @@ export interface InboxWithdrawal {
   readonly by: 'thread' | 'person';
 }
 
+/**
+ * One turn of a talk about an open item, before it is answered (§6.7): the
+ * person asks the thread about it, the thread explains. The item stays open.
+ * Plain text from the person; markdown from the thread, like `detail`.
+ */
+export interface InboxClarification {
+  readonly by: 'person' | 'thread';
+  readonly text: string;
+  readonly at: number;
+}
+
 export interface InboxItem {
   readonly id: string;
   readonly kind: InboxItemKind;
@@ -112,6 +123,12 @@ export interface InboxItem {
   /** Present only for an answered item or one the person dismissed. */
   readonly delivery?: InboxDelivery;
   readonly withdrawn?: InboxWithdrawal;
+  /**
+   * The person's questions about the item and the thread's answers, in order
+   * (§6.7). Absent until the first. A build that does not know it drops it on
+   * its next write of the item.
+   */
+  readonly clarifications?: readonly InboxClarification[];
 }
 
 /** An item and when its record last changed (the envelope's `updatedAt`). */

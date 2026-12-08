@@ -10,6 +10,7 @@ import {
 import type {
   AskHumanArgs,
   AskHumanOutcome,
+  ClarifyHumanRequestOutcome,
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
@@ -17,6 +18,7 @@ import { summarizeChildInbox } from './inboxStatus';
 import { planInboxRegistration } from './registration';
 import { INBOX_RECORD_SCHEMA } from './schema';
 import {
+  addInboxClarification,
   answerInboxItem,
   beginInboxDelivery,
   failInboxDelivery,
@@ -144,25 +146,8 @@ export class InboxStore {
 
   /** `withdraw_human_request`: only an open item of the calling conversation. */
   async withdraw(id: string, conversationId: string): Promise<WithdrawHumanRequestOutcome> {
-    if (!this.loaded) return unavailable();
-    const unreadable = this.unreadableRecords.find(record => record.id === id);
-    if (unreadable) {
-      return {
-        ok: false,
-        reason: 'unavailable',
-        message: unreadable.reason === 'future'
-          ? `Inbox item ${id} was written by a newer Grimoire; this build will not change it.`
-          : `Inbox item ${id} cannot be read; nothing changed.`,
-      };
-    }
-    const cached = this.cache.get(id);
-    if (cached && cached.item.origin.conversationId !== conversationId) {
-      return {
-        ok: false,
-        reason: 'not-yours',
-        message: `Inbox item ${id} was registered by another conversation; nothing changed.`,
-      };
-    }
+    const refused = this.refuseThreadChange(id, conversationId);
+    if (refused) return refused;
     const result = await this.change(id, item => (
       item.origin.conversationId === conversationId
         ? withdrawInboxItem(item, 'thread', this.now())
@@ -174,6 +159,30 @@ export class InboxStore {
       reason: result.reason === 'invalid' ? 'not-open' : result.reason,
       message: result.message,
     };
+  }
+
+  /**
+   * `clarify_human_request`: the thread explains an open item of its own,
+   * after the person asked about it (§6.7). The item stays open.
+   */
+  async clarify(id: string, conversationId: string, detail: string): Promise<ClarifyHumanRequestOutcome> {
+    const refused = this.refuseThreadChange(id, conversationId);
+    if (refused) return refused;
+    const result = await this.change(id, item => (
+      item.origin.conversationId === conversationId
+        ? addInboxClarification(item, 'thread', detail, this.now())
+        : { ok: false, reason: 'not-open', message: `Inbox item ${id} was registered by another conversation; nothing changed.` }
+    ));
+    if (result.ok) return { ok: true, id };
+    return { ok: false, reason: result.reason, message: result.message };
+  }
+
+  /**
+   * The person's question about an open item, kept on it once it has been
+   * handed to the thread (§6.7). Answers nothing: the item stays open.
+   */
+  async recordAskBack(id: string, question: string): Promise<ChangeResult> {
+    return this.change(id, item => addInboxClarification(item, 'person', question, this.now()));
   }
 
   /** The person's answer, from the Inbox view. It waits for delivery (§6.3 step 1). */
@@ -244,6 +253,37 @@ export class InboxStore {
   /** What `inbox_status` reports to the parent `parentConversationId`. */
   childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome {
     return summarizeChildInbox(this.entries(), parentConversationId, since, this.now());
+  }
+
+  /**
+   * Why a thread may not change the item, before reading it: the store is not
+   * ready, the record is one this build will not write, or another
+   * conversation registered it. Null when it may try.
+   */
+  private refuseThreadChange(
+    id: string,
+    conversationId: string,
+  ): { ok: false; reason: 'unavailable' | 'not-yours'; message: string } | null {
+    if (!this.loaded) return unavailable();
+    const unreadable = this.unreadableRecords.find(record => record.id === id);
+    if (unreadable) {
+      return {
+        ok: false,
+        reason: 'unavailable',
+        message: unreadable.reason === 'future'
+          ? `Inbox item ${id} was written by a newer Grimoire; this build will not change it.`
+          : `Inbox item ${id} cannot be read; nothing changed.`,
+      };
+    }
+    const cached = this.cache.get(id);
+    if (cached && cached.item.origin.conversationId !== conversationId) {
+      return {
+        ok: false,
+        reason: 'not-yours',
+        message: `Inbox item ${id} was registered by another conversation; nothing changed.`,
+      };
+    }
+    return null;
   }
 
   private async registerNow(args: AskHumanArgs, origin: InboxOrigin, today: string): Promise<AskHumanOutcome> {

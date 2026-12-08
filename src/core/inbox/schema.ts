@@ -2,6 +2,7 @@ import type { RecordSchema } from '../persistence/VersionedRecord';
 import {
   INBOX_SCHEMA_VERSION,
   type InboxAnswer,
+  type InboxClarification,
   type InboxDelivery,
   type InboxItem,
   type InboxOption,
@@ -100,6 +101,17 @@ function decodeWithdrawal(value: unknown): InboxWithdrawal {
   return { at: number(fields.at, 'withdrawn.at'), by };
 }
 
+function decodeClarification(value: unknown): InboxClarification {
+  const fields = object(value, 'clarifications[]');
+  const by = fields.by;
+  if (by !== 'person' && by !== 'thread') fail('clarifications[].by');
+  return {
+    by,
+    text: string(fields.text, 'clarifications[].text'),
+    at: number(fields.at, 'clarifications[].at'),
+  };
+}
+
 function stringArray(value: unknown, field: string): string[] {
   if (!Array.isArray(value)) fail(field);
   return value.map(entry => string(entry, `${field}[]`));
@@ -134,6 +146,13 @@ export function decodeInboxItem(payload: unknown): InboxItem {
     ...(fields.answer !== undefined ? { answer: decodeAnswer(fields.answer) } : {}),
     ...(fields.delivery !== undefined ? { delivery: decodeDelivery(fields.delivery) } : {}),
     ...(fields.withdrawn !== undefined ? { withdrawn: decodeWithdrawal(fields.withdrawn) } : {}),
+    ...(fields.clarifications !== undefined
+      ? {
+        clarifications: Array.isArray(fields.clarifications)
+          ? fields.clarifications.map(decodeClarification)
+          : fail('clarifications'),
+      }
+      : {}),
   };
 }
 

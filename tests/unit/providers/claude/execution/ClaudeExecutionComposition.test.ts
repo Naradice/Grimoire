@@ -421,7 +421,7 @@ describe('Claude execution composition', () => {
   it('starts the query with the inbox tools the tab offers, and without those it does not', async () => {
     const withBoth = await createHarness();
     const both = withBoth.execution.createRuntime();
-    const asker = { ask: jest.fn(), withdraw: jest.fn() };
+    const asker = { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() };
     const reader = jest.fn();
     both.installInteractions({ humanAsker: () => asker, childInboxReader: () => reader });
 
@@ -430,6 +430,7 @@ describe('Claude execution composition', () => {
     expect(withBoth.startedWith[0]?.allowedTools).toEqual(expect.arrayContaining([
       'mcp__grimoire__ask_human',
       'mcp__grimoire__withdraw_human_request',
+      'mcp__grimoire__clarify_human_request',
       'mcp__grimoire__inbox_status',
     ]));
     withBoth.execution.dispose();

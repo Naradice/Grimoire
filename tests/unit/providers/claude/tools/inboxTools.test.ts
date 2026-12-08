@@ -2,6 +2,7 @@ import type { HumanAsker } from '@/core/inbox/askHuman';
 import { createGrimoireToolServer } from '@/providers/claude/tools/grimoireTools';
 import {
   ASK_HUMAN_TOOL,
+  CLARIFY_HUMAN_REQUEST_TOOL,
   INBOX_STATUS_TOOL,
   WITHDRAW_HUMAN_REQUEST_TOOL,
 } from '@/providers/claude/tools/inboxTools';
@@ -24,6 +25,7 @@ function asker(overrides: Partial<HumanAsker> = {}): HumanAsker {
       options: [{ id: 'a', label: 'Retry' }, { id: 'b', label: 'Never' }],
     })),
     withdraw: jest.fn(async () => ({ ok: true as const, id: 'item-1' })),
+    clarify: jest.fn(async () => ({ ok: true as const, id: 'item-1' })),
     ...overrides,
   };
 }
@@ -39,6 +41,7 @@ describe('the inbox tools', () => {
     expect(ASK_HUMAN_TOOL).toBe('mcp__grimoire__ask_human');
     expect(WITHDRAW_HUMAN_REQUEST_TOOL).toBe('mcp__grimoire__withdraw_human_request');
     expect(INBOX_STATUS_TOOL).toBe('mcp__grimoire__inbox_status');
+    expect(CLARIFY_HUMAN_REQUEST_TOOL).toBe('mcp__grimoire__clarify_human_request');
   });
 
   it('builds a server with only the tools whose capability is present', () => {
@@ -46,7 +49,7 @@ describe('the inbox tools', () => {
 
     const onlyInbox = createGrimoireToolServer({ humanAsker: asker() }) as unknown as FakeServer;
     expect(onlyInbox.name).toBe('grimoire');
-    expect(onlyInbox.tools.map(tool => tool.name).sort()).toEqual(['ask_human', 'withdraw_human_request']);
+    expect(onlyInbox.tools.map(tool => tool.name).sort()).toEqual(['ask_human', 'clarify_human_request', 'withdraw_human_request']);
 
     const all = createGrimoireToolServer({
       threadSpawner: jest.fn(),
@@ -54,7 +57,7 @@ describe('the inbox tools', () => {
       childInboxReader: jest.fn(),
     }) as unknown as FakeServer;
     expect(all.tools.map(tool => tool.name).sort())
-      .toEqual(['ask_human', 'inbox_status', 'start_thread', 'withdraw_human_request']);
+      .toEqual(['ask_human', 'clarify_human_request', 'inbox_status', 'start_thread', 'withdraw_human_request']);
   });
 
   it('says in the description what ask_human is for and that it does not wait', () => {
@@ -147,5 +150,22 @@ describe('the inbox tools', () => {
 
     expect(reader).toHaveBeenCalledWith(5);
     expect(result.content[0].text).toBe('No change since 5.\ncursor: 5');
+  });
+
+  it('adds an explanation to an open item with clarify_human_request, in a short description (§6.7)', async () => {
+    const human = asker({
+      clarify: jest.fn(async (id: string) => id === 'item-1'
+        ? { ok: true as const, id }
+        : { ok: false as const, reason: 'not-open' as const, message: 'Inbox item item-2 is answered, no longer open; nothing changed.' }),
+    });
+    const server = createGrimoireToolServer({ humanAsker: human }) as unknown as FakeServer;
+    const clarify = toolNamed(server, 'clarify_human_request');
+
+    // Read on every turn of every thread: kept to a sentence or two.
+    expect(clarify.description.length).toBeLessThan(240);
+    const result = await clarify.handler({ id: 'item-1', detail: 'B skips the retry.' });
+    expect(human.clarify).toHaveBeenCalledWith('item-1', 'B skips the retry.');
+    expect(result.content[0].text).toMatch(/item-1.*still open/);
+    await expect(clarify.handler({ id: 'item-2', detail: 'x' })).resolves.toMatchObject({ isError: true });
   });
 });
