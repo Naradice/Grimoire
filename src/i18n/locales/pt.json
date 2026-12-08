@@ -746,6 +746,9 @@
         "queryCountMany": "{count} consultas",
         "stepCountOne": "{count} etapa",
         "stepCountMany": "{count} etapas",
+        "toolRun": "Ferramentas",
+        "toolRunCountOne": "{count} chamada",
+        "toolRunCountMany": "{count} chamadas",
         "resultSkipped": "ignorado",
         "resultStopped": "parado"
       },

@@ -45,6 +45,7 @@ import {
   renderStoredToolCall,
   renderStoredToolCallGroup,
 } from './ToolCallRenderer';
+import { foldToolRuns } from './toolRunFold';
 import { appendTurnDuration } from './turnDuration';
 import { renderStoredWriteEdit } from './WriteEditRenderer';
 
@@ -721,6 +722,8 @@ export class MessageRenderer {
         this.renderToolCallSequence(contentEl, msg.toolCalls, msg);
       }
     }
+
+    foldToolRuns(contentEl);
 
     /*
      * One row under the answer: how long it took, then what can be done with

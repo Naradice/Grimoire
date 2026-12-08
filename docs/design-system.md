@@ -367,6 +367,15 @@ the chrome around it, because it is the thing being read.
   a time from a stream. Each row is 26px: a 14px accent glyph, the name in ink at semibold, the
   argument in monospace 11px muted and truncated with an ellipsis, the result right-aligned in faint
   ("212 lines", "6 matches", "+7 −2"), then a 12px accent check at stroke 2.25.
+- **A folded run.** Two or more steps that sit together and have all finished fold into one row of
+  the same shape — a wrench glyph, "Tools", the step names in muted monospace, "5 calls" in faint, and
+  a chevron shown at rest because it is the only sign the row holds more — which opens in place
+  (`toolRunFold.ts`). It is applied to the rows already drawn, after the fact, so the stream can still
+  draw steps one at a time. The agent's prose ends a run; a thinking block between two steps does not,
+  and is folded with them. A step that is running, failed, was refused, was cut off by the end of the
+  turn, or waits for the reader's permission never folds: it ends the run above it and stays on
+  screen. Folding is the default and there is no setting for it. The drawing does not show this row
+  yet.
 - **Diff.** Inline, on `--grimoire-code`, radius 4, `padding: 8px 10px`, monospace 11px at 1.6. The
   **sign carries the colour** and nothing else does: `−` in `--grimoire-error` with the line struck
   through and receding, `+` in `--grimoire-ok` with the line in ink. A long line truncates and never

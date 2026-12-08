@@ -79,6 +79,7 @@ import {
   renderToolCallGroup,
   updateToolCallResult,
 } from '../rendering/ToolCallRenderer';
+import { foldToolRuns } from '../rendering/toolRunFold';
 import {
   createWriteEditBlock,
   finalizeWriteEditBlock,
@@ -133,6 +134,8 @@ export class StreamController {
   private progressBlocks = new Map<string, ProgressBlockState>();
   /** Every message this turn pushed a tool call into. See `finalizeRunningToolCalls`. */
   private turnToolMessages = new Set<ChatMessage>();
+  /** The answers this turn drew tool steps into; their finished runs are folded. */
+  private toolRunHosts = new Set<HTMLElement>();
   private activeProgressId: string | null = null;
   private currentTextPhase: AssistantTextPhase | undefined;
   private silentTurnTimeout: number | null = null;
@@ -585,6 +588,9 @@ export class StreamController {
     // Render pending tools in order (Map preserves insertion order), grouping
     // consecutive search/list traces when the design calls for a compact parent row.
     const entries = Array.from(state.pendingTools.entries());
+    for (const [, pending] of entries) {
+      if (pending.parentEl) this.toolRunHosts.add(pending.parentEl);
+    }
     let index = 0;
     while (index < entries.length) {
       const [toolId, pending] = entries[index];
@@ -611,10 +617,20 @@ export class StreamController {
     }
 
     state.pendingTools.clear();
+    this.foldSettledToolRuns();
   }
 
   flushPendingToolsForPermission(): void {
     this.flushPendingTools();
+  }
+
+  /**
+   * Folds the runs of finished tool steps in the answers this turn drew into.
+   * A step folds once it has settled, so the one still running stays on screen
+   * below the fold of the ones before it.
+   */
+  private foldSettledToolRuns(): void {
+    for (const host of this.toolRunHosts) foldToolRuns(host);
   }
 
   private collectPendingToolGroup(
@@ -933,6 +949,7 @@ export class StreamController {
         this.cancelPendingToolOutputRender(chunk.id);
         updateToolCallResult(chunk.id, existingToolCall, state.toolCallElements);
       }
+      this.foldSettledToolRuns();
 
       // Notify Obsidian vault so the file tree refreshes after Write/Edit/NotebookEdit
       if (!chunk.isError && !isBlocked && isEditTool(existingToolCall.name)) {
@@ -2112,6 +2129,7 @@ export class StreamController {
     this.progressBlocks.clear();
     this.activeProgressId = null;
     this.turnToolMessages.clear();
+    this.toolRunHosts.clear();
     this.currentTextPhase = undefined;
     state.currentContentEl = null;
     state.currentTextEl = null;

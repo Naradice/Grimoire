@@ -540,13 +540,36 @@ button.grimoire-tool-show-all {
     transform var(--grimoire-duration) var(--grimoire-ease);
 }
 
-.grimoire-tool-group > .grimoire-tool-group-header:hover .grimoire-tool-chevron {
+.grimoire-tool-group > .grimoire-tool-group-header:hover .grimoire-tool-chevron,
+.grimoire-tool-run > .grimoire-tool-run-header:hover .grimoire-tool-chevron {
   opacity: 0.7;
 }
 
-.grimoire-tool-group.expanded > .grimoire-tool-group-header .grimoire-tool-chevron {
+.grimoire-tool-group.expanded > .grimoire-tool-group-header .grimoire-tool-chevron,
+.grimoire-tool-run.expanded > .grimoire-tool-run-header .grimoire-tool-chevron {
   opacity: 0.7;
   transform: rotate(225deg);
+}
+
+/*
+ * A run of finished steps folded into one row (`toolRunFold.ts`). The row is a
+ * step on the same hairline as the steps around it, so a fold reads as one
+ * more step rather than as a box; opened, its steps hang one level in on their
+ * own line, the way a search group's queries do. The chevron is shown at rest,
+ * not only on hover: it is the only sign that the row holds more than it says.
+ */
+.grimoire-tool-run > .grimoire-tool-run-header .grimoire-tool-chevron {
+  opacity: 0.7;
+}
+
+.grimoire-tool-run-body {
+  display: grid;
+  gap: var(--grimoire-space-2);
+  padding-top: 1px;
+}
+
+.grimoire-tool-run-body.grimoire-hidden {
+  display: none;
 }
 
 .grimoire-tool-group-sub {
