@@ -1812,6 +1812,20 @@
         "diskFull": "磁盘空间不足。请释放空间后重试。",
         "configCorrupted": "配置文件已损坏。请检查 .claude/mcp.json。"
       }
+    },
+    "inboxBackend": {
+      "name": "收件箱存储后端",
+      "desc": "选择将人工收件箱条目保存在本地库文件（.grimoire/inbox/）中，还是与 wordstation 服务器同步。",
+      "local": "本地库文件",
+      "wordstation": "Wordstation 服务器"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation 服务器 URL",
+      "desc": "wordstation 服务器的基础 URL（例如 http://127.0.0.1:3840）。"
+    },
+    "wordstationToken": {
+      "name": "Wordstation 适配器令牌",
+      "desc": "为 Grimoire 适配器签发的 Bearer 令牌。保存在插件设置中，绝不会写入日志。"
     }
   },
   "plugin": {

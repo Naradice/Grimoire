@@ -204,6 +204,8 @@ export interface ContextEngineSettings {
  * `string` here.  The active provider casts internally when it needs
  * narrower types.
  */
+export type InboxBackendMode = 'local' | 'wordstation';
+
 export interface GrimoireSettings {
   // User preferences
   userName: string;
@@ -303,6 +305,12 @@ export interface GrimoireSettings {
    * sight. Off by default: a fleet of threads would make it noise.
    */
   humanInboxNotice: boolean;
+  /** Where human inbox items are stored: local vault files (`'local'`) or a wordstation server (`'wordstation'`). */
+  inboxBackend?: InboxBackendMode;
+  /** Base URL of the wordstation server when `inboxBackend === 'wordstation'`. */
+  wordstationUrl?: string;
+  /** Bearer adapter token for the wordstation server. Never logged or included in errors. */
+  wordstationToken?: string;
   deferMathRenderingDuringStreaming: boolean;
   chatViewPlacement: ChatViewPlacement;
 

@@ -1,0 +1,61 @@
+import type {
+  AskHumanArgs,
+  AskHumanOutcome,
+  ClarifyHumanRequestOutcome,
+  InboxStatusOutcome,
+  WithdrawHumanRequestOutcome,
+} from './askHuman';
+import type {
+  InboxDeliveryError,
+  InboxEntry,
+  InboxItem,
+  InboxOrigin,
+  UnreadableInboxRecord,
+} from './types';
+
+export type InboxChangeResult =
+  | { readonly ok: true; readonly item: InboxItem }
+  | { readonly ok: false; readonly reason: 'not-found' | 'not-open' | 'invalid' | 'unavailable'; readonly message: string };
+
+/**
+ * Storage-neutral port for the human inbox.
+ *
+ * Implemented by both the local vault-file store (`InboxStore`, `.grimoire/inbox/*.json`)
+ * and the remote wordstation adapter (`WordstationInboxStore`). Callers in `src/features/`
+ * and `src/main.ts` depend only on this interface so storage backends can be swapped
+ * without touching chat delivery, tool adapters, or UI components.
+ */
+export interface InboxBackend {
+  load(): Promise<void>;
+  isReady(): boolean;
+  entries(): InboxEntry[];
+  unreadable(): UnreadableInboxRecord[];
+  get(id: string): InboxItem | undefined;
+
+  onRegistered(listener: (item: InboxItem) => void): () => void;
+  onChange(listener: () => void): () => void;
+  /** Optional push hook for remote backends that receive delivery-ready events (e.g. SSE). */
+  onDeliveryReady?(listener: (itemId: string) => void): () => void;
+
+  register(args: AskHumanArgs, origin: InboxOrigin, today: string): Promise<AskHumanOutcome>;
+  withdraw(id: string, conversationId: string): Promise<WithdrawHumanRequestOutcome>;
+  clarify(id: string, conversationId: string, detail: string): Promise<ClarifyHumanRequestOutcome>;
+  recordAskBack(id: string, question: string): Promise<InboxChangeResult>;
+  answer(
+    id: string,
+    answer: { readonly optionId?: string; readonly text?: string },
+  ): Promise<InboxChangeResult>;
+  dismiss(id: string): Promise<InboxChangeResult>;
+
+  beginDelivery(id: string): Promise<InboxChangeResult>;
+  markDelivered(id: string): Promise<InboxChangeResult>;
+  markDeliveryFailed(id: string, error: InboxDeliveryError): Promise<InboxChangeResult>;
+  skipDelivery(id: string): Promise<InboxChangeResult>;
+
+  orphanConversation(conversationId: string): Promise<void>;
+  sweep(): Promise<string[]>;
+  childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome | Promise<InboxStatusOutcome>;
+
+  /** Releases timers and network connections on plugin unload or backend switch. */
+  dispose?(): void;
+}

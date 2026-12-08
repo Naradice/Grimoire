@@ -1812,6 +1812,20 @@
         "diskFull": "디스크가 가득 찼습니다. 공간을 확보한 후 다시 시도하세요.",
         "configCorrupted": "구성 파일이 손상되었습니다. .claude/mcp.json을 확인하세요."
       }
+    },
+    "inboxBackend": {
+      "name": "받은편지함 저장소 백엔드",
+      "desc": "사람 받은편지함 항목을 로컬 볼트 파일(.grimoire/inbox/)에 저장할지 wordstation 서버와 동기화할지 선택합니다.",
+      "local": "로컬 볼트 파일",
+      "wordstation": "Wordstation 서버"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation 서버 URL",
+      "desc": "wordstation 서버의 기본 URL입니다(예: http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Wordstation 어댑터 토큰",
+      "desc": "Grimoire 어댑터용 Bearer 토큰입니다. 플러그인 설정에 저장되며 로그에 기록되지 않습니다."
     }
   },
   "plugin": {

@@ -1812,6 +1812,20 @@
         "diskFull": "Datenträger voll. Gib Speicherplatz frei und versuche es erneut.",
         "configCorrupted": "Konfigurationsdatei ist beschädigt. Prüfe .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Posteingang-Speicherbackend",
+      "desc": "Wähle, ob Einträge des menschlichen Posteingangs lokal im Vault (.grimoire/inbox/) gespeichert oder mit einem wordstation-Server synchronisiert werden.",
+      "local": "Lokale Vault-Dateien",
+      "wordstation": "Wordstation-Server"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation-Server-URL",
+      "desc": "Basis-URL deines wordstation-Servers (z. B. http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Wordstation-Adapter-Token",
+      "desc": "Bearer-Token für den Grimoire-Adapter. Wird in den Plugin-Einstellungen gespeichert und niemals protokolliert."
     }
   },
   "plugin": {

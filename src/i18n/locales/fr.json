@@ -1812,6 +1812,20 @@
         "diskFull": "Disque plein. Libérez de l’espace et réessayez.",
         "configCorrupted": "Le fichier de configuration est corrompu. Vérifiez .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Backend de stockage de la boîte de réception",
+      "desc": "Choisissez si les éléments de la boîte de réception humaine sont enregistrés dans les fichiers locaux du coffre (.grimoire/inbox/) ou synchronisés avec un serveur wordstation.",
+      "local": "Fichiers locaux du coffre",
+      "wordstation": "Serveur Wordstation"
+    },
+    "wordstationUrl": {
+      "name": "URL du serveur Wordstation",
+      "desc": "URL de base de votre serveur wordstation (par exemple http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Jeton d’adaptateur Wordstation",
+      "desc": "Jeton Bearer délivré pour l’adaptateur Grimoire. Enregistré dans les paramètres du plugin et jamais écrit dans les journaux."
     }
   },
   "plugin": {

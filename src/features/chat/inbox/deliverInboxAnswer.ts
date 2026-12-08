@@ -7,7 +7,7 @@ import {
   transcriptHasInboxMarker,
 } from '../../../core/inbox/delivery';
 import { heldInboxItems, inboxDeliveryIsHeld, threadHasOpenInboxItems } from '../../../core/inbox/held';
-import type { InboxStore } from '../../../core/inbox/InboxStore';
+import type { InboxBackend } from '../../../core/inbox/InboxBackend';
 import { inboxItemAwaitsDelivery } from '../../../core/inbox/transitions';
 import type { InboxDeliveryError, InboxDeliveryState, InboxItem } from '../../../core/inbox/types';
 import { INBOX_LIMITS } from '../../../core/inbox/validation';
@@ -64,7 +64,7 @@ export interface InboxDeliveryView {
 
 /** What delivery needs from the plugin. */
 export interface InboxDeliveryHost {
-  readonly inbox: InboxStore | null;
+  readonly inbox: InboxBackend | null;
   getAllViews(): readonly InboxDeliveryView[];
   findConversationAcrossViews(conversationId: string): { view: InboxDeliveryView; tabId: string } | null;
   getConversationById(id: string): Promise<{ readonly messages: readonly InboxTranscriptMessage[] } | null>;
@@ -272,7 +272,7 @@ export class InboxDeliverer {
    * marker.
    */
   private async runMany(
-    store: InboxStore,
+    store: InboxBackend,
     conversationId: string,
     ids: readonly string[],
   ): Promise<Map<string, InboxDeliveryOutcome>> {
@@ -307,7 +307,7 @@ export class InboxDeliverer {
    * `outcomes`; what was sent is returned, to be watched.
    */
   private async begin(
-    store: InboxStore,
+    store: InboxBackend,
     ids: readonly string[],
     conversationId: string,
     outcomes: Map<string, InboxDeliveryOutcome>,
@@ -373,7 +373,7 @@ export class InboxDeliverer {
    * and a person decides — never a guess toward a second send.
    */
   private async settleInterrupted(
-    store: InboxStore,
+    store: InboxBackend,
     id: string,
     conversationId: string,
   ): Promise<InboxDeliveryOutcome | null> {
@@ -451,7 +451,7 @@ export class InboxDeliverer {
    * one message arrive together; each is settled by its own marker.
    */
   private async watch(
-    store: InboxStore,
+    store: InboxBackend,
     ids: readonly string[],
     tab: InboxDeliveryTab,
     sending: Promise<void>,
@@ -514,7 +514,7 @@ export class InboxDeliverer {
   }
 
   private async failAll(
-    store: InboxStore,
+    store: InboxBackend,
     ids: readonly string[],
     kind: InboxDeliveryError,
     error: unknown,
@@ -525,7 +525,7 @@ export class InboxDeliverer {
   }
 
   private async fail(
-    store: InboxStore,
+    store: InboxBackend,
     id: string,
     kind: InboxDeliveryError,
     error?: unknown,

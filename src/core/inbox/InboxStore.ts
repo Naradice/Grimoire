@@ -14,6 +14,7 @@ import type {
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
+import type { InboxBackend, InboxChangeResult } from './InboxBackend';
 import { summarizeChildInbox } from './inboxStatus';
 import { planInboxRegistration } from './registration';
 import { INBOX_RECORD_SCHEMA } from './schema';
@@ -48,9 +49,7 @@ export interface InboxStoreOptions {
   readonly newId?: () => string;
 }
 
-type ChangeResult =
-  | { readonly ok: true; readonly item: InboxItem }
-  | { readonly ok: false; readonly reason: 'not-found' | 'not-open' | 'invalid' | 'unavailable'; readonly message: string };
+type ChangeResult = InboxChangeResult;
 
 /**
  * The human inbox's records: one versioned file per item in `.grimoire/inbox/`.
@@ -65,7 +64,7 @@ type ChangeResult =
  * A record this build cannot read — a newer schema, or one that does not
  * decode — is listed with its path and never written, answered or deleted.
  */
-export class InboxStore {
+export class InboxStore implements InboxBackend {
   private readonly repository: VersionedRepository<InboxItem>;
   private readonly now: () => number;
   private readonly newId: () => string;

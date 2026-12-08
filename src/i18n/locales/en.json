@@ -1162,6 +1162,20 @@
       "name": "Notify on new inbox items",
       "desc": "Show a notice when a thread asks you something while the Inbox view is not in sight. Off by default: many threads make many notices."
     },
+    "inboxBackend": {
+      "name": "Inbox storage backend",
+      "desc": "Choose whether human inbox items are stored in local vault files (.grimoire/inbox/) or synced with a wordstation server.",
+      "local": "Local vault files",
+      "wordstation": "Wordstation server"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation server URL",
+      "desc": "Base URL of your wordstation server (for example http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Wordstation adapter token",
+      "desc": "Bearer token issued for the Grimoire adapter. Stored in plugin settings and never written to logs."
+    },
     "tabBarPosition": {
       "name": "Tab bar position",
       "desc": "Choose where to display tab badges and action buttons",

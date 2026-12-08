@@ -1162,6 +1162,20 @@
       "name": "受信箱の新しい項目を知らせる",
       "desc": "受信箱のビューが見えていないときに、スレッドから質問が来たら通知を出します。既定はオフ（スレッドが多いと通知も多くなるため）。"
     },
+    "inboxBackend": {
+      "name": "受信箱の保存先",
+      "desc": "受信箱のデータをローカル Vault ファイル（.grimoire/inbox/）に保存するか、wordstation サーバーと連携するかを選びます。",
+      "local": "ローカル Vault ファイル",
+      "wordstation": "Wordstation サーバー"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation サーバー URL",
+      "desc": "接続先 wordstation サーバーのベース URL（例：http://127.0.0.1:3840）。"
+    },
+    "wordstationToken": {
+      "name": "Wordstation アダプタートークン",
+      "desc": "Grimoire アダプター用の Bearer トークン。ログやエラーには出力されません。"
+    },
     "tabBarPosition": {
       "name": "タブバーの位置",
       "desc": "タブバッジとアクションボタンの表示位置を選択",
