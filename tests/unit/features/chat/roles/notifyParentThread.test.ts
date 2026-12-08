@@ -1,4 +1,5 @@
 import {
+  forgetFinishedChild,
   notifyAfterTurnEnded,
   notifyParentOfFinishedChild,
 } from '@/features/chat/roles/notifyParentThread';
@@ -38,14 +39,16 @@ function setup(options: {
     state,
     controllers: { inputController: { sendMessage }, conversationController: { switchTo } },
   };
-  const manager = { getAllTabs: () => (options.parentOpen === false ? [] : [parent]) };
+  /** The open tabs; a test closes or reopens the parent by changing it. */
+  const tabs: unknown[] = options.parentOpen === false ? [] : [parent];
+  const manager = { getAllTabs: () => tabs };
   const recordDebugLog = jest.fn();
   const plugin = { getAllViews: () => [{ getTabManager: () => manager }], recordDebugLog };
   const child = (title: string, parentId: string | undefined = conversationId) => ({
     title,
     role: { notePath: 'Roles/Developer.md', ...(parentId ? { parent: { conversationId: parentId } } : {}) },
   });
-  return { plugin, parent, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
+  return { plugin, parent, tabs, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
 }
 
 describe('telling a parent its children finished', () => {
@@ -196,5 +199,154 @@ describe('telling a parent its children finished', () => {
 
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0][0].content).toContain('"T-001", "T-002"');
+  });
+
+  describe('while the parent tab is being bound', () => {
+    /** A parent restored and never shown, whose loading the test finishes with `release`. */
+    function setupHeld() {
+      const held: { release: () => void } = { release: () => undefined };
+      const made = setup({
+        parentUnbound: true,
+        switchTo: (id: string) => new Promise<void>(resolve => {
+          held.release = () => {
+            made.parent.state.currentConversationId = id;
+            resolve();
+          };
+        }),
+      });
+      return { ...made, held };
+    }
+
+    it('says nothing when the finished child is closed meanwhile', async () => {
+      const { plugin, sendMessage, child, held } = setupHeld();
+      // A child tab has an id, which closing it forgets the notice by.
+      const finished = { ...child('T-001'), id: 'tab-child-1' };
+
+      notifyParentOfFinishedChild(plugin as never, finished as never);
+      await jest.advanceTimersByTimeAsync(2000);
+      forgetFinishedChild(finished as never);
+      held.release();
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('says nothing when the parent tab is closed meanwhile', async () => {
+      const { plugin, tabs, sendMessage, child, held } = setupHeld();
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+      tabs.length = 0;
+      held.release();
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('waits for the parent\'s own turn to end when it starts one meanwhile', async () => {
+      const { plugin, parent, sendMessage, child, held } = setupHeld();
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+      parent.state.isStreaming = true;
+      held.release();
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      parent.state.isStreaming = false;
+      notifyAfterTurnEnded(plugin as never, parent as never);
+      await jest.advanceTimersByTimeAsync(2000);
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain('"T-001"');
+    });
+
+    it('keeps the notice when loading returns without binding the tab', async () => {
+      const { plugin, parent, sendMessage, switchTo, recordDebugLog, child, conversationId } = setup({
+        parentUnbound: true,
+        switchTo: async () => undefined,
+      });
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+
+      expect(switchTo).toHaveBeenCalledTimes(1);
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(recordDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'threads.parentNoticeNotBound',
+        level: 'warn',
+      }));
+
+      switchTo.mockImplementation(async (id: string) => {
+        parent.state.currentConversationId = id;
+      });
+      notifyParentOfFinishedChild(plugin as never, child('T-002') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain('"T-001", "T-002"');
+      expect(parent.state.currentConversationId).toBe(conversationId);
+    });
+
+    it('gives up on loading that never returns, keeps the notice, and tries again at the next chance', async () => {
+      const { plugin, parent, sendMessage, switchTo, recordDebugLog, child, conversationId } = setup({
+        parentUnbound: true,
+        switchTo: () => new Promise<void>(() => undefined),
+      });
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(recordDebugLog).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(60_000);
+
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(recordDebugLog).toHaveBeenCalledWith(expect.objectContaining({
+        event: 'threads.parentNoticeNotBound',
+        level: 'warn',
+      }));
+
+      // The parent is no longer held as binding: the next chance loads it again.
+      switchTo.mockImplementation(async (id: string) => {
+        parent.state.currentConversationId = id;
+      });
+      notifyParentOfFinishedChild(plugin as never, child('T-002') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+
+      expect(switchTo).toHaveBeenCalledTimes(2);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain('"T-001", "T-002"');
+      expect(parent.state.currentConversationId).toBe(conversationId);
+    });
+
+    it('sends into the tab open for the parent now, when its tab was closed and reopened meanwhile', async () => {
+      const { plugin, tabs, sendMessage, child, conversationId, held } = setupHeld();
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+
+      // Closed and opened again on the same conversation: a new tab, already loaded.
+      const reopenedSend = jest.fn(async (_options: { content: string }) => undefined);
+      const reopened = {
+        id: 'tab-parent-reopened',
+        conversationId,
+        state: {
+          currentConversationId: conversationId as string | null,
+          isStreaming: false,
+          isSwitchingConversation: false,
+          isCreatingConversation: false,
+        },
+        controllers: {
+          inputController: { sendMessage: reopenedSend },
+          conversationController: { switchTo: jest.fn(async () => undefined) },
+        },
+      };
+      tabs.splice(0, tabs.length, reopened);
+      held.release();
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(reopenedSend).toHaveBeenCalledTimes(1);
+      expect(reopenedSend.mock.calls[0][0].content).toContain('"T-001"');
+    });
   });
 });
