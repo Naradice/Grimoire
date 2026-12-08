@@ -494,6 +494,26 @@ describe('InboxStore', () => {
       expect(store.childStatus('conv-pm', second.cursor).text).toMatch(/^No change since/);
     });
 
+    it('does not repeat talk already shown when the item changes after the cursor (T-094)', async () => {
+      const { store, advance } = await asked();
+      await store.clarify('item-0', 'conv-dev', 'A: B skips the retry.');
+      const first = store.childStatus('conv-pm', `${T0 - 1};`);
+      expect(first.text).toContain('A: B skips the retry.');
+
+      advance(1);
+      await store.clarify('item-0', 'conv-dev', 'B: it fails at once.');
+      const second = store.childStatus('conv-pm', first.cursor);
+      expect(second.text).toContain('B: it fails at once.');
+      expect(second.text).not.toContain('A: B skips the retry.');
+
+      advance(1);
+      await store.answer('item-0', { optionId: 'b' });
+      const third = store.childStatus('conv-pm', second.cursor);
+      expect(third.text).toMatch(/answered/);
+      expect(third.text).not.toContain('skips the retry');
+      expect(third.text).not.toContain('fails at once');
+    });
+
     it('reads the clarifications back at the next start', async () => {
       const env = await asked();
       await env.store.recordAskBack('item-0', 'What is B?');

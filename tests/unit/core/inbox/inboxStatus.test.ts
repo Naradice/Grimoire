@@ -124,7 +124,7 @@ describe('summarizeChildInbox', () => {
 
       expect(second.text).toContain('B skips the retry.');
       expect(second.text).not.toMatch(/^i2 /m);
-      expect(second.cursor).toBe(`${AT};i1@2,i2@1`);
+      expect(second.cursor).toBe(`${AT};i1@2,i2@1;i1=1`);
       expect(summarizeChildInbox(after, 'conv-pm', second.cursor, NOW).text).toBe(`No change since ${AT}.`);
     });
 
@@ -157,6 +157,77 @@ describe('summarizeChildInbox', () => {
       const result = summarizeChildInbox([{ ...entry('i1', AT), revision: 1 }], 'conv-pm', 'not a cursor', NOW);
 
       expect(result.text).toMatch(/^i1 /m);
+    });
+  });
+
+  describe('talk already shown is not shown again (T-094)', () => {
+    const T = NOW - 1000;
+    const said = (text: string, at: number): InboxClarification => ({ by: 'thread', text, at });
+    const talkOf = (text: string): string[] => text.split('\n').filter(line => line.startsWith('  '));
+    const A = said('A was explained.', T);
+    const B = said('B was explained.', T + 1);
+
+    /** A cursor from before `t` shows A and moves to `t`. */
+    function shownA(): string {
+      const first = summarizeChildInbox([{ ...entry('i1', T, { clarifications: [A] }), revision: 1 }], 'conv-pm', T - 10, NOW);
+      expect(talkOf(first.text)).toEqual([expect.stringContaining('A was explained.')]);
+      return first.cursor;
+    }
+
+    it('shows only the new talk B when it is added after the cursor', () => {
+      const cursor = shownA();
+      const later = [{ ...entry('i1', T + 1, { clarifications: [A, B] }), revision: 2 }];
+
+      const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('B was explained.')]);
+      expect(summarizeChildInbox(later, 'conv-pm', second.cursor, NOW).text).toBe(`No change since ${T + 1}.`);
+    });
+
+    it('shows no talk when only the status changed after the cursor', () => {
+      const cursor = shownA();
+      const later = [{
+        ...entry('i1', T + 1, { clarifications: [A], status: 'answered', answer: { optionId: 'a', answeredAt: T + 1 } }),
+        revision: 2,
+      }];
+
+      const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
+
+      expect(second.text).toMatch(/^i1 .* answered /m);
+      expect(talkOf(second.text)).toEqual([]);
+    });
+
+    it('shows only the new talk said in the same millisecond as the talk already shown', () => {
+      const cursor = shownA();
+      const again = said('More in the same millisecond.', T);
+      const later = [{ ...entry('i1', T, { clarifications: [A, again] }), revision: 2 }];
+
+      const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('More in the same millisecond.')]);
+    });
+
+    it('still shows talk of an item shown on an earlier page once it changes later', () => {
+      // i1 is shown on the first call; a later page carries it again with new talk.
+      const cursor = shownA();
+      const others = Array.from({ length: 3 }, (_, index) => ({ ...entry(`o${index}`, T + 1 + index), revision: 1 }));
+      const later = [...others, { ...entry('i1', T + 10, { clarifications: [A, B] }), revision: 2 }];
+
+      const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('B was explained.')]);
+    });
+
+    it('keeps the cursor short: it forgets what was shown once the cursor has moved past it', () => {
+      const cursor = shownA();
+      const later = [
+        { ...entry('i1', T, { clarifications: [A] }), revision: 1 },
+        { ...entry('i2', T + 50), revision: 1 },
+      ];
+
+      const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
+
+      expect(second.cursor).toBe(`${T + 50};i2@1`);
     });
   });
 

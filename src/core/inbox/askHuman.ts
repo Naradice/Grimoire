@@ -60,9 +60,11 @@ export interface HumanAsker {
 export interface InboxStatusOutcome {
   readonly text: string;
   /**
-   * Opaque to the caller: pass it back as it is. `<ms>;<id>@<revision>,…`,
-   * the newest change shown and what was already shown at that millisecond
-   * (T-090). A bare number from an older build is still read.
+   * Opaque to the caller: pass it back as it is. `<ms>;<id>@<revision>,…[;<id>=<n>,…]`,
+   * the newest change shown, what was already shown at that millisecond
+   * (T-090), and how much talk of an item was shown while time alone would
+   * repeat it (T-094). A bare number or a cursor without the last part from
+   * an older build is still read.
    */
   readonly cursor: string;
 }

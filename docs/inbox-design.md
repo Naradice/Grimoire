@@ -329,7 +329,7 @@ pushed to it.
 |---|---|
 | Name | `mcp__grimoire__inbox_status`, read-only, same `grimoire` server |
 | Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
-| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…`, the newest change shown and the items already seen at that millisecond; an older build's bare number is still read, showing that millisecond again; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
+| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…[;<id>=<n>,…]`, the newest change shown, the items already seen at that millisecond, and how much of an item's talk was already shown (T-094); an older build's bare number is still read, showing that millisecond again; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
 | Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations said after the cursor (§6.7). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond, and not before an item whose talk, said before the page's cursor, the next page would no longer show — so it may hold fewer, or in that rare case more. No `detail`, no links, no option descriptions: the child that asked has those. |
 | Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
@@ -697,6 +697,13 @@ Two writes can still share a millisecond, so the cursor also names the items (`i
 had seen at its millisecond: an item saved again in that millisecond — an explanation recorded
 right after the parent took the cursor — has a new revision and is shown on the next call, and
 one not changed again is not (T-090).
+Talk already shown is not shown again when its item changes later — a new explanation, or only a
+new status (T-094). Talk is only ever appended (`addInboxClarification`; nothing removes or reorders
+it), so the cursor counts, per item, how much talk it has shown (`id=n`) and the next call shows only
+what comes after. The count is kept only while time alone would repeat that talk — while some of it
+is timed at the cursor's millisecond or later — so it names only items with talk at or after the cursor's
+millisecond, and the cursor stays short. A count larger than the item's talk, a part it cannot read, or a
+cursor from an older build falls back to time: said twice rather than lost.
 
 ## 7. Storage
 
