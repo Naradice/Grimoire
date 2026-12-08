@@ -184,9 +184,16 @@ function openingsOf(plugin: object): Map<string, { readonly done: Promise<void> 
 const stillOpeningSaid = new WeakMap<object, Map<string, number>>();
 
 /**
- * Says the conversation is still opening, unless that was said within
- * `OPEN_WAIT_MS`: waiting for a mounting and waiting for the opening that
- * waits for it give up at about the same time, and one Notice is enough.
+ * How long the still-opening Notice stays, and how long after it another
+ * giving up on the same conversation shares it rather than adding its own.
+ */
+const STILL_OPENING_NOTICE_MS = 5_000;
+
+/**
+ * Says the conversation is still opening, unless that is on screen already
+ * (said within `STILL_OPENING_NOTICE_MS`): waiting for a mounting and waiting
+ * for the opening that waits for it give up at about the same time, and one
+ * Notice is enough. A click that gives up later is told again.
  */
 function sayStillOpening(plugin: object, conversationId: string): void {
   let said = stillOpeningSaid.get(plugin);
@@ -196,9 +203,9 @@ function sayStillOpening(plugin: object, conversationId: string): void {
   }
   const now = Date.now();
   const last = said.get(conversationId);
-  if (last !== undefined && now - last < OPEN_WAIT_MS) return;
+  if (last !== undefined && now - last < STILL_OPENING_NOTICE_MS) return;
   said.set(conversationId, now);
-  new Notice(t('chat.ui.tabs.openStillLoading'));
+  new Notice(t('chat.ui.tabs.openStillLoading'), STILL_OPENING_NOTICE_MS);
 }
 
 const TIMED_OUT = Symbol('timedOut');
@@ -228,6 +235,25 @@ function firstTabOf(mounts: readonly Promise<TabData | null>[]): Promise<TabData
       mount.then(tab => (tab ? resolve(tab) : none()), none);
     }
   });
+}
+
+/** The first of the values that is not `null`; `null` when none is. */
+function firstOf<T>(values: readonly Promise<T | null>[]): Promise<T | null> {
+  return new Promise(resolve => {
+    let left = values.length;
+    for (const value of values) {
+      void value.then(found => {
+        if (found) resolve(found);
+        else if (--left === 0) resolve(null);
+      });
+    }
+  });
+}
+
+/** A manager holding a conversation, and its view when that is another view. */
+interface TabHolder {
+  manager: TabManager;
+  view: TabManagerViewHost | null;
 }
 
 export class TabManager implements TabManagerInterface {
@@ -685,16 +711,23 @@ export class TabManager implements TabManagerInterface {
     const ordered = [...snapshots].sort((a, b) => a.index - b.index);
 
     for (const snapshot of ordered) {
-      const tab = await this.createTab(snapshot.conversationId, snapshot.tabId, {
-        activate: false,
-        bypassTabLimit: true,
-        draftModel: snapshot.draftModel ?? undefined,
-        draftSettings: snapshot.draftSettings ?? undefined,
-        orchestratorMode: snapshot.orchestratorMode,
-        role: snapshot.role,
-        projectId: snapshot.projectId,
-        titleOverride: snapshot.titleOverride,
-      });
+      const ended = snapshot.conversationId ? await this.beginBringingBack(snapshot.conversationId) : null;
+      if (snapshot.conversationId && !ended) continue;
+      let tab: TabData | null;
+      try {
+        tab = await this.createTab(snapshot.conversationId, snapshot.tabId, {
+          activate: false,
+          bypassTabLimit: true,
+          draftModel: snapshot.draftModel ?? undefined,
+          draftSettings: snapshot.draftSettings ?? undefined,
+          orchestratorMode: snapshot.orchestratorMode,
+          role: snapshot.role,
+          projectId: snapshot.projectId,
+          titleOverride: snapshot.titleOverride,
+        });
+      } finally {
+        ended?.();
+      }
       if (!tab) continue;
 
       tab.dom.inputEl.value = snapshot.inputValue;
@@ -708,6 +741,29 @@ export class TabManager implements TabManagerInterface {
     }
     this.callbacks.onTabOrderChanged?.();
     return restored;
+  }
+
+  /**
+   * Begins bringing back a closed tab's conversation, as an opening of it: the
+   * returned function ends that, and an opening begun meanwhile waits for it
+   * and shows its tab. `null` when it is not to be mounted again here: an
+   * opening of it under way did not end within its limit, or a tab here or in
+   * another view holds it or is mounting it (§2).
+   */
+  private async beginBringingBack(conversationId: string): Promise<(() => void) | null> {
+    const underWay = openingsOf(this.plugin);
+    const deadline = Date.now() + OPEN_WAIT_MS;
+    for (let before = underWay.get(conversationId); before; before = underWay.get(conversationId)) {
+      if (await within(before.done, Math.max(0, deadline - Date.now())) === TIMED_OUT) return null;
+    }
+    if (this.holdersOf(conversationId).length > 0) return null;
+    let ended: () => void = () => undefined;
+    const opening = { done: new Promise<void>(resolve => { ended = resolve; }) };
+    underWay.set(conversationId, opening);
+    return () => {
+      if (underWay.get(conversationId) === opening) underWay.delete(conversationId);
+      ended();
+    };
   }
 
   async renameTab(tabId: TabId, title: string): Promise<void> {
@@ -1476,35 +1532,58 @@ export class TabManager implements TabManagerInterface {
 
   /**
    * Shows the tab that holds or is mounting the conversation, in this view or
-   * another; `false` when none does, or the mounting gave no tab or failed.
+   * another; `false` when none does, or every mounting gave no tab or failed.
+   * A mounting that gave no tab does not end the wait while another view's
+   * mounting of it is still going: all that hold it are looked at again (§2).
    * A mounting that has not given its tab by `deadline` (the opening's limit,
    * `OPEN_WAIT_MS`) is said so and counts as shown: a second tab is not opened
-   * beside it (§2).
+   * beside it.
    */
   private async showTabHeldElsewhere(conversationId: string, deadline: number): Promise<boolean> {
-    const holders: { manager: TabManager; view: TabManagerViewHost | null }[] = [
+    for (;;) {
+      const holders = this.holdersOf(conversationId);
+      if (holders.length === 0) return false;
+      for (const holder of holders) {
+        const tab = holder.manager.findTabHolding(conversationId);
+        if (tab) {
+          await this.showHeldTab(holder, tab);
+          return true;
+        }
+      }
+      const mounts = holders.flatMap(holder => {
+        const mounted = holder.manager.whenMounted(conversationId);
+        return mounted ? [mounted.then(tab => (tab ? { holder, tab } : null))] : [];
+      });
+      if (mounts.length === 0) return false;
+      const waited = await within(firstOf(mounts), Math.max(0, deadline - Date.now()));
+      if (waited === TIMED_OUT) {
+        sayStillOpening(this.plugin, conversationId);
+        return true;
+      }
+      if (waited && waited.holder.manager.getTab(waited.tab.id)) {
+        await this.showHeldTab(waited.holder, waited.tab);
+        return true;
+      }
+      // Each mounting looked at gave no tab and has ended: those that hold it
+      // now, a mounting begun meanwhile among them, are looked at again.
+    }
+  }
+
+  /** The managers holding the conversation, this one first. */
+  private holdersOf(conversationId: string): TabHolder[] {
+    const holders: TabHolder[] = [
       { manager: this, view: null },
       ...this.plugin.getAllViews()
         .filter(view => view !== this.view)
         .map(view => ({ manager: view.getTabManager(), view }))
         .filter((holder): holder is { manager: TabManager; view: typeof holder.view } => holder.manager !== null),
     ];
-    const holder = holders.find(candidate => candidate.manager.holdsConversation(conversationId));
-    if (!holder) return false;
+    return holders.filter(holder => holder.manager.holdsConversation(conversationId));
+  }
+
+  private async showHeldTab(holder: TabHolder, tab: TabData): Promise<void> {
     if (holder.view) await revealWorkspaceLeaf(this.plugin.app.workspace, holder.view.leaf);
-    let tab = holder.manager.findTabHolding(conversationId);
-    if (!tab) {
-      const mounted = holder.manager.whenMounted(conversationId);
-      const waited = mounted ? await within(mounted, Math.max(0, deadline - Date.now())) : null;
-      if (waited === TIMED_OUT) {
-        sayStillOpening(this.plugin, conversationId);
-        return true;
-      }
-      tab = waited;
-    }
-    if (!tab || !holder.manager.getTab(tab.id)) return false;
     await holder.manager.switchToTab(tab.id);
-    return true;
   }
 
   private isHeldByAnotherView(conversationId: string): boolean {
@@ -1552,8 +1631,12 @@ export class TabManager implements TabManagerInterface {
       // Create tabs from persisted state with error handling.
       for (const [tabIndex, tabState] of state.openTabs.entries()) {
         // Every view restores from the one saved state. A conversation another
-        // view already holds, or is opening now, stays there (§2).
-        if (tabState.conversationId && this.isHeldByAnotherView(tabState.conversationId)) {
+        // view already holds, or is opening now, stays there (§2); so does one
+        // an opening under way is about to mount, here or there.
+        if (tabState.conversationId && (
+          this.isHeldByAnotherView(tabState.conversationId)
+          || openingsOf(this.plugin).has(tabState.conversationId)
+        )) {
           this.recordRestoreEvent('tab.skipped', {
             hasConversation: true,
             reason: 'open_in_another_view',

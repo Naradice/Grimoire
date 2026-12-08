@@ -65,8 +65,21 @@ function isParentHeld(plugin: GrimoirePlugin, parentConversationId: string): boo
   return plugin.getAllViews().some(view => view.getTabManager()?.holdsConversation(parentConversationId) ?? false);
 }
 
-/** Parents kept for a view opening them again, waiting for that tab to be mounted. */
-const awaitingMount = new Set<string>();
+/**
+ * Parents kept for a view opening them again, waiting for that tab to be
+ * mounted, per plugin: a plugin unloaded with a mounting that never returned
+ * takes its entries with it.
+ */
+const awaitingMountByPlugin = new WeakMap<object, Set<string>>();
+
+function awaitingMountOf(plugin: object): Set<string> {
+  let awaiting = awaitingMountByPlugin.get(plugin);
+  if (!awaiting) {
+    awaiting = new Set();
+    awaitingMountByPlugin.set(plugin, awaiting);
+  }
+  return awaiting;
+}
 
 /**
  * Keeps the notice for a parent a view is opening again, and tries again once
@@ -78,6 +91,7 @@ function keepForReopenedParent(plugin: GrimoirePlugin, parentConversationId: str
     pending.delete(parentConversationId);
     return;
   }
+  const awaitingMount = awaitingMountOf(plugin);
   if (awaitingMount.has(parentConversationId)) return;
   const mounted = plugin.getAllViews()
     .map(view => view.getTabManager()?.whenMounted(parentConversationId) ?? null)

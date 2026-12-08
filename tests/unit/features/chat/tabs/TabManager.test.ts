@@ -5,6 +5,7 @@ import { ConversationController } from '@/features/chat/controllers/Conversation
 import { bindTabToConversation } from '@/features/chat/tabs/bindTabToConversation';
 import { TabManager } from '@/features/chat/tabs/TabManager';
 import {
+  type ClosedTabSnapshot,
   type PersistedTabManagerState,
   type TabManagerCallbacks,
 } from '@/features/chat/tabs/types';
@@ -1612,6 +1613,24 @@ describe('TabManager - restoring in two views', () => {
     expect(second.getTabCount()).toBeGreaterThan(0);
   });
 
+  it('leaves out a conversation an opening under way in another view is about to mount', async () => {
+    const { first, second } = twoViews();
+    await first.restoreState({ openTabs: [], activeTabId: null });
+    // The opening stops before its createTab, showing the project.
+    let release: () => void = () => undefined;
+    jest.spyOn(first as any, 'showProjectOfConversation')
+      .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+
+    const opening = first.openConversation('conv-a', { preferNewTab: true });
+    await Promise.resolve();
+    await second.restoreState(saved);
+    release();
+    await opening;
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(holding([first, second], 'conv-b')).toBe(1);
+  });
+
   it('still restores a conversation whose tab in another view has closed', async () => {
     const { first, second } = twoViews();
     await first.restoreState(saved);
@@ -1753,6 +1772,61 @@ describe('TabManager - restoring in two views', () => {
       expect(first.getActiveTabId()).toBe('tab-a');
     });
 
+    it('waits for another view mounting it when the mounting in this view fails', async () => {
+      const { first, second } = twoViews();
+      const plugin = (first as any).plugin;
+      let releaseFirst: () => void = () => undefined;
+      let failSecond: () => void = () => undefined;
+      plugin.getConversationById
+        .mockImplementationOnce((id: string) => new Promise(resolve => {
+          releaseFirst = () => resolve({ id, messages: [] });
+        }))
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          failSecond = () => reject(new Error('read failed'));
+        }));
+
+      // Both views are mounting conv-a (a restore, an inbox answer resuming it).
+      const inFirst = first.createTab('conv-a', 'tab-a', { activate: false });
+      const inSecond = second.createTab('conv-a', 'tab-b', { activate: false });
+      const opening = second.openConversation('conv-a', { preferNewTab: true });
+      await Promise.resolve();
+      failSecond();
+      await expect(inSecond).rejects.toThrow('read failed');
+      // Not opened anew while the first view's mounting is still going.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      releaseFirst();
+      await opening;
+      await inFirst;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(plugin.app.workspace.revealLeaf).toHaveBeenCalledWith({ id: 'leaf-1' });
+      expect(first.getActiveTabId()).toBe('tab-a');
+    });
+
+    it('opens it anew when the mountings in both views fail', async () => {
+      const { first, second } = twoViews();
+      const plugin = (first as any).plugin;
+      plugin.getConversationById
+        .mockImplementationOnce(async () => {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          throw new Error('read failed');
+        })
+        .mockImplementationOnce(async () => {
+          await Promise.resolve();
+          throw new Error('read failed');
+        });
+
+      const inFirst = first.createTab('conv-a', 'tab-a', { activate: false });
+      const inSecond = second.createTab('conv-a', 'tab-b', { activate: false });
+      const opening = second.openConversation('conv-a', { preferNewTab: true });
+      await expect(inSecond).rejects.toThrow('read failed');
+      await expect(inFirst).rejects.toThrow('read failed');
+      await opening;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(second.getAllTabs().some(tab => tab.conversationId === 'conv-a')).toBe(true);
+    });
+
     describe('when the mounting in another view does not return', () => {
       beforeEach(() => jest.useFakeTimers());
       afterEach(() => jest.useRealTimers());
@@ -1830,6 +1904,28 @@ describe('TabManager - restoring in two views', () => {
         expect(holding([first, second], 'conv-a')).toBe(1);
       });
 
+      it('says it is still opening to each click that gives up apart from the others', async () => {
+        const { first, second } = twoViews();
+        await second.restoreState({ openTabs: [], activeTabId: null });
+        const plugin = (first as any).plugin;
+        plugin.getConversationById.mockImplementationOnce(() => new Promise(() => undefined));
+        (Notice as unknown as jest.Mock).mockClear();
+
+        void first.createTab('conv-a', 'tab-a', { activate: false });
+        let gaveUp = 0;
+        void second.openConversation('conv-a', { preferNewTab: true }).then(() => { gaveUp += 1; });
+        await jest.advanceTimersByTimeAsync(20_000);
+        // A second click while the first still waits.
+        void second.openConversation('conv-a', { preferNewTab: true }).then(() => { gaveUp += 1; });
+        await jest.advanceTimersByTimeAsync(40_000);
+        expect(gaveUp).toBe(1);
+        expect(Notice).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(20_000);
+
+        expect(gaveUp).toBe(2);
+        expect(Notice).toHaveBeenCalledTimes(2);
+      });
+
       it('says once that it is still opening when the opening and a caller waiting for it both give up', async () => {
         const { first, second } = twoViews();
         await second.restoreState({ openTabs: [], activeTabId: null });
@@ -1850,6 +1946,114 @@ describe('TabManager - restoring in two views', () => {
         expect(Notice).toHaveBeenCalledTimes(1);
       });
     });
+  });
+});
+
+describe('TabManager - bringing back closed tabs in two views', () => {
+  function twoViews() {
+    jest.clearAllMocks();
+    mockCreateTab.mockImplementation((opts: any) => createMockTabData({
+      id: opts.tabId ?? `blank-${Math.random()}`,
+      conversationId: opts.conversation?.id ?? null,
+    }));
+    const views: any[] = [];
+    const plugin = createMockPlugin({
+      getConversationById: jest.fn(async (id: string) => {
+        await Promise.resolve();
+        return { id, messages: [] };
+      }),
+      getAllViews: () => views,
+    });
+    const make = (leafId: string): TabManager => {
+      const view: any = { leaf: { id: leafId }, getTabManager: () => manager };
+      const manager: TabManager = new TabManager(plugin, createMockMcpManager(), createMockEl(), view);
+      views.push(view);
+      return manager;
+    };
+    return { plugin, first: make('leaf-1'), second: make('leaf-2') };
+  }
+
+  function holding(managers: TabManager[], conversationId: string): number {
+    return managers.flatMap(manager => manager.getAllTabs())
+      .filter(tab => tab.conversationId === conversationId).length;
+  }
+
+  function closed(tabId: string, conversationId: string | null): ClosedTabSnapshot {
+    return {
+      tabId,
+      index: 0,
+      title: 'Closed',
+      wasActive: false,
+      conversationId,
+      draftModel: null,
+      draftSettings: null,
+      titleOverride: null,
+      orchestratorMode: false,
+      projectId: null,
+      inputValue: '',
+    };
+  }
+
+  it('does not bring back a conversation another view has opened since', async () => {
+    const { first, second } = twoViews();
+    await second.openConversation('conv-a', { preferNewTab: true });
+
+    const restored = await first.restoreClosedTabs([closed('tab-a', 'conv-a'), closed('tab-n', null)]);
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(restored.map(tab => tab.id)).toEqual(['tab-n']);
+  });
+
+  it('does not bring back a conversation another view is still mounting', async () => {
+    const { first, second } = twoViews();
+
+    const mounting = second.createTab('conv-a', 'tab-x', { activate: false });
+    const restored = await first.restoreClosedTabs([closed('tab-a', 'conv-a')]);
+    await mounting;
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(restored).toEqual([]);
+  });
+
+  it('waits for an opening of the conversation under way, and does not open it a second time', async () => {
+    const { first, second } = twoViews();
+    // The opening stops before its createTab, showing the project.
+    let release: () => void = () => undefined;
+    jest.spyOn(second as any, 'showProjectOfConversation')
+      .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+
+    const opening = second.openConversation('conv-a', { preferNewTab: true });
+    await Promise.resolve();
+    const restoring = first.restoreClosedTabs([closed('tab-a', 'conv-a')]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release();
+    await opening;
+    const restored = await restoring;
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(restored).toEqual([]);
+  });
+
+  it('has an opening begun while it brings a conversation back show that tab', async () => {
+    const { first, second } = twoViews();
+
+    const restoring = first.restoreClosedTabs([closed('tab-a', 'conv-a')]);
+    const opening = second.openConversation('conv-a', { preferNewTab: true });
+    const restored = await restoring;
+    await opening;
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(restored.map(tab => tab.id)).toEqual(['tab-a']);
+    expect(first.getActiveTabId()).toBe('tab-a');
+  });
+
+  it('still brings back a conversation no view holds', async () => {
+    const { first, second } = twoViews();
+
+    const restored = await first.restoreClosedTabs([closed('tab-a', 'conv-a')]);
+
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(restored.map(tab => tab.id)).toEqual(['tab-a']);
   });
 });
 
