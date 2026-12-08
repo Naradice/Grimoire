@@ -306,6 +306,18 @@ export interface TabData {
    */
   execution: ChatTabExecution | null;
 
+  /**
+   * Restored at start and not shown yet, so its projection has not been opened.
+   *
+   * Opening a conversation's projection reads its file and draws every message,
+   * which for a workspace of thirty tabs was most of the start. A restored tab
+   * nobody is looking at keeps only its heading until it is bound — shown, or
+   * loaded by an inbox answer or a child's notice (`bindTabToConversation`) —
+   * and binding is what opens it. Never saved: a restart restores every tab
+   * this way again.
+   */
+  projectionDeferred?: boolean;
+
   /** Whether this tab should ask the provider to produce parallel-worker plans. */
   orchestratorMode: boolean;
 
