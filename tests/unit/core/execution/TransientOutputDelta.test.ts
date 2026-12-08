@@ -39,6 +39,8 @@ const BACKEND_ID = executionBackendId('provider-fake');
 const SESSION_ID = executionSessionId(`es-${'1'.repeat(32)}`);
 const INSTANCE_ID = sessionInstanceId(`si-${'1'.repeat(32)}`);
 const RUN_ID = runId(`run-${'1'.repeat(32)}`);
+/** How many event-loop turns a "slow" control write takes; see its test. */
+const SLOW_WRITE_TURNS = 5;
 
 function delivery(deliveryId: string, event: ExecutionEvent): ProviderExecutionEvent {
   return {
@@ -294,8 +296,16 @@ describe('transient output deltas', () => {
         requestRef: 'opaque-request',
       });
       const swap = storage.compareAndSwap.bind(storage);
+      // Slow, measured in turns of the event loop rather than milliseconds: the
+      // emitter below yields once per event, and every control write yields
+      // several times, so the run stream falls behind exactly as it does with a
+      // synced folder. A `setTimeout(resolve, 1)` here meant the same thing but
+      // cost a Windows timer tick (about 15ms) per write, and under a loaded
+      // parallel run the test outlived its 60-second timeout.
       storage.compareAndSwap = async (...args) => {
-        await new Promise(resolve => setTimeout(resolve, 1));
+        for (let turn = 0; turn < SLOW_WRITE_TURNS; turn += 1) {
+          await new Promise(resolve => setImmediate(resolve));
+        }
         return swap(...args);
       };
 

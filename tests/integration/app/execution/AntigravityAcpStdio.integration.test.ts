@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { removeTemporaryDirectory } from '@test/helpers/removeTemporaryDirectory';
 
 import { NodeManagedAcpProcessLauncher } from '@/app/execution/acp/NodeManagedAcpProcessLauncher';
 import { AcpJsonRpcTransport } from '@/providers/acp/AcpJsonRpcTransport';
@@ -36,7 +38,11 @@ it('round-trips UTF-8 through the Antigravity ACP launch path before stdin close
     transport?.dispose();
     await launcher.dispose();
     requests.dispose();
-    rmSync(cwd, { recursive: true, force: true });
+    // Waited for rather than removed once: see `removeTemporaryDirectory`.
+    // Under a loaded parallel run Windows still held this directory just after
+    // the launcher had confirmed its process gone, and the test failed with
+    // EPERM in cleanup after its assertion had passed.
+    await removeTemporaryDirectory(cwd);
   }
 }, 90_000);
 
@@ -56,7 +62,7 @@ describePosix('POSIX ACP launch', () => {
       });
     } finally {
       await launcher.dispose();
-      rmSync(cwd, { recursive: true, force: true });
+      await removeTemporaryDirectory(cwd);
     }
   });
 });

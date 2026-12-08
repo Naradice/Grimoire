@@ -406,7 +406,11 @@ describe('GrimoireSettingTab settings hub', () => {
 
     const providerTab = settingEl.querySelectorAll('.grimoire-settings-tab')[1];
     providerTab.dispatchEvent('click');
-    await new Promise(resolve => window.setTimeout(resolve, 50));
+    // Waited for rather than slept through: the Providers tab renders behind
+    // two nested `requestAnimationFrame` calls (two chained macrotasks in the
+    // test environment), which under a loaded parallel run do not reliably
+    // land inside a fixed 50ms. See the "renders each top-level tab once" test.
+    await waitFor(() => settingEl.querySelectorAll('.grimoire-settings-provider-card-name').length > 0);
 
     const providerNames = Array.from<any>(
       settingEl.querySelectorAll('.grimoire-settings-provider-card-name'),

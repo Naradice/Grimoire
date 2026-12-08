@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+import { removeTemporaryDirectory } from './removeTemporaryDirectory';
 
 /**
  * Takes a wire recording from a real ACP CLI.
@@ -26,6 +28,12 @@ export interface AcpWireRecordingOptions {
   readonly transport: string;
   /** Where the recording lands. Defaults to the provider's checked-in fixture. */
   readonly fixturePath?: string;
+  /**
+   * The folder the throwaway vault is made in. Defaults to the OS temp folder.
+   * The recorder's own tests give each test a folder of its own, so that
+   * checking it left no vault behind does not see another run's vault.
+   */
+  readonly vaultParent?: string;
   /** Overridden by tests, which drive a CLI that answers immediately. */
   readonly timings?: Partial<AcpWireRecordingTimings>;
 }
@@ -44,6 +52,15 @@ export interface AcpWireRecordingTimings {
   readonly graceMs: number;
   /** How long a killed CLI is given to leave before it is killed outright. */
   readonly shutdownMs: number;
+  /**
+   * The longest `initialize` and `session/new` may take to answer when that is
+   * longer than their windows above. Unset, the windows are the bound, as they
+   * always were. The recorder's own tests set it: their windows are a few
+   * hundred milliseconds, and under a loaded parallel run a fresh Node process
+   * can take longer than that to answer at all — the recording then said the
+   * CLI had refused a session, which is a fact about the machine's load.
+   */
+  readonly startupCapMs?: number;
 }
 
 const DEFAULT_TIMINGS: AcpWireRecordingTimings = {
@@ -121,15 +138,39 @@ async function awaitResponse(
   exchanges: readonly Exchange[],
   id: number,
   capMs: number,
+  givenUp: () => boolean = () => false,
 ): Promise<boolean> {
   const deadline = Date.now() + capMs;
   const arrived = (): boolean => exchanges.some(
     exchange => exchange.direction === 'server->client' && exchange.message.id === id,
   );
-  while (!arrived() && Date.now() < deadline) {
+  while (!arrived() && !givenUp() && Date.now() < deadline) {
     await settle(Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
   }
   return arrived();
+}
+
+/**
+ * Waits out a step's window, and past it for the step's own answer when the
+ * caller allows that (`startupCapMs`).
+ *
+ * The window is still slept through in full when the answer comes early,
+ * because it is also when a CLI pushes what trails the answer — the command
+ * list after `session/new`. Only a late answer extends the wait.
+ */
+async function settleStep(
+  exchanges: readonly Exchange[],
+  id: number,
+  windowMs: number,
+  capMs: number | undefined,
+  givenUp: () => boolean,
+): Promise<void> {
+  const started = Date.now();
+  if (capMs !== undefined && capMs > windowMs) {
+    await awaitResponse(exchanges, id, capMs, givenUp);
+  }
+  const remaining = windowMs - (Date.now() - started);
+  if (remaining > 0) await settle(remaining);
 }
 
 /**
@@ -142,7 +183,7 @@ export async function recordAcpWire(
   options: AcpWireRecordingOptions,
 ): Promise<Record<string, unknown>> {
   const timings = { ...DEFAULT_TIMINGS, ...options.timings };
-  const vault = mkdtempSync(join(tmpdir(), `grimoire-${options.providerId}-wire-`));
+  const vault = mkdtempSync(join(options.vaultParent ?? tmpdir(), `grimoire-${options.providerId}-wire-`));
   mkdirSync(vault, { recursive: true });
   writeFileSync(join(vault, 'Note.md'), '# Note\n\nThe vault has one note in it.\n');
 
@@ -202,13 +243,13 @@ export async function recordAcpWire(
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
     },
   });
-  await settle(timings.handshakeMs);
+  await settleStep(exchanges, 1, timings.handshakeMs, timings.startupCapMs, () => !!startupFailure);
   if (startupFailure) {
-    rmSync(vault, { force: true, recursive: true });
+    await removeTemporaryDirectory(vault);
     throw new Error(`\`${options.command}\` could not be started: ${startupFailure.message}`);
   }
   send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: vault, mcpServers: [] } });
-  await settle(timings.sessionMs);
+  await settleStep(exchanges, 2, timings.sessionMs, timings.startupCapMs, () => !!startupFailure);
 
   const sessionId = exchanges
     .map(({ message }) => (message.result as { sessionId?: unknown } | undefined)?.sessionId)
@@ -271,7 +312,7 @@ export async function recordAcpWire(
     child.kill('SIGKILL');
     await exited;
   }
-  rmSync(vault, { force: true, recursive: true });
+  await removeTemporaryDirectory(vault);
 
   const fromAgent = exchanges.filter(exchange => exchange.direction === 'server->client');
   const methods = new Set<string>();
