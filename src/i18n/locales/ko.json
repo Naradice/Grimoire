@@ -853,6 +853,7 @@
           "held": "아직 {thread}에 보내지 않았습니다",
           "heldDismissed": "필요 없음으로 표시했습니다. 아직 {thread}에 보내지 않았습니다",
           "sending": "{thread}(으)로 보내는 중",
+          "waitingPaused": "{thread}의 멈춘 대기열에서 기다리는 중 (계속을 누르면 보내짐)",
           "sent": "{thread}(으)로 보냈습니다",
           "failed": "{thread}에 전달하지 못함",
           "skipped": "보내지 않음: 대화가 없습니다",

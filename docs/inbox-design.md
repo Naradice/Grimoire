@@ -535,6 +535,12 @@ Other guards:
 ### 6.4 A thread that is mid-turn, or whose process is gone
 
 - Mid-turn: the message is queued by the input controller and delivered at the turn boundary.
+- The queue is paused (T-033, added 2026-12-08): the turn before it failed, the person pressed Stop,
+  or the answer's own turn failed as it began and was put back first. The queue then sends nothing
+  until the person presses Resume. The delivery stays `delivering` — it is not failed, and Retry is
+  not offered, which would queue a second copy — and the row says it waits in the thread's paused
+  queue and goes on Resume. Only the running delivery knows this (in memory). Resumed, it is
+  delivered as before; removed from the queue, it ends `failed` / `not-taken`.
 - Process gone, conversation present: the resume path above; the provider relaunches.
 - The provider is disabled in settings: `createTab` cannot bind; delivery `failed` with the reason
   shown ("Claude is turned off"). The answer waits on the item.

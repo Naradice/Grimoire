@@ -20,6 +20,7 @@ export type InboxRowState =
   | 'held'
   | 'heldDismissed'
   | 'sending'
+  | 'waitingPaused'
   | 'sent'
   | 'failed'
   | 'skipped'
@@ -34,6 +35,7 @@ export const INBOX_ROW_STATE_LABELS: Record<InboxRowState, TranslationKey> = {
   held: 'chat.ui.inbox.state.held',
   heldDismissed: 'chat.ui.inbox.state.heldDismissed',
   sending: 'chat.ui.inbox.state.sending',
+  waitingPaused: 'chat.ui.inbox.state.waitingPaused',
   sent: 'chat.ui.inbox.state.sent',
   failed: 'chat.ui.inbox.state.failed',
   skipped: 'chat.ui.inbox.state.skipped',
@@ -74,13 +76,24 @@ export function isInboxItemOverdue(item: InboxItem, today: string): boolean {
   return item.status === 'open' && item.dueAt !== undefined && item.dueAt < today;
 }
 
-export function inboxRowState(item: InboxItem, today: string): InboxRowState {
+/**
+ * Where the item stands. `waitsInPausedQueue` is what the delivery under way
+ * knows and the record does not: the message waits in a chat queue that is
+ * paused (a failed turn, Stop), and goes only when the person presses Resume
+ * there (T-033). The record stays `delivering`: nothing failed, and nothing
+ * may be sent again.
+ */
+export function inboxRowState(
+  item: InboxItem,
+  today: string,
+  waitsInPausedQueue: (id: string) => boolean = () => false,
+): InboxRowState {
   if (item.status === 'open') return isInboxItemOverdue(item, today) ? 'overdue' : 'open';
   if (item.status === 'orphaned') return 'orphaned';
   if (item.status === 'withdrawn' && item.withdrawn?.by !== 'person') return 'withdrawn';
   if (inboxDeliveryIsHeld(item)) return item.status === 'withdrawn' ? 'heldDismissed' : 'held';
   switch (item.delivery?.state) {
-    case 'delivering': return 'sending';
+    case 'delivering': return waitsInPausedQueue(item.id) ? 'waitingPaused' : 'sending';
     case 'delivered': return 'sent';
     case 'failed': return 'failed';
     case 'skipped': return 'skipped';

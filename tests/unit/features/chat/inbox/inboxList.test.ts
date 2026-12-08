@@ -193,6 +193,17 @@ describe('held answers in the list (docs/inbox-design.md §6.6)', () => {
     expect(inboxRowState(answered('p'), TODAY)).toBe('saved');
   });
 
+  it('says a delivery waits in a paused queue only when the deliverer knows it does (T-033)', () => {
+    const delivering = { state: 'delivering', attempts: 1, lastAttemptAt: 5, deliveredAt: 0 } as const;
+    const value = answered('a', { delivery: delivering });
+
+    expect(inboxRowState(value, TODAY)).toBe('sending');
+    expect(inboxRowState(value, TODAY, id => id === 'a')).toBe('waitingPaused');
+    expect(inboxRowState(value, TODAY, () => false)).toBe('sending');
+    // Only a delivery under way waits in a queue.
+    expect(inboxRowState(answered('h', { delivery: held }), TODAY, () => true)).toBe('held');
+  });
+
   it('lists a held answer, quieted: nothing is left to answer', () => {
     const value = answered('a', { delivery: held });
 

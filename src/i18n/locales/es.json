@@ -853,6 +853,7 @@
           "held": "Aún no enviado a {thread}",
           "heldDismissed": "Marcado como no necesario. Aún no enviado a {thread}",
           "sending": "Enviando a {thread}",
+          "waitingPaused": "Esperando en la cola en pausa de {thread} (se envía con «Reanudar»)",
           "sent": "Enviado a {thread}",
           "failed": "No se pudo entregar a {thread}",
           "skipped": "No enviado: la conversación ya no existe",

@@ -853,6 +853,7 @@
           "held": "Pas encore envoyé à {thread}",
           "heldDismissed": "Marqué comme inutile. Pas encore envoyé à {thread}",
           "sending": "Envoi à {thread}",
+          "waitingPaused": "En attente dans la file en pause de {thread} (envoyé avec « Reprendre »)",
           "sent": "Envoyé à {thread}",
           "failed": "Impossible de remettre à {thread}",
           "skipped": "Non envoyé : la conversation n’existe plus",

@@ -853,6 +853,7 @@
           "held": "尚未傳送給 {thread}",
           "heldDismissed": "已標記為不需要。尚未傳送給 {thread}",
           "sending": "正在傳送到 {thread}",
+          "waitingPaused": "在 {thread} 已暫停的佇列中等待（按「繼續」後傳送）",
           "sent": "已傳送到 {thread}",
           "failed": "無法送達 {thread}",
           "skipped": "未傳送：對話已不存在",
