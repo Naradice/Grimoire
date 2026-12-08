@@ -41,10 +41,19 @@ export type WithdrawHumanRequestOutcome =
   | { readonly ok: true; readonly id: string }
   | { readonly ok: false; readonly reason: WithdrawHumanRequestRefusal; readonly message: string };
 
-/** Registers and retracts items for the thread that is calling. */
+export type ClarifyHumanRequestRefusal = WithdrawHumanRequestRefusal | 'invalid';
+
+/** §6.7: what `clarify_human_request` did. The item stays open either way. */
+export type ClarifyHumanRequestOutcome =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly reason: ClarifyHumanRequestRefusal; readonly message: string };
+
+/** Registers, explains and retracts items for the thread that is calling. */
 export interface HumanAsker {
   ask(args: AskHumanArgs): Promise<AskHumanOutcome>;
   withdraw(id: string): Promise<WithdrawHumanRequestOutcome>;
+  /** Adds an explanation to an open item, after the person asked about it (§6.7). */
+  clarify(id: string, detail: string): Promise<ClarifyHumanRequestOutcome>;
 }
 
 /** What `inbox_status` returns: compact lines, and the cursor for the next call (§4.5b). */

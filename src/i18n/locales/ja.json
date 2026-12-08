@@ -879,7 +879,23 @@
         "heldThread": "{thread}：送る前 {count} 件",
         "sendHeld": "{count} 件を送る",
         "sendHeldLabel": "{thread} の送る前の回答をまとめて送る（{count} 件）",
-        "newItemNotice": "スレッドから質問が来ました：{question}"
+        "newItemNotice": "スレッドから質問が来ました：{question}",
+        "askBack": "聞き返す",
+        "askBackLabel": "この項目について {thread} に聞き返す",
+        "askLabel": "{thread} への質問",
+        "askSend": "質問を送る",
+        "askCancel": "やめる",
+        "keymapAsk": "{mod}⏎ 質問を送る · ⏎ 改行 · esc やめる",
+        "askedBack": "聞き返し中",
+        "clarified": "説明が足された",
+        "clarificationPerson": "あなたの質問",
+        "clarificationThread": "{thread} の説明",
+        "askFailed": "質問を送れませんでした：{reason}",
+        "askError": {
+          "notOpen": "この項目はもう開いていません。",
+          "invalid": "2000 字までの質問を書いてください。",
+          "gone": "会話がもうありません。"
+        }
       }
     }
   },

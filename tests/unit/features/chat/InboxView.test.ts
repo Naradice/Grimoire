@@ -1,4 +1,5 @@
-import { inboxSendActions } from '@/features/chat/InboxView';
+import { inboxAskBackAction, inboxSendActions } from '@/features/chat/InboxView';
+import { setLocale } from '@/i18n/i18n';
 
 /** A promise and the function that resolves it. */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -38,5 +39,43 @@ describe('the Inbox view\'s Send now and Send N (docs/inbox-design.md §6.6)', (
     held.resolve();
     await expect(now).resolves.toEqual({ ok: true });
     await expect(all).resolves.toEqual({ ok: true });
+  });
+
+  // Neither rejects today (main.ts catches); one that did must still give the
+  // button back rather than end as an unhandled rejection (QA T-038).
+  it('resolve with the reason when the delivery rejects', async () => {
+    const plugin = {
+      deliverInboxItem: jest.fn(() => Promise.reject(new Error('gone wrong'))),
+      sendHeldInboxAnswers: jest.fn(() => Promise.reject(new Error('also wrong'))),
+    };
+    const actions = inboxSendActions(plugin);
+
+    await expect(actions.sendNow('item-1')).resolves.toEqual({ ok: false, message: 'gone wrong' });
+    await expect(actions.sendHeld('conv-dev')).resolves.toEqual({ ok: false, message: 'also wrong' });
+  });
+});
+
+describe('the Inbox view\'s Ask back (docs/inbox-design.md §6.7)', () => {
+  beforeEach(() => setLocale('en'));
+
+  it('says in words why a question did not go, naming the provider when it is off', async () => {
+    const outcomes = [
+      { ok: true as const },
+      { ok: false as const, reason: 'gone' as const },
+      { ok: false as const, reason: 'provider-off' as const },
+      { ok: false as const, reason: 'no-tab' as const },
+    ];
+    const plugin = {
+      askBackInboxItem: jest.fn(async () => outcomes.shift()!),
+      inbox: { get: () => ({ origin: { providerId: 'claude' } }) },
+    };
+    const { askBack } = inboxAskBackAction(plugin as never, id => (id === 'claude' ? 'Claude' : id));
+
+    await expect(askBack('item-1', 'Why?')).resolves.toEqual({ ok: true });
+    expect(plugin.askBackInboxItem).toHaveBeenCalledWith('item-1', 'Why?');
+    await expect(askBack('item-1', 'Why?')).resolves.toEqual({ ok: false, message: 'The conversation is gone.' });
+    await expect(askBack('item-1', 'Why?')).resolves.toEqual({ ok: false, message: 'Claude is turned off in settings.' });
+    await expect(askBack('item-1', 'Why?'))
+      .resolves.toEqual({ ok: false, message: 'The conversation could not be opened in a tab.' });
   });
 });

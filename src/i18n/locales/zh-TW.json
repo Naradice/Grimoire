@@ -879,7 +879,23 @@
         "heldThread": "{thread}：{count} 則尚未傳送",
         "sendHeld": "傳送 {count} 則",
         "sendHeldLabel": "將 {thread} 的待傳送回答一起傳送（{count} 則）",
-        "newItemNotice": "有執行緒向你提問：{question}"
+        "newItemNotice": "有執行緒向你提問：{question}",
+        "askBack": "追問",
+        "askBackLabel": "就此項向 {thread} 追問",
+        "askLabel": "你給 {thread} 的問題",
+        "askSend": "傳送問題",
+        "askCancel": "取消",
+        "keymapAsk": "{mod}⏎ 傳送問題 · ⏎ 換行 · esc 取消",
+        "askedBack": "已追問",
+        "clarified": "已補充說明",
+        "clarificationPerson": "你問",
+        "clarificationThread": "{thread} 補充",
+        "askFailed": "問題未傳送：{reason}",
+        "askError": {
+          "notOpen": "此項已不再開放。",
+          "invalid": "請寫一個不超過 2000 字的問題。",
+          "gone": "對話已不存在。"
+        }
       }
     }
   },

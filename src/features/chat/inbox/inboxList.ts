@@ -2,6 +2,7 @@ import { inboxDeliveryErrorCode } from '../../../core/inbox/delivery';
 import { inboxDeliveryIsHeld } from '../../../core/inbox/held';
 import type { InboxDeliveryError, InboxEntry, InboxItem } from '../../../core/inbox/types';
 import type { TranslationKey } from '../../../i18n/types';
+import type { InboxAskBackError } from './deliverInboxAnswer';
 
 /**
  * What the Inbox view draws, decided without the DOM (`docs/inbox-design.md` §5.2).
@@ -54,6 +55,17 @@ export const INBOX_DELIVERY_ERROR_LABELS: Record<InboxDeliveryError, Translation
   'send-failed': 'chat.ui.inbox.deliveryError.sendFailed',
   'unreadable': 'chat.ui.inbox.deliveryError.unreadable',
   'interrupted': 'chat.ui.inbox.deliveryError.interrupted',
+};
+
+/** Why a question asked back did not go (§6.7), in words; the delivery's words where they are the same. */
+export const INBOX_ASK_BACK_ERROR_LABELS: Record<InboxAskBackError, TranslationKey> = {
+  'not-open': 'chat.ui.inbox.askError.notOpen',
+  'invalid': 'chat.ui.inbox.askError.invalid',
+  'gone': 'chat.ui.inbox.askError.gone',
+  'provider-off': 'chat.ui.inbox.deliveryError.providerOff',
+  'no-tab': 'chat.ui.inbox.deliveryError.noTab',
+  'not-bound': 'chat.ui.inbox.deliveryError.notBound',
+  'no-input': 'chat.ui.inbox.deliveryError.noInput',
 };
 
 /**

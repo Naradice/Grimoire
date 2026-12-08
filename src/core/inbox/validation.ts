@@ -12,6 +12,10 @@ export const INBOX_LIMITS = {
   links: 8,
   /** Row label; a longer one is shortened, not refused. */
   title: 80,
+  /** One question or explanation about an open item (§6.7). */
+  clarification: 2000,
+  /** Questions and explanations on one item, together. */
+  clarifications: 20,
   openPerConversation: 10,
   openPerVault: 50,
 } as const;

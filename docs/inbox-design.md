@@ -615,6 +615,67 @@ it is `failed` with the same reason and is retried one by one (Retry, or the nex
 **Not changed**: where the message goes (§6.2), the per-item record, what the parent is told
 (§6.4b), and `TabManager`.
 
+### 6.7 Asking the thread back about an open item (B2, added 2026-12-08)
+
+Before this, a person who did not understand a choice could only write the question in the answer
+field, which sent it as the *answer* and closed the item. The person chose (2026-12-08, "D-B: 案A")
+a way to ask the thread first, with the item left open.
+
+**The person asks.** The open item's card has *Ask back*. What the person writes goes to the thread
+that asked, as:
+
+```
+[Grimoire inbox <id>] Question from the person about your question "<question>": <what they wrote>
+The item is still open. Reply with clarify_human_request; the answer comes later as before.
+```
+
+- **Sent at once, alone.** A question is asked so that the person can answer, so it is never held
+  (§6.6), and what is held for the thread does not go with it: the held answers keep waiting for
+  their own Send, and the item stays open, so the thread is not "all answered" either.
+- **The same way in as an answer.** It is looked for and its tab opened as §6.2 says, in the same
+  per-conversation turn, so a question and an answer to one closed thread do not mount it twice. A
+  provider that is off, a conversation that is gone, a tab that cannot be opened or loaded: nothing is
+  sent, nothing is kept, the row says why in words and the person's text stays in the field.
+- **No delivery state.** The item has no `delivery` while open, and the question gets none of its own.
+  The question is written onto the item (below) once the tab has been handed it; from there it is any
+  message the person sends — queued behind a working turn, or held in a paused queue until the person
+  presses Resume (§6.4). Nothing watches the transcript for it, and it is never sent again on its
+  own: a lost question costs the person one more question, not a decision.
+- **Not an answer to §6.3.** It carries the item's marker, so the thread knows which item. The
+  marker is what §6.3 reads as "the answer arrived", so a marker followed by
+  ` Question from the person` is not counted, in the transcript or in the queue. Without that, a
+  question asked back would mark the later answer delivered, and the answer would never be sent.
+  (A build older than this one does count it. Going back to such a build while an answer is
+  `delivering` across a restart could mark that answer delivered unsent; nothing else is affected.)
+
+**The thread explains.** `clarify_human_request({ id, detail })`, on the same server, offered with
+`ask_human` (every thread with the inbox on), allowed outright for the same reason (§4.1):
+
+| | |
+|---|---|
+| Works on | An `open` item of the calling conversation. Otherwise it says so (`not-yours`, `not-open`, `not-found`) and changes nothing. |
+| `detail` | 1–2000 characters, markdown, like `detail` itself. |
+| Effect | Appends the explanation to the item. The item stays open; nothing is delivered. |
+| Description | Two sentences. It is read on every turn of every thread with the inbox, so it says what it is for and that the item stays open, and nothing else; the message above says when to use it. |
+
+**The record.** An optional list on the item, in order:
+
+```jsonc
+"clarifications": [
+  { "by": "person", "text": "What does Never mean here?", "at": 1765000050000 },
+  { "by": "thread", "text": "No retry at all: the job fails at the first error.", "at": 1765000080000 }
+]
+```
+
+At most 20 entries per item, each at most 2000 characters, so one item cannot grow without end.
+Only an open item takes one. The original `detail` is left as the thread wrote it; the explanation
+is drawn after it, not merged into it, so what the thread first said and what it said when asked
+both stay readable. Optional, like `held`: the schema version does not change, and a build that does
+not know the field reads the item as before (and drops the list at its next write of that item).
+
+**On the row.** The card draws the talk under the material; the row's meta line ends with what came
+last: *You asked the thread* or *Explanation added* (design-system §11.6a).
+
 ## 7. Storage
 
 ### 7.1 Boundaries
@@ -811,6 +872,7 @@ Answered by the person on 2026-12-06; each line is now part of the design above.
 | 11 | When a Todo line is written | Never (§8). |
 | 12 | Notice on a new item | Off by default (a setting). |
 | 13 | Where the unanswered count shows | In the sidebar view (a TODO list) and on a chat-header button (§5.2). |
+| 16 | How a person asks about a choice before answering | *Ask back* sends the question to the thread at once, the item stays open; the thread answers with `clarify_human_request`, which adds to the item (§6.7). Chosen 2026-12-08 ("D-B: 案A"). |
 | 14 | Which view a resumed tab opens in | `plugin.activateView()`: the open chat view if there is one, else the placement in settings; it is revealed (§6.2). |
 
 ### Settled after the second pass

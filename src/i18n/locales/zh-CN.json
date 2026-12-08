@@ -879,7 +879,23 @@
         "heldThread": "{thread}：{count} 条尚未发送",
         "sendHeld": "发送 {count} 条",
         "sendHeldLabel": "将 {thread} 的待发送回答一起发送（{count} 条）",
-        "newItemNotice": "有线程向你提问：{question}"
+        "newItemNotice": "有线程向你提问：{question}",
+        "askBack": "追问",
+        "askBackLabel": "就此项向 {thread} 追问",
+        "askLabel": "你给 {thread} 的问题",
+        "askSend": "发送问题",
+        "askCancel": "取消",
+        "keymapAsk": "{mod}⏎ 发送问题 · ⏎ 换行 · esc 取消",
+        "askedBack": "已追问",
+        "clarified": "已补充说明",
+        "clarificationPerson": "你问",
+        "clarificationThread": "{thread} 补充",
+        "askFailed": "问题未发送：{reason}",
+        "askError": {
+          "notOpen": "此项已不再开放。",
+          "invalid": "请写一个不超过 2000 字的问题。",
+          "gone": "对话已不存在。"
+        }
       }
     }
   },

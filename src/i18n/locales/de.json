@@ -879,7 +879,23 @@
         "heldThread": "{thread}: {count} noch nicht gesendet",
         "sendHeld": "{count} senden",
         "sendHeldLabel": "Die zurückgehaltenen Antworten an {thread} zusammen senden ({count})",
-        "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}"
+        "newItemNotice": "Ein Thread hat dich etwas gefragt: {question}",
+        "askBack": "Rückfrage",
+        "askBackLabel": "{thread} zu diesem Eintrag fragen",
+        "askLabel": "Deine Frage an {thread}",
+        "askSend": "Frage senden",
+        "askCancel": "Abbrechen",
+        "keymapAsk": "{mod}⏎ Frage senden · ⏎ neue Zeile · esc abbrechen",
+        "askedBack": "Rückfrage gestellt",
+        "clarified": "Erklärung ergänzt",
+        "clarificationPerson": "Du hast gefragt",
+        "clarificationThread": "{thread} hat ergänzt",
+        "askFailed": "Die Frage wurde nicht gesendet: {reason}",
+        "askError": {
+          "notOpen": "Der Eintrag ist nicht mehr offen.",
+          "invalid": "Schreibe eine Frage mit höchstens 2000 Zeichen.",
+          "gone": "Die Unterhaltung gibt es nicht mehr."
+        }
       }
     }
   },

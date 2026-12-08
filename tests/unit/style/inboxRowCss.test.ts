@@ -61,7 +61,16 @@ describe('inbox plain row actions against the host', () => {
   const rules = cssRules(readFileSync(SHEET, 'utf8'));
   const selectorsOf = (rule: CssRule) => rule.selector.split(',').map(part => part.trim());
   const bodyFor = (selector: string) => rules.filter(rule => selectorsOf(rule).includes(selector)).map(rule => rule.body).join('\n');
-  const actions = ['button.grimoire-inbox-retry', 'button.grimoire-inbox-send-now', 'button.grimoire-inbox-send-held'];
+  const actions = [
+    'button.grimoire-inbox-retry',
+    'button.grimoire-inbox-send-now',
+    'button.grimoire-inbox-send-held',
+    // Not needed, Ask back and its field's buttons (§6.7).
+    'button.grimoire-inbox-dismiss',
+    'button.grimoire-inbox-ask-back',
+    'button.grimoire-inbox-ask-send',
+    'button.grimoire-inbox-ask-cancel',
+  ];
 
   it.each(actions)('%s draws a focus ring of its own on :focus-visible', action => {
     expect(bodyFor(`${action}:focus-visible`)).toMatch(/box-shadow\s*:\s*var\(--grimoire-focus-ring\)\s*;/);

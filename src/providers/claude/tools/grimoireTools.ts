@@ -6,6 +6,8 @@ import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import {
   ASK_HUMAN_TOOL,
   askHumanTool,
+  CLARIFY_HUMAN_REQUEST_TOOL,
+  clarifyHumanRequestTool,
   INBOX_STATUS_TOOL,
   inboxStatusTool,
   WITHDRAW_HUMAN_REQUEST_TOOL,
@@ -31,7 +33,11 @@ export function createGrimoireToolServer(
   const tools = [
     ...(capabilities.threadSpawner ? [startThreadTool(capabilities.threadSpawner)] : []),
     ...(capabilities.humanAsker
-      ? [askHumanTool(capabilities.humanAsker), withdrawHumanRequestTool(capabilities.humanAsker)]
+      ? [
+        askHumanTool(capabilities.humanAsker),
+        withdrawHumanRequestTool(capabilities.humanAsker),
+        clarifyHumanRequestTool(capabilities.humanAsker),
+      ]
       : []),
     ...(capabilities.childInboxReader ? [inboxStatusTool(capabilities.childInboxReader)] : []),
   ];
@@ -48,7 +54,7 @@ export function createGrimoireToolServer(
 export function grimoireAllowedTools(capabilities: GrimoireToolCapabilities): string[] {
   return [
     ...(capabilities.threadSpawner ? [START_THREAD_TOOL] : []),
-    ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL] : []),
+    ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL, CLARIFY_HUMAN_REQUEST_TOOL] : []),
     ...(capabilities.childInboxReader ? [INBOX_STATUS_TOOL] : []),
   ];
 }

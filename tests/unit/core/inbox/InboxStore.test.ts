@@ -414,6 +414,61 @@ describe('InboxStore', () => {
     });
   });
 
+  describe('clarifications (B2, §6.7)', () => {
+    async function asked() {
+      const env = setup();
+      await env.store.load();
+      await env.store.register(
+        { kind: 'decision', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] },
+        origin,
+        TODAY,
+      );
+      return env;
+    }
+
+    it('keeps the person\'s question on the item, which stays open', async () => {
+      const { store, adapter } = await asked();
+
+      await expect(store.recordAskBack('item-0', 'What is B?')).resolves.toMatchObject({ ok: true });
+
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        revision: 2,
+        payload: { status: 'open', clarifications: [{ by: 'person', text: 'What is B?', at: T0 }] },
+      });
+      expect(JSON.parse(adapter.files.get(path('item-0'))!).payload.delivery).toBeUndefined();
+    });
+
+    it('adds the thread\'s explanation, only to an open item of the calling conversation', async () => {
+      const { store, adapter } = await asked();
+
+      await expect(store.clarify('item-0', 'conv-dev', 'B skips the retry.')).resolves.toEqual({ ok: true, id: 'item-0' });
+      await expect(store.clarify('item-0', 'conv-other', 'mine?')).resolves.toMatchObject({ ok: false, reason: 'not-yours' });
+      await expect(store.clarify('missing', 'conv-dev', 'x')).resolves.toMatchObject({ ok: false, reason: 'not-found' });
+      await expect(store.clarify('item-0', 'conv-dev', ' ')).resolves.toMatchObject({ ok: false, reason: 'invalid' });
+
+      expect(JSON.parse(adapter.files.get(path('item-0'))!)).toMatchObject({
+        payload: { status: 'open', clarifications: [{ by: 'thread', text: 'B skips the retry.' }] },
+      });
+
+      await store.answer('item-0', { optionId: 'b' });
+      await expect(store.clarify('item-0', 'conv-dev', 'late')).resolves.toMatchObject({ ok: false, reason: 'not-open' });
+    });
+
+    it('reads the clarifications back at the next start', async () => {
+      const env = await asked();
+      await env.store.recordAskBack('item-0', 'What is B?');
+      await env.store.clarify('item-0', 'conv-dev', 'B skips the retry.');
+
+      const reopened = env.second();
+      await reopened.load();
+
+      expect(reopened.get('item-0')?.clarifications).toEqual([
+        { by: 'person', text: 'What is B?', at: T0 },
+        { by: 'thread', text: 'B skips the retry.', at: T0 },
+      ]);
+    });
+  });
+
   describe('children', () => {
     it('summarises the items whose origin names the caller as parent', async () => {
       const { store } = setup();

@@ -879,7 +879,23 @@
         "heldThread": "{thread} : {count} pas encore envoyé(s)",
         "sendHeld": "Envoyer {count}",
         "sendHeldLabel": "Envoyer ensemble les réponses retenues pour {thread} ({count})",
-        "newItemNotice": "Un fil vous a posé une question : {question}"
+        "newItemNotice": "Un fil vous a posé une question : {question}",
+        "askBack": "Poser une question",
+        "askBackLabel": "Interroger {thread} sur cet élément",
+        "askLabel": "Votre question à {thread}",
+        "askSend": "Envoyer la question",
+        "askCancel": "Annuler",
+        "keymapAsk": "{mod}⏎ envoyer la question · ⏎ nouvelle ligne · esc annuler",
+        "askedBack": "Question posée",
+        "clarified": "Explication ajoutée",
+        "clarificationPerson": "Vous avez demandé",
+        "clarificationThread": "{thread} a ajouté",
+        "askFailed": "La question n’a pas été envoyée : {reason}",
+        "askError": {
+          "notOpen": "L’élément n’est plus ouvert.",
+          "invalid": "Écrivez une question de 2000 caractères au plus.",
+          "gone": "La conversation n’existe plus."
+        }
       }
     }
   },

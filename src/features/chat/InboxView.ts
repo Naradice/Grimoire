@@ -5,6 +5,7 @@ import { providerCatalog } from '../../core/providers/ProviderCatalog';
 import { VIEW_TYPE_GRIMOIRE_INBOX } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
+import { INBOX_ASK_BACK_ERROR_LABELS } from './inbox/inboxList';
 import { type InboxActionResult, InboxPanel, type InboxPanelDeps } from './inbox/InboxPanel';
 import { localDateString } from './inbox/registerInboxItem';
 
@@ -39,6 +40,7 @@ export class InboxView extends ItemView {
     root.empty();
     root.addClass('grimoire-inbox-view');
     const plugin = this.plugin;
+    const providerName = (providerId: string): string => providerCatalog().displayNameOrId(providerId);
     this.panel = new InboxPanel({
       rootEl: root.createDiv(),
       getEntries: () => plugin.inbox?.entries() ?? [],
@@ -62,8 +64,9 @@ export class InboxView extends ItemView {
         return Promise.resolve({ ok: true as const });
       },
       ...inboxSendActions(plugin),
+      ...inboxAskBackAction(plugin, providerName),
       waitsInPausedQueue: id => plugin.inboxDelivery?.waitsInPausedQueue(id) ?? false,
-      providerName: providerId => providerCatalog().displayNameOrId(providerId),
+      providerName,
       openLink: link => void this.app.workspace.openLinkText(link, '', 'tab'),
       linkExists: link => this.app.metadataCache.getFirstLinkpathDest(link.split('#')[0] ?? link, '') !== null,
       renderMarkdown: (markdown, el) => {
@@ -112,8 +115,38 @@ export function inboxSendActions(
   plugin: Pick<GrimoirePlugin, 'deliverInboxItem' | 'sendHeldInboxAnswers'>,
 ): Pick<InboxPanelDeps, 'sendNow' | 'sendHeld'> {
   return {
-    sendNow: id => plugin.deliverInboxItem(id).then(() => ({ ok: true as const })),
-    sendHeld: conversationId => plugin.sendHeldInboxAnswers(conversationId).then(() => ({ ok: true as const })),
+    sendNow: id => plugin.deliverInboxItem(id).then(sent, notSent),
+    sendHeld: conversationId => plugin.sendHeldInboxAnswers(conversationId).then(sent, notSent),
+  };
+}
+
+function sent(): InboxActionResult {
+  return { ok: true };
+}
+
+/** A rejection still ends the action, so the button comes back (QA T-038). */
+function notSent(error: unknown): InboxActionResult {
+  return { ok: false, message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * Ask back (§6.7): the question goes to the thread now; the item stays open.
+ * Why it did not go is put in words here, where the provider's name is known.
+ */
+export function inboxAskBackAction(
+  plugin: Pick<GrimoirePlugin, 'askBackInboxItem' | 'inbox'>,
+  providerName: (providerId: string) => string,
+): Pick<InboxPanelDeps, 'askBack'> {
+  return {
+    askBack: async (id, question) => {
+      const outcome = await plugin.askBackInboxItem(id, question);
+      if (outcome.ok) return { ok: true };
+      const providerId = plugin.inbox?.get(id)?.origin.providerId ?? '';
+      return {
+        ok: false,
+        message: t(INBOX_ASK_BACK_ERROR_LABELS[outcome.reason], { provider: providerName(providerId) }),
+      };
+    },
   };
 }
 

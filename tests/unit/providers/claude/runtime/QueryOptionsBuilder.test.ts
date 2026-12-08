@@ -371,7 +371,7 @@ describe('QueryOptionsBuilder', () => {
 
     it('offers ask_human to a thread with no role, without start_thread', () => {
       const base = { ...createMockContext(), abortController: new AbortController(), hooks: {} };
-      const humanAsker = { ask: jest.fn(), withdraw: jest.fn() };
+      const humanAsker = { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() };
 
       const options = QueryOptionsBuilder.buildPersistentQueryOptions({ ...base, humanAsker });
 
@@ -379,6 +379,7 @@ describe('QueryOptionsBuilder', () => {
       expect(options.allowedTools).toEqual(expect.arrayContaining([
         'mcp__grimoire__ask_human',
         'mcp__grimoire__withdraw_human_request',
+        'mcp__grimoire__clarify_human_request',
       ]));
       expect(options.allowedTools).not.toContain('mcp__grimoire__start_thread');
       expect(options.allowedTools).not.toContain('mcp__grimoire__inbox_status');
@@ -390,7 +391,7 @@ describe('QueryOptionsBuilder', () => {
       const options = QueryOptionsBuilder.buildPersistentQueryOptions({
         ...base,
         threadSpawner: jest.fn(),
-        humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() },
         childInboxReader: jest.fn(),
       });
 
@@ -404,10 +405,10 @@ describe('QueryOptionsBuilder', () => {
     it('restarts the query when the inbox tools come or go', () => {
       const base = createMockContext();
       const withInbox = QueryOptionsBuilder.buildPersistentQueryConfig({
-        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() },
       });
       const withReader = QueryOptionsBuilder.buildPersistentQueryConfig({
-        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn() }, childInboxReader: jest.fn(),
+        ...base, humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() }, childInboxReader: jest.fn(),
       });
       const without = QueryOptionsBuilder.buildPersistentQueryConfig(base);
 

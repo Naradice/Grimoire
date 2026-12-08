@@ -1,14 +1,16 @@
 import {
+  inboxAskBackMessage,
   inboxBatchMessage,
   inboxDeliveryWaitsForPerson,
-  inboxMarker,
   type InboxTranscriptMessage,
+  textCarriesInboxAnswer,
   transcriptHasInboxMarker,
 } from '../../../core/inbox/delivery';
 import { heldInboxItems, inboxDeliveryIsHeld, threadHasOpenInboxItems } from '../../../core/inbox/held';
 import type { InboxStore } from '../../../core/inbox/InboxStore';
 import { inboxItemAwaitsDelivery } from '../../../core/inbox/transitions';
 import type { InboxDeliveryError, InboxDeliveryState, InboxItem } from '../../../core/inbox/types';
+import { INBOX_LIMITS } from '../../../core/inbox/validation';
 
 /**
  * Puts the person's answer into the conversation that asked
@@ -95,6 +97,14 @@ export interface InboxDeliveryOptions {
 }
 
 export type InboxDeliveryOutcome = InboxDeliveryState | 'none';
+
+/**
+ * Why a question asked back did not go (§6.7). Nothing was sent or kept; the
+ * person's text stays in the field.
+ */
+export type InboxAskBackError = 'not-open' | 'invalid' | 'provider-off' | 'gone' | 'no-tab' | 'not-bound' | 'no-input';
+
+export type InboxAskBackOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: InboxAskBackError };
 
 const DEFAULT_POLL_MS = 500;
 
@@ -189,7 +199,41 @@ export class InboxDeliverer {
     }
   }
 
-  /** Stops watching. A delivery left `delivering` is settled at the next start. */
+  /**
+   * The person's question about an open item, to the thread that asked it
+   * (§6.7). Sent at once and alone: it is asked so that the person can answer,
+   * so it is never held, and what is held for the thread does not go with it.
+   * The item stays open and gets no delivery. The question is kept on the item
+   * once the tab has it; from there it is any message the person sends —
+   * queued behind a working turn, or in a paused queue until Resume — and
+   * nothing watches the transcript for it or sends it twice.
+   */
+  async askBack(id: string, question: string): Promise<InboxAskBackOutcome> {
+    const store = this.host.inbox;
+    const item = store?.isReady() ? store.get(id) : undefined;
+    if (!store || !item || item.status !== 'open') return { ok: false, reason: 'not-open' };
+    const text = question.trim();
+    if (!text || text.length > INBOX_LIMITS.clarification) return { ok: false, reason: 'invalid' };
+    if (!this.host.isProviderEnabled(item.origin.providerId)) return { ok: false, reason: 'provider-off' };
+    const conversationId = item.origin.conversationId;
+    // In the conversation's turn, as an answer's delivery is: two would otherwise mount it twice.
+    return this.oneAtATime(conversationId, async (): Promise<InboxAskBackOutcome> => {
+      const located = await this.locateTab(conversationId);
+      if (located === 'gone') return { ok: false, reason: 'gone' };
+      if (!located) return { ok: false, reason: 'no-tab' };
+      if (!(await this.bind(located, conversationId)).ok) return { ok: false, reason: 'not-bound' };
+      const input = located.controllers.inputController;
+      if (!input || located.state.isSwitchingConversation || located.state.isCreatingConversation) {
+        return { ok: false, reason: 'no-input' };
+      }
+      const recorded = await store.recordAskBack(id, text);
+      if (!recorded.ok) return { ok: false, reason: recorded.reason === 'invalid' ? 'invalid' : 'not-open' };
+      const sending = input.sendMessage({ content: inboxAskBackMessage(recorded.item, text) });
+      sending.catch((error: unknown) => this.host.reportError?.(id, 'send-failed', error));
+      return { ok: true };
+    });
+  }
+
   /**
    * Whether the item's message waits in a chat queue that is paused — after a
    * failed turn, a Stop, or its own turn failing as it began (T-033). It stays
@@ -200,6 +244,7 @@ export class InboxDeliverer {
     return this.inPausedQueue.has(id);
   }
 
+  /** Stops watching. A delivery left `delivering` is settled at the next start. */
   dispose(): void {
     this.disposed = true;
   }
@@ -280,21 +325,10 @@ export class InboxDeliverer {
     }
     const tab = located;
 
-    if (tab.state.currentConversationId !== conversationId) {
-      // A tab opened without the focus — resumed here, or restored at start and
-      // never shown — has not loaded its conversation, and a send from it would
-      // not continue the provider's session. Showing it is what loads it;
-      // this does the loading without showing it.
-      try {
-        await tab.controllers.conversationController?.switchTo(conversationId);
-      } catch (error) {
-        await this.failAll(store, ids, 'not-bound', error, outcomes);
-        return null;
-      }
-      if (tab.state.currentConversationId !== conversationId) {
-        await this.failAll(store, ids, 'not-bound', undefined, outcomes);
-        return null;
-      }
+    const bound = await this.bind(tab, conversationId);
+    if (!bound.ok) {
+      await this.failAll(store, ids, 'not-bound', bound.error, outcomes);
+      return null;
     }
 
     const unsent: string[] = [];
@@ -324,6 +358,25 @@ export class InboxDeliverer {
     // `watch` reads how it ended; this only keeps a rejection on the way there from going unhandled.
     sending.catch(() => undefined);
     return { tab, ids: begun.map(item => item.id), sending };
+  }
+
+  /**
+   * A tab opened without the focus — resumed here, or restored at start and
+   * never shown — has not loaded its conversation, and a send from it would
+   * not continue the provider's session. Showing it is what loads it; this
+   * does the loading without showing it.
+   */
+  private async bind(
+    tab: InboxDeliveryTab,
+    conversationId: string,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error?: unknown }> {
+    if (tab.state.currentConversationId === conversationId) return { ok: true };
+    try {
+      await tab.controllers.conversationController?.switchTo(conversationId);
+    } catch (error) {
+      return { ok: false, error };
+    }
+    return tab.state.currentConversationId === conversationId ? { ok: true } : { ok: false };
   }
 
   /**
@@ -423,8 +476,9 @@ export class InboxDeliverer {
       () => { settled = true; },
       (error: unknown) => { settled = true; failure = error ?? new Error('send failed'); },
     );
-    // Every item of the message carries its marker; the first finds it in the queue.
-    const marker = inboxMarker(ids[0]);
+    // Every item of the message carries its marker; the first finds it in the
+    // queue. A question asked back carries it too, and is not this message (§6.7).
+    const first = ids[0];
     let waiting = [...ids];
     try {
       for (;;) {
@@ -444,7 +498,7 @@ export class InboxDeliverer {
         if (!this.isTabOpen(tab)) return await this.failAll(store, waiting, 'closed', undefined, outcomes);
         if (!settled) continue;
         if (failure) return await this.failAll(store, waiting, 'send-failed', failure, outcomes);
-        const queued = tab.state.queue.items.some(item => item.content.includes(marker));
+        const queued = tab.state.queue.items.some(item => textCarriesInboxAnswer(item.content, first));
         if (!queued && !tab.state.isStreaming) {
           return await this.failAll(store, waiting, 'not-taken', undefined, outcomes);
         }

@@ -879,7 +879,23 @@
         "heldThread": "{thread}: {count} not sent yet",
         "sendHeld": "Send {count}",
         "sendHeldLabel": "Send the answers held for {thread}, together ({count})",
-        "newItemNotice": "A thread asked you something: {question}"
+        "newItemNotice": "A thread asked you something: {question}",
+        "askBack": "Ask back",
+        "askBackLabel": "Ask {thread} about this item",
+        "askLabel": "Your question to {thread}",
+        "askSend": "Send question",
+        "askCancel": "Cancel",
+        "keymapAsk": "{mod}⏎ send question · ⏎ new line · esc cancel",
+        "askedBack": "You asked the thread",
+        "clarified": "Explanation added",
+        "clarificationPerson": "You asked",
+        "clarificationThread": "{thread} added",
+        "askFailed": "The question was not sent: {reason}",
+        "askError": {
+          "notOpen": "The item is no longer open.",
+          "invalid": "Write a question of at most 2000 characters.",
+          "gone": "The conversation is gone."
+        }
       }
     }
   },

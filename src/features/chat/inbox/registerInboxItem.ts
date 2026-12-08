@@ -2,6 +2,7 @@ import { getThreadRoleName } from '../../../core/context/threadRole';
 import type {
   AskHumanOutcome,
   ChildInboxReader,
+  ClarifyHumanRequestOutcome,
   HumanAsker,
   WithdrawHumanRequestOutcome,
 } from '../../../core/inbox/askHuman';
@@ -101,6 +102,14 @@ export function humanAskerFor(plugin: InboxHostPlugin, tab: InboxHostTab): Human
       // what is held for it: that goes now (§6.6). Not awaited: the tool answers at once.
       if (outcome.ok) void plugin.sendHeldInboxAnswersIfAllAnswered?.(conversationId);
       return outcome;
+    },
+    // An explanation closes nothing, so nothing held goes with it (§6.7).
+    clarify: async (id, detail): Promise<ClarifyHumanRequestOutcome> => {
+      const store = plugin.inbox;
+      if (!store) return storeMissing();
+      const conversationId = conversationIdOf(tab);
+      if (!conversationId) return noConversation();
+      return store.clarify(id, conversationId, detail);
     },
   };
 }

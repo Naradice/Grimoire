@@ -879,7 +879,23 @@
         "heldThread": "{thread}: не отправлено — {count}",
         "sendHeld": "Отправить ({count})",
         "sendHeldLabel": "Отправить отложенные ответы в {thread} вместе ({count})",
-        "newItemNotice": "Тред задал вам вопрос: {question}"
+        "newItemNotice": "Тред задал вам вопрос: {question}",
+        "askBack": "Переспросить",
+        "askBackLabel": "Спросить {thread} об этом пункте",
+        "askLabel": "Ваш вопрос для {thread}",
+        "askSend": "Отправить вопрос",
+        "askCancel": "Отмена",
+        "keymapAsk": "{mod}⏎ отправить вопрос · ⏎ новая строка · esc отмена",
+        "askedBack": "Вы переспросили",
+        "clarified": "Пояснение добавлено",
+        "clarificationPerson": "Вы спросили",
+        "clarificationThread": "{thread} добавил(а)",
+        "askFailed": "Вопрос не отправлен: {reason}",
+        "askError": {
+          "notOpen": "Пункт больше не открыт.",
+          "invalid": "Напишите вопрос не длиннее 2000 символов.",
+          "gone": "Беседы больше нет."
+        }
       }
     }
   },

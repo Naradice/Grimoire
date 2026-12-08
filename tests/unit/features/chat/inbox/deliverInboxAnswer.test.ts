@@ -1,7 +1,7 @@
 import { createDurableInMemoryVaultAdapter } from '@test/helpers/inMemoryVaultAdapter';
 
 import { VaultDurableStorage } from '@/app/storage/VaultDurableStorage';
-import { inboxBatchMessage, inboxMarker } from '@/core/inbox/delivery';
+import { inboxAskBackMessage, inboxBatchMessage, inboxMarker } from '@/core/inbox/delivery';
 import { InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxDeliveryError, InboxOrigin } from '@/core/inbox/types';
 import {
@@ -843,3 +843,101 @@ async function waitFor(condition: () => boolean): Promise<void> {
   }
   throw new Error('condition not met');
 }
+
+describe('asking the thread back about an open item (§6.7)', () => {
+  async function open(env: Awaited<ReturnType<typeof setup>>, question = 'Which retry policy?'): Promise<string> {
+    const registered = await env.store.register(
+      { kind: 'decision', question, options: [{ label: 'Retry 3x' }, { label: 'Never' }] },
+      origin,
+      TODAY,
+    );
+    if (!registered.ok) throw new Error(registered.message);
+    return registered.id;
+  }
+
+  function sends(env: Awaited<ReturnType<typeof setup>>): string[] {
+    return env.manager.tabs.flatMap(tab => tab.controllers.inputController.sendMessage.mock.calls.map(call => call[0].content));
+  }
+
+  it('sends the question at once, alone, keeps it on the item, and the item stays open', async () => {
+    const env = await setup();
+    const id = await open(env);
+
+    await expect(env.deliverer.askBack(id, '  What does "Never" mean?  ')).resolves.toEqual({ ok: true });
+
+    expect(sends(env)).toEqual([inboxAskBackMessage(env.store.get(id)!, 'What does "Never" mean?')]);
+    expect(env.store.get(id)).toMatchObject({
+      status: 'open',
+      clarifications: [{ by: 'person', text: 'What does "Never" mean?' }],
+    });
+    expect(env.store.get(id)?.delivery).toBeUndefined();
+  });
+
+  it('does not take what is held for the thread along, nor send it', async () => {
+    const env = await setup();
+    const held = await answered(env.store, 'Which log level?');
+    const id = await open(env);
+
+    await env.deliverer.askBack(id, 'Why?');
+
+    expect(sends(env)).toHaveLength(1);
+    expect(sends(env)[0]).not.toContain(inboxMarker(held));
+    expect(env.store.get(held)?.delivery).toMatchObject({ state: 'pending', held: true });
+  });
+
+  it('is not taken for the answer: the answer that follows it is still sent (§6.3)', async () => {
+    const env = await setup();
+    const id = await open(env);
+    await env.deliverer.askBack(id, 'Why?');
+    await env.store.answer(id, { optionId: 'b' });
+
+    await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
+
+    expect(sends(env)).toHaveLength(2);
+    expect(sends(env)[1]).toContain('User\'s answer/choice');
+  });
+
+  it('is not taken for the answer after a restart either', async () => {
+    const env = await setup();
+    const id = await open(env);
+    await env.deliverer.askBack(id, 'Why?');
+    await env.store.answer(id, { optionId: 'b' });
+    await env.store.beginDelivery(id);
+
+    await env.deliverer.deliverWaiting();
+
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'delivered', attempts: 2 });
+    expect(sends(env)).toHaveLength(2);
+  });
+
+  it('refuses, sending and keeping nothing, when it cannot reach the thread or there is nothing to ask', async () => {
+    const env = await setup();
+    const id = await open(env);
+    const done = await answered(env.store, 'Which log level?');
+
+    await expect(env.deliverer.askBack(id, '   ')).resolves.toEqual({ ok: false, reason: 'invalid' });
+    await expect(env.deliverer.askBack(done, 'Why?')).resolves.toEqual({ ok: false, reason: 'not-open' });
+    await expect(env.deliverer.askBack('missing', 'Why?')).resolves.toEqual({ ok: false, reason: 'not-open' });
+    env.enabled.delete('claude');
+    await expect(env.deliverer.askBack(id, 'Why?')).resolves.toEqual({ ok: false, reason: 'provider-off' });
+    env.enabled.add('claude');
+    env.conversations.delete('conv-dev');
+    await expect(env.deliverer.askBack(id, 'Why?')).resolves.toEqual({ ok: false, reason: 'gone' });
+
+    expect(sends(env)).toEqual([]);
+    expect(env.store.get(id)?.clarifications).toBeUndefined();
+  });
+
+  it('goes into the queue of a working thread like any message, and the item stays open', async () => {
+    const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
+    const tab = fakeTab(conversations, 'conv-dev');
+    tab.state.isStreaming = true;
+    const env = await setup({ tabs: [tab] });
+    const id = await open(env);
+
+    await expect(env.deliverer.askBack(id, 'Why?')).resolves.toEqual({ ok: true });
+
+    expect(tab.state.queue.items.map(item => item.content)).toEqual([inboxAskBackMessage(env.store.get(id)!, 'Why?')]);
+    expect(env.store.get(id)?.status).toBe('open');
+  });
+});
