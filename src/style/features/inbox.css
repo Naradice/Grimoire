@@ -16,7 +16,7 @@
 }
 
 .grimoire-inbox-heading:focus-visible {
-  box-shadow: 0 0 0 2px var(--grimoire-focus-ring);
+  box-shadow: var(--grimoire-focus-ring);
 }
 
 .grimoire-inbox-body {
@@ -256,11 +256,30 @@ button.grimoire-inbox-send-now {
   cursor: pointer;
 }
 
-button.grimoire-inbox-retry:hover,
-button.grimoire-inbox-send-now:hover,
-button.grimoire-inbox-send-held:hover {
+button.grimoire-inbox-retry:hover:not(:disabled),
+button.grimoire-inbox-send-now:hover:not(:disabled),
+button.grimoire-inbox-send-held:hover:not(:disabled) {
   background: var(--grimoire-hover);
   color: var(--grimoire-ink);
+}
+
+/*
+ * These name the element, so their box-shadow: none and cursor: pointer tie
+ * the host's button:focus-visible ring and button[disabled] cursor, and win by
+ * coming later. Found in a render against the real app.css (design-system §16):
+ * no focus ring at all, and a pointer and hover wash on a disabled button
+ * while its send is in flight. The host still fades a disabled button to 0.7.
+ */
+button.grimoire-inbox-retry:focus-visible,
+button.grimoire-inbox-send-now:focus-visible,
+button.grimoire-inbox-send-held:focus-visible {
+  box-shadow: var(--grimoire-focus-ring);
+}
+
+button.grimoire-inbox-retry:disabled,
+button.grimoire-inbox-send-now:disabled,
+button.grimoire-inbox-send-held:disabled {
+  cursor: not-allowed;
 }
 
 /*

@@ -576,8 +576,15 @@ Where the implementation departs from the memo, deliberately:
   drawing is still to be made (it is a bundled file that is not edited by hand here).
 - The proposal behind §6.6 put `Send N` beside a thread heading. The list has no thread headings
   (lanes are projects), so the line that holds `Send N` names the thread itself and appears only
-  while that thread has something held. The held-answer line and its buttons have not been rendered
-  against the real `app.css` yet.
+  while that thread has something held. The held-answer line and its buttons were rendered against
+  the real `app.css` (§16) on both themes, at rest and forced into hover, focus-visible and disabled.
+  The layout held (the line 32px, `Send N` 28px at the line's end, a long thread name cut with an
+  ellipsis; `Send now` 28px under the answer, on Retry's indent), and the render found two things the
+  gates cannot: the plain actions' `box-shadow: none` and `cursor: pointer` tie the host's
+  `button:focus-visible` ring and `button[disabled]` cursor and win by coming later, so keyboard focus
+  drew nothing and a disabled button kept the pointer and the hover wash. Retry, `Send now` and
+  `Send N` now draw `--grimoire-focus-ring` on `:focus-visible`, wash only on `:hover:not(:disabled)`,
+  and take `cursor: not-allowed` while disabled (the host's 0.7 fade stays).
 
 ### 11.7 Context management
 
