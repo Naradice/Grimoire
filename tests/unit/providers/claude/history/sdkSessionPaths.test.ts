@@ -160,4 +160,86 @@ describe('sdkSessionPaths', () => {
       expect(reads.mock.calls.map(call => call[0])).toEqual([agents]);
     });
   });
+
+  describe('a remembered place that is no longer an ordinary file', () => {
+    /**
+     * Replaces a transcript with a link that leads out of the projects folder.
+     * A file symlink on Windows needs Developer Mode or admin rights (EPERM);
+     * there a directory junction stands in, which is also a link and also
+     * followed by `access`.
+     */
+    async function replaceWithOutsideLink(sessionPath: string): Promise<void> {
+      const outsideDir = path.join(tempDir, 'outside');
+      const outsideFile = path.join(outsideDir, 'secret.jsonl');
+      await fs.mkdir(outsideDir, { recursive: true });
+      await fs.writeFile(outsideFile, '{}\n', 'utf8');
+      await fs.rm(sessionPath);
+      try {
+        await fs.symlink(outsideFile, sessionPath, 'file');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        await fs.symlink(outsideDir, sessionPath, 'junction');
+      }
+      expect((await fs.lstat(sessionPath)).isSymbolicLink()).toBe(true);
+    }
+
+    async function replaceWithDirectory(sessionPath: string): Promise<void> {
+      await fs.rm(sessionPath);
+      await fs.mkdir(sessionPath);
+    }
+
+    it('does not return a remembered session that became a link out of the projects', async () => {
+      const sessionPath = await writeSession('project-a', 'session-1');
+      await expect(locateOne('/current/vault', 'session-1'))
+        .resolves.toEqual({ availability: 'relocated', sessionPath });
+
+      await replaceWithOutsideLink(sessionPath);
+      const location = await locateOne('/current/vault', 'session-1') as { availability: string; sessionPath?: string };
+      expect(location.sessionPath).toBeUndefined();
+      expect(location.availability).not.toBe('relocated');
+    });
+
+    it('does not return a remembered session that became a directory', async () => {
+      const sessionPath = await writeSession('project-a', 'session-1');
+      await expect(locateOne('/current/vault', 'session-1'))
+        .resolves.toEqual({ availability: 'relocated', sessionPath });
+
+      await replaceWithDirectory(sessionPath);
+      await expect(locateOne('/current/vault', 'session-1'))
+        .resolves.toEqual({ availability: 'missing' });
+    });
+
+    it('forgets the link and finds the session again where it really is', async () => {
+      const oldPath = await writeSession('project-a', 'session-1');
+      await locateOne('/current/vault', 'session-1');
+
+      await replaceWithOutsideLink(oldPath);
+      const newPath = await writeSession('project-c', 'session-1');
+      // The walk skips the link and meets the ordinary file.
+      await expect(locateOne('/current/vault', 'session-1'))
+        .resolves.toEqual({ availability: 'relocated', sessionPath: newPath });
+    });
+
+    it('does not return a session from an earlier walk that became a link', async () => {
+      await writeSession('project-a', 'session-1');
+      const second = await writeSession('project-b', 'session-2');
+      // This walk also notes session-2, which is not asked about yet.
+      await locateOne('/current/vault', 'session-1');
+
+      await replaceWithOutsideLink(second);
+      const location = await locateOne('/current/vault', 'session-2') as { availability: string; sessionPath?: string };
+      expect(location.sessionPath).toBeUndefined();
+      expect(location.availability).not.toBe('relocated');
+    });
+
+    it('does not return a session from an earlier walk that became a directory', async () => {
+      await writeSession('project-a', 'session-1');
+      const second = await writeSession('project-b', 'session-2');
+      await locateOne('/current/vault', 'session-1');
+
+      await replaceWithDirectory(second);
+      await expect(locateOne('/current/vault', 'session-2'))
+        .resolves.toEqual({ availability: 'missing' });
+    });
+  });
 });

@@ -142,10 +142,14 @@ function fileIndexFor(projectsPath: string, fresh: boolean): { index: Promise<Se
   return { index, walked: true };
 }
 
+/**
+ * Whether a place remembered from an earlier walk still holds an ordinary file.
+ * Like the walk, this never follows a link: a transcript later replaced by a
+ * symlink (or a directory) must not lead outside the projects folder.
+ */
 async function isPresent(filePath: string): Promise<boolean> {
   try {
-    await fs.access(filePath);
-    return true;
+    return (await fs.lstat(filePath)).isFile();
   } catch {
     return false;
   }
