@@ -78,6 +78,28 @@ describe('tab projection execution', () => {
       expect(second).not.toBe(first);
     });
 
+    it('opens the conversation of a bound tab, but not of one restored unread', () => {
+      // Opening reads the conversation and draws it. A restored tab nobody is
+      // looking at opens it when it is bound (T-072), not because something
+      // asked for its binding first.
+      const attach = jest.fn(async (_id: string, _listener: unknown) => () => undefined);
+      const withCoordinator = {
+        settings: {},
+        getChatExecution: () => ({
+          coordinator: { attach, attachInteractionPresenter: () => () => undefined },
+          bindSurface: () => ({
+            open: (id: string, source: { attach: typeof attach }) => source.attach(id, () => undefined),
+            detach: () => undefined,
+          }),
+        }),
+      } as never;
+
+      resolveTabProjectionExecution(tabOf({ conversationId: 'conv-a' }), withCoordinator);
+      resolveTabProjectionExecution(tabOf({ conversationId: 'conv-b', projectionDeferred: true }), withCoordinator);
+
+      expect(attach.mock.calls.map(call => call[0])).toEqual(['conv-a']);
+    });
+
     it('detaches the one it replaces', () => {
       const tab = tabOf({ providerId: 'codex' });
       const first = resolveTabProjectionExecution(tab, plugin);

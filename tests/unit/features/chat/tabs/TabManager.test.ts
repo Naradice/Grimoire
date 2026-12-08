@@ -1,5 +1,6 @@
 import { createMockEl } from '@test/helpers/mockElement';
 
+import { bindTabToConversation } from '@/features/chat/tabs/bindTabToConversation';
 import { TabManager } from '@/features/chat/tabs/TabManager';
 import {
   type PersistedTabManagerState,
@@ -92,7 +93,7 @@ jest.mock('@/core/providers/ProviderCatalog', () => ({
     // added to that list. `undefined` is a real answer here — it means this
     // suite is not exercising the projection path — while a missing method is
     // a suite that breaks on a switch it has no opinion about.
-    get: () => undefined,
+    get: (providerId: string) => mockCatalogModules[providerId],
     // Read for the tab warm-up mode, which is a declaration on the catalog now
     // rather than a workspace service. These suites set it per case.
     declarations: (providerId: string) => ({
@@ -128,6 +129,13 @@ jest.mock('@/core/providers/ProviderCatalog', () => ({
 const mockWarmupModes: Record<string, 'none' | 'commands' | 'runtime'> = {
   opencode: 'commands',
 };
+
+/**
+ * Modules the catalog answers `get` with. Empty unless a suite exercises the
+ * projection path: `undefined` keeps a tab off it, which is what most cases here
+ * assume.
+ */
+const mockCatalogModules: Record<string, unknown> = {};
 
 /** The providers these suites open a command dropdown for. */
 const mockCommandDropdowns: Record<string, {
@@ -335,6 +343,9 @@ function createManager(options: {
 
 beforeEach(() => {
   mockWarmupModes.opencode = 'commands';
+  for (const providerId of Object.keys(mockCatalogModules)) {
+    delete mockCatalogModules[providerId];
+  }
   for (const providerId of Object.keys(mockCommandCatalogs)) {
     delete mockCommandCatalogs[providerId];
   }
@@ -834,6 +845,8 @@ describe('TabManager - Browser-style tab actions', () => {
       id: `tab-${++counter}`,
       conversationId: config.conversation?.id ?? null,
       state: {
+        // Bound: it has read its conversation, which is what a duplicate copies.
+        currentConversationId: config.conversation?.id ?? null,
         messages: config.conversation?.id === 'conv-1'
           ? [{ id: 'message-1', role: 'user', content: 'Copy me' }]
           : [],
@@ -4200,3 +4213,282 @@ describe('TabManager project scopes', () => {
   });
 });
 
+
+/**
+ * A restore loads only the tab that is shown (T-072). The rest keep their
+ * heading and open their projection — read the conversation and draw it — when
+ * they are bound: shown, or loaded by an inbox answer or a child's notice.
+ */
+describe('TabManager - restoring only the tab that is shown', () => {
+  const CONVERSATIONS = ['conv-1', 'conv-2', 'conv-3', 'conv-4', 'conv-5'];
+  const saved: PersistedTabManagerState = {
+    openTabs: [
+      ...CONVERSATIONS.map((conversationId, index) => ({ tabId: `tab-${index + 1}`, conversationId })),
+      { tabId: 'tab-blank', conversationId: null },
+    ],
+    activeTabId: 'tab-3',
+  };
+
+  function conversation(id: string): any {
+    return {
+      id,
+      providerId: 'claude',
+      title: `Title of ${id}`,
+      messages: [{ id: `msg-${id}`, role: 'user', content: `Hello from ${id}`, timestamp: 1 }],
+    };
+  }
+
+  function setup(options: { unfinished?: string[]; noCoordinator?: boolean } = {}) {
+    jest.clearAllMocks();
+    mockCatalogModules.claude = { execution: { descriptor: { backendId: 'claude-cli' } } };
+    const coordinator = {
+      // Opening a projection reads the conversation and draws it: counted here.
+      attach: jest.fn(async (_id: string, _listener: unknown) => () => undefined),
+      attachInteractionPresenter: jest.fn(() => () => undefined),
+      hasUnfinishedWork: jest.fn((id: string) => (options.unfinished ?? []).includes(id)),
+    };
+    const composition = {
+      coordinator,
+      bindSurface: () => {
+        let release: (() => void) | null = null;
+        return {
+          open: async (id: string, source: typeof coordinator) => {
+            release?.();
+            release = await source.attach(id, () => undefined);
+          },
+          detach: () => { release?.(); release = null; },
+          settled: async () => undefined,
+        };
+      },
+    };
+    const views: any[] = [];
+    let duplicates = 0;
+    const plugin = createMockPlugin({
+      settings: { maxTabs: 10 },
+      // The transcript read: what a restore used to do for every tab.
+      getConversationById: jest.fn(async (id: string) => {
+        await Promise.resolve();
+        return conversation(id);
+      }),
+      // The heading settings loading has already read.
+      getConversationSync: jest.fn((id: string) => conversation(id)),
+      getChatExecution: options.noCoordinator
+        ? () => { throw new Error('Chat execution is not available before plugin load.'); }
+        : () => composition,
+      getAllViews: () => views,
+      createConversation: jest.fn(async () => ({ id: `dup-${++duplicates}` })),
+      updateConversation: jest.fn().mockResolvedValue(undefined),
+      deleteConversation: jest.fn().mockResolvedValue(undefined),
+      recordDebugLog: jest.fn(),
+    });
+    mockCreateTab.mockImplementation((opts: any) => {
+      const tab = createMockTabData({
+        id: opts.tabId ?? `tab-new-${Math.random().toString(36).slice(2, 7)}`,
+        conversationId: opts.conversation?.id ?? null,
+        lifecycleState: opts.conversation ? 'bound_cold' : 'blank',
+        execution: null,
+        controllers: {
+          conversationController: {
+            initializeWelcome: jest.fn(),
+            refreshSessionRestartNotice: jest.fn(),
+            // As the real one: reads the conversation, then binds the tab to it.
+            switchTo: jest.fn(async (id: string) => {
+              const loaded = await plugin.getConversationById(id);
+              tab.state.messages = [...loaded.messages];
+              tab.state.currentConversationId = id;
+              opts.onConversationIdChanged?.(id);
+            }),
+            // As the real one: a tab holding no conversation and no messages saves nothing.
+            save: jest.fn(async () => {
+              if (!tab.state.currentConversationId && tab.state.messages.length === 0) return;
+              await plugin.updateConversation(tab.state.currentConversationId, { messages: tab.state.messages });
+            }),
+          },
+          inputController: {
+            handleApprovalRequest: jest.fn(),
+            sendMessage: jest.fn().mockResolvedValue(undefined),
+          },
+        },
+      });
+      tab.onStreamingChanged = opts.onStreamingChanged;
+      return tab;
+    });
+    const view: any = { leaf: { id: 'leaf-1' }, getTabManager: () => manager };
+    const manager = new TabManager(plugin, createMockMcpManager(), createMockEl(), view);
+    views.push(view);
+    return { manager, plugin, coordinator };
+  }
+
+  function opened(coordinator: { attach: jest.Mock }): string[] {
+    return [...new Set(coordinator.attach.mock.calls.map(call => call[0] as string))].sort();
+  }
+
+  function transcriptsRead(plugin: any): string[] {
+    return [...new Set<string>(plugin.getConversationById.mock.calls.map((call: any[]) => call[0]))].sort();
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('reads and opens only the conversation of the tab that is shown', async () => {
+    const { manager, plugin, coordinator } = setup();
+
+    await manager.restoreState(saved);
+    await settle();
+
+    expect(manager.getTabCount()).toBe(6);
+    expect(manager.getActiveTabId()).toBe('tab-3');
+    expect(transcriptsRead(plugin)).toEqual(['conv-3']);
+    expect(opened(coordinator)).toEqual(['conv-3']);
+    for (const id of ['tab-1', 'tab-2', 'tab-4', 'tab-5']) {
+      const tab = manager.getTab(id)!;
+      // Still the tab of its conversation, with nothing read into it.
+      expect(tab.conversationId).toBe(`conv-${id.slice(-1)}`);
+      expect(tab.projectionDeferred).toBe(true);
+      expect(tab.state.currentConversationId).toBeNull();
+      expect(tab.state.messages).toEqual([]);
+    }
+    expect(manager.getTab('tab-3')!.projectionDeferred).toBe(false);
+    expect(manager.getTab('tab-blank')!.projectionDeferred).toBeUndefined();
+  });
+
+  it('opens at once a conversation the kernel is still doing a turn for', async () => {
+    const { manager, plugin, coordinator } = setup({ unfinished: ['conv-1'] });
+
+    await manager.restoreState(saved);
+    await settle();
+
+    expect(transcriptsRead(plugin)).toEqual(['conv-1', 'conv-3']);
+    expect(opened(coordinator)).toEqual(['conv-1', 'conv-3']);
+    expect(manager.getTab('tab-1')!.projectionDeferred).toBeFalsy();
+  });
+
+  it('reads every tab, as before, when the kernel cannot be asked yet', async () => {
+    const { manager, plugin } = setup({ noCoordinator: true });
+
+    await manager.restoreState(saved);
+    await settle();
+
+    expect(transcriptsRead(plugin)).toEqual(CONVERSATIONS);
+    expect(manager.getAllTabs().some(tab => tab.projectionDeferred)).toBe(false);
+  });
+
+  it('loads the tab shown instead when the one saved as shown is not restored', async () => {
+    const { manager, plugin, coordinator } = setup();
+
+    await manager.restoreState({ ...saved, activeTabId: 'tab-gone' });
+    await settle();
+
+    expect(manager.getActiveTabId()).toBe('tab-1');
+    expect(transcriptsRead(plugin)).toEqual(['conv-1']);
+    expect(opened(coordinator)).toEqual(['conv-1']);
+  });
+
+  it('opens a tab restored unread once when it is bound, as an inbox answer binds it', async () => {
+    const { manager, coordinator } = setup();
+    await manager.restoreState(saved);
+    await settle();
+    // Found by its conversation, so an answer is delivered here rather than to a second tab.
+    expect(manager.holdsConversation('conv-1')).toBe(true);
+    const tab = manager.getTab('tab-1')!;
+
+    await expect(bindTabToConversation(tab, 'conv-1')).resolves.toEqual({ ok: true });
+    await expect(bindTabToConversation(tab, 'conv-1')).resolves.toEqual({ ok: true });
+    await manager.switchToTab('tab-1');
+    await settle();
+
+    expect(tab.controllers.conversationController!.switchTo).toHaveBeenCalledTimes(1);
+    expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-1')).toHaveLength(1);
+    expect(tab.projectionDeferred).toBe(false);
+    expect(tab.state.messages).toHaveLength(1);
+    expect(manager.getAllTabs().filter(candidate => candidate.conversationId === 'conv-1')).toHaveLength(1);
+  });
+
+  it('opens a tab restored unread when it is switched to', async () => {
+    const { manager, coordinator } = setup();
+    await manager.restoreState(saved);
+    await settle();
+
+    await manager.switchToTab('tab-4');
+    await settle();
+
+    expect(opened(coordinator)).toEqual(['conv-3', 'conv-4']);
+    expect(manager.getTab('tab-4')!.state.currentConversationId).toBe('conv-4');
+  });
+
+  describe('telling a parent restored unread that its child finished', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('loads the parent once and tells it once', async () => {
+      jest.useFakeTimers();
+      const { manager, coordinator } = setup();
+      await manager.restoreState(saved);
+      await settle();
+      const child = manager.getTab('tab-3')! as any;
+      child.role = { parent: { conversationId: 'conv-1' } };
+      const parent = manager.getTab('tab-1')!;
+
+      child.onStreamingChanged(true);
+      child.onStreamingChanged(false);
+      await jest.advanceTimersByTimeAsync(1600);
+      await settle();
+
+      expect(parent.controllers.conversationController!.switchTo).toHaveBeenCalledTimes(1);
+      expect(parent.controllers.inputController!.sendMessage).toHaveBeenCalledTimes(1);
+      expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-1')).toHaveLength(1);
+    });
+  });
+
+  it('writes nothing when a tab restored unread is closed or left', async () => {
+    const { manager, plugin } = setup();
+    await manager.restoreState(saved);
+    await settle();
+
+    // `close_thread` and a person closing the tab both come here.
+    await expect(manager.closeTab('tab-1')).resolves.toBe(true);
+    await manager.closeTab('tab-2', true);
+    await manager.switchToTab('tab-4');
+    await manager.switchToTab('tab-3');
+    await settle();
+
+    // Neither saved its empty list of messages over the conversation.
+    const written = plugin.updateConversation.mock.calls.map((call: any[]) => call[0]);
+    expect(written).not.toContain('conv-1');
+    expect(written).not.toContain('conv-2');
+    expect(written).not.toContain(null);
+  });
+
+  it('loads a tab restored unread before duplicating it, so the copy is not empty', async () => {
+    const { manager, plugin } = setup();
+    await manager.restoreState(saved);
+    await settle();
+    const source = manager.getTab('tab-2')!;
+
+    const duplicate = await manager.duplicateTab('tab-2');
+
+    expect(duplicate).not.toBeNull();
+    expect(source.controllers.conversationController!.switchTo).toHaveBeenCalledWith('conv-2');
+    expect(plugin.updateConversation).toHaveBeenCalledWith('dup-1', expect.objectContaining({
+      messages: [expect.objectContaining({ id: 'msg-conv-2' })],
+    }));
+  });
+
+  it('lists a tab restored unread in the Threads view as it lists a loaded one', async () => {
+    const { manager } = setup();
+    await manager.restoreState(saved);
+    await settle();
+    (manager.getTab('tab-2') as any).role = { parent: { conversationId: 'conv-1' } };
+
+    const items = manager.getThreadItems();
+    const unread = items.find(item => item.id === 'tab-2')!;
+    const shown = items.find(item => item.id === 'tab-3')!;
+
+    expect(unread.state).toBe('idle');
+    expect(unread.title).toBe(shown.title);
+    // Its parent is found by conversation though neither has been read.
+    expect(unread.parentId).toBe('tab-1');
+  });
+});

@@ -923,6 +923,47 @@ describe('chat execution coordinator', () => {
     coordinator.dispose();
   });
 
+  describe('saying whether a conversation still has work, without loading it', () => {
+    // A restore leaves the tabs nobody is looking at unopened, except where the
+    // kernel is still doing a turn: that turn is taken over only by opening.
+    it('answers yes for a run that outlived the surface watching it, and loads nothing', async () => {
+      const harness = await createHarness();
+      const abandoned = await harness.coordinator.submitTurn(turnCommand());
+      await abandoned.started;
+      await harness.registry.waitForIdle();
+      harness.coordinator.dispose();
+      await expect(abandoned.completion).rejects.toThrow(/detached/);
+
+      const reopened = harness.createCoordinator();
+
+      expect(reopened.hasUnfinishedWork(CONVERSATION_ID)).toBe(true);
+      expect(reopened.hasUnfinishedWork('conv-other')).toBe(false);
+      expect(reopened.getProjection(CONVERSATION_ID)).toBeNull();
+      reopened.dispose();
+    });
+
+    it('answers yes while its own turn is going and no once it has finished', async () => {
+      const harness = await createHarness();
+      const ticket = await harness.coordinator.submitTurn(turnCommand());
+      const started = await ticket.started;
+
+      expect(harness.coordinator.hasUnfinishedWork(CONVERSATION_ID)).toBe(true);
+
+      harness.backend.emit(started.runId, {
+        kind: 'terminal',
+        terminal: 'succeeded',
+        reason: 'completed',
+      });
+      await ticket.completion;
+
+      expect(harness.coordinator.hasUnfinishedWork(CONVERSATION_ID)).toBe(false);
+      harness.coordinator.dispose();
+      const reopened = harness.createCoordinator();
+      expect(reopened.hasUnfinishedWork(CONVERSATION_ID)).toBe(false);
+      reopened.dispose();
+    });
+  });
+
   describe('adopting the work the kernel already owns', () => {
     it('takes over a run that outlived the surface watching it', async () => {
       // A run is durable and the surface watching it is not. Without adoption

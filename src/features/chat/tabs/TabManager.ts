@@ -26,6 +26,7 @@ import { chooseForkTarget } from '../../../shared/modals/ForkTargetModal';
 import { revealWorkspaceLeaf } from '../../../utils/obsidianCompat';
 import { notifyAfterTurnEnded, notifyParentOfFinishedChild } from '../roles/notifyParentThread';
 import type { ThreadListItem } from '../ui/ThreadsPanel';
+import { bindTabToConversation } from './bindTabToConversation';
 import { getTabProviderId } from './providerResolution';
 import {
   activateTab,
@@ -77,6 +78,11 @@ type CreateTabOptions = {
   projectId?: string | null;
   providerId?: ProviderId;
   titleOverride?: string | null;
+  /**
+   * Restore only: build the tab from the conversation's heading and leave its
+   * projection unopened until the tab is bound (`TabData.projectionDeferred`).
+   */
+  deferProjection?: boolean;
 };
 
 function cloneValue<T>(value: T): T {
@@ -298,8 +304,13 @@ export class TabManager implements TabManagerInterface {
       titleOverride,
     } = options;
 
+    const deferProjection = options.deferProjection === true && !!conversationId;
+    // A deferred tab needs the heading only — title, provider, project, role —
+    // which settings loading has already read. `getConversationById` would read
+    // the provider's transcript as well, and that is what binding does later.
     const conversation = conversationId
-      ? await this.plugin.getConversationById(conversationId)
+      ? (deferProjection ? this.plugin.getConversationSync(conversationId) : null)
+        ?? await this.plugin.getConversationById(conversationId)
       : undefined;
     const projectId = conversation
       ? conversation.projectId ?? null
@@ -354,6 +365,9 @@ export class TabManager implements TabManagerInterface {
         this.refreshThreadsPanel();
       },
       onConversationIdChanged: (conversationId) => {
+        // Bound now — shown, or loaded by an inbox answer or a child's notice —
+        // so the projection it deferred is opened below.
+        tab.projectionDeferred = false;
         // Sync tab.conversationId when conversation is lazily created
         tab.conversationId = conversationId;
         this.fileTabUnderConversation(tab, conversationId);
@@ -370,6 +384,7 @@ export class TabManager implements TabManagerInterface {
       },
     });
     tab.titleOverride = titleOverride ?? null;
+    if (deferProjection) tab.projectionDeferred = true;
     this.refreshThreadsPanel();
     tab.projectId = projectId;
 
@@ -654,6 +669,13 @@ export class TabManager implements TabManagerInterface {
       return duplicate;
     }
 
+    // A tab restored and not shown has not read its conversation, so it holds no
+    // messages to copy: duplicated as it is, the copy would be empty. Loaded
+    // first, without showing it, as an inbox answer's tab is.
+    if (source.state.currentConversationId !== source.conversationId) {
+      const bound = await bindTabToConversation(source, source.conversationId);
+      if (!bound.ok) return null;
+    }
     await source.controllers.conversationController?.save();
     const original = this.plugin.getConversationSync(source.conversationId);
     if (!original) return null;
@@ -1318,6 +1340,23 @@ export class TabManager implements TabManagerInterface {
     ));
   }
 
+  /**
+   * Whether a restored tab nobody is looking at may leave its conversation
+   * unopened. Not when the kernel is still doing a turn for it: that turn is
+   * taken over only by opening the conversation, and left alone nothing would
+   * draw it or finish saving it. Not when that cannot be asked yet either —
+   * opened at once, as every restored tab was before.
+   */
+  private canDeferProjection(conversationId: string): boolean {
+    try {
+      const coordinator = this.plugin.getChatExecution().coordinator;
+      if (typeof coordinator.hasUnfinishedWork !== 'function') return false;
+      return !coordinator.hasUnfinishedWork(conversationId);
+    } catch {
+      return false;
+    }
+  }
+
   /** Restores state from persisted data. */
   async restoreState(state: PersistedTabManagerState): Promise<void> {
     this.recordRestoreEvent('restore.started', {
@@ -1327,6 +1366,13 @@ export class TabManager implements TabManagerInterface {
 
     let restoredTabCount = 0;
     let skippedTabCount = 0;
+    let deferredTabCount = 0;
+    // Only the tab that will be shown is loaded now; the rest keep their heading
+    // and load when they are bound. If it is left out (another view holds it),
+    // the tab shown instead loads when it is switched to.
+    const visibleTabId = state.openTabs.some(tabState => tabState.tabId === state.activeTabId)
+      ? state.activeTabId
+      : state.openTabs[0]?.tabId ?? null;
 
     this.isRestoringState = true;
     try {
@@ -1342,9 +1388,13 @@ export class TabManager implements TabManagerInterface {
           });
           continue;
         }
+        const deferProjection = !!tabState.conversationId
+          && tabState.tabId !== visibleTabId
+          && this.canDeferProjection(tabState.conversationId);
         try {
           const tab = await this.createTab(tabState.conversationId, tabState.tabId, {
             activate: false,
+            ...(deferProjection ? { deferProjection: true } : {}),
             // These tabs were all open, so a limit lowered since must not drop any.
             bypassTabLimit: true,
             ...(typeof tabState.draftModel === 'string' ? { draftModel: tabState.draftModel } : {}),
@@ -1356,6 +1406,7 @@ export class TabManager implements TabManagerInterface {
           });
           if (tab) {
             restoredTabCount++;
+            if (tab.projectionDeferred) deferredTabCount++;
           } else {
             skippedTabCount++;
             this.recordRestoreEvent('tab.skipped', {
@@ -1424,6 +1475,7 @@ export class TabManager implements TabManagerInterface {
     }
 
     this.recordRestoreEvent('restore.finished', {
+      deferredTabCount,
       hasActiveTab: !!this.activeTabId,
       restoredTabCount,
       skippedTabCount,

@@ -30,7 +30,10 @@ export function resolveTabProjectionExecution(
   }
   current?.detach();
   tab.execution = createTabProjectionExecution(tab, plugin);
-  if (tab.execution && tab.conversationId) {
+  // A restored tab not shown yet opens its projection when it is bound, not
+  // here: asked for its binding early — to stop a turn, say — it must not read
+  // and draw the conversation it is deferring.
+  if (tab.execution && tab.conversationId && !tab.projectionDeferred) {
     void tab.execution.open(tab.conversationId);
   }
   return tab.execution;

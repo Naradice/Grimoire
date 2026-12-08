@@ -424,6 +424,23 @@ export class ChatExecutionCoordinator {
     void this.lifecycle.suspendSession(entry.sessionId).catch(() => undefined);
   }
 
+  /**
+   * Whether the kernel is still doing a turn for this conversation, without
+   * loading it.
+   *
+   * Asked by a restore that leaves the tabs nobody is looking at unopened. A
+   * turn still going is adopted only when its conversation is opened
+   * (`adoptOwnedWork`); left unopened, nothing would draw it, run its
+   * persistence barrier or present its questions. So a conversation with work
+   * in flight is opened at once, as every restored tab was before.
+   */
+  hasUnfinishedWork(conversationId: string): boolean {
+    const entry = this.entries.get(conversationId);
+    if (entry && (entry.active || entry.queue.length > 0)) return true;
+    const owner: ExecutionOwner = { kind: 'conversation', ownerId: conversationId };
+    return this.lifecycle.getRunsForOwner(owner).some(run => !run.terminal);
+  }
+
   getProjection(conversationId: string): ChatProjection | null {
     return this.entries.get(conversationId)?.projection ?? null;
   }
