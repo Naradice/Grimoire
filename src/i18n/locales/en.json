@@ -853,6 +853,7 @@
           "held": "Not sent yet to {thread}",
           "heldDismissed": "Marked not needed. Not sent yet to {thread}",
           "sending": "Sending to {thread}",
+          "waitingPaused": "Waiting in {thread}'s paused queue (sent on Resume)",
           "sent": "Sent to {thread}",
           "failed": "Could not deliver to {thread}",
           "skipped": "Not sent: the conversation is gone",

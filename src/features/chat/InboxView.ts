@@ -5,7 +5,7 @@ import { providerCatalog } from '../../core/providers/ProviderCatalog';
 import { VIEW_TYPE_GRIMOIRE_INBOX } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
-import { type InboxActionResult, InboxPanel } from './inbox/InboxPanel';
+import { type InboxActionResult, InboxPanel, type InboxPanelDeps } from './inbox/InboxPanel';
 import { localDateString } from './inbox/registerInboxItem';
 
 /**
@@ -61,14 +61,8 @@ export class InboxView extends ItemView {
         void plugin.deliverInboxItem(id);
         return Promise.resolve({ ok: true as const });
       },
-      sendNow: id => {
-        void plugin.deliverInboxItem(id);
-        return Promise.resolve({ ok: true as const });
-      },
-      sendHeld: conversationId => {
-        void plugin.sendHeldInboxAnswers(conversationId);
-        return Promise.resolve({ ok: true as const });
-      },
+      ...inboxSendActions(plugin),
+      waitsInPausedQueue: id => plugin.inboxDelivery?.waitsInPausedQueue(id) ?? false,
       providerName: providerId => providerCatalog().displayNameOrId(providerId),
       openLink: link => void this.app.workspace.openLinkText(link, '', 'tab'),
       linkExists: link => this.app.metadataCache.getFirstLinkpathDest(link.split('#')[0] ?? link, '') !== null,
@@ -107,6 +101,20 @@ function thenSendIfAllAnswered(plugin: GrimoirePlugin, id: string, saved: InboxA
   const conversationId = plugin.inbox?.get(id)?.origin.conversationId;
   if (saved.ok && conversationId) void plugin.sendHeldInboxAnswersIfAllAnswered(conversationId);
   return saved;
+}
+
+/**
+ * Send now and Send N (§6.6). Each resolves when its delivery does, so the
+ * panel keeps the button disabled while the answer is on its way, and a
+ * second click cannot start a second send.
+ */
+export function inboxSendActions(
+  plugin: Pick<GrimoirePlugin, 'deliverInboxItem' | 'sendHeldInboxAnswers'>,
+): Pick<InboxPanelDeps, 'sendNow' | 'sendHeld'> {
+  return {
+    sendNow: id => plugin.deliverInboxItem(id).then(() => ({ ok: true as const })),
+    sendHeld: conversationId => plugin.sendHeldInboxAnswers(conversationId).then(() => ({ ok: true as const })),
+  };
 }
 
 export function isInboxView(view: unknown): view is InboxView {

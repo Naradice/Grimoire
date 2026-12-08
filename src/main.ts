@@ -989,6 +989,7 @@ export default class GrimoirePlugin extends Plugin {
       reportError: (id, kind, error) => {
         this.recordDebugLog({ data: { id, kind }, error, event: 'inbox.deliveryError', level: 'warn', scope: 'plugin' });
       },
+      onPausedQueueChange: () => this.refreshInboxViews(),
     };
   }
 

@@ -31,7 +31,11 @@ export interface InboxDeliveryTab {
   readonly state: {
     readonly currentConversationId: string | null;
     readonly messages: readonly InboxTranscriptMessage[];
-    readonly queue: { readonly items: readonly { readonly content: string }[] };
+    readonly queue: {
+      readonly items: readonly { readonly content: string }[];
+      /** Held after a failed or stopped turn until the person presses Resume (`MessageQueue`). */
+      readonly isPaused?: boolean;
+    };
     readonly isStreaming: boolean;
     readonly isSwitchingConversation: boolean;
     readonly isCreatingConversation: boolean;
@@ -81,6 +85,8 @@ export interface InboxDeliveryHost {
    * be long.
    */
   reportError?(id: string, kind: InboxDeliveryError, error: unknown): void;
+  /** Which deliveries wait in a paused queue changed (`waitsInPausedQueue`); the rows redraw. */
+  onPausedQueueChange?(): void;
 }
 
 export interface InboxDeliveryOptions {
@@ -97,6 +103,8 @@ export class InboxDeliverer {
   /** Per conversation, the delivery that is finding or opening its tab now. */
   private readonly opening = new Map<string, Promise<void>>();
   private readonly pollMs: number;
+  /** Items whose message waits in a chat queue that is paused. In memory: only a running watch knows it. */
+  private readonly inPausedQueue = new Set<string>();
   private disposed = false;
 
   constructor(private readonly host: InboxDeliveryHost, options: InboxDeliveryOptions = {}) {
@@ -182,6 +190,16 @@ export class InboxDeliverer {
   }
 
   /** Stops watching. A delivery left `delivering` is settled at the next start. */
+  /**
+   * Whether the item's message waits in a chat queue that is paused — after a
+   * failed turn, a Stop, or its own turn failing as it began (T-033). It stays
+   * `delivering`: the queue sends it when the person presses Resume, and it is
+   * neither failed nor sent again. Removed from the queue, it ends `not-taken`.
+   */
+  waitsInPausedQueue(id: string): boolean {
+    return this.inPausedQueue.has(id);
+  }
+
   dispose(): void {
     this.disposed = true;
   }
@@ -408,26 +426,46 @@ export class InboxDeliverer {
     // Every item of the message carries its marker; the first finds it in the queue.
     const marker = inboxMarker(ids[0]);
     let waiting = [...ids];
-    for (;;) {
-      await this.pause();
-      const arrived = waiting.filter(id => transcriptHasInboxMarker(tab.state.messages, id));
-      for (const id of arrived) {
-        await store.markDelivered(id);
-        outcomes.set(id, 'delivered');
+    try {
+      for (;;) {
+        await this.pause();
+        const arrived = waiting.filter(id => transcriptHasInboxMarker(tab.state.messages, id));
+        for (const id of arrived) {
+          await store.markDelivered(id);
+          outcomes.set(id, 'delivered');
+        }
+        waiting = waiting.filter(id => !arrived.includes(id));
+        if (waiting.length === 0) return outcomes;
+        // Left as `delivering`: the next start reads the transcript.
+        if (this.disposed) {
+          for (const id of waiting) outcomes.set(id, 'delivering');
+          return outcomes;
+        }
+        if (!this.isTabOpen(tab)) return await this.failAll(store, waiting, 'closed', undefined, outcomes);
+        if (!settled) continue;
+        if (failure) return await this.failAll(store, waiting, 'send-failed', failure, outcomes);
+        const queued = tab.state.queue.items.some(item => item.content.includes(marker));
+        if (!queued && !tab.state.isStreaming) {
+          return await this.failAll(store, waiting, 'not-taken', undefined, outcomes);
+        }
+        // Queued in a paused queue: it goes on Resume, or ends `not-taken` if
+        // the person removes it. Nothing to do but say so on the row (T-033).
+        this.setInPausedQueue(waiting, queued && tab.state.queue.isPaused === true);
       }
-      waiting = waiting.filter(id => !arrived.includes(id));
-      if (waiting.length === 0) return outcomes;
-      // Left as `delivering`: the next start reads the transcript.
-      if (this.disposed) {
-        for (const id of waiting) outcomes.set(id, 'delivering');
-        return outcomes;
-      }
-      if (!this.isTabOpen(tab)) return this.failAll(store, waiting, 'closed', undefined, outcomes);
-      if (!settled) continue;
-      if (failure) return this.failAll(store, waiting, 'send-failed', failure, outcomes);
-      const queued = tab.state.queue.items.some(item => item.content.includes(marker));
-      if (!queued && !tab.state.isStreaming) return this.failAll(store, waiting, 'not-taken', undefined, outcomes);
+    } finally {
+      this.setInPausedQueue(ids, false);
     }
+  }
+
+  private setInPausedQueue(ids: readonly string[], paused: boolean): void {
+    let changed = false;
+    for (const id of ids) {
+      if (this.inPausedQueue.has(id) === paused) continue;
+      if (paused) this.inPausedQueue.add(id);
+      else this.inPausedQueue.delete(id);
+      changed = true;
+    }
+    if (changed) this.host.onPausedQueueChange?.();
   }
 
   private pause(): Promise<void> {

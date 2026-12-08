@@ -57,6 +57,11 @@ export interface InboxPanelDeps {
   readonly sendNow: (id: string) => Promise<InboxActionResult>;
   /** Sends every held answer of the thread as one message (§6.6). */
   readonly sendHeld: (conversationId: string) => Promise<InboxActionResult>;
+  /**
+   * Whether the item's delivery waits in a chat queue that is paused, and goes
+   * only when the person presses Resume there (T-033). Absent, never.
+   */
+  readonly waitsInPausedQueue?: (id: string) => boolean;
   /** The provider's name, for a reason that names it; the id when absent. */
   readonly providerName?: (providerId: string) => string;
   readonly openLink: (link: string) => void;
@@ -252,7 +257,7 @@ export class InboxPanel {
 
   private renderRow(parent: HTMLElement, item: InboxItem): void {
     const today = this.deps.today();
-    const state = inboxRowState(item, today);
+    const state = inboxRowState(item, today, this.deps.waitsInPausedQueue);
     const open = item.status === 'open';
     const unread = open && !this.deps.seen.has(item.id);
     const row = parent.createDiv({
@@ -261,7 +266,8 @@ export class InboxPanel {
     });
     row.toggleClass('is-unread', unread);
     row.toggleClass('is-expanded', this.expandedId === item.id);
-    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item));
+    // A paused queue waits on the person's Resume, so that row is not quieted.
+    row.toggleClass('is-awaiting-delivery', isInboxItemAwaitingDelivery(item) && state !== 'waitingPaused');
 
     // Only an open item is a control: there is nothing left to do with the rest.
     const line = open

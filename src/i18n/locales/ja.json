@@ -853,6 +853,7 @@
           "held": "{thread} にまだ送っていません",
           "heldDismissed": "不要にしました。{thread} にまだ送っていません",
           "sending": "{thread} に送信中",
+          "waitingPaused": "{thread} の止まったキューで待っています（再開で送られます）",
           "sent": "{thread} に送りました",
           "failed": "{thread} に届けられませんでした",
           "skipped": "送っていません：会話がありません",

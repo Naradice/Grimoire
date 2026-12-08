@@ -120,6 +120,25 @@ describe('InboxPanel', () => {
       expect(rootEl.querySelector('[data-item-id="sending"] button')).toBeNull();
     });
 
+    it('says an answer waits in a paused queue, and goes on Resume, without quieting the row (T-033)', () => {
+      const { rootEl } = setup([
+        entry(answeredItem('paused', delivery('delivering'))),
+        entry(answeredItem('moving', delivery('delivering'))),
+      ], { waitsInPausedQueue: id => id === 'paused' });
+      const paused = rootEl.querySelector('[data-item-id="paused"]')!;
+      const moving = rootEl.querySelector('[data-item-id="moving"]')!;
+
+      expect(paused.getAttribute('data-state')).toBe('waitingPaused');
+      expect(paused.querySelector('.grimoire-inbox-row-meta')?.textContent)
+        .toContain('Waiting in PM · agent-bridge\'s paused queue (sent on Resume)');
+      // The person has to press Resume in the thread, so the row is not quieted.
+      expect(paused.classList.contains('is-awaiting-delivery')).toBe(false);
+      // Nothing to press here: no Retry, which would queue a second copy.
+      expect(paused.querySelector('button')).toBeNull();
+      expect(moving.querySelector('.grimoire-inbox-row-meta')?.textContent).toContain('Sending to PM · agent-bridge');
+      expect(moving.classList.contains('is-awaiting-delivery')).toBe(true);
+    });
+
     it('shows a failed delivery with its reason and a Retry button in words, which retries', async () => {
       const { rootEl, deps } = setup([
         entry(answeredItem('failed', delivery('failed', { lastError: 'provider-off' }))),
