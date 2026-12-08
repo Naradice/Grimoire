@@ -3154,6 +3154,7 @@ describe('InputController - Message Queue', () => {
       expect(deps.streamController.pauseTurnSilenceIndicator).toHaveBeenCalledWith(true);
       expect(composerEl.hasClass('grimoire-composer--asking')).toBe(true);
       expect(toolEl.hasClass('is-awaiting')).toBe(true);
+      expect(deps.streamController.foldSettledToolRuns).toHaveBeenCalledTimes(1);
       expect(toolResultEl.textContent).toBe('Awaiting you');
       expect((inputEl as any).disabled).toBe(true);
       expect((inputEl as any).placeholder).toBe('Resolve the request to continue...');
@@ -3174,6 +3175,7 @@ describe('InputController - Message Queue', () => {
       expect(deps.streamController.pauseTurnSilenceIndicator).toHaveBeenLastCalledWith(false);
       expect(composerEl.hasClass('grimoire-composer--asking')).toBe(false);
       expect(toolEl.hasClass('is-awaiting')).toBe(false);
+      expect(deps.streamController.foldSettledToolRuns).toHaveBeenCalledTimes(2);
       expect(toolResultEl.textContent).toBe('');
       expect((inputEl as any).disabled).toBe(false);
       expect((inputEl as any).placeholder).toBe('Ask Grimoire...');

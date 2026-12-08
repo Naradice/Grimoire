@@ -746,6 +746,9 @@
         "queryCountMany": "{count} 個查詢",
         "stepCountOne": "{count} 個步驟",
         "stepCountMany": "{count} 個步驟",
+        "toolRun": "工具",
+        "toolRunCountOne": "{count} 次",
+        "toolRunCountMany": "{count} 次",
         "resultSkipped": "已略過",
         "resultStopped": "已停止"
       },

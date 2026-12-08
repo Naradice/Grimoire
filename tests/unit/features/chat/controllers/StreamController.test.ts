@@ -60,6 +60,10 @@ jest.mock('@/features/chat/rendering/ToolCallRenderer', () => ({
   updateToolCallResult: jest.fn(),
 }));
 
+jest.mock('@/features/chat/rendering/toolRunFold', () => ({
+  foldToolRuns: jest.fn(),
+}));
+
 jest.mock('@/features/chat/rendering/WriteEditRenderer', () => ({
   createWriteEditBlock: jest.fn().mockReturnValue({}),
   finalizeWriteEditBlock: jest.fn(),
@@ -862,6 +866,78 @@ describe('StreamController - Text Content', () => {
       expect(renderToolCall).toHaveBeenCalled();
       expect(msg.toolCalls![0].status).toBe('completed');
       expect(msg.toolCalls![0].result).toBe('file contents here');
+    });
+
+    it('folds the finished tool runs of the answer when tools are drawn and when they settle', async () => {
+      const { foldToolRuns } = jest.requireMock('@/features/chat/rendering/toolRunFold');
+      const msg = createTestMessage();
+      const contentEl = createMockEl();
+      deps.state.currentContentEl = contentEl;
+
+      await controller.handleStreamChunk(
+        { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'a.md' } },
+        msg
+      );
+      expect(foldToolRuns).not.toHaveBeenCalled();
+
+      await controller.handleStreamChunk({ type: 'thinking', content: 'next' }, msg);
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
+
+      foldToolRuns.mockClear();
+      await controller.handleStreamChunk(
+        { type: 'tool_result', id: 'read-1', content: 'ok' },
+        msg
+      );
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
+
+      foldToolRuns.mockClear();
+      controller.resetStreamingState();
+      deps.state.currentContentEl = createMockEl();
+      await controller.handleStreamChunk(
+        { type: 'tool_result', id: 'read-1', content: 'ok' },
+        msg
+      );
+      expect(foldToolRuns).not.toHaveBeenCalledWith(contentEl);
+    });
+
+    it('folds while streaming when each result arrives straight after its tool_use', async () => {
+      const { foldToolRuns } = jest.requireMock('@/features/chat/rendering/toolRunFold');
+      const msg = createTestMessage();
+      const contentEl = createMockEl();
+      deps.state.currentContentEl = contentEl;
+
+      await controller.handleStreamChunk(
+        { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'a.md' } },
+        msg
+      );
+      await controller.handleStreamChunk({ type: 'tool_result', id: 'read-1', content: 'ok' }, msg);
+      await controller.handleStreamChunk(
+        { type: 'tool_use', id: 'read-2', name: 'Read', input: { file_path: 'b.md' } },
+        msg
+      );
+      await controller.handleStreamChunk({ type: 'tool_result', id: 'read-2', content: 'ok' }, msg);
+      await controller.handleStreamChunk({ type: 'text', content: 'Done.' }, msg);
+
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
+    });
+
+    it('folds while streaming when a tool_output draws the pending tool before its result', async () => {
+      const { foldToolRuns } = jest.requireMock('@/features/chat/rendering/toolRunFold');
+      const msg = createTestMessage();
+      const contentEl = createMockEl();
+      deps.state.currentContentEl = contentEl;
+
+      for (const id of ['bash-1', 'bash-2']) {
+        await controller.handleStreamChunk(
+          { type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } },
+          msg
+        );
+        await controller.handleStreamChunk({ type: 'tool_output', id, content: 'a\n' }, msg);
+        await controller.handleStreamChunk({ type: 'tool_result', id, content: 'a\n' }, msg);
+      }
+      await controller.handleStreamChunk({ type: 'text', content: 'Done.' }, msg);
+
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
     });
 
     it('should render a pending tool on tool_output and append incremental output', async () => {

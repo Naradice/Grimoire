@@ -746,6 +746,9 @@
         "queryCountMany": "{count}件のクエリ",
         "stepCountOne": "{count}ステップ",
         "stepCountMany": "{count}ステップ",
+        "toolRun": "ツール",
+        "toolRunCountOne": "{count}回",
+        "toolRunCountMany": "{count}回",
         "resultSkipped": "スキップ",
         "resultStopped": "中断"
       },

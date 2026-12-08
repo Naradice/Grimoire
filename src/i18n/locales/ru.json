@@ -746,6 +746,9 @@
         "queryCountMany": "Запросов: {count}",
         "stepCountOne": "Шагов: {count}",
         "stepCountMany": "Шагов: {count}",
+        "toolRun": "Инструменты",
+        "toolRunCountOne": "Вызовов: {count}",
+        "toolRunCountMany": "Вызовов: {count}",
         "resultSkipped": "пропущено",
         "resultStopped": "прервано"
       },

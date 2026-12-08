@@ -746,6 +746,9 @@
         "queryCountMany": "{count} Abfragen",
         "stepCountOne": "{count} Schritt",
         "stepCountMany": "{count} Schritte",
+        "toolRun": "Werkzeuge",
+        "toolRunCountOne": "{count} Aufruf",
+        "toolRunCountMany": "{count} Aufrufe",
         "resultSkipped": "übersprungen",
         "resultStopped": "gestoppt"
       },

@@ -746,6 +746,9 @@
         "queryCountMany": "쿼리 {count}개",
         "stepCountOne": "단계 {count}개",
         "stepCountMany": "단계 {count}개",
+        "toolRun": "도구",
+        "toolRunCountOne": "{count}회",
+        "toolRunCountMany": "{count}회",
         "resultSkipped": "건너뜀",
         "resultStopped": "중단됨"
       },
