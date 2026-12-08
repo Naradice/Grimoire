@@ -143,16 +143,29 @@ function fileIndexFor(projectsPath: string, fresh: boolean): { index: Promise<Se
 }
 
 /**
- * Whether a place remembered from an earlier walk still holds an ordinary file.
- * Like the walk, this never follows a link: a transcript later replaced by a
- * symlink (or a directory) must not lead outside the projects folder.
+ * Whether a place remembered from an earlier walk still holds an ordinary file
+ * inside the projects folder. Like the walk, this never follows a link: neither
+ * a transcript later replaced by a symlink (or a directory), nor one whose
+ * folder was replaced by a link (a junction on Windows), may lead outside.
+ * `projectsRoot` is the real place of the projects folder, which may itself be
+ * reached through a link the user set up.
  */
-async function isPresent(filePath: string): Promise<boolean> {
+async function isPresent(filePath: string, projectsRoot: () => Promise<string>): Promise<boolean> {
   try {
-    return (await fs.lstat(filePath)).isFile();
+    if (!(await fs.lstat(filePath)).isFile()) return false;
+    return isInside(await projectsRoot(), await fs.realpath(filePath));
   } catch {
     return false;
   }
+}
+
+/** `path.relative` compares Windows paths without case and with either separator. */
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative !== ''
+    && relative !== '..'
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative);
 }
 
 export async function locateSDKSessions(
@@ -194,6 +207,8 @@ export async function locateSDKSessions(
     remembered = new Map();
     rememberedPaths.set(projectsPath, remembered);
   }
+  let realProjectsPath: Promise<string> | null = null;
+  const projectsRoot = (): Promise<string> => (realProjectsPath ??= fs.realpath(projectsPath));
   const found = (sessionId: string, sessionPath: string): void => {
     remembered.set(sessionId, sessionPath);
     locations.set(sessionId, { availability: 'relocated', sessionPath });
@@ -203,7 +218,7 @@ export async function locateSDKSessions(
   await Promise.all([...unresolvedIds].map(async (sessionId) => {
     const known = remembered.get(sessionId);
     if (!known) return;
-    if (await isPresent(known)) {
+    if (await isPresent(known, projectsRoot)) {
       found(sessionId, known);
     } else {
       remembered.delete(sessionId);
@@ -218,7 +233,7 @@ export async function locateSDKSessions(
     await Promise.all([...unresolvedIds].map(async (sessionId) => {
       const candidate = index!.files.get(`${sessionId}.jsonl`);
       // A walk this call made has just seen the file; an older one is checked.
-      if (candidate && (next.walked || await isPresent(candidate))) {
+      if (candidate && (next.walked || await isPresent(candidate, projectsRoot))) {
         found(sessionId, candidate);
       }
     }));

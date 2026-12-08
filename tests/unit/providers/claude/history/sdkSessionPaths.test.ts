@@ -17,6 +17,9 @@ jest.mock('fs/promises', () => {
   return { ...actual, readdir: jest.fn(actual.readdir) };
 });
 
+/** Paths differ only in case on Windows; elsewhere they are different paths. */
+const describeOnWindows = process.platform === 'win32' ? describe : describe.skip;
+
 describe('sdkSessionPaths', () => {
   let tempDir: string;
 
@@ -240,6 +243,85 @@ describe('sdkSessionPaths', () => {
       await replaceWithDirectory(second);
       await expect(locateOne('/current/vault', 'session-2'))
         .resolves.toEqual({ availability: 'missing' });
+    });
+  });
+
+  describe('a remembered place whose folder became a link', () => {
+    /**
+     * Replaces the folder holding a transcript with a link to a folder outside
+     * the projects that holds a file of the same name. Checking the file alone
+     * (`lstat`) sees an ordinary file; only its real place shows it is outside.
+     * A directory symlink needs Developer Mode on Windows, so a junction is used.
+     */
+    async function replaceFolderWithOutsideLink(sessionPath: string): Promise<string> {
+      const outsideDir = path.join(tempDir, 'outside-project');
+      const outsideFile = path.join(outsideDir, path.basename(sessionPath));
+      await fs.mkdir(outsideDir, { recursive: true });
+      await fs.writeFile(outsideFile, '{"outside":true}\n', 'utf8');
+      const folder = path.dirname(sessionPath);
+      await fs.rm(folder, { recursive: true });
+      await fs.symlink(outsideDir, folder, process.platform === 'win32' ? 'junction' : 'dir');
+      expect((await fs.lstat(folder)).isSymbolicLink()).toBe(true);
+      expect((await fs.lstat(sessionPath)).isFile()).toBe(true);
+      return outsideFile;
+    }
+
+    it('does not return a remembered session whose folder became a link out of the projects', async () => {
+      const sessionPath = await writeSession('project-a', 'session-1');
+      await expect(locateOne('/current/vault', 'session-1'))
+        .resolves.toEqual({ availability: 'relocated', sessionPath });
+
+      await replaceFolderWithOutsideLink(sessionPath);
+      const location = await locateOne('/current/vault', 'session-1') as { availability: string; sessionPath?: string };
+      expect(location.sessionPath).toBeUndefined();
+      expect(location.availability).not.toBe('relocated');
+    });
+
+    it('does not return a session from an earlier walk whose folder became a link', async () => {
+      await writeSession('project-a', 'session-1');
+      const second = await writeSession('project-b', 'session-2');
+      // This walk also notes session-2, which is not asked about yet.
+      await locateOne('/current/vault', 'session-1');
+
+      await replaceFolderWithOutsideLink(second);
+      const location = await locateOne('/current/vault', 'session-2') as { availability: string; sessionPath?: string };
+      expect(location.sessionPath).toBeUndefined();
+      expect(location.availability).not.toBe('relocated');
+    });
+
+    describeOnWindows('on Windows', () => {
+      it('still remembers sessions when the config folder is written in another case', async () => {
+        await writeSession('project-a', 'session-1');
+        const context = { environment: { CLAUDE_CONFIG_DIR: tempDir.toUpperCase() } };
+        const sessionPath = path.join(tempDir.toUpperCase(), 'projects', 'project-a', 'session-1.jsonl');
+
+        await expect(locateSDKSessions('/current/vault', ['session-1'], context))
+          .resolves.toEqual(new Map([['session-1', { availability: 'relocated', sessionPath }]]));
+        const reads = countDirectoryReads();
+        await expect(locateSDKSessions('/current/vault', ['session-1'], context))
+          .resolves.toEqual(new Map([['session-1', { availability: 'relocated', sessionPath }]]));
+        expect(reads).not.toHaveBeenCalled();
+      });
+    });
+
+    it('still remembers sessions when the config folder itself is reached through a link', async () => {
+      const realConfig = tempDir;
+      const linkedConfig = path.join(os.tmpdir(), `${path.basename(tempDir)}-link`);
+      await fs.symlink(realConfig, linkedConfig, process.platform === 'win32' ? 'junction' : 'dir');
+      try {
+        const sessionPath = path.join(linkedConfig, 'projects', 'project-a', 'session-1.jsonl');
+        await writeSession('project-a', 'session-1');
+        const context = { environment: { CLAUDE_CONFIG_DIR: linkedConfig } };
+
+        await expect(locateSDKSessions('/current/vault', ['session-1'], context))
+          .resolves.toEqual(new Map([['session-1', { availability: 'relocated', sessionPath }]]));
+        const reads = countDirectoryReads();
+        await expect(locateSDKSessions('/current/vault', ['session-1'], context))
+          .resolves.toEqual(new Map([['session-1', { availability: 'relocated', sessionPath }]]));
+        expect(reads).not.toHaveBeenCalled();
+      } finally {
+        await fs.unlink(linkedConfig).catch(() => fs.rmdir(linkedConfig));
+      }
     });
   });
 });
