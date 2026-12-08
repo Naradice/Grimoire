@@ -45,18 +45,30 @@ function minuteOf(at: number): string {
  * The talk of `item` a parent whose cursor is `cursor` has not been shown.
  * Talk is only ever appended (`addInboxClarification`), so when the cursor
  * counts how much of this item's talk was shown, the rest is new (T-094).
+ * The count is trusted only while the talk it counted is still in place: its
+ * last entry must still carry the mark the cursor kept (`talkMark`). Another
+ * device's copy of the item (a sync conflict) can replace the talk (T-098).
  * Otherwise by time: what was said at the cursor's millisecond or later. At
  * the cursor's own millisecond it counts as new: the store writes one change
  * at a time, so a write that ended in that millisecond can be followed by an
- * explanation timed in it. Said twice is better than lost. A count larger
- * than the talk (not a list this cursor saw) falls back to time as well.
+ * explanation timed in it. Said twice is better than lost.
  */
 function newTalk(item: InboxItem, cursor: InboxCursor | undefined): readonly InboxClarification[] {
   const all = item.clarifications ?? [];
   if (cursor === undefined) return all;
   const shown = cursor.talk.get(item.id);
-  if (shown !== undefined && shown <= all.length) return all.slice(shown);
+  if (shown !== undefined && countStillHolds(all, shown)) return all.slice(shown.count);
   return all.filter(entry => entry.at >= cursor.at);
+}
+
+/** `<at><p|t>`: when and by whom the last talk shown was said. */
+function talkMark(said: InboxClarification): string {
+  return `${said.at}${said.by === 'person' ? 'p' : 't'}`;
+}
+
+/** Whether `all` still begins with the talk `shown` counted, judged by its last entry. */
+function countStillHolds(all: readonly InboxClarification[], shown: ShownTalk): boolean {
+  return shown.count >= 1 && shown.count <= all.length && talkMark(all[shown.count - 1]) === shown.mark;
 }
 
 /**
@@ -108,16 +120,22 @@ function talkLines(item: InboxItem, since: InboxCursor | undefined): string[] {
  * build's bare number: every item at that millisecond is shown again, said
  * twice rather than lost.
  *
- * `talk` counts, per item, how much of its talk was shown (`id=n`), so an
- * item changed again later does not repeat it (T-094). It is kept only while
- * the time alone would repeat it — while some talk shown is timed at the
- * cursor's millisecond or later — so the cursor stays short. Written as
- * `<ms>;<id@revision,…>;<id=n,…>`; the last part is left out when empty.
+ * `talk` counts, per item, how much of its talk was shown, with the mark of
+ * the last talk shown (`id=n@<at><p|t>`), so an item changed again later
+ * does not repeat it (T-094, T-098). It is kept only while the time alone
+ * would repeat it — while some talk shown is timed at the cursor's
+ * millisecond or later — so the cursor stays short. Written as
+ * `<ms>;<id@revision,…>;<id=n@mark,…>`; the last part is left out when empty.
  */
 interface InboxCursor {
   readonly at: number;
   readonly seen: ReadonlySet<string> | null;
-  readonly talk: ReadonlyMap<string, number>;
+  readonly talk: ReadonlyMap<string, ShownTalk>;
+}
+
+interface ShownTalk {
+  readonly count: number;
+  readonly mark: string;
 }
 
 function seenMark(entry: InboxEntry): string {
@@ -127,7 +145,7 @@ function seenMark(entry: InboxEntry): string {
 /** Reads a cursor back. One it cannot read is treated as none: everything is shown, nothing lost. */
 function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
   if (since === undefined) return undefined;
-  const none = new Map<string, number>();
+  const none = new Map<string, ShownTalk>();
   if (typeof since === 'number') return Number.isFinite(since) ? { at: since, seen: null, talk: none } : undefined;
   const [timeText, marksText, talkText] = since.split(';');
   const timePart = timeText.trim();
@@ -135,12 +153,13 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
   const at = Number(timePart);
   if (marksText === undefined) return { at, seen: null, talk: none };
   const list = (text: string | undefined): string[] => (text ?? '').split(',').map(part => part.trim()).filter(part => part.length > 0);
-  const talk = new Map<string, number>();
+  const talk = new Map<string, ShownTalk>();
   for (const part of list(talkText)) {
     const split = part.lastIndexOf('=');
-    const count = part.slice(split + 1);
-    // A part it cannot read is left out: that item's talk is then picked by time.
-    if (split > 0 && /^\d+$/.test(count)) talk.set(part.slice(0, split), Number(count));
+    const shown = /^(\d+)@(\d+[pt])$/.exec(part.slice(split + 1));
+    // A part it cannot read (or one without a mark, before T-098) is left
+    // out: that item's talk is then picked by time, repeated rather than lost.
+    if (split > 0 && shown) talk.set(part.slice(0, split), { count: Number(shown[1]), mark: shown[2] });
   }
   return { at, seen: new Set(list(marksText)), talk };
 }
@@ -150,15 +169,16 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
  * millisecond counts as seen; `shownTalk` is how much talk of each item the
  * parent has now been shown, kept only where the time alone would repeat it.
  */
-function cursorAt(children: readonly InboxEntry[], at: number, shownTalk: ReadonlyMap<string, number>): string {
+function cursorAt(children: readonly InboxEntry[], at: number, shownTalk: ReadonlyMap<string, ShownTalk>): string {
   const marks = children.filter(entry => entry.updatedAt === at).map(seenMark).sort();
   const talk = children
-    .filter(entry => {
+    .flatMap(entry => {
       const shown = shownTalk.get(entry.item.id);
       const all = entry.item.clarifications ?? [];
-      return shown !== undefined && shown <= all.length && all.slice(0, shown).some(said => said.at >= at);
+      const keep = shown !== undefined && countStillHolds(all, shown)
+        && all.slice(0, shown.count).some(said => said.at >= at);
+      return keep ? [`${entry.item.id}=${shown.count}@${shown.mark}`] : [];
     })
-    .map(entry => `${entry.item.id}=${shownTalk.get(entry.item.id)}`)
     .sort();
   return `${at};${marks.join(',')}${talk.length > 0 ? `;${talk.join(',')}` : ''}`;
 }
@@ -204,7 +224,11 @@ export function summarizeChildInbox(
 
   // Everything of a shown item's talk counts as shown, the "(N earlier)" too.
   const shownTalk = new Map(cursorIn?.talk ?? []);
-  for (const entry of page) shownTalk.set(entry.item.id, entry.item.clarifications?.length ?? 0);
+  for (const entry of page) {
+    const all = entry.item.clarifications ?? [];
+    if (all.length > 0) shownTalk.set(entry.item.id, { count: all.length, mark: talkMark(all[all.length - 1]) });
+    else shownTalk.delete(entry.item.id);
+  }
   const cursor = cursorAt(children, page[page.length - 1].updatedAt, shownTalk);
   const lines = page.flatMap(entry => [lineFor(entry.item), ...talkLines(entry.item, cursorIn)]);
   const more = selected.length - page.length;

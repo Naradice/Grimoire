@@ -124,7 +124,7 @@ describe('summarizeChildInbox', () => {
 
       expect(second.text).toContain('B skips the retry.');
       expect(second.text).not.toMatch(/^i2 /m);
-      expect(second.cursor).toBe(`${AT};i1@2,i2@1;i1=1`);
+      expect(second.cursor).toBe(`${AT};i1@2,i2@1;i1=1@${AT}t`);
       expect(summarizeChildInbox(after, 'conv-pm', second.cursor, NOW).text).toBe(`No change since ${AT}.`);
     });
 
@@ -228,6 +228,65 @@ describe('summarizeChildInbox', () => {
       const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
 
       expect(second.cursor).toBe(`${T + 50};i2@1`);
+    });
+  });
+
+  describe('talk replaced by another device\'s copy of the item (T-098)', () => {
+    const T = NOW - 1000;
+    const thread = (text: string, at: number): InboxClarification => ({ by: 'thread', text, at });
+    const person = (text: string, at: number): InboxClarification => ({ by: 'person', text, at });
+    const talkOf = (text: string): string[] => text.split('\n').filter(line => line.startsWith('  '));
+    const A = thread('A was explained.', T);
+
+    function shownA(): string {
+      const first = summarizeChildInbox([{ ...entry('i1', T, { clarifications: [A] }), revision: 1 }], 'conv-pm', T - 10, NOW);
+      expect(first.cursor).toBe(`${T};i1@1;i1=1@${T}t`);
+      return first.cursor;
+    }
+
+    it('shows B when the talk [A] is replaced by [B] (same length)', () => {
+      const cursor = shownA();
+      const B = person('B was asked back.', T + 5);
+      const replaced = [{ ...entry('i1', T + 5, { clarifications: [B] }), revision: 2 }];
+
+      const second = summarizeChildInbox(replaced, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('B was asked back.')]);
+    });
+
+    it('shows B and C when the talk [A] is replaced by [B, C] (longer)', () => {
+      const cursor = shownA();
+      const B = person('B was asked back.', T + 5);
+      const C = thread('C was explained.', T + 5);
+      const replaced = [{ ...entry('i1', T + 5, { clarifications: [B, C] }), revision: 3 }];
+
+      const second = summarizeChildInbox(replaced, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([
+        expect.stringContaining('B was asked back.'),
+        expect.stringContaining('C was explained.'),
+      ]);
+    });
+
+    it('tells talk apart by who said it, even in the same millisecond', () => {
+      const cursor = shownA();
+      const B = person('B was asked back.', T);
+      const replaced = [{ ...entry('i1', T + 5, { clarifications: [B] }), revision: 2 }];
+
+      const second = summarizeChildInbox(replaced, 'conv-pm', cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('B was asked back.')]);
+    });
+
+    it('picks by time when the count has no mark (the form before T-098), repeating rather than losing', () => {
+      const later = [{ ...entry('i1', T + 1, { clarifications: [A, thread('B was explained.', T + 1)] }), revision: 2 }];
+
+      const second = summarizeChildInbox(later, 'conv-pm', `${T};i1@1;i1=1`, NOW);
+
+      expect(talkOf(second.text)).toEqual([
+        expect.stringContaining('A was explained.'),
+        expect.stringContaining('B was explained.'),
+      ]);
     });
   });
 
