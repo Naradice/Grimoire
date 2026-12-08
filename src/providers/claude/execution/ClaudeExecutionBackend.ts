@@ -768,6 +768,12 @@ class ClaudeExecutionSession implements ExecutionSession {
    * arrives after the stop, and is nobody's: not a turn the CLI began by itself.
    */
   private stoppedTurnInputIds: ReadonlySet<string> | undefined;
+  /**
+   * Whether words naming no send may still be the stopped turn's: an older CLI
+   * names none, and neither does a turn the CLI begins by itself. Until the next
+   * result or notification they cannot be told apart.
+   */
+  private stoppedTurnMayBeUnnamed = false;
   private reportedBackgroundWork = 0;
   private reportedAnswering = false;
   private readonly completedTaskIds = new Set<string>();
@@ -783,6 +789,12 @@ class ClaudeExecutionSession implements ExecutionSession {
    * turn after it, so its words are held here rather than given to the new run.
    */
   private heldTurn: SDKMessage[] | undefined;
+  /**
+   * The held turn began while a stopped turn could still be speaking, so it may
+   * be that turn's tail. It is kept, for its result to say whose it was, but not
+   * counted as a reply being written.
+   */
+  private heldTurnUnsure = false;
   private nativeSessionRef: string | undefined;
   private query: ClaudeExecutionQuery | undefined;
   private messageChannel: ClaudeExecutionMessageChannel | undefined;
@@ -857,6 +869,7 @@ class ClaudeExecutionSession implements ExecutionSession {
       },
     );
     this.stoppedTurnInputIds = undefined;
+    this.stoppedTurnMayBeUnnamed = false;
     this.activeRun = run;
     run.start();
     return run;
@@ -876,17 +889,20 @@ class ClaudeExecutionSession implements ExecutionSession {
       }
     }
     this.stoppedTurnInputIds = run.sentInputIds;
+    this.stoppedTurnMayBeUnnamed = true;
     this.syncBackgroundWork();
   }
 
-  /** Whether a message is what a stopped turn was still saying. */
-  private isLeftOfStoppedTurn(message: SDKMessage): boolean {
+  /** Whether a message names a send of the stopped turn: it is that turn's, surely. */
+  private namesStoppedTurn(message: SDKMessage): boolean {
     const stopped = this.stoppedTurnInputIds;
     if (!stopped) return false;
-    const ids = correlatedUserMessageIds(message);
-    // An older CLI names no send; until the next result or notification, a
-    // turn nobody sent can only be the stopped one's.
-    return ids.length === 0 || ids.some(id => stopped.has(id));
+    return correlatedUserMessageIds(message).some(id => stopped.has(id));
+  }
+
+  /** Whether a message naming no send may be what a stopped turn was still saying. */
+  private mayBeLeftOfStoppedTurn(message: SDKMessage): boolean {
+    return this.stoppedTurnMayBeUnnamed && correlatedUserMessageIds(message).length === 0;
   }
 
   getSnapshot(): ExecutionSessionSnapshot {
@@ -1501,6 +1517,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     }
     if (message.type === 'result') {
       this.stoppedTurnInputIds = undefined;
+      this.stoppedTurnMayBeUnnamed = false;
       const messageId = typeof message.uuid === 'string' ? message.uuid : '';
       if (messageId) {
         if (this.seenResultMessageIds.has(messageId)) {
@@ -1538,8 +1555,13 @@ class ClaudeExecutionSession implements ExecutionSession {
         return;
       }
       if (message.subtype === 'task_notification') {
-        // The CLI may answer it with a turn of its own.
-        this.stoppedTurnInputIds = undefined;
+        // The CLI may answer it with a turn of its own, which names no send.
+        // Words naming the stopped turn's sends are still its own.
+        this.stoppedTurnMayBeUnnamed = false;
+        if (this.heldTurnUnsure) {
+          this.heldTurnUnsure = false;
+          this.syncBackgroundWork();
+        }
         this.handleTaskNotification(message);
         return;
       }
@@ -1584,11 +1606,15 @@ class ClaudeExecutionSession implements ExecutionSession {
       if (message.type === 'user' || this.activeRun?.dispatchStarted) {
         return false;
       }
-      if (this.isLeftOfStoppedTurn(message)) {
+      if (this.namesStoppedTurn(message)) {
         // Nobody's to show, and no reply the thread is still writing.
         return true;
       }
+      // What names no send may be the stopped turn's tail or a reply the CLI
+      // began by itself; only its result can tell. Until then it is not
+      // counted, or a tail with no result would keep the thread working.
       this.heldTurn = [];
+      this.heldTurnUnsure = this.mayBeLeftOfStoppedTurn(message);
       this.syncBackgroundWork();
     }
     if (this.activeRun?.isAnsweredBy(message)) {
@@ -1604,6 +1630,7 @@ class ClaudeExecutionSession implements ExecutionSession {
   private releaseHeldTurn(): void {
     const held = this.heldTurn ?? [];
     this.heldTurn = undefined;
+    this.heldTurnUnsure = false;
     this.syncBackgroundWork();
     for (const message of held) {
       this.activeRun?.presentMessage(message);
@@ -1623,11 +1650,13 @@ class ClaudeExecutionSession implements ExecutionSession {
     if (!isSelfStartedResult(result)) {
       // The tail of a turn that was given up on. It is neither this run's nor news.
       this.heldTurn = undefined;
+      this.heldTurnUnsure = false;
       this.syncBackgroundWork();
       return false;
     }
     const held = this.heldTurn ?? [];
     this.heldTurn = undefined;
+    this.heldTurnUnsure = false;
     this.syncBackgroundWork();
     this.publishBackgroundTurn(held, result);
     return true;
@@ -1798,7 +1827,7 @@ class ClaudeExecutionSession implements ExecutionSession {
    * itself that has not been published yet. Only changes are reported.
    */
   private syncBackgroundWork(): void {
-    const answering = this.heldTurn !== undefined;
+    const answering = this.heldTurn !== undefined && !this.heldTurnUnsure;
     const tasks = new Set(this.backgroundTaskLevelIds);
     for (const taskId of this.liveTaskIds) {
       if (!this.stoppedTaskIds.has(taskId)) tasks.add(taskId);
@@ -1995,6 +2024,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.messageChannel = undefined;
     this.restartFingerprint = undefined;
     this.heldTurn = undefined;
+    this.heldTurnUnsure = false;
     this.backgroundTaskLevelIds.clear();
     this.syncBackgroundWork();
     query.close();
@@ -2011,6 +2041,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     this.queryObservedSessionRef = undefined;
     this.appliedDynamic = {};
     this.heldTurn = undefined;
+    this.heldTurnUnsure = false;
     this.backgroundTaskLevelIds.clear();
     this.syncBackgroundWork();
     this.messageChannel?.close();

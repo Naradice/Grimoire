@@ -2319,6 +2319,65 @@ describe('Claude turns the CLI starts on its own', () => {
     }
   });
 
+  it('still reports the reply to work that ended before a turn was stopped', async () => {
+    const fixture = setup();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const run = session.createRun(request('1', 'first'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    // A sub agent ends while the turn is still going, and is told of before the stop.
+    fixture.query.emit(taskStarted('agent', 'tool-agent'));
+    fixture.query.emit(taskNotification('agent', 'completed', 'tool-agent'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      // The CLI calls the model back on it, with nothing in between: no message
+      // of ours is named, the same as what a stopped turn still says.
+      fixture.query.emit(cliInit('init-auto'));
+      fixture.query.emit(said('The sub agent reported.', 'assistant-auto'));
+      await flushPromises(30);
+      fixture.query.emit(notificationResult('The sub agent reported.', 'result-auto'));
+      await flushPromises(30);
+      expect(backgroundTurns(observed)).toEqual([{
+        scope: 'session', text: 'The sub agent reported.', providerMessageId: 'assistant-auto',
+      }]);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+      expect(await session.suspend?.()).toBe(true);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it('drops what a stopped turn still says after its sub agent is told of as stopped', async () => {
+    const fixture = setup();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    const run = session.createRun(request('1', 'first'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    fixture.query.emit(taskStarted('agent', 'tool-agent'));
+    await flushPromises();
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      fixture.query.emit(taskNotification('agent', 'stopped', 'tool-agent'));
+      fixture.query.emit(said('Half an answ', 'assistant-tail', 'message-1'));
+      await flushPromises(30);
+      // No result of the stopped turn follows: nothing may be left counting.
+      expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+      expect(backgroundTurns(observed)).toEqual([]);
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
   it('gives a running turn to the message folded into it', async () => {
     const { fixture, session, observed } = await afterFirstTurn();
     fixture.query.emit(cliInit('init-auto'));
