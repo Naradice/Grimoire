@@ -628,6 +628,31 @@ describe('TabManager - Tab Lifecycle', () => {
       expect(mockSave).toHaveBeenCalled();
     });
 
+    it('asks again after the save whether the tab may still close, and keeps it if not', async () => {
+      let finishSave: () => void = () => undefined;
+      const save = jest.fn(() => new Promise<void>(resolve => { finishSave = resolve; }));
+      const tabWithSave = createMockTabData({ id: 'tab-saving' });
+      tabWithSave.controllers.conversationController.save = save;
+      mockCreateTab.mockReturnValueOnce(tabWithSave);
+      const manager = createManager({ callbacks });
+      await manager.createTab();
+      await manager.createTab();
+      let mayClose = true;
+      const stillClosable = jest.fn(() => mayClose);
+
+      const closing = manager.closeTab('tab-saving', false, stillClosable);
+      await Promise.resolve();
+      expect(save).toHaveBeenCalled();
+      expect(stillClosable).not.toHaveBeenCalled();
+      mayClose = false;
+      finishSave();
+
+      await expect(closing).resolves.toBe(false);
+      expect(stillClosable).toHaveBeenCalledTimes(1);
+      expect(manager.getTab('tab-saving')).not.toBeNull();
+      expect(mockDestroyTab).not.toHaveBeenCalled();
+    });
+
     it('should switch to next tab when closing first tab', async () => {
       const manager = createManager({ callbacks });
 

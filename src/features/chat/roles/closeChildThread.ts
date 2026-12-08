@@ -28,7 +28,7 @@ type TitleOf = (tab: TabData) => string;
 
 interface ClosingManager {
   getAllTabs(): TabData[];
-  closeTab(tabId: string, force?: boolean): Promise<boolean>;
+  closeTab(tabId: string, force?: boolean, stillClosable?: () => boolean): Promise<boolean>;
   isWorkingInBackground(tabId: string): boolean;
   getActiveTabId(): string | null;
 }
@@ -101,22 +101,33 @@ export async function closeChildThread(
 
   const [{ tab, manager }] = children;
   const title = titleOf(tab);
-  if (
+  const isWorking = (): boolean => (
     tab.state.isStreaming
     || tab.state.queue.size > 0
-    || tab.state.isSwitchingConversation
+    || tab.state.isSwitchingConversation === true
     || manager.isWorkingInBackground(tab.id)
     || hasAnswerOnTheWay(plugin, conversationOf(tab))
-  ) {
-    return { ok: false, reason: 'working', message: `"${title}" is still working. Close it after it finishes.` };
-  }
+  );
+  const working: ThreadCloseOutcome = {
+    ok: false,
+    reason: 'working',
+    message: `"${title}" is still working. Close it after it finishes.`,
+  };
+  if (isWorking()) return working;
   if (manager.getActiveTabId() === tab.id) {
     return { ok: false, reason: 'shown', message: `"${title}" is the tab the person is looking at; it stays open.` };
   }
 
   const openInboxItems = openInboxItemsOf(plugin, conversationOf(tab));
-  // Never forced: a tab that started streaming since the check above stays open.
-  if (!await manager.closeTab(tab.id, false)) {
+  // Never forced, and asked again after the save: work that starts while the
+  // conversation is being saved keeps the tab open.
+  let startedWorking = false;
+  const stillClosable = (): boolean => {
+    startedWorking = isWorking();
+    return !startedWorking;
+  };
+  if (!await manager.closeTab(tab.id, false, stillClosable)) {
+    if (startedWorking) return working;
     return {
       ok: false,
       reason: 'unavailable',

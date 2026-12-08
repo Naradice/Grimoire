@@ -497,9 +497,12 @@ export class TabManager implements TabManagerInterface {
    * Closes a tab.
    * @param tabId The tab to close.
    * @param force If true, close even if streaming.
+   * @param stillClosable Asked once more after the save, right before the tab
+   *   goes. Work can start while the save is pending; a caller that refuses a
+   *   working tab answers false here and the tab stays open (it is saved).
    * @returns True if the tab was closed.
    */
-  async closeTab(tabId: TabId, force = false): Promise<boolean> {
+  async closeTab(tabId: TabId, force = false, stillClosable?: () => boolean): Promise<boolean> {
     const tab = this.tabs.get(tabId);
     if (!tab) {
       return false;
@@ -518,6 +521,9 @@ export class TabManager implements TabManagerInterface {
 
     // Save conversation before closing
     await tab.controllers.conversationController?.save();
+    if (stillClosable && (!this.tabs.has(tabId) || !stillClosable())) {
+      return false;
+    }
 
     // Capture tab order BEFORE deletion for fallback calculation
     const tabIdsBefore = this.getTabsInScope(scope).map(candidate => candidate.id);

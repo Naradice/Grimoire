@@ -48,11 +48,15 @@ function setup(options: {
   inbox?: FakeInboxItem[];
   closeResult?: boolean;
   activeTabId?: string;
+  save?: () => Promise<void>;
 } = {}) {
   const parent = tab('tab-parent', 'conv-parent', { role: { notePath: 'Roles/PM.md' } });
   const tabs = [parent, ...(options.tabs ?? [child('tab-child', 'conv-child', { title: 'T-001' })])];
-  const closeTab = jest.fn(async (tabId: string) => {
+  // Like TabManager.closeTab: save first, then ask again before the tab goes.
+  const closeTab = jest.fn(async (tabId: string, _force?: boolean, stillClosable?: () => boolean) => {
     if (options.closeResult === false) return false;
+    await options.save?.();
+    if (stillClosable && !stillClosable()) return false;
     tabs.splice(tabs.findIndex(candidate => candidate.id === tabId), 1);
     return true;
   });
@@ -92,7 +96,7 @@ describe('closing a thread this one started', () => {
     const outcome = await close(context, 'conv-child');
 
     expect(outcome).toEqual({ ok: true, title: 'T-001', openInboxItems: 0 });
-    expect(context.closeTab).toHaveBeenCalledWith('tab-child', false);
+    expect(context.closeTab).toHaveBeenCalledWith('tab-child', false, expect.any(Function));
     // Only the tab: the conversation stays, to be opened again.
     expect(context.deleteConversation).not.toHaveBeenCalled();
   });
@@ -101,7 +105,7 @@ describe('closing a thread this one started', () => {
     const context = setup();
 
     expect(await close(context, ' t-001 ')).toMatchObject({ ok: true });
-    expect(context.closeTab).toHaveBeenCalledWith('tab-child', false);
+    expect(context.closeTab).toHaveBeenCalledWith('tab-child', false, expect.any(Function));
   });
 
   it('refuses a thread it did not start', async () => {
@@ -153,6 +157,36 @@ describe('closing a thread this one started', () => {
 
     expect(outcome).toMatchObject({ ok: false, reason: 'working' });
     expect(context.closeTab).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['starts a turn', (working: FakeTab) => { working.state.isStreaming = true; }],
+    ['queues a message', (working: FakeTab) => { working.state.queue.size = 1; }],
+    ['starts background work', (_working: FakeTab, options: { background: string[] }) => {
+      options.background.push('tab-child');
+    }],
+    ['gets an answer delivered', (_working: FakeTab, options: { inbox: FakeInboxItem[] }) => {
+      options.inbox.push({ conversationId: 'conv-child', status: 'answered', delivery: { state: 'delivering' } });
+    }],
+  ])('keeps a child that %s while its conversation is being saved', async (_label, startWork) => {
+    let finishSave: () => void = () => undefined;
+    const working = child('tab-child', 'conv-child', { title: 'T-001' });
+    const options = {
+      tabs: [working],
+      background: [] as string[],
+      inbox: [] as FakeInboxItem[],
+      save: () => new Promise<void>(resolve => { finishSave = resolve; }),
+    };
+    const context = setup(options);
+
+    const closing = close(context, 'conv-child');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(context.closeTab).toHaveBeenCalled();
+    startWork(working, options);
+    finishSave();
+
+    expect(await closing).toMatchObject({ ok: false, reason: 'working' });
+    expect(context.plugin.getAllViews()[0].getTabManager().getAllTabs()).toContain(working);
   });
 
   it('closes a child with open inbox items and says the answers will reopen it', async () => {
