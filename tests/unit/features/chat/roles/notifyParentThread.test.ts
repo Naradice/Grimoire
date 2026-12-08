@@ -41,14 +41,23 @@ function setup(options: {
   };
   /** The open tabs; a test closes or reopens the parent by changing it. */
   const tabs: unknown[] = options.parentOpen === false ? [] : [parent];
-  const manager = { getAllTabs: () => tabs };
+  /** Conversations a view is opening again, before their tab is there. */
+  const mounting = new Set<string>();
+  const holds = (tab: unknown, id: string) => {
+    const held = tab as { conversationId: string; state: { currentConversationId: string | null } };
+    return (held.state.currentConversationId ?? held.conversationId) === id;
+  };
+  const manager = {
+    getAllTabs: () => tabs,
+    holdsConversation: (id: string) => mounting.has(id) || tabs.some(tab => holds(tab, id)),
+  };
   const recordDebugLog = jest.fn();
   const plugin = { getAllViews: () => [{ getTabManager: () => manager }], recordDebugLog };
   const child = (title: string, parentId: string | undefined = conversationId) => ({
     title,
     role: { notePath: 'Roles/Developer.md', ...(parentId ? { parent: { conversationId: parentId } } : {}) },
   });
-  return { plugin, parent, tabs, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
+  return { plugin, parent, tabs, mounting, sendMessage, switchTo, boundAtSend, recordDebugLog, child, conversationId };
 }
 
 describe('telling a parent its children finished', () => {
@@ -453,6 +462,50 @@ describe('telling a parent its children finished', () => {
 
       expect(sendMessage).not.toHaveBeenCalled();
     });
+
+    it('keeps the notice when the parent tab was closed but a view is opening the parent again', async () => {
+      const { plugin, tabs, parent, mounting, sendMessage, child, conversationId } = setup({
+        parentUnbound: true,
+        switchTo: () => new Promise<void>(() => undefined),
+      });
+
+      notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+      await jest.advanceTimersByTimeAsync(2000);
+      tabs.length = 0;
+      mounting.add(conversationId);
+      await jest.advanceTimersByTimeAsync(60_000);
+
+      // Opened again, loaded, and a turn of it ends: the notice kept goes out.
+      mounting.delete(conversationId);
+      const reopenedSend = jest.fn(async (_options: { content: string }) => undefined);
+      tabs.push({
+        ...parent,
+        id: 'tab-reopened',
+        state: { ...parent.state, currentConversationId: conversationId },
+        controllers: { ...parent.controllers, inputController: { sendMessage: reopenedSend } },
+      });
+      notifyAfterTurnEnded(plugin as never, tabs[0] as never);
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(reopenedSend).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('keeps the notice when the parent tab is gone but a view is opening the parent again', async () => {
+    const { plugin, tabs, parent, mounting, sendMessage, child, conversationId } = setup({ parentOpen: false });
+    mounting.add(conversationId);
+
+    notifyParentOfFinishedChild(plugin as never, child('T-001') as never);
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    mounting.delete(conversationId);
+    tabs.push(parent);
+    notifyAfterTurnEnded(plugin as never, parent as never);
+    await jest.advanceTimersByTimeAsync(5000);
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
   /** A parent restored and never shown, whose loading outlasts the limit until `release`. */

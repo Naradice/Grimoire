@@ -56,6 +56,15 @@ function findParent(plugin: GrimoirePlugin, parentConversationId: string): TabDa
   return null;
 }
 
+/**
+ * Whether a view has a tab for the parent or is opening one (§2), as
+ * `TabManager.holdsConversation` reads it. A notice for a parent no view holds
+ * is dropped; one being opened again keeps it for the tab it gets.
+ */
+function isParentHeld(plugin: GrimoirePlugin, parentConversationId: string): boolean {
+  return plugin.getAllViews().some(view => view.getTabManager()?.holdsConversation(parentConversationId) ?? false);
+}
+
 function noticeText(titles: readonly string[]): string {
   const named = titles.map(title => `"${title}"`).join(', ');
   return titles.length === 1
@@ -73,7 +82,8 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   if (!titles || titles.size === 0) return;
   const parent = findParent(plugin, parentConversationId);
   if (!parent) {
-    pending.delete(parentConversationId);
+    // Being opened again: kept for the next chance, once its tab is there.
+    if (!isParentHeld(plugin, parentConversationId)) pending.delete(parentConversationId);
     return;
   }
   // Told when it stops: stopping brings the call back here.
@@ -104,8 +114,8 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
         scope: 'threads',
         ...(bound.error !== undefined ? { error: bound.error } : {}),
       });
-      // No tab is open for the parent: dropped, as for a parent closed before the flush.
-      if (!findParent(plugin, parentConversationId)) pending.delete(parentConversationId);
+      // No view holds the parent: dropped, as for a parent closed before the flush.
+      if (!isParentHeld(plugin, parentConversationId)) pending.delete(parentConversationId);
       return;
     }
     // The tab open for the parent now: the one bound may have been closed and

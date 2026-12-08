@@ -480,6 +480,7 @@
         "duplicate": "Dupliquer",
         "duplicateTitle": "Copie de {title}",
         "duplicateFailed": "Impossible de dupliquer l’onglet",
+        "openStillLoading": "Cette conversation est encore en cours d’ouverture. Réessayez dans un instant.",
         "closed": "{title} fermé",
         "closedMany": "{count} onglets fermés",
         "undo": "Annuler",

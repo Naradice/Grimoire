@@ -480,6 +480,7 @@
         "duplicate": "複製",
         "duplicateTitle": "{title} のコピー",
         "duplicateFailed": "タブを複製できませんでした",
+        "openStillLoading": "この会話はまだ開いている途中です。少し待ってからもう一度開いてください。",
         "closed": "{title} を閉じました",
         "closedMany": "{count} 個のタブを閉じました",
         "undo": "元に戻す",

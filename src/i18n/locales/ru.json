@@ -480,6 +480,7 @@
         "duplicate": "Дублировать",
         "duplicateTitle": "Копия {title}",
         "duplicateFailed": "Не удалось дублировать вкладку",
+        "openStillLoading": "Этот разговор ещё открывается. Повторите попытку чуть позже.",
         "closed": "Вкладка «{title}» закрыта",
         "closedMany": "Закрыто: {count} вкладок",
         "undo": "Отменить",

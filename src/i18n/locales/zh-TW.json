@@ -480,6 +480,7 @@
         "duplicate": "複製",
         "duplicateTitle": "{title} 的副本",
         "duplicateFailed": "無法複製分頁",
+        "openStillLoading": "此對話仍在開啟中。請稍後再試。",
         "closed": "已關閉 {title}",
         "closedMany": "已關閉 {count} 個分頁",
         "undo": "復原",
