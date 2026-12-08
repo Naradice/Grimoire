@@ -480,6 +480,7 @@
         "duplicate": "Duplicar",
         "duplicateTitle": "Cópia de {title}",
         "duplicateFailed": "Não foi possível duplicar a aba",
+        "openStillLoading": "Esta conversa ainda está sendo aberta. Tente novamente em instantes.",
         "closed": "A aba {title} foi fechada",
         "closedMany": "{count} abas foram fechadas",
         "undo": "Desfazer",

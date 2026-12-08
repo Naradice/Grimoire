@@ -480,6 +480,7 @@
         "duplicate": "Duplicate",
         "duplicateTitle": "Copy of {title}",
         "duplicateFailed": "Failed to duplicate tab",
+        "openStillLoading": "This conversation is still opening. Try again in a moment.",
         "closed": "Closed {title}",
         "closedMany": "Closed {count} tabs",
         "undo": "Undo",

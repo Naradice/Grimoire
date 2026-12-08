@@ -480,6 +480,7 @@
         "duplicate": "Duplicar",
         "duplicateTitle": "Copia de {title}",
         "duplicateFailed": "No se pudo duplicar la pestaña",
+        "openStillLoading": "Esta conversación aún se está abriendo. Inténtalo de nuevo en un momento.",
         "closed": "Se cerró {title}",
         "closedMany": "Se cerraron {count} pestañas",
         "undo": "Deshacer",

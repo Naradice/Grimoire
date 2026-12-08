@@ -480,6 +480,7 @@
         "duplicate": "复制",
         "duplicateTitle": "{title} 的副本",
         "duplicateFailed": "无法复制标签页",
+        "openStillLoading": "此对话仍在打开中。请稍后再试。",
         "closed": "已关闭 {title}",
         "closedMany": "已关闭 {count} 个标签页",
         "undo": "撤销",

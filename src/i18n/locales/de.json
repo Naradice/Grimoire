@@ -480,6 +480,7 @@
         "duplicate": "Duplizieren",
         "duplicateTitle": "Kopie von {title}",
         "duplicateFailed": "Tab konnte nicht dupliziert werden",
+        "openStillLoading": "Diese Unterhaltung wird noch geöffnet. Versuche es gleich noch einmal.",
         "closed": "{title} geschlossen",
         "closedMany": "{count} Tabs geschlossen",
         "undo": "Rückgängig",
