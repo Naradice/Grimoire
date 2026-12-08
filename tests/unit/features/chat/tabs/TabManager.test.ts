@@ -1,5 +1,6 @@
 import { createMockEl } from '@test/helpers/mockElement';
 
+import { ConversationController } from '@/features/chat/controllers/ConversationController';
 import { bindTabToConversation } from '@/features/chat/tabs/bindTabToConversation';
 import { TabManager } from '@/features/chat/tabs/TabManager';
 import {
@@ -4238,7 +4239,14 @@ describe('TabManager - restoring only the tab that is shown', () => {
     };
   }
 
-  function setup(options: { unfinished?: string[]; noCoordinator?: boolean } = {}) {
+  function setup(options: {
+    unfinished?: string[];
+    noCoordinator?: boolean;
+    /** Each tab saves through a real `ConversationController.save`, not the double below. */
+    realSave?: boolean;
+    /** These conversations fail to load: `switchTo` throws for them. */
+    failingLoads?: string[];
+  } = {}) {
     jest.clearAllMocks();
     mockCatalogModules.claude = { execution: { descriptor: { backendId: 'claude-cli' } } };
     const coordinator = {
@@ -4293,6 +4301,10 @@ describe('TabManager - restoring only the tab that is shown', () => {
             refreshSessionRestartNotice: jest.fn(),
             // As the real one: reads the conversation, then binds the tab to it.
             switchTo: jest.fn(async (id: string) => {
+              if (options.failingLoads?.includes(id)) throw new Error(`Cannot read ${id}`);
+              // The real one saves what the tab holds before it loads. It checks
+              // first; this does not, so the save alone has to hold the line.
+              if (options.realSave) await tab.controllers.conversationController.save();
               const loaded = await plugin.getConversationById(id);
               tab.state.messages = [...loaded.messages];
               tab.state.currentConversationId = id;
@@ -4310,6 +4322,22 @@ describe('TabManager - restoring only the tab that is shown', () => {
           },
         },
       });
+      if (options.realSave) {
+        // The save every closing, switching and unloading path calls, wired to
+        // the tab as `Tab.ts` wires it — including the binding it may adopt.
+        const real = new ConversationController({
+          plugin,
+          state: tab.state,
+          getBoundConversationId: () => tab.conversationId ?? tab.state.currentConversationId ?? null,
+          getFileContextManager: () => null,
+          getExternalContextSelector: () => null,
+          getMcpServerSelector: () => null,
+          getAgentService: () => null,
+        } as any);
+        tab.controllers.conversationController.save = jest.fn(
+          (...args: Parameters<ConversationController['save']>) => real.save(...args),
+        );
+      }
       tab.onStreamingChanged = opts.onStreamingChanged;
       return tab;
     });
@@ -4490,5 +4518,116 @@ describe('TabManager - restoring only the tab that is shown', () => {
     expect(unread.title).toBe(shown.title);
     // Its parent is found by conversation though neither has been read.
     expect(unread.parentId).toBe('tab-1');
+  });
+
+  /**
+   * The double `save` above copies the real one's rule; this runs the real one.
+   * A tab restored unread holds its conversation's id and nothing else, and the
+   * real save adopts a bound id only when there are messages to write
+   * (`adoptBoundConversationId`). Were that to change, every unread tab would
+   * write its empty list over its conversation on the first close or switch.
+   */
+  it('writes nothing through the real save when a tab restored unread is closed, left, saved or unloaded', async () => {
+    const { manager, plugin } = setup({ realSave: true });
+    await manager.restoreState(saved);
+    await settle();
+    const unread = ['tab-1', 'tab-2', 'tab-4', 'tab-5'].map(id => manager.getTab(id)!);
+
+    // Saved directly, as an autosave does.
+    await unread[2].controllers.conversationController!.save();
+    await unread[2].controllers.conversationController!.save(true);
+    // `close_thread` and a person closing the tab both come here.
+    await expect(manager.closeTab('tab-1')).resolves.toBe(true);
+    await manager.closeTab('tab-2', true);
+    // Left: the tab switched away from is saved first.
+    await manager.switchToTab('tab-5');
+    await manager.switchToTab('tab-3');
+    await settle();
+    // Obsidian closing saves every tab still open.
+    await manager.destroy();
+
+    expect(unread[2].controllers.conversationController!.save).toHaveBeenCalled();
+    const written = plugin.updateConversation.mock.calls.map((call: any[]) => call[0]);
+    for (const id of ['conv-1', 'conv-2', 'conv-4']) expect(written).not.toContain(id);
+    expect(written).not.toContain(null);
+    expect(written).not.toContain(undefined);
+    // Nor was a conversation created for an empty tab.
+    expect(plugin.createConversation).not.toHaveBeenCalled();
+    // The unread tab kept its binding, so a restart restores it as it was.
+    expect(unread[2].state.currentConversationId).toBeNull();
+    expect(unread[2].conversationId).toBe('conv-4');
+  });
+
+  it('saves a tab restored unread through the real save once it is loaded, so the check above is not vacuous', async () => {
+    const { manager, plugin } = setup({ realSave: true });
+    await manager.restoreState(saved);
+    await settle();
+
+    // Loaded by being shown, then closed: now it has messages, and they are its own.
+    await manager.switchToTab('tab-4');
+    await settle();
+    expect(plugin.updateConversation).not.toHaveBeenCalled();
+    await expect(manager.closeTab('tab-4')).resolves.toBe(true);
+
+    expect(plugin.updateConversation).toHaveBeenCalledWith('conv-4', expect.objectContaining({
+      messages: [expect.objectContaining({ id: 'msg-conv-4' })],
+    }));
+  });
+
+  /**
+   * A turn that starts for a conversation after the restore has left its tab
+   * unread. No path that does this was found (T-074): inbox answers and a
+   * child's notice bind the tab first, and a dispatched worker writes into a
+   * conversation of its own. These keep what happens today if one appears.
+   */
+  describe('a turn that starts for a tab restored unread', () => {
+    it('is opened, once, when the tab is bound', async () => {
+      const unfinished: string[] = [];
+      const { manager, coordinator } = setup({ unfinished });
+      await manager.restoreState(saved);
+      await settle();
+      expect(manager.getTab('tab-1')!.projectionDeferred).toBe(true);
+
+      // The kernel starts a turn for it after the restore.
+      unfinished.push('conv-1');
+      await manager.switchToTab('tab-1');
+      await settle();
+
+      const tab = manager.getTab('tab-1')!;
+      expect(tab.projectionDeferred).toBe(false);
+      expect(tab.state.currentConversationId).toBe('conv-1');
+      // Opening the projection is what lets the coordinator adopt the turn.
+      expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-1')).toHaveLength(1);
+    });
+
+    it('shows the tab as working in the Threads view while its conversation reports work', async () => {
+      const { manager, plugin } = setup();
+      const working = new Set<string>();
+      plugin.getBackgroundWork = (id: string | null | undefined) => (
+        id && working.has(id) ? { count: 1, answering: true } : { count: 0, answering: false }
+      );
+      await manager.restoreState(saved);
+      await settle();
+
+      working.add('conv-2');
+      const item = manager.getThreadItems().find(candidate => candidate.id === 'tab-2')!;
+
+      expect(manager.getTab('tab-2')!.projectionDeferred).toBe(true);
+      expect(item.state).toBe('working');
+      expect(item.background).toBe(true);
+      // And it is not offered for closing while it works.
+      expect(item.canClose).toBe(false);
+    });
+  });
+
+  it('fails the duplicate, rather than answering as if the tab limit was reached, when a tab restored unread cannot be loaded', async () => {
+    const { manager, plugin } = setup({ failingLoads: ['conv-2'] });
+    await manager.restoreState(saved);
+    await settle();
+
+    // `null` is what the view reads as "no room for another tab".
+    await expect(manager.duplicateTab('tab-2')).rejects.toThrow();
+    expect(plugin.createConversation).not.toHaveBeenCalled();
+    expect(manager.getTabCount()).toBe(6);
   });
 });

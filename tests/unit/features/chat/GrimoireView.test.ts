@@ -966,3 +966,34 @@ describe('GrimoireView tab context menu auto-rename', () => {
 
   // The shortened form needs a DOM; it is covered in tabMenuHeading.test.ts (jsdom).
 });
+
+describe('GrimoireView duplicating a tab', () => {
+  function createDuplicateHarness(duplicateTab: jest.Mock) {
+    const view = Object.create(GrimoireView.prototype);
+    view.plugin = { settings: { maxTabs: 5 } };
+    view.tabManager = { duplicateTab };
+    (Notice as unknown as jest.Mock).mockClear();
+    return view;
+  }
+
+  it('says the duplicate failed when the tab could not be loaded to copy it', async () => {
+    // A tab restored and not shown is loaded before it is copied. When that
+    // load fails the manager throws, and the person is told the duplicate
+    // failed — not that the tab limit was reached.
+    const view = createDuplicateHarness(jest.fn().mockRejectedValue(new Error('Cannot read conv-2')));
+
+    await view.duplicateTab('tab-2');
+
+    expect(Notice).toHaveBeenCalledTimes(1);
+    expect(Notice).toHaveBeenCalledWith('Failed to duplicate tab');
+  });
+
+  it('says the tab limit was reached when there is no room for the copy', async () => {
+    const view = createDuplicateHarness(jest.fn().mockResolvedValue(null));
+
+    await view.duplicateTab('tab-2');
+
+    expect(Notice).toHaveBeenCalledTimes(1);
+    expect(Notice).not.toHaveBeenCalledWith('Failed to duplicate tab');
+  });
+});
