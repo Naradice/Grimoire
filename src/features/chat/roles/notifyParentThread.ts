@@ -1,6 +1,6 @@
 import { getThreadRoleName } from '../../../core/context/threadRole';
 import type GrimoirePlugin from '../../../main';
-import { bindTabToConversation } from '../tabs/bindTabToConversation';
+import { type BindOutcome, bindTabToConversation } from '../tabs/bindTabToConversation';
 import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
 import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
@@ -21,6 +21,15 @@ import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
  * behind its turn.
  */
 const GATHER_MS = 1500;
+
+/**
+ * How long loading a parent's conversation into its tab may take before the
+ * notice stops waiting for it. Loading reads the transcript, which for a long
+ * thread can take a while; this is only the limit for one that never returns,
+ * which would otherwise hold the parent as binding and stop every notice to it.
+ * The same limit `TabManager` gives a recall that never comes.
+ */
+const BIND_WAIT_MS = 60_000;
 
 /**
  * Finished children not yet told, per parent conversation: each child's title,
@@ -71,12 +80,12 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   // and a notice sent from it would start a new one without the parent's
   // session. It is loaded first, as an inbox answer's tab is, without showing it.
   binding.add(parentConversationId);
-  void bindTabToConversation(parent, parentConversationId).then(bound => {
+  void bindWithin(parent, parentConversationId, BIND_WAIT_MS).then(bound => {
     binding.delete(parentConversationId);
     if (!bound.ok) {
       // Kept: the next child to finish, or the parent's next turn ending, tries again.
       plugin.recordDebugLog?.({
-        data: { parentConversationId },
+        data: { parentConversationId, ...(bound.timedOut ? { timedOutMs: BIND_WAIT_MS } : {}) },
         event: 'threads.parentNoticeNotBound',
         level: 'warn',
         scope: 'threads',
@@ -84,12 +93,28 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
       });
       return;
     }
-    if (!findParent(plugin, parentConversationId) || parent.state.isStreaming) {
-      // Closed, or set working, while it loaded: the usual rules decide.
+    // The tab open for the parent now: the one bound may have been closed and
+    // the conversation opened again in another while it loaded.
+    const current = findParent(plugin, parentConversationId);
+    if (!current || current.state.isStreaming || current.state.currentConversationId !== parentConversationId) {
+      // Closed, set working, or reopened unloaded while it loaded: the usual rules decide.
       scheduleFlush(plugin, parentConversationId);
       return;
     }
-    send(parentConversationId, parent);
+    send(parentConversationId, current);
+  });
+}
+
+type BoundWithin = BindOutcome & { readonly timedOut?: true };
+
+/** Binds the tab, or gives up after `waitMs`; a loading that returns later is not waited for. */
+function bindWithin(parent: TabData, conversationId: string, waitMs: number): Promise<BoundWithin> {
+  return new Promise(resolve => {
+    const timer = window.setTimeout(() => resolve({ ok: false, timedOut: true }), waitMs);
+    void bindTabToConversation(parent, conversationId).then(bound => {
+      window.clearTimeout(timer);
+      resolve(bound);
+    });
   });
 }
 
