@@ -413,6 +413,32 @@ describe('a thread that is working (§6.4)', () => {
     expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'closed' });
   });
 
+  // T-032 repro: the turn the answer queued behind fails (or is cancelled), and
+  // InputController.pauseQueue() holds the queue. Nothing drains it until a
+  // person presses Resume, the tab stays open, and the item stays queued — so
+  // the watch never settles and the row keeps saying "Sending to …" with no Retry.
+  it('does not stay "delivering" when the queue it waits in is paused', async () => {
+    const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
+    const tab = fakeTab(conversations, 'conv-dev');
+    tab.state.isStreaming = true;
+    const env = await setup({ tabs: [tab] });
+    const id = await answered(env.store);
+
+    const delivering = env.deliverer.deliver(id);
+    await waitFor(() => tab.state.queue.items.length === 1);
+    // The turn ends in failure: the queue is paused and keeps the answer.
+    (tab.state.queue as { isPaused?: boolean }).isPaused = true;
+    tab.state.isStreaming = false;
+
+    const settled = await Promise.race([
+      delivering.then(() => true),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 100)),
+    ]);
+    env.deliverer.dispose();
+    expect(settled).toBe(true);
+    expect(env.store.get(id)?.delivery?.state).not.toBe('delivering');
+  });
+
   it('fails if the queued answer is removed without being sent', async () => {
     const conversations: Conversations = new Map([['conv-dev', { messages: [] }]]);
     const tab = fakeTab(conversations, 'conv-dev');
