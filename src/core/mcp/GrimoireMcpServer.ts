@@ -1,0 +1,399 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { resolveExecutableFromPath } from '../../utils/resolveCliExecutable';
+import {
+  executeGrimoireTool,
+  getGrimoireToolDefinitions,
+  GRIMOIRE_TOOL_SERVER_NAME,
+  type GrimoireToolCapabilities,
+} from './grimoireToolDefinitions';
+
+export interface GrimoireMcpStdioServerConfig {
+  readonly type: 'stdio';
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: readonly [];
+}
+
+function resolveNodeBinary(): string {
+  // If running in Node.js (e.g. tests), process.execPath is node.exe / node
+  if (
+    process.execPath
+    && !/obsidian(\.exe)?$/i.test(process.execPath)
+    && !/electron(\.exe)?$/i.test(process.execPath)
+  ) {
+    return process.execPath;
+  }
+  // In Obsidian / Electron, process.execPath is Obsidian.exe, so find node on PATH
+  return (
+    resolveExecutableFromPath(process.platform === 'win32' ? 'node.exe' : 'node', process.env.PATH)
+    || 'node'
+  );
+}
+
+const PROXY_SCRIPT_CONTENT = `const http = require('node:http');
+const readline = require('node:readline');
+
+const targetUrl = process.argv[2];
+if (!targetUrl) process.exit(1);
+
+const url = new URL(targetUrl);
+const rl = readline.createInterface({ input: process.stdin });
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = http.request(
+    {
+      hostname: url.hostname,
+      port: url.port,
+      path: url.pathname + url.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(line),
+      },
+    },
+    (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        if (body.trim()) {
+          process.stdout.write(body.trim() + '\\n');
+        }
+      });
+    },
+  );
+  req.on('error', (err) => {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && 'id' in parsed) {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id,
+          error: { code: -32603, message: err.message },
+        }) + '\\n');
+      }
+    } catch (_) {}
+  });
+  req.write(line);
+  req.end();
+});
+`;
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export class GrimoireMcpServer {
+  private server: http.Server | null = null;
+  private port = 0;
+  private readonly authToken = randomBytes(16).toString('hex');
+  private readonly sessions = new Map<string, GrimoireToolCapabilities>();
+  private readonly cleanupTimers = new Set<number>();
+  private latestCapabilities: GrimoireToolCapabilities = {};
+  private startPromise: Promise<void> | null = null;
+  private proxyScriptPath: string | null = null;
+
+  /** Whether the server is currently listening. */
+  get isRunning(): boolean {
+    return this.server !== null && this.port > 0;
+  }
+
+  /** The port the server is listening on, or 0 when not running. */
+  getPort(): number {
+    return this.port;
+  }
+
+  /**
+   * Registers tool capabilities for a chat session.
+   *
+   * @param sessionId The session identifier to associate capabilities with
+   * @param capabilities The capabilities (spawner, asker, reader) offered by this session
+   * @returns Cleanup function that unregisters the session
+   */
+  registerSession(sessionId: string, capabilities: GrimoireToolCapabilities): () => void {
+    this.sessions.set(sessionId, capabilities);
+    this.latestCapabilities = capabilities;
+    return () => {
+      // Delay deletion slightly so lingering or multi-turn tool calls on the same
+      // retained CLI process can still resolve capabilities.
+      const timer = window.setTimeout(() => {
+        this.cleanupTimers.delete(timer);
+        if (this.sessions.get(sessionId) === capabilities) {
+          this.sessions.delete(sessionId);
+        }
+      }, 30000);
+      this.cleanupTimers.add(timer);
+    };
+  }
+
+  /** Gets or creates the local stdio relay script for CLI clients. */
+  private ensureProxyScript(): string {
+    if (this.proxyScriptPath && existsSync(this.proxyScriptPath)) {
+      return this.proxyScriptPath;
+    }
+    const scriptPath = join(tmpdir(), 'grimoire-mcp-stdio-proxy.cjs');
+    try {
+      writeFileSync(scriptPath, PROXY_SCRIPT_CONTENT, { encoding: 'utf8' });
+    } catch {
+      // Best-effort write
+    }
+    this.proxyScriptPath = scriptPath;
+    return scriptPath;
+  }
+
+  /** Gets the stdio MCP server configuration object for a specific session. */
+  getMcpServerConfig(sessionId: string): GrimoireMcpStdioServerConfig {
+    if (!this.isRunning) {
+      throw new Error('GrimoireMcpServer must be started before creating server config.');
+    }
+    const scriptPath = this.ensureProxyScript();
+    const url = `http://127.0.0.1:${this.port}/mcp?session=${encodeURIComponent(sessionId)}&token=${this.authToken}`;
+    return {
+      type: 'stdio',
+      name: GRIMOIRE_TOOL_SERVER_NAME,
+      command: resolveNodeBinary(),
+      args: [scriptPath, url],
+      env: [],
+    };
+  }
+
+  /** Starts the local HTTP MCP server on a random loopback port. */
+  async start(): Promise<void> {
+    if (this.isRunning) return;
+    if (this.startPromise) return this.startPromise;
+
+    this.startPromise = new Promise<void>((resolve, reject) => {
+      const server = http.createServer((req, res) => this.handleRequest(req, res));
+
+      server.on('error', err => {
+        this.startPromise = null;
+        reject(err);
+      });
+
+      // Bind to 127.0.0.1 loopback interface only for security
+      server.listen(0, '127.0.0.1', () => {
+        this.server = server;
+        const address = server.address() as AddressInfo;
+        this.port = address.port;
+        this.startPromise = null;
+        resolve();
+      });
+    });
+
+    return this.startPromise;
+  }
+
+  /** Stops the local HTTP MCP server. */
+  async dispose(): Promise<void> {
+    for (const timer of this.cleanupTimers) {
+      window.clearTimeout(timer);
+    }
+    this.cleanupTimers.clear();
+    this.sessions.clear();
+    this.latestCapabilities = {};
+    const server = this.server;
+    this.server = null;
+    this.port = 0;
+    this.startPromise = null;
+
+    if (!server) return;
+
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+
+    // Validate authorization
+    const authHeader = req.headers.authorization;
+    const tokenQuery = url.searchParams.get('token');
+    const isAuthorized =
+      (authHeader && authHeader === `Bearer ${this.authToken}`) ||
+      tokenQuery === this.authToken;
+
+    if (!isAuthorized) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+
+    if (req.method === 'GET') {
+      const sessionId =
+        url.searchParams.get('session') ||
+        (typeof req.headers['x-grimoire-session'] === 'string'
+          ? req.headers['x-grimoire-session']
+          : '');
+      const isSse = req.headers.accept?.includes('text/event-stream') || url.pathname.includes('/sse');
+      if (isSse) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        });
+        const postUrl = `/mcp?session=${encodeURIComponent(sessionId)}&token=${this.authToken}`;
+        res.write(`event: endpoint\ndata: ${postUrl}\n\n`);
+        req.on('close', () => {
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', server: 'grimoire' }));
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+      return;
+    }
+
+    const sessionId =
+      url.searchParams.get('session') ||
+      (typeof req.headers['x-grimoire-session'] === 'string'
+        ? req.headers['x-grimoire-session']
+        : '');
+
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => {
+      body += chunk;
+      // Cap at 1MB
+      if (body.length > 1024 * 1024) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Payload Too Large' }));
+        req.destroy();
+      }
+    });
+
+    req.on('end', () => {
+      void this.processRpcPayload(sessionId, body, res);
+    });
+  }
+
+  private async processRpcPayload(
+    sessionId: string,
+    body: string,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Parse error' },
+      }));
+      return;
+    }
+
+    if (!payload || typeof payload !== 'object') {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid Request' },
+      }));
+      return;
+    }
+
+    const rpc = payload as JsonRpcRequest;
+    const response = await this.handleRpcMethod(sessionId, rpc);
+
+    if (response === undefined) {
+      // Notification, no content response
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(response));
+  }
+
+  private async handleRpcMethod(
+    sessionId: string,
+    rpc: JsonRpcRequest,
+  ): Promise<Record<string, unknown> | undefined> {
+    const id = rpc.id ?? null;
+    const capabilities = this.sessions.get(sessionId) ?? this.latestCapabilities;
+
+    switch (rpc.method) {
+      case 'initialize':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: {
+              tools: {},
+            },
+            serverInfo: {
+              name: GRIMOIRE_TOOL_SERVER_NAME,
+              version: '2.0.17',
+            },
+          },
+        };
+
+      case 'notifications/initialized':
+        return undefined;
+
+      case 'ping':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {},
+        };
+
+      case 'tools/list': {
+        const tools = getGrimoireToolDefinitions(capabilities);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools,
+          },
+        };
+      }
+
+      case 'tools/call': {
+        const params = rpc.params ?? {};
+        const name = typeof params.name === 'string' ? params.name : '';
+        const args = (params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments))
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+        const result = await executeGrimoireTool(capabilities, name, args);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result,
+        };
+      }
+
+      default:
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32601,
+            message: `Method not found: ${rpc.method}`,
+          },
+        };
+    }
+  }
+}

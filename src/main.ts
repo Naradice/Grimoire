@@ -52,6 +52,7 @@ import { isSessionClaimed } from './core/conversations/sessionClaims';
 import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogService';
 import type { LocalShellInvocation } from './core/execution/local/LocalShellBackend';
 import { InboxStore } from './core/inbox/InboxStore';
+import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -206,6 +207,11 @@ export default class GrimoirePlugin extends Plugin {
   private ribbonIconEl: HTMLElement | null = null;
   private readonly shellCommands = new Map<string, Command>();
   private providerWorkspaces: ProviderWorkspaceManager<ProviderWorkspaceServices> | null = null;
+  /**
+   * The local MCP server offering Grimoire tools (ask_human, start_thread, etc.)
+   * to external CLI agents over loopback HTTP JSON-RPC.
+   */
+  readonly grimoireMcpServer = new GrimoireMcpServer();
   /**
    * Conversations the vault holds and this build cannot read.
    *
@@ -530,6 +536,7 @@ export default class GrimoirePlugin extends Plugin {
     this.unloading = true;
     this.keepTabsWhileUnloading();
     this.inboxDelivery?.dispose();
+    void this.grimoireMcpServer?.dispose();
     this.recordDebugLog({
       event: 'unload',
       level: 'info',
