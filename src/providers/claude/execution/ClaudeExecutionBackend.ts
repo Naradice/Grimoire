@@ -758,6 +758,16 @@ class ClaudeExecutionSession implements ExecutionSession {
   private readonly pendingTaskParents = new Map<string, string>();
   private readonly liveTaskIds = new Set<string>();
   private readonly backgroundTaskLevelIds = new Set<string>();
+  /**
+   * Tasks a stopped turn was waiting on that did not go on in the background.
+   * The CLI need not say they ended, so they are no longer counted as work.
+   */
+  private readonly stoppedTaskIds = new Set<string>();
+  /**
+   * The sends of a turn stopped before its result. What it was still saying
+   * arrives after the stop, and is nobody's: not a turn the CLI began by itself.
+   */
+  private stoppedTurnInputIds: ReadonlySet<string> | undefined;
   private reportedBackgroundWork = 0;
   private reportedAnswering = false;
   private readonly completedTaskIds = new Set<string>();
@@ -846,9 +856,37 @@ class ClaudeExecutionSession implements ExecutionSession {
         this.onRunTerminal(run);
       },
     );
+    this.stoppedTurnInputIds = undefined;
     this.activeRun = run;
     run.start();
     return run;
+  }
+
+  /**
+   * A turn stopped before its result leaves no work behind but what runs in the
+   * background. Called before the run reports its end, so a tab that stops
+   * streaming reads the count without what the turn was doing.
+   */
+  noteRunEnding(run: ClaudeExecutionRun): void {
+    if (!run.interruptedBeforeResult) return;
+    for (const [taskId, owner] of this.tasks) {
+      if (owner.run === run && !owner.terminal && this.liveTaskIds.has(taskId)
+        && !this.backgroundTaskLevelIds.has(taskId)) {
+        this.stoppedTaskIds.add(taskId);
+      }
+    }
+    this.stoppedTurnInputIds = run.sentInputIds;
+    this.syncBackgroundWork();
+  }
+
+  /** Whether a message is what a stopped turn was still saying. */
+  private isLeftOfStoppedTurn(message: SDKMessage): boolean {
+    const stopped = this.stoppedTurnInputIds;
+    if (!stopped) return false;
+    const ids = correlatedUserMessageIds(message);
+    // An older CLI names no send; until the next result or notification, a
+    // turn nobody sent can only be the stopped one's.
+    return ids.length === 0 || ids.some(id => stopped.has(id));
   }
 
   getSnapshot(): ExecutionSessionSnapshot {
@@ -1462,6 +1500,7 @@ class ClaudeExecutionSession implements ExecutionSession {
       return;
     }
     if (message.type === 'result') {
+      this.stoppedTurnInputIds = undefined;
       const messageId = typeof message.uuid === 'string' ? message.uuid : '';
       if (messageId) {
         if (this.seenResultMessageIds.has(messageId)) {
@@ -1499,6 +1538,8 @@ class ClaudeExecutionSession implements ExecutionSession {
         return;
       }
       if (message.subtype === 'task_notification') {
+        // The CLI may answer it with a turn of its own.
+        this.stoppedTurnInputIds = undefined;
         this.handleTaskNotification(message);
         return;
       }
@@ -1542,6 +1583,10 @@ class ClaudeExecutionSession implements ExecutionSession {
       // waiting: that is a turn the CLI started by itself.
       if (message.type === 'user' || this.activeRun?.dispatchStarted) {
         return false;
+      }
+      if (this.isLeftOfStoppedTurn(message)) {
+        // Nobody's to show, and no reply the thread is still writing.
+        return true;
       }
       this.heldTurn = [];
       this.syncBackgroundWork();
@@ -1754,8 +1799,11 @@ class ClaudeExecutionSession implements ExecutionSession {
    */
   private syncBackgroundWork(): void {
     const answering = this.heldTurn !== undefined;
-    const count = new Set([...this.liveTaskIds, ...this.backgroundTaskLevelIds]).size
-      + (answering ? 1 : 0);
+    const tasks = new Set(this.backgroundTaskLevelIds);
+    for (const taskId of this.liveTaskIds) {
+      if (!this.stoppedTaskIds.has(taskId)) tasks.add(taskId);
+    }
+    const count = tasks.size + (answering ? 1 : 0);
     if (count === this.reportedBackgroundWork && answering === this.reportedAnswering) return;
     this.reportedBackgroundWork = count;
     this.reportedAnswering = answering;
@@ -1784,6 +1832,7 @@ class ClaudeExecutionSession implements ExecutionSession {
     trimOldestSetEntries(this.completedTaskIds, 2048);
     this.liveTaskIds.delete(message.task_id);
     this.backgroundTaskLevelIds.delete(message.task_id);
+    this.stoppedTaskIds.delete(message.task_id);
     this.syncBackgroundWork();
     for (const [toolUseId, taskId] of this.toolUseToTask) {
       if (taskId === message.task_id) {
@@ -2055,6 +2104,17 @@ class ClaudeExecutionRun implements ExecutionRun {
 
   get dispatchStarted(): boolean {
     return this.dispatched;
+  }
+
+  /** Stopped, or timed out, after its message went out and before its result came. */
+  get interruptedBeforeResult(): boolean {
+    return this.dispatched && !this.providerCompletionObserved
+      && (this.cancellation !== undefined || this.timeoutTriggered);
+  }
+
+  /** The sends this run still awaited an answer to. */
+  get sentInputIds(): ReadonlySet<string> {
+    return new Set(this.pendingInputIds);
   }
 
   get hasSteeredInput(): boolean {
@@ -2671,6 +2731,7 @@ class ClaudeExecutionRun implements ExecutionRun {
     for (const abort of this.resultCommitAborts) {
       abort.abort();
     }
+    this.session.noteRunEnding(this);
     this.emit({
       kind: 'terminal',
       terminal,

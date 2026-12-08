@@ -2689,9 +2689,11 @@ describe('TabManager - Callback Wiring', () => {
     });
 
     describe('a thread whose tests are still running', () => {
-      async function setup() {
+      /** `withSibling`: another tab in the same project, so the thread is not the last one there. */
+      async function setup({ withSibling = false } = {}) {
         let captured: any;
         mockCreateTab.mockImplementation((opts: any) => {
+          if (captured) return createMockTabData({ id: 'other-tab', conversationId: 'conv-other' });
           captured = opts;
           return createMockTabData({
             id: 'qa-tab',
@@ -2706,6 +2708,7 @@ describe('TabManager - Callback Wiring', () => {
         plugin.getAllViews = () => [];
         const manager = new TabManager(plugin, createMockMcpManager(), createMockEl(), createMockView(), {});
         await manager.createTab();
+        if (withSibling) await manager.createTab();
         /** What the plugin does when the session reports: keep it, then tell the tabs. */
         const report = (count: number, answering = false) => {
           if (count > 0) background.set('conv-qa', count);
@@ -2748,16 +2751,37 @@ describe('TabManager - Callback Wiring', () => {
         }
       });
 
+      it('cannot be closed from the list while it waits, though it is not the last in its project', async () => {
+        jest.useFakeTimers();
+        try {
+          const { captured, manager, report } = await setup({ withSibling: true });
+          const qa = () => manager.getThreadItems().find(item => item.id === 'qa-tab');
+          captured.onStreamingChanged(true);
+          captured.onStreamingChanged(false);
+          expect(qa()).toMatchObject({ background: true, canClose: false });
+
+          report(0);
+          expect(qa()).toMatchObject({ background: true, canClose: false });
+
+          jest.advanceTimersByTime(60_000);
+          expect(qa()).toMatchObject({ canClose: true });
+          expect(qa()?.background).toBeUndefined();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
       it('is not told as finished after it is closed while it waits', async () => {
         jest.useFakeTimers();
         try {
-          const { captured, manager, report } = await setup();
+          const { captured, manager, report } = await setup({ withSibling: true });
           const finished = jest.spyOn(manager as any, 'finishedTurn');
           captured.onStreamingChanged(true);
           captured.onStreamingChanged(false);
           report(0);
 
-          await (manager as any).removeTab(manager.getAllTabs()[0]);
+          // Closed from its tab, which the list does not allow while it waits.
+          await expect(manager.closeTab('qa-tab')).resolves.toBe(true);
           jest.advanceTimersByTime(300_000);
           expect(finished).not.toHaveBeenCalled();
         } finally {

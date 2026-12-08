@@ -25,6 +25,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- A Claude thread stopped with Stop Response no longer stays listed as working in the Threads view. A sub agent the stopped reply was waiting on, or the last words of that reply, kept counting as work in the background; a command left running in the background is still listed until it ends.
 - The notice about a project folder's own allow rules is shorter, naming two rules cut to a line each, and appears once per folder instead of each time the rules change.
 - A new chat now keeps its provider session once its first reply is saved, rather than only after a restart. Without it a Claude chat could not see that its sub agents had finished, refused to end its turns until the CLI gave up with "The provider ended the turn without producing a result", and listed no sub agents.
 - A background sub agent that finished after the reply which started it no longer stays recorded as running, which kept Claude from ending later turns and showed it as failed after a reload. An agent whose end nobody saw now reads as outcome unknown.

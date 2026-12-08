@@ -1127,6 +1127,42 @@ describe('ClaudeExecutionBackend', () => {
     );
   });
 
+  it('stops counting what a stopped turn was doing, but not what it left running in the background', async () => {
+    const fixture = createFixture();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const order: string[] = [];
+    fixture.reportBackgroundWork.mockImplementation((_owner, count) => { order.push(`count ${count}`); });
+    session.subscribe(({ event }) => { if (event.kind === 'terminal') order.push('terminal'); });
+    const run = session.createRun(request('1', 'default'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    // A subagent the turn waits on, and tests it started in the background.
+    fixture.query.emit(taskStarted('foreground-agent', 'tool-foreground'));
+    fixture.query.emit(backgroundTasksChanged(['tests-running']));
+    fixture.query.emit(taskStarted('tests-running', 'tool-tests'));
+    await flushPromises();
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 2, false);
+
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    // The CLI need not say the subagent it stopped with the turn has ended.
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 1, false);
+    // Before the turn's end, which is what makes the tab stop streaming and read the count.
+    expect(order).toEqual(['count 1', 'count 2', 'count 1', 'terminal']);
+
+    fixture.query.emit(taskNotification('tests-running', 'completed', 'tool-tests'));
+    fixture.query.emit(backgroundTasksChanged([]));
+    await flushPromises();
+    expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 0, false);
+    // Where it does say so after all, nothing is counted twice.
+    const reports = fixture.reportBackgroundWork.mock.calls.length;
+    fixture.query.emit(taskNotification('foreground-agent', 'stopped', 'tool-foreground'));
+    await flushPromises();
+    expect(fixture.reportBackgroundWork).toHaveBeenCalledTimes(reports);
+    await fixture.backend.dispose();
+  });
+
   it('exposes targetable native task cancellation only for an owned live task', async () => {
     const fixture = createFixture();
     const session = await createSession(fixture.backend, 'native-session');
@@ -2250,6 +2286,34 @@ describe('Claude turns the CLI starts on its own', () => {
       expect(backgroundTurns(observed).map(turn => turn.text)).toEqual(['The plan was approved.']);
       expect(JSON.stringify(events)).not.toContain('The plan was approved.');
       expect(JSON.stringify(events)).toContain('Developer launched.');
+    } finally {
+      await fixture.backend.dispose();
+    }
+  });
+
+  it.each([
+    ['naming the message it answered', 'message-1'],
+    ['from a CLI that names none', undefined],
+  ])('does not count what is left of a stopped turn as a reply of its own (%s)', async (_label, answered) => {
+    const fixture = setup();
+    const owner = { kind: 'conversation', ownerId: 'claude-tests' };
+    const session = await createSession(fixture.backend, 'native-session');
+    const run = session.createRun(request('1', 'first'));
+    const turn = collectEvents(run);
+    await waitFor(() => fixture.query.received.length === 1);
+    await run.cancel();
+    expectTerminal(await turn, 'cancelled', 'cancellation-confirmed');
+    try {
+      // The interrupted turn's last words arrive after the stop was confirmed.
+      fixture.query.emit(said('Half an answ', 'assistant-tail', answered));
+      await flushPromises(30);
+      expect(fixture.reportBackgroundWork).not.toHaveBeenCalledWith(owner, 1, true);
+
+      // A turn the CLI begins by itself afterwards is still one.
+      fixture.query.emit(taskNotification('tests', 'completed', 'tool-tests'));
+      fixture.query.emit(said('The tests finished.', 'assistant-auto'));
+      await flushPromises(30);
+      expect(fixture.reportBackgroundWork).toHaveBeenLastCalledWith(owner, 1, true);
     } finally {
       await fixture.backend.dispose();
     }

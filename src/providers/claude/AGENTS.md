@@ -11,7 +11,7 @@
 
 ## Stream and History Gotchas
 
-- The CLI starts turns of its own when background work finishes. Their result names no message of ours and carries a non-human `origin`: it must never end a waiting run. One that runs with no run waiting is held and published whole as `background-turn`; its tool cards are not kept.
+- The CLI starts turns of its own when background work finishes. Their result names no message of ours and carries a non-human `origin`: it must never end a waiting run. One that runs with no run waiting is held and published whole as `background-turn`; its tool cards are not kept. A turn stopped before its result is not one of them: what it still says after the stop is dropped, and the tasks it was waiting on that are not in the `background_tasks_changed` level stop counting as background work, since the CLI need not report their end.
 - The SDK can deliver assistant text twice: streamed deltas and complete assistant messages. Keep deduplication based on whether stream text was seen.
 - Usage combines assistant-message input counts with result-message context-window authority. Do not aggregate subagent usage into main-agent context usage.
 - Plan indicators come from `ClaudePlanUsageStore`: SDK `rate_limit_event` windows, optional `.grimoire/claude/statusline-usage.json`, and SDK result `modelUsage` cost. Keep quota windows and spend as separate readouts when both exist.
