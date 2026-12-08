@@ -45,9 +45,10 @@ function minuteOf(at: number): string {
  * The talk of `item` a parent whose cursor is `cursor` has not been shown.
  * Talk is only ever appended (`addInboxClarification`), so when the cursor
  * counts how much of this item's talk was shown, the rest is new (T-094).
- * The count is trusted only while the talk it counted is still in place: its
- * last entry must still carry the mark the cursor kept (`talkMark`). Another
- * device's copy of the item (a sync conflict) can replace the talk (T-098).
+ * The count is trusted only while the talk it counted is still in place: the
+ * first `n` entries must still hash to the mark the cursor kept (`talkMark`).
+ * Another device's copy of the item (a sync conflict) can replace any of the
+ * talk, not only its last entry (T-098, T-101).
  * Otherwise by time: what was said at the cursor's millisecond or later. At
  * the cursor's own millisecond it counts as new: the store writes one change
  * at a time, so a write that ended in that millisecond can be followed by an
@@ -61,14 +62,32 @@ function newTalk(item: InboxItem, cursor: InboxCursor | undefined): readonly Inb
   return all.filter(entry => entry.at >= cursor.at);
 }
 
-/** `<at><p|t>`: when and by whom the last talk shown was said. */
-function talkMark(said: InboxClarification): string {
-  return `${said.at}${said.by === 'person' ? 'p' : 't'}`;
+/** Hex digits of a talk mark: 48 bits, so two different talks share one only by a rare chance. */
+const TALK_MARK = /^[0-9a-f]{12}$/;
+
+/**
+ * A short hash of `talk` — every entry's time, side and text, in order — as
+ * 12 hex digits (cyrb53, cut to 48 bits). Not for secrecy: it only tells one
+ * talk from another, so a chance match costs at worst one talk not shown.
+ * Plain arithmetic, so it runs the same anywhere, synchronously (T-101).
+ */
+function talkMark(talk: readonly InboxClarification[]): string {
+  const text = JSON.stringify(talk.map(said => [said.at, said.by, said.text]));
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return ((h2 >>> 0) & 0xffff).toString(16).padStart(4, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Whether `all` still begins with the talk `shown` counted, judged by its last entry. */
+/** Whether `all` still begins with exactly the talk `shown` counted. */
 function countStillHolds(all: readonly InboxClarification[], shown: ShownTalk): boolean {
-  return shown.count >= 1 && shown.count <= all.length && talkMark(all[shown.count - 1]) === shown.mark;
+  return shown.count >= 1 && shown.count <= all.length && talkMark(all.slice(0, shown.count)) === shown.mark;
 }
 
 /**
@@ -120,12 +139,12 @@ function talkLines(item: InboxItem, since: InboxCursor | undefined): string[] {
  * build's bare number: every item at that millisecond is shown again, said
  * twice rather than lost.
  *
- * `talk` counts, per item, how much of its talk was shown, with the mark of
- * the last talk shown (`id=n@<at><p|t>`), so an item changed again later
- * does not repeat it (T-094, T-098). It is kept only while the time alone
+ * `talk` counts, per item, how much of its talk was shown, with a hash of
+ * all of that talk (`id=n@<12 hex>`, `talkMark`), so an item changed again
+ * later does not repeat it (T-094, T-098, T-101). It is kept only while the time alone
  * would repeat it — while some talk shown is timed at the cursor's
  * millisecond or later — so the cursor stays short. Written as
- * `<ms>;<id@revision,…>;<id=n@mark,…>`; the last part is left out when empty.
+ * `<ms>;<id@revision,…>;<id=n@hash,…>`; the last part is left out when empty.
  */
 interface InboxCursor {
   readonly at: number;
@@ -156,10 +175,11 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
   const talk = new Map<string, ShownTalk>();
   for (const part of list(talkText)) {
     const split = part.lastIndexOf('=');
-    const shown = /^(\d+)@(\d+[pt])$/.exec(part.slice(split + 1));
-    // A part it cannot read (or one without a mark, before T-098) is left
-    // out: that item's talk is then picked by time, repeated rather than lost.
-    if (split > 0 && shown) talk.set(part.slice(0, split), { count: Number(shown[1]), mark: shown[2] });
+    const shown = /^(\d+)@(.+)$/.exec(part.slice(split + 1));
+    // A part it cannot read (one without a mark, before T-098, or with the
+    // `<at><p|t>` mark of T-098) is left out: that item's talk is then picked
+    // by time, repeated rather than lost.
+    if (split > 0 && shown && TALK_MARK.test(shown[2])) talk.set(part.slice(0, split), { count: Number(shown[1]), mark: shown[2] });
   }
   return { at, seen: new Set(list(marksText)), talk };
 }
@@ -226,7 +246,7 @@ export function summarizeChildInbox(
   const shownTalk = new Map(cursorIn?.talk ?? []);
   for (const entry of page) {
     const all = entry.item.clarifications ?? [];
-    if (all.length > 0) shownTalk.set(entry.item.id, { count: all.length, mark: talkMark(all[all.length - 1]) });
+    if (all.length > 0) shownTalk.set(entry.item.id, { count: all.length, mark: talkMark(all) });
     else shownTalk.delete(entry.item.id);
   }
   const cursor = cursorAt(children, page[page.length - 1].updatedAt, shownTalk);
