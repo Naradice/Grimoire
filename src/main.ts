@@ -921,6 +921,27 @@ export default class GrimoirePlugin extends Plugin {
     });
   }
 
+  /** Sends every answer held for the thread as one message (§6.6). */
+  sendHeldInboxAnswers(conversationId: string): Promise<void> {
+    const delivery = this.inboxDelivery;
+    if (!delivery) return Promise.resolve();
+    return delivery.sendHeld(conversationId).catch((error: unknown) => {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    });
+  }
+
+  /**
+   * Sends what is held for the thread once nothing of it is open any more: its
+   * last item was answered, dismissed or withdrawn (§6.6).
+   */
+  sendHeldInboxAnswersIfAllAnswered(conversationId: string): Promise<void> {
+    const delivery = this.inboxDelivery;
+    if (!delivery) return Promise.resolve();
+    return delivery.sendHeldIfAllAnswered(conversationId).catch((error: unknown) => {
+      this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
+    });
+  }
+
   private async deliverWaitingInboxAnswers(): Promise<void> {
     try {
       await this.whenChatViewsReady();

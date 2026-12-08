@@ -78,6 +78,12 @@ export interface InboxDelivery {
    */
   readonly lastError?: string;
   readonly deliveredAt: number;
+  /**
+   * The person has not sent it yet (§6.6): a pending answer that waits for
+   * *Send*, *Send now*, or the thread's last open item to close. Absent once
+   * a delivery begins. A build that does not know it reads a plain `pending`.
+   */
+  readonly held?: true;
 }
 
 export interface InboxWithdrawal {

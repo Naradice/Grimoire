@@ -1,13 +1,14 @@
 import {
-  inboxDeliveryMessage,
+  inboxBatchMessage,
   inboxDeliveryWaitsForPerson,
   inboxMarker,
   type InboxTranscriptMessage,
   transcriptHasInboxMarker,
 } from '../../../core/inbox/delivery';
+import { heldInboxItems, inboxDeliveryIsHeld, threadHasOpenInboxItems } from '../../../core/inbox/held';
 import type { InboxStore } from '../../../core/inbox/InboxStore';
 import { inboxItemAwaitsDelivery } from '../../../core/inbox/transitions';
-import type { InboxDeliveryError, InboxDeliveryState } from '../../../core/inbox/types';
+import type { InboxDeliveryError, InboxDeliveryState, InboxItem } from '../../../core/inbox/types';
 
 /**
  * Puts the person's answer into the conversation that asked
@@ -103,10 +104,12 @@ export class InboxDeliverer {
   }
 
   /**
-   * Delivers the item's answer or dismissal, if it is waiting for one.
+   * Delivers the item's answer or dismissal, if it is waiting for one: alone,
+   * as the §6.1 message. A held answer goes too — this is *Send now* (§6.6).
    *
    * Two calls for the same item while one runs — a double click, a Retry racing
-   * the start-up pass — share the one delivery (§6.3).
+   * the start-up pass, a Send now racing the thread's batch — share the one
+   * delivery (§6.3).
    */
   deliver(id: string): Promise<InboxDeliveryOutcome> {
     const running = this.inFlight.get(id);
@@ -117,19 +120,60 @@ export class InboxDeliverer {
   }
 
   /**
+   * Sends every held answer of the thread as one message (§6.6). An answer
+   * another delivery already holds is left to it.
+   */
+  async sendHeld(conversationId: string): Promise<void> {
+    const store = this.host.inbox;
+    if (!store?.isReady()) return;
+    const ids = heldInboxItems(store.entries().map(entry => entry.item), conversationId)
+      .map(item => item.id)
+      .filter(id => !this.inFlight.has(id));
+    if (ids.length === 0) return;
+    if (ids.length === 1) {
+      await this.deliver(ids[0]);
+      return;
+    }
+    // Every item of the batch is locked before the first await, so a Send
+    // now or a Retry of one of them shares it.
+    const batch = this.runMany(store, conversationId, ids);
+    for (const id of ids) {
+      const mine = batch.then(outcomes => outcomes.get(id) ?? 'none').finally(() => {
+        if (this.inFlight.get(id) === mine) this.inFlight.delete(id);
+      });
+      this.inFlight.set(id, mine);
+    }
+    await batch;
+  }
+
+  /**
+   * The thread has nothing open left — its last item was answered, dismissed
+   * or withdrawn — so what is held for it goes now, together (§6.6).
+   */
+  async sendHeldIfAllAnswered(conversationId: string): Promise<void> {
+    const store = this.host.inbox;
+    if (!store?.isReady()) return;
+    if (threadHasOpenInboxItems(store.entries().map(entry => entry.item), conversationId)) return;
+    await this.sendHeld(conversationId);
+  }
+
+  /**
    * Once per plugin start: every answer that has not reached its thread is
    * tried again, once (§6.3). One whose send a restart cut off is checked in
    * the transcript first; it is sent again only when the marker is not there.
    * One that could not be checked waits for a person's Retry, at this start
    * and every later one: the transcript that could not be read usually still
-   * cannot, and sending on would be a guess toward a second send.
+   * cannot, and sending on would be a guess toward a second send. A held
+   * answer waits for the person too: it was never sent (§6.6).
    */
   async deliverWaiting(): Promise<void> {
     const store = this.host.inbox;
     if (!store?.isReady()) return;
     const waiting = store.entries()
       .map(entry => entry.item)
-      .filter(item => inboxItemAwaitsDelivery(item) && !inboxDeliveryWaitsForPerson(item))
+      .filter(item => inboxItemAwaitsDelivery(item)
+        && !inboxDeliveryWaitsForPerson(item)
+        && !inboxDeliveryIsHeld(item))
       .sort((a, b) => (a.answer?.answeredAt ?? a.createdAt) - (b.answer?.answeredAt ?? b.createdAt));
     for (const item of waiting) {
       if (this.disposed) return;
@@ -154,16 +198,32 @@ export class InboxDeliverer {
       if (settled) return settled;
     }
 
-    if (!this.host.isProviderEnabled(item.origin.providerId)) {
-      return this.fail(store, id, 'provider-off');
+    const outcomes = await this.runMany(store, conversationId, [id]);
+    return outcomes.get(id) ?? 'none';
+  }
+
+  /**
+   * One delivery of one or more items of one conversation, as one message.
+   * Each item keeps its own record: begun before the send, settled by its own
+   * marker.
+   */
+  private async runMany(
+    store: InboxStore,
+    conversationId: string,
+    ids: readonly string[],
+  ): Promise<Map<string, InboxDeliveryOutcome>> {
+    const outcomes = new Map<string, InboxDeliveryOutcome>();
+    const providerId = store.get(ids[0])?.origin.providerId;
+    if (providerId !== undefined && !this.host.isProviderEnabled(providerId)) {
+      return this.failAll(store, ids, 'provider-off', undefined, outcomes);
     }
 
     // One delivery at a time per conversation, from looking for its tab until
     // the send has begun: two items of one thread answered together would
     // otherwise both find it closed and mount it twice (§2).
-    const started = await this.oneAtATime(conversationId, () => this.begin(store, id, conversationId));
-    if (!('tab' in started)) return started.outcome;
-    return this.watch(store, id, started.tab, started.sending);
+    const started = await this.oneAtATime(conversationId, () => this.begin(store, ids, conversationId, outcomes));
+    if (!started) return outcomes;
+    return this.watch(store, started.ids, started.tab, started.sending, outcomes);
   }
 
   private async oneAtATime<T>(conversationId: string, work: () => Promise<T>): Promise<T> {
@@ -178,18 +238,28 @@ export class InboxDeliverer {
     }
   }
 
-  /** Finds or opens the tab, binds it, and starts the send. */
+  /**
+   * Finds or opens the tab, binds it, and starts the send. What ends here is in
+   * `outcomes`; what was sent is returned, to be watched.
+   */
   private async begin(
     store: InboxStore,
-    id: string,
+    ids: readonly string[],
     conversationId: string,
-  ): Promise<{ tab: InboxDeliveryTab; sending: Promise<void> } | { outcome: InboxDeliveryOutcome }> {
+    outcomes: Map<string, InboxDeliveryOutcome>,
+  ): Promise<{ tab: InboxDeliveryTab; ids: string[]; sending: Promise<void> } | null> {
     const located = await this.locateTab(conversationId);
     if (located === 'gone') {
-      await store.skipDelivery(id);
-      return { outcome: 'skipped' };
+      for (const id of ids) {
+        await store.skipDelivery(id);
+        outcomes.set(id, 'skipped');
+      }
+      return null;
     }
-    if (!located) return { outcome: await this.fail(store, id, 'no-tab') };
+    if (!located) {
+      await this.failAll(store, ids, 'no-tab', undefined, outcomes);
+      return null;
+    }
     const tab = located;
 
     if (tab.state.currentConversationId !== conversationId) {
@@ -200,28 +270,42 @@ export class InboxDeliverer {
       try {
         await tab.controllers.conversationController?.switchTo(conversationId);
       } catch (error) {
-        return { outcome: await this.fail(store, id, 'not-bound', error) };
+        await this.failAll(store, ids, 'not-bound', error, outcomes);
+        return null;
       }
       if (tab.state.currentConversationId !== conversationId) {
-        return { outcome: await this.fail(store, id, 'not-bound') };
+        await this.failAll(store, ids, 'not-bound', undefined, outcomes);
+        return null;
       }
     }
 
-    if (transcriptHasInboxMarker(tab.state.messages, id)) {
-      await store.markDelivered(id);
-      return { outcome: 'delivered' };
+    const unsent: string[] = [];
+    for (const id of ids) {
+      if (transcriptHasInboxMarker(tab.state.messages, id)) {
+        await store.markDelivered(id);
+        outcomes.set(id, 'delivered');
+      } else {
+        unsent.push(id);
+      }
     }
+    if (unsent.length === 0) return null;
     const input = tab.controllers.inputController;
     if (!input || tab.state.isSwitchingConversation || tab.state.isCreatingConversation) {
-      return { outcome: await this.fail(store, id, 'no-input') };
+      await this.failAll(store, unsent, 'no-input', undefined, outcomes);
+      return null;
     }
 
-    const begun = await store.beginDelivery(id);
-    if (!begun.ok) return { outcome: store.get(id)?.delivery?.state ?? 'none' };
-    const sending = input.sendMessage({ content: inboxDeliveryMessage(begun.item) });
+    const begun: InboxItem[] = [];
+    for (const id of unsent) {
+      const result = await store.beginDelivery(id);
+      if (result.ok) begun.push(result.item);
+      else outcomes.set(id, store.get(id)?.delivery?.state ?? 'none');
+    }
+    if (begun.length === 0) return null;
+    const sending = input.sendMessage({ content: inboxBatchMessage(begun) });
     // `watch` reads how it ended; this only keeps a rejection on the way there from going unhandled.
     sending.catch(() => undefined);
-    return { tab, sending };
+    return { tab, ids: begun.map(item => item.id), sending };
   }
 
   /**
@@ -305,39 +389,60 @@ export class InboxDeliverer {
   /**
    * Watches the tab until the message is in its transcript, or cannot get
    * there. A working tab holds it in its queue until the turn ends, so the
-   * watch waits as long as it is queued or a turn is going in.
+   * watch waits as long as it is queued or a turn is going in. The items of
+   * one message arrive together; each is settled by its own marker.
    */
   private async watch(
     store: InboxStore,
-    id: string,
+    ids: readonly string[],
     tab: InboxDeliveryTab,
     sending: Promise<void>,
-  ): Promise<InboxDeliveryOutcome> {
+    outcomes: Map<string, InboxDeliveryOutcome>,
+  ): Promise<Map<string, InboxDeliveryOutcome>> {
     let settled = false;
     let failure: unknown = null;
     sending.then(
       () => { settled = true; },
       (error: unknown) => { settled = true; failure = error ?? new Error('send failed'); },
     );
-    const marker = inboxMarker(id);
+    // Every item of the message carries its marker; the first finds it in the queue.
+    const marker = inboxMarker(ids[0]);
+    let waiting = [...ids];
     for (;;) {
       await this.pause();
-      if (transcriptHasInboxMarker(tab.state.messages, id)) {
+      const arrived = waiting.filter(id => transcriptHasInboxMarker(tab.state.messages, id));
+      for (const id of arrived) {
         await store.markDelivered(id);
-        return 'delivered';
+        outcomes.set(id, 'delivered');
       }
+      waiting = waiting.filter(id => !arrived.includes(id));
+      if (waiting.length === 0) return outcomes;
       // Left as `delivering`: the next start reads the transcript.
-      if (this.disposed) return 'delivering';
-      if (!this.isTabOpen(tab)) return this.fail(store, id, 'closed');
+      if (this.disposed) {
+        for (const id of waiting) outcomes.set(id, 'delivering');
+        return outcomes;
+      }
+      if (!this.isTabOpen(tab)) return this.failAll(store, waiting, 'closed', undefined, outcomes);
       if (!settled) continue;
-      if (failure) return this.fail(store, id, 'send-failed', failure);
+      if (failure) return this.failAll(store, waiting, 'send-failed', failure, outcomes);
       const queued = tab.state.queue.items.some(item => item.content.includes(marker));
-      if (!queued && !tab.state.isStreaming) return this.fail(store, id, 'not-taken');
+      if (!queued && !tab.state.isStreaming) return this.failAll(store, waiting, 'not-taken', undefined, outcomes);
     }
   }
 
   private pause(): Promise<void> {
     return new Promise(resolve => window.setTimeout(resolve, this.pollMs));
+  }
+
+  private async failAll(
+    store: InboxStore,
+    ids: readonly string[],
+    kind: InboxDeliveryError,
+    error: unknown,
+    outcomes: Map<string, InboxDeliveryOutcome>,
+  ): Promise<Map<string, InboxDeliveryOutcome>> {
+    for (const id of ids) outcomes.set(id, await this.fail(store, id, kind, error));
+    return outcomes;
   }
 
   private async fail(

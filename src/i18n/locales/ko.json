@@ -842,6 +842,7 @@
         "problemQuarantined": "{path}: 비어 있어 옮겨 둠",
         "problemsDismiss": "닫기",
         "headerButton": "받은 편지함: 답하지 않은 항목 {count}개",
+        "headerButtonHeld": "받은 편지함: 답변 안 함 {count}개, 보내기 전 {held}개",
         "waiting": "사람의 답을 기다리는 중: {question}",
         "waitingMore": "사람의 답을 기다리는 중: {question} (외 {count}개)",
         "state": {
@@ -849,6 +850,8 @@
           "overdue": "기한 지남",
           "saved": "{thread}(으)로 보내기를 기다리는 중",
           "dismissed": "필요 없음으로 표시함. {thread}(으)로 보내기를 기다리는 중",
+          "held": "아직 {thread}에 보내지 않았습니다",
+          "heldDismissed": "필요 없음으로 표시했습니다. 아직 {thread}에 보내지 않았습니다",
           "sending": "{thread}(으)로 보내는 중",
           "sent": "{thread}(으)로 보냈습니다",
           "failed": "{thread}에 전달하지 못함",
@@ -870,6 +873,11 @@
         },
         "retry": "다시 시도",
         "retryLabel": "{thread}(으)로 다시 보내기",
+        "sendNow": "지금 보내기",
+        "sendNowLabel": "이 답변을 지금 {thread}에 보내기",
+        "heldThread": "{thread}: 보내기 전 {count}개",
+        "sendHeld": "{count}개 보내기",
+        "sendHeldLabel": "{thread}에 보낼 답변을 한꺼번에 보내기 ({count}개)",
         "newItemNotice": "스레드가 질문했습니다: {question}"
       }
     }

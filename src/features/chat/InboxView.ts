@@ -52,12 +52,21 @@ export class InboxView extends ItemView {
         return project ? getProjectLabel(project) : undefined;
       },
       vaultLabel: () => t('chat.ui.projects.vault'),
-      // Saved first, then sent: the answer is safe on the item before the
-      // thread is looked for, and the row says where it stands (§6.3).
-      answer: async (id, answer) => thenDeliver(plugin, id, await settle(plugin.inbox?.answer(id, answer))),
-      dismiss: async id => thenDeliver(plugin, id, await settle(plugin.inbox?.dismiss(id))),
+      // Saved first, held: the answer is safe on the item before the thread is
+      // looked for (§6.3). It goes when the thread has nothing open left, or
+      // when the person sends it (§6.6).
+      answer: async (id, answer) => thenSendIfAllAnswered(plugin, id, await settle(plugin.inbox?.answer(id, answer))),
+      dismiss: async id => thenSendIfAllAnswered(plugin, id, await settle(plugin.inbox?.dismiss(id))),
       retry: id => {
         void plugin.deliverInboxItem(id);
+        return Promise.resolve({ ok: true as const });
+      },
+      sendNow: id => {
+        void plugin.deliverInboxItem(id);
+        return Promise.resolve({ ok: true as const });
+      },
+      sendHeld: conversationId => {
+        void plugin.sendHeldInboxAnswers(conversationId);
         return Promise.resolve({ ok: true as const });
       },
       providerName: providerId => providerCatalog().displayNameOrId(providerId),
@@ -90,9 +99,13 @@ async function settle(
   return result.ok ? { ok: true } : { ok: false, message: result.message ?? '' };
 }
 
-/** Starts the delivery of what was just saved, without holding the card open for it. */
-function thenDeliver(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
-  if (saved.ok) void plugin.deliverInboxItem(id);
+/**
+ * After an answer is saved: when it was the thread's last open item, what is
+ * held for the thread goes now, without holding the card open for it (§6.6).
+ */
+function thenSendIfAllAnswered(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
+  const conversationId = plugin.inbox?.get(id)?.origin.conversationId;
+  if (saved.ok && conversationId) void plugin.sendHeldInboxAnswersIfAllAnswered(conversationId);
   return saved;
 }
 
