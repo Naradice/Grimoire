@@ -63,6 +63,99 @@ function hasFileSystemErrorCode(error: unknown, code: string): boolean {
     && error.code === code;
 }
 
+interface SessionFileIndex {
+  /** `<session id>.jsonl` to the first place a breadth-first walk met it. */
+  files: Map<string, string>;
+  rootExists: boolean;
+  complete: boolean;
+}
+
+/**
+ * A chat that ran in a project folder keeps its transcript under that folder's
+ * name, so finding it once meant walking every project, for every tab, at every
+ * start. Where a session was found is remembered, and one walk records every
+ * transcript for the sessions asked about next. Both are kept for this run only,
+ * per projects directory, and every answer is checked on disk before use: a
+ * transcript that moved or was deleted is looked for again.
+ */
+const rememberedPaths = new Map<string, Map<string, string>>();
+const fileIndexes = new Map<string, Promise<SessionFileIndex>>();
+
+const MAX_VISITED_DIRECTORIES = 4096;
+
+async function walkProjects(projectsPath: string): Promise<SessionFileIndex> {
+  const files = new Map<string, string>();
+  const pendingDirectories = [projectsPath];
+  let rootExists = true;
+  let complete = true;
+  let visitedDirectoryCount = 0;
+
+  while (pendingDirectories.length > 0) {
+    const directory = pendingDirectories.shift()!;
+    visitedDirectoryCount += 1;
+    if (visitedDirectoryCount > MAX_VISITED_DIRECTORIES) {
+      complete = false;
+      break;
+    }
+
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (directory === projectsPath && hasFileSystemErrorCode(error, 'ENOENT')) {
+        rootExists = false;
+      } else if (!hasFileSystemErrorCode(error, 'ENOENT')) {
+        complete = false;
+      }
+      continue;
+    }
+
+    for (const entry of entries) {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isFile()) {
+        if (entry.name.endsWith('.jsonl') && !files.has(entry.name)) {
+          files.set(entry.name, entryPath);
+        }
+      } else if (entry.isDirectory() && entry.name !== 'subagents') {
+        pendingDirectories.push(entryPath);
+      } else if (!entry.isDirectory()) {
+        // Never follow symlinks or special files while resolving history.
+        complete = false;
+      }
+    }
+  }
+
+  return { files, rootExists, complete };
+}
+
+/** The walk already made, unless `fresh`; a walk under way is shared. */
+function fileIndexFor(projectsPath: string, fresh: boolean): { index: Promise<SessionFileIndex>; walked: boolean } {
+  const existing = fileIndexes.get(projectsPath);
+  if (existing && !fresh) {
+    return { index: existing, walked: false };
+  }
+  const index = walkProjects(projectsPath);
+  fileIndexes.set(projectsPath, index);
+  index.catch(() => {
+    if (fileIndexes.get(projectsPath) === index) fileIndexes.delete(projectsPath);
+  });
+  return { index, walked: true };
+}
+
+async function isPresent(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resetSDKSessionLocationsForTests(): void {
+  rememberedPaths.clear();
+  fileIndexes.clear();
+}
+
 export async function locateSDKSessions(
   vaultPath: string,
   sessionIds: string[],
@@ -96,55 +189,48 @@ export async function locateSDKSessions(
     return locations;
   }
 
-  const targetIdsByFilename = new Map(
-    [...unresolvedIds].map(sessionId => [`${sessionId}.jsonl`, sessionId]),
-  );
   const projectsPath = getSDKProjectsPath(context);
-  const pendingDirectories = [projectsPath];
-  let rootExists = true;
-  let scanComplete = true;
-  let visitedDirectoryCount = 0;
+  let remembered = rememberedPaths.get(projectsPath);
+  if (!remembered) {
+    remembered = new Map();
+    rememberedPaths.set(projectsPath, remembered);
+  }
+  const found = (sessionId: string, sessionPath: string): void => {
+    remembered.set(sessionId, sessionPath);
+    locations.set(sessionId, { availability: 'relocated', sessionPath });
+    unresolvedIds.delete(sessionId);
+  };
 
-  while (pendingDirectories.length > 0 && unresolvedIds.size > 0) {
-    const directory = pendingDirectories.shift()!;
-    visitedDirectoryCount += 1;
-    if (visitedDirectoryCount > 4096) {
-      scanComplete = false;
-      break;
+  await Promise.all([...unresolvedIds].map(async (sessionId) => {
+    const known = remembered.get(sessionId);
+    if (!known) return;
+    if (await isPresent(known)) {
+      found(sessionId, known);
+    } else {
+      remembered.delete(sessionId);
     }
+  }));
 
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (directory === projectsPath && hasFileSystemErrorCode(error, 'ENOENT')) {
-        rootExists = false;
-      } else if (!hasFileSystemErrorCode(error, 'ENOENT')) {
-        scanComplete = false;
+  let index: SessionFileIndex | null = null;
+  let fresh = false;
+  while (unresolvedIds.size > 0) {
+    const next = fileIndexFor(projectsPath, fresh);
+    index = await next.index;
+    await Promise.all([...unresolvedIds].map(async (sessionId) => {
+      const candidate = index!.files.get(`${sessionId}.jsonl`);
+      // A walk this call made has just seen the file; an older one is checked.
+      if (candidate && (next.walked || await isPresent(candidate))) {
+        found(sessionId, candidate);
       }
-      continue;
-    }
-
-    for (const entry of entries) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isFile()) {
-        const sessionId = targetIdsByFilename.get(entry.name);
-        if (sessionId && unresolvedIds.has(sessionId)) {
-          locations.set(sessionId, { availability: 'relocated', sessionPath: entryPath });
-          unresolvedIds.delete(sessionId);
-        }
-      } else if (entry.isDirectory() && entry.name !== 'subagents') {
-        pendingDirectories.push(entryPath);
-      } else if (!entry.isDirectory()) {
-        // Never follow symlinks or special files while resolving history.
-        scanComplete = false;
-      }
-    }
+    }));
+    // Not in a walk made earlier: it may be newer than that walk, so walk once more.
+    if (next.walked) break;
+    fresh = true;
   }
 
   for (const sessionId of unresolvedIds) {
     locations.set(sessionId, {
-      availability: rootExists && scanComplete ? 'missing' : 'unknown',
+      availability: index && index.rootExists && index.complete ? 'missing' : 'unknown',
     });
   }
 

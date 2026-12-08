@@ -19,6 +19,7 @@ import {
   getSDKProjectsPath,
   getSDKSessionPath,
   isValidSessionId,
+  resetSDKSessionLocationsForTests,
 } from '@/providers/claude/history/sdkSessionPaths';
 import { extractToolResultContent } from '@/providers/claude/sdk/toolResultContent';
 
@@ -49,6 +50,8 @@ const ENCODED_VAULT = `${ENCODED_ROOT}Users-test-vault`;
 describe('sdkSession', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Every test mocks the same projects directory; nothing found is carried over.
+    resetSDKSessionLocationsForTests();
     mockOs.homedir.mockReturnValue(HOME_DIR);
   });
 
