@@ -1,4 +1,4 @@
-import type { InboxStatusOutcome } from './askHuman';
+import type { InboxStatusCursorInput, InboxStatusOutcome } from './askHuman';
 import { isInboxItemFinished } from './transitions';
 import type { InboxClarification, InboxEntry, InboxItem } from './types';
 import { shortenText } from './validation';
@@ -94,37 +94,81 @@ function talkLines(item: InboxItem, since: number | undefined): string[] {
 }
 
 /**
+ * Where a parent's last reply ended: the newest `updatedAt` it showed, and
+ * the items (`id@revision`) it had seen at that millisecond. Two writes can
+ * share a millisecond, so the time alone cannot tell an item shown at the
+ * cursor from one changed again in it (T-090). `seen` is null for an older
+ * build's bare number: every item at that millisecond is shown again, said
+ * twice rather than lost.
+ */
+interface InboxCursor {
+  readonly at: number;
+  readonly seen: ReadonlySet<string> | null;
+}
+
+function seenMark(entry: InboxEntry): string {
+  return entry.revision === undefined ? entry.item.id : `${entry.item.id}@${entry.revision}`;
+}
+
+/** Reads a cursor back. One it cannot read is treated as none: everything is shown, nothing lost. */
+function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
+  if (since === undefined) return undefined;
+  if (typeof since === 'number') return Number.isFinite(since) ? { at: since, seen: null } : undefined;
+  const split = since.indexOf(';');
+  const timePart = (split < 0 ? since : since.slice(0, split)).trim();
+  if (!/^\d+$/.test(timePart)) return undefined;
+  const at = Number(timePart);
+  if (split < 0) return { at, seen: null };
+  const marks = since.slice(split + 1).split(',').map(mark => mark.trim()).filter(mark => mark.length > 0);
+  return { at, seen: new Set(marks) };
+}
+
+/** The cursor after a reply whose newest change is `at`: every child at that millisecond counts as seen. */
+function cursorAt(children: readonly InboxEntry[], at: number): string {
+  const marks = children.filter(entry => entry.updatedAt === at).map(seenMark).sort();
+  return `${at};${marks.join(',')}`;
+}
+
+function isChangedAfter(entry: InboxEntry, cursor: InboxCursor): boolean {
+  if (entry.updatedAt !== cursor.at) return entry.updatedAt > cursor.at;
+  return cursor.seen === null || !cursor.seen.has(seenMark(entry));
+}
+
+/**
  * What a parent's direct children asked and were answered, changed after
  * `since` (§4.5b).
  *
- * The cursor is the newest `updatedAt` shown. A page holds at most 30 items
- * and is cut where nothing is lost: not inside a millisecond, and not before
- * an item whose talk the next page would no longer show (`pageEnd`).
+ * The cursor is the newest `updatedAt` shown and what had been seen at that
+ * millisecond (`InboxCursor`). A page holds at most 30 items and is cut where
+ * nothing is lost: not inside a millisecond, and not before an item whose
+ * talk the next page would no longer show (`pageEnd`).
  */
 export function summarizeChildInbox(
   entries: readonly InboxEntry[],
   parentConversationId: string,
-  since: number | undefined,
+  since: InboxStatusCursorInput,
   now: number,
 ): InboxStatusOutcome {
   const children = entries.filter(entry => entry.item.origin.parentConversationId === parentConversationId);
+  const cursorIn = parseCursor(since);
+  const sinceAt = cursorIn?.at;
   const selected = children
-    .filter(entry => (since === undefined
+    .filter(entry => (cursorIn === undefined
       ? !isInboxItemFinished(entry.item) || now - entry.updatedAt < RECENT_MS
-      : entry.updatedAt > since))
+      : isChangedAfter(entry, cursorIn)))
     .sort((left, right) => left.updatedAt - right.updatedAt || left.item.id.localeCompare(right.item.id));
 
   if (selected.length === 0) {
-    if (since !== undefined) return { text: `No change since ${since}.`, cursor: since };
+    if (cursorIn !== undefined) return { text: `No change since ${cursorIn.at}.`, cursor: cursorAt(children, cursorIn.at) };
     const newest = children.reduce((max, entry) => Math.max(max, entry.updatedAt), 0);
-    return { text: 'No inbox items from your threads.', cursor: newest };
+    return { text: 'No inbox items from your threads.', cursor: cursorAt(children, newest) };
   }
 
-  const end = pageEnd(selected, since);
+  const end = pageEnd(selected, sinceAt);
   const page = selected.slice(0, end);
 
-  const cursor = page[page.length - 1].updatedAt;
-  const lines = page.flatMap(entry => [lineFor(entry.item), ...talkLines(entry.item, since)]);
+  const cursor = cursorAt(children, page[page.length - 1].updatedAt);
+  const lines = page.flatMap(entry => [lineFor(entry.item), ...talkLines(entry.item, sinceAt)]);
   const more = selected.length - page.length;
   if (more > 0) {
     lines.push(`${more} more; call again with cursor ${cursor}.`);

@@ -98,13 +98,66 @@ describe('summarizeChildInbox', () => {
 
     expect(result.text).toContain('after');
     expect(result.text).not.toContain('before');
-    expect(result.cursor).toBe(NOW - 1000);
+    expect(result.cursor).toBe(`${NOW - 1000};after`);
   });
 
   it('answers in one line when nothing changed since the cursor', () => {
     const result = summarizeChildInbox([entry('i1', NOW - 3000)], 'conv-pm', NOW - 1000, NOW);
 
-    expect(result).toEqual({ text: `No change since ${NOW - 1000}.`, cursor: NOW - 1000 });
+    expect(result).toEqual({ text: `No change since ${NOW - 1000}.`, cursor: `${NOW - 1000};` });
+  });
+
+  describe('changes in the cursor\'s own millisecond (T-090)', () => {
+    const AT = NOW - 1000;
+    const said = (text: string, at: number): InboxClarification => ({ by: 'thread', text, at });
+
+    it('shows an item changed again in the millisecond of the cursor, and only that one', () => {
+      const before = [{ ...entry('i1', AT), revision: 1 }, { ...entry('i2', AT), revision: 1 }];
+      const first = summarizeChildInbox(before, 'conv-pm', AT - 1, NOW);
+      expect(first.cursor).toBe(`${AT};i1@1,i2@1`);
+
+      const after = [
+        { ...entry('i1', AT, { clarifications: [said('B skips the retry.', AT)] }), revision: 2 },
+        { ...entry('i2', AT), revision: 1 },
+      ];
+      const second = summarizeChildInbox(after, 'conv-pm', first.cursor, NOW);
+
+      expect(second.text).toContain('B skips the retry.');
+      expect(second.text).not.toMatch(/^i2 /m);
+      expect(second.cursor).toBe(`${AT};i1@2,i2@1`);
+      expect(summarizeChildInbox(after, 'conv-pm', second.cursor, NOW).text).toBe(`No change since ${AT}.`);
+    });
+
+    it('shows an item first written in the millisecond of the cursor', () => {
+      const first = summarizeChildInbox([{ ...entry('i1', AT), revision: 1 }], 'conv-pm', AT - 1, NOW);
+
+      const second = summarizeChildInbox(
+        [{ ...entry('i1', AT), revision: 1 }, { ...entry('i2', AT), revision: 1 }],
+        'conv-pm',
+        first.cursor,
+        NOW,
+      );
+
+      expect(second.text).toMatch(/^i2 /m);
+      expect(second.text).not.toMatch(/^i1 /m);
+    });
+
+    it('reads an older build\'s bare number, showing that millisecond again rather than losing it', () => {
+      const entries = [{ ...entry('i1', AT), revision: 1 }, { ...entry('i0', AT - 5), revision: 1 }];
+
+      for (const since of [AT, String(AT)]) {
+        const result = summarizeChildInbox(entries, 'conv-pm', since, NOW);
+        expect(result.text).toMatch(/^i1 /m);
+        expect(result.text).not.toMatch(/^i0 /m);
+        expect(result.cursor).toBe(`${AT};i1@1`);
+      }
+    });
+
+    it('treats a cursor it cannot read as none', () => {
+      const result = summarizeChildInbox([{ ...entry('i1', AT), revision: 1 }], 'conv-pm', 'not a cursor', NOW);
+
+      expect(result.text).toMatch(/^i1 /m);
+    });
   });
 
   it('stops at 30 lines and gives a cursor that continues where it stopped', () => {

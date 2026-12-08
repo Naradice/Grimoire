@@ -480,6 +480,20 @@ describe('InboxStore', () => {
       expect(store.childStatus('conv-pm', other.updatedAt).text).toContain('B skips the retry.');
     });
 
+    it('shows an explanation saved in the same millisecond as the cursor it follows (T-090)', async () => {
+      // The clock does not move: the parent's cursor and the explanation's
+      // save share one millisecond. The next call must still return the talk.
+      const { store } = await asked();
+      const first = store.childStatus('conv-pm', undefined);
+
+      await store.clarify('item-0', 'conv-dev', 'B skips the retry.');
+      const second = store.childStatus('conv-pm', first.cursor);
+
+      expect(second.text).toContain('B skips the retry.');
+      // And nothing new after that: the same millisecond is not shown again.
+      expect(store.childStatus('conv-pm', second.cursor).text).toMatch(/^No change since/);
+    });
+
     it('reads the clarifications back at the next start', async () => {
       const env = await asked();
       await env.store.recordAskBack('item-0', 'What is B?');
@@ -506,7 +520,7 @@ describe('InboxStore', () => {
 
       expect(status.text).toContain('From my child');
       expect(status.text).not.toContain('From a stranger');
-      expect(status.cursor).toBe(T0);
+      expect(status.cursor).toBe(`${T0};item-0@1`);
     });
   });
 

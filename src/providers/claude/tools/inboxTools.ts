@@ -146,7 +146,8 @@ export function inboxStatusTool(reader: ChildInboxReader) {
     + 'changed since your last call. Read-only: it marks nothing and delivers nothing. Pass back the cursor '
     + 'the previous call returned; without one you get everything unfinished plus what finished in the last 24 hours.',
     {
-      since: z.number().optional().describe('The cursor the previous inbox_status call returned.'),
+      since: z.union([z.string(), z.number()]).optional()
+        .describe('The cursor the previous inbox_status call returned, exactly as given.'),
     },
     async (args) => {
       try {

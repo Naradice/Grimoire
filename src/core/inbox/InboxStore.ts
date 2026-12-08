@@ -11,6 +11,7 @@ import type {
   AskHumanArgs,
   AskHumanOutcome,
   ClarifyHumanRequestOutcome,
+  InboxStatusCursorInput,
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
@@ -118,7 +119,11 @@ export class InboxStore {
   }
 
   entries(): InboxEntry[] {
-    return [...this.cache.values()].map(entry => ({ item: entry.item, updatedAt: entry.updatedAt }));
+    return [...this.cache.values()].map(entry => ({
+      item: entry.item,
+      updatedAt: entry.updatedAt,
+      revision: entry.revision,
+    }));
   }
 
   unreadable(): UnreadableInboxRecord[] {
@@ -260,7 +265,7 @@ export class InboxStore {
   }
 
   /** What `inbox_status` reports to the parent `parentConversationId`. */
-  childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome {
+  childStatus(parentConversationId: string, since: InboxStatusCursorInput): InboxStatusOutcome {
     return summarizeChildInbox(this.entries(), parentConversationId, since, this.now());
   }
 

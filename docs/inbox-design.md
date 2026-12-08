@@ -329,7 +329,7 @@ pushed to it.
 |---|---|
 | Name | `mcp__grimoire__inbox_status`, read-only, same `grimoire` server |
 | Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
-| Arguments | `since` (optional number: the `cursor` the previous call returned; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
+| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…`, the newest change shown and the items already seen at that millisecond; an older build's bare number is still read, showing that millisecond again; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
 | Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations said after the cursor (§6.7). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond, and not before an item whose talk, said before the page's cursor, the next page would no longer show — so it may hold fewer, or in that rare case more. No `detail`, no links, no option descriptions: the child that asked has those. |
 | Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
@@ -693,6 +693,10 @@ after the cursor, at most the last 4 per item with `(N earlier)` above them. Tal
 cursor's own millisecond is shown again rather than risk losing it. The store writes one change at a
 time, so no other item's write falls between an explanation's time and its own save; the cursor a
 parent holds is therefore never past an explanation it has not been shown (T-083).
+Two writes can still share a millisecond, so the cursor also names the items (`id@revision`) it
+had seen at its millisecond: an item saved again in that millisecond — an explanation recorded
+right after the parent took the cursor — has a new revision and is shown on the next call, and
+one not changed again is not (T-090).
 
 ## 7. Storage
 
