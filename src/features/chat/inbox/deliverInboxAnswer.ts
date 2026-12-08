@@ -11,6 +11,7 @@ import type { InboxStore } from '../../../core/inbox/InboxStore';
 import { inboxItemAwaitsDelivery } from '../../../core/inbox/transitions';
 import type { InboxDeliveryError, InboxDeliveryState, InboxItem } from '../../../core/inbox/types';
 import { INBOX_LIMITS } from '../../../core/inbox/validation';
+import { type BindOutcome, bindTabToConversation } from '../tabs/bindTabToConversation';
 
 /**
  * Puts the person's answer into the conversation that asked
@@ -360,23 +361,9 @@ export class InboxDeliverer {
     return { tab, ids: begun.map(item => item.id), sending };
   }
 
-  /**
-   * A tab opened without the focus — resumed here, or restored at start and
-   * never shown — has not loaded its conversation, and a send from it would
-   * not continue the provider's session. Showing it is what loads it; this
-   * does the loading without showing it.
-   */
-  private async bind(
-    tab: InboxDeliveryTab,
-    conversationId: string,
-  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error?: unknown }> {
-    if (tab.state.currentConversationId === conversationId) return { ok: true };
-    try {
-      await tab.controllers.conversationController?.switchTo(conversationId);
-    } catch (error) {
-      return { ok: false, error };
-    }
-    return tab.state.currentConversationId === conversationId ? { ok: true } : { ok: false };
+  /** Loads the conversation into the tab without showing it (`bindTabToConversation`). */
+  private bind(tab: InboxDeliveryTab, conversationId: string): Promise<BindOutcome> {
+    return bindTabToConversation(tab, conversationId);
   }
 
   /**

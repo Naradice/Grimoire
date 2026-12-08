@@ -1,5 +1,6 @@
 import { getThreadRoleName } from '../../../core/context/threadRole';
 import type GrimoirePlugin from '../../../main';
+import { bindTabToConversation } from '../tabs/bindTabToConversation';
 import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
 import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
@@ -27,6 +28,8 @@ const GATHER_MS = 1500;
  */
 const pending = new Map<string, Map<string, string>>();
 const timers = new Map<string, number>();
+/** Parents whose tab is being bound before the notice goes; a second flush waits for it. */
+const binding = new Set<string>();
 
 function findParent(plugin: GrimoirePlugin, parentConversationId: string): TabData | null {
   for (const view of plugin.getAllViews()) {
@@ -49,6 +52,8 @@ function noticeText(titles: readonly string[]): string {
 
 function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   timers.delete(parentConversationId);
+  // The flush binding this parent sends what gathered meanwhile.
+  if (binding.has(parentConversationId)) return;
   const titles = pending.get(parentConversationId);
   if (!titles || titles.size === 0) return;
   const parent = findParent(plugin, parentConversationId);
@@ -58,7 +63,40 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   }
   // Told when it stops: stopping brings the call back here.
   if (parent.state.isStreaming) return;
+  if (parent.state.currentConversationId === parentConversationId) {
+    send(parentConversationId, parent);
+    return;
+  }
+  // Restored at start and never shown, the tab has not loaded its conversation,
+  // and a notice sent from it would start a new one without the parent's
+  // session. It is loaded first, as an inbox answer's tab is, without showing it.
+  binding.add(parentConversationId);
+  void bindTabToConversation(parent, parentConversationId).then(bound => {
+    binding.delete(parentConversationId);
+    if (!bound.ok) {
+      // Kept: the next child to finish, or the parent's next turn ending, tries again.
+      plugin.recordDebugLog?.({
+        data: { parentConversationId },
+        event: 'threads.parentNoticeNotBound',
+        level: 'warn',
+        scope: 'threads',
+        ...(bound.error !== undefined ? { error: bound.error } : {}),
+      });
+      return;
+    }
+    if (!findParent(plugin, parentConversationId) || parent.state.isStreaming) {
+      // Closed, or set working, while it loaded: the usual rules decide.
+      scheduleFlush(plugin, parentConversationId);
+      return;
+    }
+    send(parentConversationId, parent);
+  });
+}
+
+function send(parentConversationId: string, parent: TabData): void {
+  const titles = pending.get(parentConversationId);
   pending.delete(parentConversationId);
+  if (!titles || titles.size === 0) return;
   void parent.controllers.inputController?.sendMessage({ content: noticeText([...new Set(titles.values())]) })
     .catch(() => undefined);
 }

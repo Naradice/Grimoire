@@ -204,6 +204,30 @@ describe('InputController on the projection path', () => {
     );
   });
 
+  it('sends from a tab that has not loaded its conversation as a new one, so a caller binds it first', async () => {
+    // A tab restored at start and never shown holds its conversation id on the
+    // tab and nothing in its state: showing it is what loads it. A send from it
+    // carries no session, so the provider starts a new one, and the turn is
+    // recorded under a new conversation. The inbox delivery and the notice to a
+    // parent thread both bind such a tab before they send (T-007, T-066).
+    const projection = projectionOf();
+    deps.getProjectionExecution = () => projection as never;
+    (deps.plugin.getConversationSync as jest.Mock).mockImplementation((id: string) => (
+      id === 'conv-restored' ? { id, sessionId: 'provider-thread-restored', messages: [] } : null
+    ));
+    expect(deps.state.currentConversationId).toBeNull();
+    deps.getInputEl().value = 'a notice';
+    const controller = new InputController(deps);
+
+    await controller.sendMessage({ content: 'a notice' });
+
+    expect(projection.send).toHaveBeenCalledTimes(1);
+    const [, , command] = projection.send.mock.calls[0] as [unknown, unknown, Record<string, unknown>];
+    expect(command?.nativeSessionRef).toBeUndefined();
+    expect(deps.plugin.createConversation).toHaveBeenCalled();
+    expect(deps.state.currentConversationId).not.toBe('conv-restored');
+  });
+
   it('asks the kernel to stop, and does not also cancel the runtime', async () => {
     const projection = projectionOf();
     deps.getProjectionExecution = () => projection as never;
