@@ -71,7 +71,8 @@ export function renderProjectWorkspaceFields(
     (value) => onChange({ tags: parseProjectList(value) }));
   addTextAreaSetting(container, t('settings.projectWorkspaces.externalPaths'),
     workspace.externalContextPaths.join('\n'),
-    (value) => onChange({ externalContextPaths: parseProjectList(value) }));
+    (value) => onChange({ externalContextPaths: parseProjectList(value) }),
+    t('settings.projectWorkspaces.externalPathsDesc'));
   addTextSetting(container, t('settings.projectWorkspaces.provider'), workspace.providerId ?? '',
     (value) => onChange({ providerId: value }));
   addTextSetting(container, t('settings.projectWorkspaces.model'), workspace.model ?? '',

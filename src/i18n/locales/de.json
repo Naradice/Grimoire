@@ -1220,6 +1220,7 @@
       "vaultFiles": "Tresordateien",
       "tags": "Arbeitsbereichs-Tags",
       "externalPaths": "Externe Pfade des Arbeitsbereichs",
+      "externalPathsDesc": "Ein absoluter Pfad pro Zeile. Wird jedem Chat in diesem Arbeitsbereich übergeben. Ordner: Claude Code, Codex, Gemini CLI und Antigravity dürfen sie lesen und je nach Berechtigungsmodus beschreiben. Dateien werden jeder Nachricht angehängt, und ihr Ordner wird ebenso übergeben. Für nur einen Chat fügen Sie den Pfad stattdessen über „Externe Kontexte“ in der Chat-Werkzeugleiste hinzu.",
       "provider": "Arbeitsbereichsanbieter",
       "model": "Arbeitsbereichsmodell",
       "untitled": "Unbenannter Arbeitsbereich",

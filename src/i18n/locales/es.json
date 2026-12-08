@@ -1220,6 +1220,7 @@
       "vaultFiles": "Archivos de la bóveda del espacio",
       "tags": "Etiquetas del espacio",
       "externalPaths": "Rutas externas del espacio",
+      "externalPathsDesc": "Una ruta absoluta por línea. Se da a todos los chats de este espacio. Carpetas: Claude Code, Codex, Gemini CLI y Antigravity pueden leerlas y, según el modo de permisos, escribir en ellas. Los archivos se adjuntan a cada mensaje, y la carpeta que los contiene se da del mismo modo. Para un solo chat, añada la ruta desde Contextos externos en la barra del chat.",
       "provider": "Proveedor del espacio",
       "model": "Modelo del espacio",
       "untitled": "Espacio de trabajo sin título",

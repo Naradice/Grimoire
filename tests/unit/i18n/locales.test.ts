@@ -135,6 +135,7 @@ const localizedKeys = [
   'settings.projectWorkspaces.vaultFiles',
   'settings.projectWorkspaces.tags',
   'settings.projectWorkspaces.externalPaths',
+  'settings.projectWorkspaces.externalPathsDesc',
   'settings.projectWorkspaces.provider',
   'settings.projectWorkspaces.model',
   'settings.projectWorkspaces.untitled',

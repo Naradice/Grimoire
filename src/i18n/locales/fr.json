@@ -1220,6 +1220,7 @@
       "vaultFiles": "Fichiers du coffre de l’espace",
       "tags": "Tags de l’espace de travail",
       "externalPaths": "Chemins externes de l’espace",
+      "externalPathsDesc": "Un chemin absolu par ligne. Donné à chaque chat de cet espace. Dossiers : Claude Code, Codex, Gemini CLI et Antigravity peuvent les lire et, selon le mode d'autorisation, y écrire. Les fichiers sont joints à chaque message, et le dossier qui les contient est donné de la même façon. Pour un seul chat, ajoutez plutôt le chemin depuis Contextes externes dans la barre du chat.",
       "provider": "Fournisseur de l’espace",
       "model": "Modèle de l’espace",
       "untitled": "Espace de travail sans titre",
