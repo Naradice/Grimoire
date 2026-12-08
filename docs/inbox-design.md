@@ -329,9 +329,9 @@ pushed to it.
 |---|---|
 | Name | `mcp__grimoire__inbox_status`, read-only, same `grimoire` server |
 | Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
-| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`, the newest change shown, the items already seen at that millisecond, and how much of an item's talk was already shown with a short hash of all that talk (T-094, T-098, T-101); an older build's bare number is still read, showing that millisecond again; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
+| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`, the newest change shown, the items already seen at that millisecond, and how much of an item's talk was already shown with a short hash of all that talk (T-094, T-098, T-101, T-102); an older build's bare number is still read, showing that millisecond again and all the talk of the items it selects; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
-| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations not yet shown to this cursor (§6.7, T-094). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond, and not before an item whose talk, said before the page's cursor, the next page would no longer show — so it may hold fewer, or in that rare case more. No `detail`, no links, no option descriptions: the child that asked has those. |
+| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations not yet shown to this cursor (§6.7, T-094). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond — so it may hold fewer, or in that rare case more (talk needs no care at the cut since T-102: it is never picked by time). No `detail`, no links, no option descriptions: the child that asked has those. |
 | Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
 | Effects | None. It does not mark anything read, does not deliver, does not touch the item. |
 
@@ -689,10 +689,8 @@ for this, and nothing about held answers or their sending changes.
 
 **For the parent (T-078).** `inbox_status` puts the talk under the item's line, indented:
 `person asked|thread explained <UTC minute>Z: <text, one line, ≤ 120 chars>`, only what was said
-after the cursor, at most the last 4 per item with `(N earlier)` above them. Talk timed in the
-cursor's own millisecond is shown again rather than risk losing it. The store writes one change at a
-time, so no other item's write falls between an explanation's time and its own save; the cursor a
-parent holds is therefore never past an explanation it has not been shown (T-083).
+after the cursor — what the cursor has not counted as shown (below; until T-102 it was picked by
+time) — at most the last 4 per item with `(N earlier)` above them.
 Two writes can still share a millisecond, so the cursor also names the items (`id@revision`) it
 had seen at its millisecond: an item saved again in that millisecond — an explanation recorded
 right after the parent took the cursor — has a new revision and is shown on the next call, and
@@ -703,14 +701,24 @@ it), so the cursor counts, per item, how much talk it has shown (`id=n`) and the
 what comes after. On one device that holds; across devices a sync conflict can replace the item's file
 with another copy whose talk differs — any of it, not only the last entry. So the count carries a
 short hash of all the talk it counted (`id=n@<12 hex digits>`: every entry's time, side and text, in
-order), and is used only while the item's first `n` entries still hash to it; otherwise the talk is
-picked by time (T-098, T-101). The hash only tells one talk from another (48 bits, no secrecy): a chance
-match could hide new talk, but the odds are negligible. The count is kept only while time alone would repeat that talk — while some of it
-is timed at the cursor's millisecond or later — so it names only items with talk at or after the cursor's
-millisecond, and the cursor stays short. A count larger than the item's talk, a mark that no longer matches, a part it cannot read (or
-one without a mark, from before T-098, or with T-098's `<at><p|t>` mark), or a cursor from an older build falls back to time: said
-twice rather than lost. A part it cannot read is not passed on in the next cursor: it carries nothing
-that could be trusted, and dropping it can only repeat talk, never lose it.
+order), and is used only while the item's first `n` entries still hash to it (T-098, T-101).
+Otherwise all of the item's talk is shown again — never picked by time, because talk from another
+copy can be timed before the cursor (`[A, B]` → `[X, B]` with X older than the cursor; T-102). The
+same holds for a count larger than the item's talk, a part it cannot read (one without a mark, from
+before T-098, or with T-098's `<at><p|t>` mark), and a cursor from an older build that names no
+count: said twice rather than lost, still within the 4 lines and `(N earlier)`. So the cursor keeps
+the count of every child whose talk it has shown, for as long as it still matches (it used to drop
+it once the cursor had moved past the talk; T-102): the cursor grows by one short part per child
+with talk, and an item changed later — answered, say — repeats none of it. The hash only tells one
+talk from another (48 bits, no secrecy): a chance match could hide new talk, but the odds are
+negligible. A part it cannot read is not passed on in the next cursor: it carries nothing that could
+be trusted, and dropping it can only repeat talk, never lose it.
+
+Limits that remain (T-102, not addressed): (1) another device's copy saved in the cursor's own
+millisecond with the **same revision** as the one already seen is not selected at all — the item,
+not only its talk, waits for its next change (`id@revision` assumes a revision is not reused).
+(2) Clocks that differ between devices: item selection is by `updatedAt`, so a copy written by a
+device whose clock runs behind can sort before the cursor and not be selected.
 
 ## 7. Storage
 

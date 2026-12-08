@@ -48,18 +48,18 @@ function minuteOf(at: number): string {
  * The count is trusted only while the talk it counted is still in place: the
  * first `n` entries must still hash to the mark the cursor kept (`talkMark`).
  * Another device's copy of the item (a sync conflict) can replace any of the
- * talk, not only its last entry (T-098, T-101).
- * Otherwise by time: what was said at the cursor's millisecond or later. At
- * the cursor's own millisecond it counts as new: the store writes one change
- * at a time, so a write that ended in that millisecond can be followed by an
- * explanation timed in it. Said twice is better than lost.
+ * talk, not only its last entry, and with talk timed before the cursor
+ * (T-098, T-101, T-102).
+ * Otherwise — no count, one that no longer matches, or one longer than the
+ * talk — all of the talk is shown again, never picked by time: replaced talk
+ * can be older than the cursor (T-102). Said twice is better than lost.
  */
 function newTalk(item: InboxItem, cursor: InboxCursor | undefined): readonly InboxClarification[] {
   const all = item.clarifications ?? [];
   if (cursor === undefined) return all;
   const shown = cursor.talk.get(item.id);
   if (shown !== undefined && countStillHolds(all, shown)) return all.slice(shown.count);
-  return all.filter(entry => entry.at >= cursor.at);
+  return all;
 }
 
 /** Hex digits of a talk mark: 48 bits, so two different talks share one only by a rare chance. */
@@ -93,18 +93,13 @@ function countStillHolds(all: readonly InboxClarification[], shown: ShownTalk): 
 /**
  * Where a page of `selected` (sorted by `updatedAt`) ends. At most 30 items,
  * cut only between milliseconds: the next call asks for what is strictly
- * newer than the cursor. And never where an item left for the next page has
- * talk said after `since` but before the cursor: the next page shows talk
- * from its own cursor on, so that talk would be lost. The page is shortened
- * to the last end that keeps both; if none does, it grows to the first.
+ * newer than the cursor. The page is shortened to the last end that keeps
+ * that; if none does, it grows to the first. Talk needs no care at the cut:
+ * it is never picked by time, and an item left for the next page keeps the
+ * count it had (`newTalk`, T-102).
  */
-function pageEnd(selected: readonly InboxEntry[], since: InboxCursor | undefined): number {
-  const fits = (end: number): boolean => {
-    if (end >= selected.length) return true;
-    const cursor = selected[end - 1].updatedAt;
-    if (selected[end].updatedAt === cursor) return false;
-    return selected.slice(end).every(entry => !newTalk(entry.item, since).some(said => said.at < cursor));
-  };
+function pageEnd(selected: readonly InboxEntry[]): number {
+  const fits = (end: number): boolean => end >= selected.length || selected[end].updatedAt !== selected[end - 1].updatedAt;
   const cut = Math.min(selected.length, INBOX_STATUS_MAX_LINES);
   for (let end = cut; end > 0; end -= 1) {
     if (fits(end)) return end;
@@ -141,9 +136,9 @@ function talkLines(item: InboxItem, since: InboxCursor | undefined): string[] {
  *
  * `talk` counts, per item, how much of its talk was shown, with a hash of
  * all of that talk (`id=n@<12 hex>`, `talkMark`), so an item changed again
- * later does not repeat it (T-094, T-098, T-101). It is kept only while the time alone
- * would repeat it — while some talk shown is timed at the cursor's
- * millisecond or later — so the cursor stays short. Written as
+ * later does not repeat it (T-094, T-098, T-101). Talk without a count is
+ * shown in full again, so the count is kept for every child whose talk was
+ * shown, as long as it still matches (T-102). Written as
  * `<ms>;<id@revision,…>;<id=n@hash,…>`; the last part is left out when empty.
  */
 interface InboxCursor {
@@ -177,8 +172,8 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
     const split = part.lastIndexOf('=');
     const shown = /^(\d+)@(.+)$/.exec(part.slice(split + 1));
     // A part it cannot read (one without a mark, before T-098, or with the
-    // `<at><p|t>` mark of T-098) is left out: that item's talk is then picked
-    // by time, repeated rather than lost.
+    // `<at><p|t>` mark of T-098) is left out: that item's talk is then shown
+    // in full, repeated rather than lost.
     if (split > 0 && shown && TALK_MARK.test(shown[2])) talk.set(part.slice(0, split), { count: Number(shown[1]), mark: shown[2] });
   }
   return { at, seen: new Set(list(marksText)), talk };
@@ -187,7 +182,7 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
 /**
  * The cursor after a reply whose newest change is `at`: every child at that
  * millisecond counts as seen; `shownTalk` is how much talk of each item the
- * parent has now been shown, kept only where the time alone would repeat it.
+ * parent has now been shown, kept while it still matches the item's talk.
  */
 function cursorAt(children: readonly InboxEntry[], at: number, shownTalk: ReadonlyMap<string, ShownTalk>): string {
   const marks = children.filter(entry => entry.updatedAt === at).map(seenMark).sort();
@@ -195,8 +190,7 @@ function cursorAt(children: readonly InboxEntry[], at: number, shownTalk: Readon
     .flatMap(entry => {
       const shown = shownTalk.get(entry.item.id);
       const all = entry.item.clarifications ?? [];
-      const keep = shown !== undefined && countStillHolds(all, shown)
-        && all.slice(0, shown.count).some(said => said.at >= at);
+      const keep = shown !== undefined && countStillHolds(all, shown);
       return keep ? [`${entry.item.id}=${shown.count}@${shown.mark}`] : [];
     })
     .sort();
@@ -214,8 +208,7 @@ function isChangedAfter(entry: InboxEntry, cursor: InboxCursor): boolean {
  *
  * The cursor is the newest `updatedAt` shown and what had been seen at that
  * millisecond (`InboxCursor`). A page holds at most 30 items and is cut where
- * nothing is lost: not inside a millisecond, and not before an item whose
- * talk the next page would no longer show (`pageEnd`).
+ * nothing is lost: not inside a millisecond (`pageEnd`).
  */
 export function summarizeChildInbox(
   entries: readonly InboxEntry[],
@@ -239,7 +232,7 @@ export function summarizeChildInbox(
     return { text: 'No inbox items from your threads.', cursor: cursorAt(children, newest, new Map()) };
   }
 
-  const end = pageEnd(selected, cursorIn);
+  const end = pageEnd(selected);
   const page = selected.slice(0, end);
 
   // Everything of a shown item's talk counts as shown, the "(N earlier)" too.

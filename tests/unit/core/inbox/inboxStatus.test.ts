@@ -218,7 +218,10 @@ describe('summarizeChildInbox', () => {
       expect(talkOf(second.text)).toEqual([expect.stringContaining('B was explained.')]);
     });
 
-    it('keeps the cursor short: it forgets what was shown once the cursor has moved past it', () => {
+    // T-102: talk without a count is shown in full again, so the count is no
+    // longer dropped once the cursor has moved past the talk (it was, to keep
+    // the cursor short). An item changed later then repeats none of it.
+    it('keeps the count after the cursor has moved past the talk, so a later change repeats nothing (T-102)', () => {
       const cursor = shownA();
       const later = [
         { ...entry('i1', T, { clarifications: [A] }), revision: 1 },
@@ -227,7 +230,14 @@ describe('summarizeChildInbox', () => {
 
       const second = summarizeChildInbox(later, 'conv-pm', cursor, NOW);
 
-      expect(second.cursor).toBe(`${T + 50};i2@1`);
+      expect(second.cursor).toMatch(new RegExp(`^${T + 50};i2@1;i1=1@[0-9a-f]{12}$`));
+      const answered = [{
+        ...entry('i1', T + 60, { clarifications: [A], status: 'answered', answer: { optionId: 'a', answeredAt: T + 60 } }),
+        revision: 2,
+      }];
+      const third = summarizeChildInbox(answered, 'conv-pm', second.cursor, NOW);
+      expect(third.text).toMatch(/^i1 .* answered /m);
+      expect(talkOf(third.text)).toEqual([]);
     });
   });
 
@@ -292,6 +302,22 @@ describe('summarizeChildInbox', () => {
       expect(first.cursor).toContain(';i1=2@');
     });
 
+    it('shows X even when it is timed before the cursor, once the mark no longer matches ([A, B] → [X, B], T-102)', () => {
+      const B = person('B was asked back.', T + 1);
+      const first = summarizeChildInbox([{ ...entry('i1', T + 1, { clarifications: [A, B] }), revision: 1 }], 'conv-pm', T - 10, NOW);
+      expect(first.cursor).toContain(';i1=2@');
+      // Another device's copy: X was said before the cursor (T + 1), so time alone would miss it.
+      const X = thread('X was explained instead, earlier.', T - 5);
+      const replaced = [{ ...entry('i1', T + 5, { clarifications: [X, B] }), revision: 2 }];
+
+      const second = summarizeChildInbox(replaced, 'conv-pm', first.cursor, NOW);
+
+      expect(talkOf(second.text)).toEqual([
+        expect.stringContaining('X was explained instead, earlier.'),
+        expect.stringContaining('B was asked back.'),
+      ]);
+    });
+
     it('shows the new text when the last talk shown is replaced by another said at the same millisecond by the same side (T-101)', () => {
       const cursor = shownA();
       const other = thread('Another explanation at the same millisecond.', T);
@@ -302,7 +328,7 @@ describe('summarizeChildInbox', () => {
       expect(talkOf(second.text)).toEqual([expect.stringContaining('Another explanation at the same millisecond.')]);
     });
 
-    it('picks by time when the count has the mark of T-098 (`<at><p|t>`), repeating rather than losing', () => {
+    it('shows all the talk when the count has the mark of T-098 (`<at><p|t>`), repeating rather than losing', () => {
       const later = [{ ...entry('i1', T + 1, { clarifications: [A, thread('B was explained.', T + 1)] }), revision: 2 }];
 
       const second = summarizeChildInbox(later, 'conv-pm', `${T};i1@1;i1=1@${T}t`, NOW);
@@ -314,7 +340,7 @@ describe('summarizeChildInbox', () => {
       expect(second.cursor).toMatch(new RegExp(`^${T + 1};i1@2;i1=2@[0-9a-f]{12}$`));
     });
 
-    it('picks by time when the count has no mark (the form before T-098), repeating rather than losing', () => {
+    it('shows all the talk when the count has no mark (the form before T-098), repeating rather than losing', () => {
       const later = [{ ...entry('i1', T + 1, { clarifications: [A, thread('B was explained.', T + 1)] }), revision: 2 }];
 
       const second = summarizeChildInbox(later, 'conv-pm', `${T};i1@1;i1=1`, NOW);
@@ -323,6 +349,25 @@ describe('summarizeChildInbox', () => {
         expect.stringContaining('A was explained.'),
         expect.stringContaining('B was explained.'),
       ]);
+    });
+
+    it('shows all the talk when the count is longer than the talk (T-102)', () => {
+      const shorter = [{ ...entry('i1', T + 1, { clarifications: [A] }), revision: 2 }];
+
+      const second = summarizeChildInbox(shorter, 'conv-pm', `${T};i1@1;i1=3@0123456789ab`, NOW);
+
+      expect(talkOf(second.text)).toEqual([expect.stringContaining('A was explained.')]);
+    });
+
+    it('keeps to 4 lines and "(N earlier)" when all the talk is shown again (T-102)', () => {
+      const many = Array.from({ length: 20 }, (_, index) => thread(`said ${index}`, T - 100 + index));
+      const replaced = [{ ...entry('i1', T + 5, { clarifications: many }), revision: 2 }];
+
+      const second = summarizeChildInbox(replaced, 'conv-pm', `${T};i1@1;i1=2@0123456789ab`, NOW);
+
+      const lines = talkOf(second.text);
+      expect(lines[0]).toBe('  (16 earlier)');
+      expect(lines.slice(1).map(line => line.split(': ')[1])).toEqual(['said 16', 'said 17', 'said 18', 'said 19']);
     });
   });
 
@@ -371,7 +416,10 @@ describe('summarizeChildInbox', () => {
       ]);
     });
 
-    it('with a cursor gives only what was said after it', () => {
+    // T-102: a cursor without a count for the item cannot tell what of its
+    // talk was shown, so all of it is shown (it used to be picked by time,
+    // which misses talk replaced with one timed before the cursor).
+    it('with a cursor that counts none of the item\'s talk, gives all of it', () => {
       const result = summarizeChildInbox(
         [entry('i1', NOW - 1000, { clarifications: talk })],
         'conv-pm',
@@ -379,7 +427,7 @@ describe('summarizeChildInbox', () => {
         NOW,
       );
       const talkLines = result.text.split('\n').filter(line => line.startsWith('  '));
-      expect(talkLines).toEqual([expect.stringContaining('thread explained')]);
+      expect(talkLines).toEqual([expect.stringContaining('person asked'), expect.stringContaining('thread explained')]);
     });
 
     it('shortens a long text to 120 characters', () => {
