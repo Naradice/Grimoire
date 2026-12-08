@@ -1,0 +1,190 @@
+import {
+  ASK_HUMAN_TOOL_NAME,
+  executeGrimoireTool,
+  getGrimoireToolDefinitions,
+  INBOX_STATUS_TOOL_NAME,
+  START_THREAD_TOOL_NAME,
+  WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
+} from '@/core/mcp/grimoireToolDefinitions';
+
+describe('grimoireToolDefinitions', () => {
+  describe('getGrimoireToolDefinitions', () => {
+    it('returns empty array when capabilities are empty', () => {
+      expect(getGrimoireToolDefinitions({})).toEqual([]);
+    });
+
+    it('returns start_thread when threadSpawner is present', () => {
+      const tools = getGrimoireToolDefinitions({
+        threadSpawner: jest.fn(),
+      });
+      expect(tools.map(t => t.name)).toEqual([START_THREAD_TOOL_NAME]);
+    });
+
+    it('returns ask_human and withdraw_human_request when humanAsker is present', () => {
+      const tools = getGrimoireToolDefinitions({
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+      });
+      expect(tools.map(t => t.name)).toEqual([
+        ASK_HUMAN_TOOL_NAME,
+        WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
+      ]);
+    });
+
+    it('returns inbox_status when childInboxReader is present', () => {
+      const tools = getGrimoireToolDefinitions({
+        childInboxReader: jest.fn(),
+      });
+      expect(tools.map(t => t.name)).toEqual([INBOX_STATUS_TOOL_NAME]);
+    });
+
+    it('returns all tools when all capabilities are present', () => {
+      const tools = getGrimoireToolDefinitions({
+        threadSpawner: jest.fn(),
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+        childInboxReader: jest.fn(),
+      });
+      expect(tools.map(t => t.name)).toEqual([
+        START_THREAD_TOOL_NAME,
+        ASK_HUMAN_TOOL_NAME,
+        WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
+        INBOX_STATUS_TOOL_NAME,
+      ]);
+    });
+  });
+
+  describe('executeGrimoireTool', () => {
+    it('executes start_thread successfully', async () => {
+      const spawner = jest.fn().mockResolvedValue({
+        ok: true,
+        threadId: 'thread-123',
+        title: 'Child Worker',
+      });
+      const result = await executeGrimoireTool(
+        { threadSpawner: spawner },
+        START_THREAD_TOOL_NAME,
+        { role: 'Roles/Dev.md', message: 'Do work' },
+      );
+
+      expect(spawner).toHaveBeenCalledWith({
+        role: 'Roles/Dev.md',
+        message: 'Do work',
+      });
+      expect(result).toEqual({
+        content: [{
+          type: 'text',
+          text: 'Started "Child Worker" as thread thread-123. It is working in its own tab.',
+        }],
+      });
+    });
+
+    it('returns error when start_thread refuses', async () => {
+      const spawner = jest.fn().mockResolvedValue({
+        ok: false,
+        reason: 'budget',
+        message: 'Thread spawn budget exceeded.',
+      });
+      const result = await executeGrimoireTool(
+        { threadSpawner: spawner },
+        START_THREAD_TOOL_NAME,
+        { role: 'Roles/Dev.md', message: 'Do work' },
+      );
+
+      expect(result).toEqual({
+        content: [{ type: 'text', text: 'Thread spawn budget exceeded.' }],
+        isError: true,
+      });
+    });
+
+    it('executes ask_human successfully', async () => {
+      const asker = {
+        ask: jest.fn().mockResolvedValue({
+          ok: true,
+          id: 'item-1',
+          title: 'Pick a color',
+          duplicate: false,
+          options: [{ id: '1', label: 'Red' }, { id: '2', label: 'Blue' }],
+        }),
+        withdraw: jest.fn(),
+      };
+      const result = await executeGrimoireTool(
+        { humanAsker: asker },
+        ASK_HUMAN_TOOL_NAME,
+        { kind: 'decision', question: 'Pick a color' },
+      );
+
+      expect(asker.ask).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'decision',
+        question: 'Pick a color',
+      }));
+      expect(result.content[0]?.text).toContain('Registered inbox item item-1');
+      expect(result.content[0]?.text).toContain('Options: 1 = Red, 2 = Blue.');
+      expect(result.isError).toBeUndefined();
+    });
+
+    it('handles ask_human duplicate notice', async () => {
+      const asker = {
+        ask: jest.fn().mockResolvedValue({
+          ok: true,
+          id: 'item-1',
+          title: 'Pick a color',
+          duplicate: true,
+          options: [],
+        }),
+        withdraw: jest.fn(),
+      };
+      const result = await executeGrimoireTool(
+        { humanAsker: asker },
+        ASK_HUMAN_TOOL_NAME,
+        { kind: 'decision', question: 'Pick a color' },
+      );
+
+      expect(result.content[0]?.text).toContain('already registered as inbox item item-1');
+      expect(result.isError).toBeUndefined();
+    });
+
+    it('executes withdraw_human_request successfully', async () => {
+      const asker = {
+        ask: jest.fn(),
+        withdraw: jest.fn().mockResolvedValue({ ok: true, id: 'item-1' }),
+      };
+      const result = await executeGrimoireTool(
+        { humanAsker: asker },
+        WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
+        { id: 'item-1' },
+      );
+
+      expect(asker.withdraw).toHaveBeenCalledWith('item-1');
+      expect(result).toEqual({
+        content: [{
+          type: 'text',
+          text: 'Withdrew inbox item item-1. The person will no longer see it as open.',
+        }],
+      });
+    });
+
+    it('executes inbox_status successfully', async () => {
+      const reader = jest.fn().mockResolvedValue({
+        text: '1 item waiting',
+        cursor: 42,
+      });
+      const result = await executeGrimoireTool(
+        { childInboxReader: reader },
+        INBOX_STATUS_TOOL_NAME,
+        { since: 10 },
+      );
+
+      expect(reader).toHaveBeenCalledWith(10);
+      expect(result).toEqual({
+        content: [{ type: 'text', text: '1 item waiting\ncursor: 42' }],
+      });
+    });
+
+    it('returns error for unknown tool', async () => {
+      const result = await executeGrimoireTool({}, 'non_existent_tool', {});
+      expect(result).toEqual({
+        content: [{ type: 'text', text: 'Unknown tool: non_existent_tool' }],
+        isError: true,
+      });
+    });
+  });
+});

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import type { ManagedAcpLaunchInvocation } from '@/app/execution/acp/NodeManagedAcpProcessLauncher';
+import type { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
+import {
+  getGrimoireToolDefinitions,
+  type GrimoireToolCapabilities,
+} from '@/core/mcp/grimoireToolDefinitions';
 import type { ManagedMcpServer } from '@/core/types';
 import { toAcpMcpServers } from '@/providers/acp/mcp/toAcpMcpServers';
 import type { AcpContentBlock } from '@/providers/acp/types';
@@ -24,6 +29,8 @@ export interface GeminiExecutionRequest {
   readonly onPlaced?: (placement: GeminiPlacement | undefined) => void;
   /** Told why a turn was not started, in words meant for the person. */
   readonly onRefused?: (message: string) => void;
+  /** Grimoire tool capabilities (ask_human, start_thread, etc.) for this turn */
+  readonly capabilities?: GrimoireToolCapabilities;
 }
 
 /**
@@ -45,6 +52,8 @@ export interface GeminiInvocationEnvironment {
   readonly mcpServers: readonly ManagedMcpServer[];
   /** Set where the turn runs in a project's folder rather than the vault root. */
   readonly project?: GeminiPlacement;
+  /** Grimoire's local MCP server for providing in-vault tools to external agents. */
+  readonly grimoireMcpServer?: GrimoireMcpServer;
 }
 
 const DEFAULT_LIMIT = 64;
@@ -68,6 +77,7 @@ export class GeminiExecutionRequests {
   private readonly pending = new Map<string, GeminiExecutionRequest>();
   private readonly startups = new Map<string, ManagedAcpLaunchInvocation>();
   private readonly dynamics = new Map<string, GeminiAcpDynamicConfig>();
+  private readonly cleanups = new Map<string, () => void>();
 
   constructor(
     private readonly nextReference: () => string,
@@ -117,19 +127,46 @@ export class GeminiExecutionRequests {
       dynamicRef = this.nextReference();
       this.dynamics.set(dynamicRef, request.dynamic);
     }
+    const mcpServers = toAcpMcpServers([...environment.mcpServers]);
+    if (request.capabilities && environment.grimoireMcpServer) {
+      const tools = getGrimoireToolDefinitions(request.capabilities);
+      if (tools.length > 0) {
+        await environment.grimoireMcpServer.start();
+        const cleanup = environment.grimoireMcpServer.registerSession(requestRef, request.capabilities);
+        this.cleanups.set(requestRef, cleanup);
+        const config = environment.grimoireMcpServer.getMcpServerConfig(requestRef);
+        mcpServers.push({
+          type: 'stdio',
+          name: config.name,
+          command: config.command,
+          args: [...config.args],
+          env: [],
+        });
+      }
+    }
+    const capabilityFingerprint = request.capabilities ? [
+      Boolean(request.capabilities.threadSpawner),
+      Boolean(request.capabilities.humanAsker),
+      Boolean(request.capabilities.childInboxReader),
+    ] : [];
+    const toolBlocks = request.capabilities && getGrimoireToolDefinitions(request.capabilities).length > 0
+      ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities) }]
+      : [];
+    const extraBlocks = [
+      ...(project ? [{ type: 'text' as const, text: projectNote(project) }] : []),
+      ...toolBlocks,
+    ];
     return {
       startupRef,
       // The folders are on the command line, so only a new process learns them.
-      restartFingerprint: fingerprint(included.length
-        ? JSON.stringify([environment.launchKey, included, ...(project ? [project.folder] : [])])
+      restartFingerprint: fingerprint(included.length || capabilityFingerprint.length
+        ? JSON.stringify([environment.launchKey, included, ...(project ? [project.folder] : []), ...capabilityFingerprint])
         : project ? JSON.stringify([environment.launchKey, project.folder]) : environment.launchKey),
       cwd: environment.cwd,
       // Context paths in a prompt are relative to the vault, which is no longer
       // where the CLI is. After the prompt, whose first block may be a `/command`.
-      prompt: project
-        ? [...request.prompt, { type: 'text', text: projectNote(project) }]
-        : [...request.prompt],
-      mcpServers: toAcpMcpServers([...environment.mcpServers]),
+      prompt: extraBlocks.length ? [...request.prompt, ...extraBlocks] : [...request.prompt],
+      mcpServers,
       ...(request.messageId ? { messageId: request.messageId } : {}),
       ...(dynamicRef ? { dynamicRef } : {}),
     };
@@ -172,8 +209,18 @@ export class GeminiExecutionRequests {
     return dynamic;
   }
 
+  /** Releases invocation resources once the run can no longer retry them. */
+  release(requestRef: string): void {
+    this.cleanups.get(requestRef)?.();
+    this.cleanups.delete(requestRef);
+  }
+
   /** Drops everything held for turns that will never dispatch. */
   dispose(): void {
+    for (const cleanup of this.cleanups.values()) {
+      cleanup();
+    }
+    this.cleanups.clear();
     this.pending.clear();
     this.startups.clear();
     this.dynamics.clear();
@@ -217,4 +264,33 @@ function projectNote(project: GeminiPlacement): string {
   return `[The current working directory is the project folder \`${project.folder}\` `
     + `inside the user's vault, whose root is \`${project.vaultPath}\`. Paths given for notes and `
     + 'context files are relative to the vault root.]';
+}
+
+function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
+  const parts: string[] = [
+    '[Grimoire In-Vault MCP Tools]',
+    'You have access to the following Grimoire MCP tools in this session:',
+  ];
+  if (capabilities.humanAsker) {
+    parts.push(
+      '- `ask_human` (or `grimoire/ask_human`): Use this tool when you need a decision or action from a human. '
+      + 'Do NOT write code or attempt to implement this tool; invoke the tool directly. '
+      + 'Arguments: `kind` ("decision" or "task"), `question` (short string), optional `options`, `detail`, `links`, etc. '
+      + 'The person answers in the Grimoire Inbox UI, and their answer will be delivered to this conversation.',
+      '- `withdraw_human_request`: Use this tool to withdraw an open question previously registered with ask_human.',
+    );
+  }
+  if (capabilities.childInboxReader) {
+    parts.push(
+      '- `inbox_status`: Use this tool to read the status and answers of child threads registered in the inbox.',
+    );
+  }
+  if (capabilities.threadSpawner) {
+    parts.push(
+      '- `start_thread`: Use this tool to start a background child chat thread. '
+      + 'Do NOT implement this tool; invoke it with `role` (vault note path) and `message`.',
+    );
+  }
+  parts.push('When asked to ask a human or start a thread, invoke the corresponding MCP tool above.');
+  return parts.join('\n');
 }

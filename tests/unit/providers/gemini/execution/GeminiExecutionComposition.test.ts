@@ -9,6 +9,7 @@ import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStora
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { ExecutionEventEnvelope } from '@/core/execution/ExecutionEvents';
 import { executionSessionId, type InteractionId, runId } from '@/core/execution/ExecutionIds';
+import { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 import { TOOL_READ } from '@/core/tools/toolNames';
 import type { StreamChunk } from '@/core/types';
 import { JsonRpcErrorResponse } from '@/providers/acp';
@@ -54,9 +55,13 @@ describe('Gemini execution composition', () => {
   const OWNER = { kind: 'conversation' as const, ownerId: 'gemini-tab' };
 
   const vaults: string[] = [];
+  const mcpServersToDispose: Array<{ dispose(): Promise<void> }> = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
+    for (const server of mcpServersToDispose.splice(0)) {
+      await server.dispose();
+    }
     for (const vault of vaults.splice(0)) {
       rmSync(vault, { force: true, recursive: true });
     }
@@ -67,6 +72,8 @@ describe('Gemini execution composition', () => {
   function createPlugin(): any {
     const vault = mkdtempSync(join(tmpdir(), 'grimoire-gemini-composition-'));
     vaults.push(vault);
+    const grimoireMcpServer = new GrimoireMcpServer();
+    mcpServersToDispose.push(grimoireMcpServer);
     const settings: Record<string, unknown> = {
       permissionMode: 'full_access',
       systemPrompt: '',
@@ -89,6 +96,7 @@ describe('Gemini execution composition', () => {
       // that reads exactly like a composition which never asked.
       saveSettings: async () => undefined,
       getAllViews: () => [],
+      grimoireMcpServer,
     };
   }
 
@@ -112,6 +120,7 @@ describe('Gemini execution composition', () => {
     models: unknown[];
     configOptions: unknown[];
     loadRequests: Array<{ sessionId: string }>;
+    newSessionRequests: Array<{ mcpServers?: unknown[] }>;
   } {
     const startupRefs: string[] = [];
     const prompts: unknown[] = [];
@@ -120,6 +129,7 @@ describe('Gemini execution composition', () => {
     const models: unknown[] = [];
     const configOptions: unknown[] = [];
     const loadRequests: Array<{ sessionId: string }> = [];
+    const newSessionRequests: Array<{ mcpServers?: unknown[] }> = [];
     const factory: ManagedAcpClientFactory = {
       create: async (input: ManagedAcpClientFactoryInput) => {
         startupRefs.push(input.startupRef);
@@ -144,7 +154,9 @@ describe('Gemini execution composition', () => {
           // The recorded `session/new` reply, values and all: four modes the
           // CLI names itself, a model list whose current is `auto`, and no
           // config options.
-          newSession: async () => ({
+          newSession: async request => {
+            newSessionRequests.push(request);
+            return {
             sessionId: 'acp-session-1',
             modes: {
               availableModes: [
@@ -166,7 +178,7 @@ describe('Gemini execution composition', () => {
               ],
               currentModelId: 'auto',
             },
-          }),
+          }; },
           loadSession: async request => {
             loadRequests.push(request);
             if (options.sessionIsGone) {
@@ -288,7 +300,7 @@ describe('Gemini execution composition', () => {
       },
     };
     return {
-      factory, startupRefs, prompts, permissions, modes, models, configOptions, loadRequests,
+      factory, startupRefs, prompts, permissions, modes, models, configOptions, loadRequests, newSessionRequests,
     };
   }
 
@@ -314,6 +326,7 @@ describe('Gemini execution composition', () => {
     models: unknown[];
     configOptions: unknown[];
     loadRequests: Array<{ sessionId: string }>;
+    newSessionRequests: Array<{ mcpServers?: unknown[] }>;
     events: ExecutionEventEnvelope[];
   }> {
     const host = new ExecutionKernelHost({
@@ -326,7 +339,7 @@ describe('Gemini execution composition', () => {
     const plugin = options.plugin ?? createPlugin();
     const execution = new GeminiExecution(plugin, host.registry);
     const {
-      factory, startupRefs, prompts, permissions, modes, models, configOptions, loadRequests,
+      factory, startupRefs, prompts, permissions, modes, models, configOptions, loadRequests, newSessionRequests,
     } = createFakeAcp(options);
     host.registerBackend(execution.createBackendRegistration(factory));
     await host.start();
@@ -348,6 +361,7 @@ describe('Gemini execution composition', () => {
       models,
       configOptions,
       loadRequests,
+      newSessionRequests,
       events,
     };
   }
@@ -1151,6 +1165,29 @@ describe('Gemini execution composition', () => {
     await settle(host, events);
 
     expect(host.registry.getRun(RUN_ID)).toMatchObject({ state: 'invalidated' });
+    execution.dispose();
+    await host.dispose();
+  });
+
+  it('forwards interaction tool capabilities from tab callbacks to resolved invocation', async () => {
+    const { execution, host, newSessionRequests } = await createHarness();
+    const runtime = execution.createRuntime();
+    const asker = { ask: jest.fn(), withdraw: jest.fn() };
+    const spawner = jest.fn();
+    runtime.installInteractions({
+      humanAsker: () => asker,
+      threadSpawner: () => spawner,
+    });
+
+    await drain(runtime.query(runtime.prepareTurn({ text: 'start a child' })));
+
+    expect(newSessionRequests[0]?.mcpServers).toEqual([
+      expect.objectContaining({
+        name: 'grimoire',
+        type: 'stdio',
+      }),
+    ]);
+
     execution.dispose();
     await host.dispose();
   });

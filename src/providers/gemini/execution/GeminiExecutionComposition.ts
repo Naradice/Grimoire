@@ -13,6 +13,8 @@ import type {
   BackendLifecycleRegistration,
   ExecutionLifecycleRegistry,
 } from '@/core/execution/ExecutionLifecycleRegistry';
+import type { ChildInboxReader, HumanAsker } from '@/core/inbox/askHuman';
+import type { GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
 import { getRuntimeEnvironmentText } from '@/core/providers/providerEnvironment';
 import type {
   ProviderRuntimePorts,
@@ -30,6 +32,7 @@ import type {
   ChatTurnRequest,
   PreparedChatTurn,
 } from '@/core/runtime/types';
+import type { ThreadSpawner } from '@/core/threads/threadSpawn';
 import type { ChatMessage } from '@/core/types';
 import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import type GrimoirePlugin from '@/main';
@@ -394,6 +397,7 @@ export class GeminiExecution {
         const projectId = options?.projectId ?? conversation?.projectId;
         const resuming = Boolean(ports.currentSessionId());
         launchRefusal = undefined;
+        const capabilities = grimoireToolCapabilitiesFor(adapter);
         return this.requests.reference({
           ...(externalFolders.length ? { externalDirectories: externalFolders } : {}),
           placement: {
@@ -410,6 +414,7 @@ export class GeminiExecution {
             ...(options?.orchestratorMode ? { orchestratorMode: true } : {}),
           }),
           ...(dynamic ? { dynamic } : {}),
+          ...(capabilities ? { capabilities } : {}),
         });
       },
       /**
@@ -802,6 +807,7 @@ export class GeminiExecution {
         mcpServers,
       }),
       mcpServers,
+      grimoireMcpServer: this.plugin.grimoireMcpServer,
     };
   }
 }
@@ -869,4 +875,24 @@ class GeminiRuntimeAdapter extends ExecutionChatRuntimeAdapter {
  */
 function runtimeOnly(port: string): never {
   throw new Error(`Runtime port "${port}" is not available from a workspace context.`);
+}
+
+function grimoireToolCapabilitiesFor(
+  adapter: {
+    interactionCallbacks(): {
+      readonly threadSpawner?: () => ThreadSpawner | null;
+      readonly humanAsker?: () => HumanAsker | null;
+      readonly childInboxReader?: () => ChildInboxReader | null;
+    };
+  } | undefined,
+): GrimoireToolCapabilities | undefined {
+  const spawner = adapter?.interactionCallbacks().threadSpawner?.();
+  const asker = adapter?.interactionCallbacks().humanAsker?.();
+  const reader = adapter?.interactionCallbacks().childInboxReader?.();
+  if (!spawner && !asker && !reader) return undefined;
+  return {
+    ...(spawner ? { threadSpawner: spawner } : {}),
+    ...(asker ? { humanAsker: asker } : {}),
+    ...(reader ? { childInboxReader: reader } : {}),
+  };
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import type { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 import type { ManagedMcpServer } from '@/core/types';
 import type { AcpContentBlock } from '@/providers/acp/types';
 import {
@@ -190,5 +191,44 @@ describe('GeminiExecutionRequests', () => {
 
     await expect(store.resolve(requestRef)).rejects.toThrow('Unknown Gemini request reference.');
     await expect(store.resolveLaunch(startupRef)).rejects.toThrow('Unknown Gemini startup reference.');
+  });
+
+  it('injects grimoire MCP server when capabilities are present and affects fingerprint', async () => {
+    const mockMcpServer = {
+      start: jest.fn().mockResolvedValue(undefined),
+      registerSession: jest.fn().mockReturnValue(jest.fn()),
+      getMcpServerConfig: jest.fn().mockReturnValue({
+        type: 'stdio' as const,
+        name: 'grimoire',
+        command: 'node',
+        args: ['proxy.cjs', 'http://127.0.0.1:12345/mcp'],
+        env: [],
+      }),
+    };
+
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+
+    const withoutCaps = await store.resolve(store.reference({ prompt }));
+    expect(withoutCaps.mcpServers).toEqual([]);
+
+    const withCaps = await store.resolve(store.reference({
+      prompt,
+      capabilities: {
+        threadSpawner: jest.fn(),
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn() },
+      },
+    }));
+
+    expect(mockMcpServer.start).toHaveBeenCalled();
+    expect(mockMcpServer.registerSession).toHaveBeenCalled();
+    expect(withCaps.mcpServers).toEqual([
+      expect.objectContaining({
+        name: 'grimoire',
+        type: 'stdio',
+      }),
+    ]);
+    expect(withCaps.restartFingerprint).not.toBe(withoutCaps.restartFingerprint);
   });
 });
