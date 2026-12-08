@@ -9,9 +9,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { clearTimeout, setTimeout } from 'node:timers';
+
+import { removeTemporaryDirectory } from '@test/helpers/removeTemporaryDirectory';
 
 import {
   localShellPlatformForNode,
@@ -25,6 +27,38 @@ describe('Codex persistent process ownership on the host OS', () => {
   // because the assertions are slow: every wait inside has its own bound, so a
   // hang still fails with a specific message rather than a suite timeout.
   jest.setTimeout(45_000);
+
+  // The guardian cache is resolved from `LOCALAPPDATA`, which on a developer's
+  // machine is the very directory a running Obsidian loads its guardian from.
+  // Every case here deletes, recompiles or deliberately corrupts that file, so
+  // each run gets its own root instead: the real one is never named, and a
+  // loaded copy held by another process can no longer fail this suite with
+  // EPERM — or, unheld, be deleted out from under it.
+  let guardianRoot: string;
+
+  beforeAll(() => {
+    guardianRoot = mkdtempSync(join(tmpdir(), 'grimoire-guardian-root-'));
+  });
+
+  afterAll(async () => {
+    await removeTemporaryDirectory(guardianRoot);
+  });
+
+  /** The child environment every launch in this file uses. */
+  function launchEnvironment(): Record<string, string> {
+    return { ...definedEnvironment(process.env), LOCALAPPDATA: guardianRoot };
+  }
+
+  /** The cache path this file may touch, refused if it ever escapes the root. */
+  function isolatedCachePath(): string {
+    const cachePath = windowsJobGuardianAssemblyPath(launchEnvironment());
+    expect(cachePath).not.toBeNull();
+    const inside = relative(guardianRoot, String(cachePath));
+    if (inside === '' || inside.startsWith('..') || /^[a-zA-Z]:/.test(inside)) {
+      throw new Error(`The guardian cache resolved outside the test root: ${String(cachePath)}`);
+    }
+    return String(cachePath);
+  }
 
   it('writes the cached guardian assembly, and says why when it does not', () => {
     if (process.platform !== 'win32') {
@@ -42,7 +76,7 @@ describe('Codex persistent process ownership on the host OS', () => {
     // launches have already compiled measures none of that. Three runs
     // separate it: cold, then warm from the file, then a recompile with the
     // compiler already warm.
-    const cachePath = String(windowsJobGuardianAssemblyPath(process.env));
+    const cachePath = isolatedCachePath();
     rmSync(cachePath, { force: true });
 
     const cold = runGuardianPreamble(cachePath);
@@ -71,7 +105,7 @@ describe('Codex persistent process ownership on the host OS', () => {
         command: process.execPath,
         args: ['-e', persistentServerSource(), pidPath],
         spawnCwd: directory,
-        env: definedEnvironment(process.env),
+        env: launchEnvironment(),
       },
       platform,
       gracefulTerminationMs: 100,
@@ -174,7 +208,7 @@ describe('Codex persistent process ownership on the host OS', () => {
           command: form.command,
           args: form.args(pidPath),
           spawnCwd: directory,
-          env: definedEnvironment(process.env),
+          env: launchEnvironment(),
         }, pidPath, form.name);
       }
 
@@ -183,7 +217,7 @@ describe('Codex persistent process ownership on the host OS', () => {
           command: join(directory, 'missing-codex.cmd'),
           args: ['app-server'],
           spawnCwd: directory,
-          env: definedEnvironment(process.env),
+          env: launchEnvironment(),
         },
         platform: 'windows',
         gracefulTerminationMs: 100,
@@ -211,17 +245,15 @@ describe('Codex persistent process ownership on the host OS', () => {
     // the reason this suite's 15s budget was tight enough to go red on a
     // stalled runner. Reported rather than asserted — a shared runner's clock
     // is exactly what this checkpoint refuses to build a gate on.
-    const assembly = windowsJobGuardianAssemblyPath(process.env);
-    expect(assembly).not.toBeNull();
-    const cachePath = String(assembly);
+    const cachePath = isolatedCachePath();
     rmSync(cachePath, { force: true });
     const directory = mkdtempSync(join(tmpdir(), 'grimoire-guardian-cache-'));
     try {
-      const cold = await measureLaunch(directory, 'cold');
+      const cold = await measureLaunch(directory, 'cold', launchEnvironment());
       expect(existsSync(cachePath)).toBe(true);
       const compiledAt = statSync(cachePath).mtimeMs;
 
-      const warm = await measureLaunch(directory, 'warm');
+      const warm = await measureLaunch(directory, 'warm', launchEnvironment());
 
       process.stdout.write(`guardian launch: cold ${cold}ms, warm ${warm}ms\n`);
       // The second launch loaded what the first compiled: had it compiled
@@ -239,13 +271,13 @@ describe('Codex persistent process ownership on the host OS', () => {
     // The floor. A cache is an optimization, and the one failure it may never
     // cause is a guardian that does not start — so the path is filled with
     // something that is not an assembly and the launch must still own its tree.
-    const cachePath = String(windowsJobGuardianAssemblyPath(process.env));
+    const cachePath = isolatedCachePath();
     const directory = mkdtempSync(join(tmpdir(), 'grimoire-guardian-broken-'));
     const junk = 'this is not a .NET assembly';
     try {
       writeFileSync(cachePath, junk, 'utf8');
 
-      await measureLaunch(directory, 'broken-cache');
+      await measureLaunch(directory, 'broken-cache', launchEnvironment());
 
       // And it repaired itself: a file that will not load is removed, so the
       // next launch compiles into the space rather than paying forever.
@@ -259,14 +291,18 @@ describe('Codex persistent process ownership on the host OS', () => {
 });
 
 /** One guarded launch through the production path, and what it cost. */
-async function measureLaunch(directory: string, label: string): Promise<number> {
+async function measureLaunch(
+  directory: string,
+  label: string,
+  env: Record<string, string>,
+): Promise<number> {
   const pidPath = join(directory, `${label}.pid`);
   const startedAt = Date.now();
   await runPersistentForm({
     command: process.execPath,
     args: ['-e', persistentServerSource(), pidPath],
     spawnCwd: directory,
-    env: definedEnvironment(process.env),
+    env,
   }, pidPath, label);
   return Date.now() - startedAt;
 }
