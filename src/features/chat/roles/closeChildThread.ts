@@ -113,21 +113,28 @@ export async function closeChildThread(
     reason: 'working',
     message: `"${title}" is still working. Close it after it finishes.`,
   };
+  const isShown = (): boolean => manager.getActiveTabId() === tab.id;
+  const shown: ThreadCloseOutcome = {
+    ok: false,
+    reason: 'shown',
+    message: `"${title}" is the tab the person is looking at; it stays open.`,
+  };
   if (isWorking()) return working;
-  if (manager.getActiveTabId() === tab.id) {
-    return { ok: false, reason: 'shown', message: `"${title}" is the tab the person is looking at; it stays open.` };
-  }
+  if (isShown()) return shown;
 
   const openInboxItems = openInboxItemsOf(plugin, conversationOf(tab));
-  // Never forced, and asked again after the save: work that starts while the
-  // conversation is being saved keeps the tab open.
-  let startedWorking = false;
+  // Never forced, and asked again after the save: work that starts, or the
+  // person opening the tab, while the conversation is being saved keeps it open.
+  let refusal: ThreadCloseOutcome | null = null;
   const stillClosable = (): boolean => {
-    startedWorking = isWorking();
-    return !startedWorking;
+    refusal = isWorking() ? working : isShown() ? shown : null;
+    return refusal === null;
   };
   if (!await manager.closeTab(tab.id, false, stillClosable)) {
-    if (startedWorking) return working;
+    if (refusal) return refusal;
+    if (!manager.getAllTabs().some(candidate => candidate.id === tab.id)) {
+      return { ok: false, reason: 'not-found', message: `"${title}" is closed already.` };
+    }
     return {
       ok: false,
       reason: 'unavailable',

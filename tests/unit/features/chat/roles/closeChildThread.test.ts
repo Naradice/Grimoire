@@ -56,7 +56,7 @@ function setup(options: {
   const closeTab = jest.fn(async (tabId: string, _force?: boolean, stillClosable?: () => boolean) => {
     if (options.closeResult === false) return false;
     await options.save?.();
-    if (stillClosable && !stillClosable()) return false;
+    if (stillClosable && (!tabs.some(candidate => candidate.id === tabId) || !stillClosable())) return false;
     tabs.splice(tabs.findIndex(candidate => candidate.id === tabId), 1);
     return true;
   });
@@ -159,22 +159,24 @@ describe('closing a thread this one started', () => {
     expect(context.closeTab).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['starts a turn', (working: FakeTab) => { working.state.isStreaming = true; }],
-    ['queues a message', (working: FakeTab) => { working.state.queue.size = 1; }],
-    ['starts background work', (_working: FakeTab, options: { background: string[] }) => {
+  type SavingOptions = { background: string[]; inbox: FakeInboxItem[]; activeTabId?: string };
+  it.each<[string, (working: FakeTab, options: SavingOptions) => void, string]>([
+    ['starts a turn', (working) => { working.state.isStreaming = true; }, 'working'],
+    ['queues a message', (working) => { working.state.queue.size = 1; }, 'working'],
+    ['starts background work', (_working, options) => {
       options.background.push('tab-child');
-    }],
-    ['gets an answer delivered', (_working: FakeTab, options: { inbox: FakeInboxItem[] }) => {
+    }, 'working'],
+    ['gets an answer delivered', (_working, options) => {
       options.inbox.push({ conversationId: 'conv-child', status: 'answered', delivery: { state: 'delivering' } });
-    }],
-  ])('keeps a child that %s while its conversation is being saved', async (_label, startWork) => {
+    }, 'working'],
+    ['is shown to the person', (_working, options) => { options.activeTabId = 'tab-child'; }, 'shown'],
+  ])('keeps a child that %s while its conversation is being saved', async (_label, startWork, reason) => {
     let finishSave: () => void = () => undefined;
     const working = child('tab-child', 'conv-child', { title: 'T-001' });
-    const options = {
+    const options: SavingOptions & { tabs: FakeTab[]; save: () => Promise<void> } = {
       tabs: [working],
-      background: [] as string[],
-      inbox: [] as FakeInboxItem[],
+      background: [],
+      inbox: [],
       save: () => new Promise<void>(resolve => { finishSave = resolve; }),
     };
     const context = setup(options);
@@ -185,8 +187,21 @@ describe('closing a thread this one started', () => {
     startWork(working, options);
     finishSave();
 
-    expect(await closing).toMatchObject({ ok: false, reason: 'working' });
+    expect(await closing).toMatchObject({ ok: false, reason });
     expect(context.plugin.getAllViews()[0].getTabManager().getAllTabs()).toContain(working);
+  });
+
+  it('says the child is closed already when the person closes it while it is being saved', async () => {
+    let finishSave: () => void = () => undefined;
+    const context = setup({ save: () => new Promise<void>(resolve => { finishSave = resolve; }) });
+    const tabs = context.plugin.getAllViews()[0].getTabManager().getAllTabs();
+
+    const closing = close(context, 'conv-child');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    tabs.splice(tabs.findIndex(candidate => candidate.id === 'tab-child'), 1);
+    finishSave();
+
+    expect(await closing).toMatchObject({ ok: false, reason: 'not-found' });
   });
 
   it('closes a child with open inbox items and says the answers will reopen it', async () => {
@@ -285,6 +300,28 @@ describe('closing a thread this one started', () => {
       expect(sendMessage).toHaveBeenCalledTimes(1);
       expect(sendMessage.mock.calls[0][0].content).toContain('"T-003"');
       expect(sendMessage.mock.calls[0][0].content).not.toContain('T-001');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the finished notice of another child with the same title', async () => {
+    jest.useFakeTimers();
+    try {
+      const context = setup({
+        tabs: [child('tab-child', 'conv-child', { title: 'T-001' }), child('tab-other', 'conv-other', { title: 'T-001' })],
+      });
+      const sendMessage = jest.fn(async (_options: { content: string }) => undefined);
+      Object.assign(context.parent, { controllers: { inputController: { sendMessage } } });
+      const [, closing, other] = context.plugin.getAllViews()[0].getTabManager().getAllTabs();
+      notifyParentOfFinishedChild(context.plugin as never, closing as never);
+      notifyParentOfFinishedChild(context.plugin as never, other as never);
+
+      expect(await close(context, 'conv-child')).toMatchObject({ ok: true });
+      jest.advanceTimersByTime(5000);
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain('"T-001"');
     } finally {
       jest.useRealTimers();
     }
