@@ -610,6 +610,25 @@ describe('GrimoirePlugin', () => {
       expect(mockApp.workspace.revealLeaf).toHaveBeenCalledWith(mockLeaf);
     });
 
+    it('reveals the first of two chat views and creates none (T-069)', async () => {
+      // Two chat views, one in each sidebar: the second is never ignored in
+      // favour of a new one. Which of them holds a conversation is for the
+      // callers to find first (inbox delivery, the Threads view).
+      const firstLeaf = { id: 'leaf-1' };
+      const secondLeaf = { id: 'leaf-2' };
+      mockApp.workspace.getLeavesOfType.mockReturnValue([firstLeaf, secondLeaf]);
+
+      await plugin.onload();
+      mockApp.workspace.revealLeaf.mockClear();
+      await plugin.activateView();
+
+      expect(mockApp.workspace.revealLeaf).toHaveBeenCalledTimes(1);
+      expect(mockApp.workspace.revealLeaf).toHaveBeenCalledWith(firstLeaf);
+      expect(mockApp.workspace.getRightLeaf).not.toHaveBeenCalled();
+      expect(mockApp.workspace.getLeftLeaf).not.toHaveBeenCalled();
+      expect(mockApp.workspace.getLeaf).not.toHaveBeenCalled();
+    });
+
     it('should create new leaf in right sidebar by default if view does not exist', async () => {
       const mockRightLeaf = {
         setViewState: jest.fn().mockResolvedValue(undefined),

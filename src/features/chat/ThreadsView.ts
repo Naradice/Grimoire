@@ -3,6 +3,7 @@ import { ItemView, type WorkspaceLeaf } from 'obsidian';
 import { VIEW_TYPE_GRIMOIRE_THREADS } from '../../core/types';
 import { t } from '../../i18n/i18n';
 import type GrimoirePlugin from '../../main';
+import { revealWorkspaceLeaf } from '../../utils/obsidianCompat';
 import { ThreadsPanel } from './ui/ThreadsPanel';
 
 /**
@@ -71,15 +72,21 @@ export class ThreadsView extends ItemView {
     }
   }
 
+  /**
+   * Shows the chat view that has the tab, then the tab. `activateView()`
+   * reveals the first chat view, which with two of them (one per sidebar) need
+   * not be the one holding it (T-069); it is only the fallback when no view
+   * has the tab any more.
+   */
   private async openThread(tabId: string): Promise<void> {
-    await this.plugin.activateView();
-    for (const view of this.plugin.getAllViews()) {
-      const manager = view.getTabManager();
-      if (manager?.getAllTabs().some(tab => tab.id === tabId)) {
-        await manager.switchToTab(tabId);
-        return;
-      }
+    const owner = this.plugin.getAllViews()
+      .find(view => view.getTabManager()?.getAllTabs().some(tab => tab.id === tabId) ?? false);
+    if (!owner) {
+      await this.plugin.activateView();
+      return;
     }
+    await revealWorkspaceLeaf(this.plugin.app.workspace, owner.leaf);
+    await owner.getTabManager()?.switchToTab(tabId);
   }
 }
 
