@@ -672,9 +672,17 @@ export class TabManager implements TabManagerInterface {
     // A tab restored and not shown has not read its conversation, so it holds no
     // messages to copy: duplicated as it is, the copy would be empty. Loaded
     // first, without showing it, as an inbox answer's tab is.
+    //
+    // A load that fails throws rather than answering `null`: the view reads
+    // `null` as "no room for another tab" and says so, which here would be
+    // untrue. Thrown, it says the duplicate failed.
     if (source.state.currentConversationId !== source.conversationId) {
       const bound = await bindTabToConversation(source, source.conversationId);
-      if (!bound.ok) return null;
+      if (!bound.ok) {
+        throw new Error('Could not load the conversation to duplicate it.', {
+          cause: bound.error,
+        });
+      }
     }
     await source.controllers.conversationController?.save();
     const original = this.plugin.getConversationSync(source.conversationId);
