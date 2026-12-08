@@ -518,6 +518,10 @@ export class StreamController {
         toolCall,
         parentEl: state.currentContentEl,
       });
+      // Register the answer now: a result that arrives while the call is still
+      // buffered draws it through renderPendingTool, not flushPendingTools, and
+      // the fold must still find this answer when the call settles.
+      this.toolRunHosts.add(state.currentContentEl);
       this.showThinkingIndicator();
     }
   }
@@ -588,9 +592,6 @@ export class StreamController {
     // Render pending tools in order (Map preserves insertion order), grouping
     // consecutive search/list traces when the design calls for a compact parent row.
     const entries = Array.from(state.pendingTools.entries());
-    for (const [, pending] of entries) {
-      if (pending.parentEl) this.toolRunHosts.add(pending.parentEl);
-    }
     let index = 0;
     while (index < entries.length) {
       const [toolId, pending] = entries[index];
@@ -627,9 +628,10 @@ export class StreamController {
   /**
    * Folds the runs of finished tool steps in the answers this turn drew into.
    * A step folds once it has settled, so the one still running stays on screen
-   * below the fold of the ones before it.
+   * below the fold of the ones before it. Also called when a step is marked
+   * as awaiting permission and unmarked, since that changes what may fold.
    */
-  private foldSettledToolRuns(): void {
+  foldSettledToolRuns(): void {
     for (const host of this.toolRunHosts) foldToolRuns(host);
   }
 

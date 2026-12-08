@@ -900,6 +900,46 @@ describe('StreamController - Text Content', () => {
       expect(foldToolRuns).not.toHaveBeenCalledWith(contentEl);
     });
 
+    it('folds while streaming when each result arrives straight after its tool_use', async () => {
+      const { foldToolRuns } = jest.requireMock('@/features/chat/rendering/toolRunFold');
+      const msg = createTestMessage();
+      const contentEl = createMockEl();
+      deps.state.currentContentEl = contentEl;
+
+      await controller.handleStreamChunk(
+        { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'a.md' } },
+        msg
+      );
+      await controller.handleStreamChunk({ type: 'tool_result', id: 'read-1', content: 'ok' }, msg);
+      await controller.handleStreamChunk(
+        { type: 'tool_use', id: 'read-2', name: 'Read', input: { file_path: 'b.md' } },
+        msg
+      );
+      await controller.handleStreamChunk({ type: 'tool_result', id: 'read-2', content: 'ok' }, msg);
+      await controller.handleStreamChunk({ type: 'text', content: 'Done.' }, msg);
+
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
+    });
+
+    it('folds while streaming when a tool_output draws the pending tool before its result', async () => {
+      const { foldToolRuns } = jest.requireMock('@/features/chat/rendering/toolRunFold');
+      const msg = createTestMessage();
+      const contentEl = createMockEl();
+      deps.state.currentContentEl = contentEl;
+
+      for (const id of ['bash-1', 'bash-2']) {
+        await controller.handleStreamChunk(
+          { type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } },
+          msg
+        );
+        await controller.handleStreamChunk({ type: 'tool_output', id, content: 'a\n' }, msg);
+        await controller.handleStreamChunk({ type: 'tool_result', id, content: 'a\n' }, msg);
+      }
+      await controller.handleStreamChunk({ type: 'text', content: 'Done.' }, msg);
+
+      expect(foldToolRuns).toHaveBeenCalledWith(contentEl);
+    });
+
     it('should render a pending tool on tool_output and append incremental output', async () => {
       const { renderToolCall, updateToolCallResult } = jest.requireMock('@/features/chat/rendering/ToolCallRenderer');
       const msg = createTestMessage();

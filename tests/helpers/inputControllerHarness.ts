@@ -213,6 +213,7 @@ export function createMockDeps(overrides: Partial<InputControllerDeps> = {}): In
     showThinkingIndicator: jest.fn(),
     hideThinkingIndicator: jest.fn(),
     flushPendingToolsForPermission: jest.fn(),
+    foldSettledToolRuns: jest.fn(),
     handleStreamChunk: jest.fn(),
     finalizeProgressBlocks: jest.fn(),
     finalizeRunningToolCalls: jest.fn(),

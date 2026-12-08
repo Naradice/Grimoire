@@ -2088,10 +2088,13 @@ export class InputController {
     const previousResult = resultEl?.textContent ?? '';
     toolEl.addClass('is-awaiting');
     resultEl?.setText(t('chat.ui.messages.awaitingYou'));
+    // The marked step may sit in a folded run; folding again brings it out.
+    this.deps.streamController.foldSettledToolRuns();
 
     return () => {
       toolEl.removeClass('is-awaiting');
       resultEl?.setText(previousResult);
+      this.deps.streamController.foldSettledToolRuns();
     };
   }
 
