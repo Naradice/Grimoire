@@ -1396,8 +1396,11 @@ export class TabManager implements TabManagerInterface {
           });
           continue;
         }
+        // The tab shown is deferred too: `switchToTab` below binds it, and
+        // binding opens the projection. Opened here as well, it was read and
+        // drawn twice. Not while the kernel is doing a turn for it — that turn
+        // is taken over now, whether or not showing the tab succeeds.
         const deferProjection = !!tabState.conversationId
-          && tabState.tabId !== visibleTabId
           && this.canDeferProjection(tabState.conversationId);
         try {
           const tab = await this.createTab(tabState.conversationId, tabState.tabId, {
@@ -1414,7 +1417,7 @@ export class TabManager implements TabManagerInterface {
           });
           if (tab) {
             restoredTabCount++;
-            if (tab.projectionDeferred) deferredTabCount++;
+            if (tab.projectionDeferred && tab.id !== visibleTabId) deferredTabCount++;
           } else {
             skippedTabCount++;
             this.recordRestoreEvent('tab.skipped', {

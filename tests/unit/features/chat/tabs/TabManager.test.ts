@@ -4630,4 +4630,42 @@ describe('TabManager - restoring only the tab that is shown', () => {
     expect(plugin.createConversation).not.toHaveBeenCalled();
     expect(manager.getTabCount()).toBe(6);
   });
+  it('opens the conversation of the shown tab once, when it is switched to, not also when it is built', async () => {
+    const { manager, plugin, coordinator } = setup();
+
+    await manager.restoreState(saved);
+    await settle();
+
+    // Each open reads the conversation and draws it: counted, not deduplicated.
+    expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-3')).toHaveLength(1);
+    expect(coordinator.attach).toHaveBeenCalledTimes(1);
+    // Asked for by showing it and by warming its provider, no longer also by building it (three before).
+    expect(plugin.getConversationById.mock.calls.filter((call: any[]) => call[0] === 'conv-3')).toHaveLength(2);
+    const tab = manager.getTab('tab-3')!;
+    expect(tab.controllers.conversationController!.switchTo).toHaveBeenCalledTimes(1);
+    expect(tab.projectionDeferred).toBe(false);
+    expect(tab.state.currentConversationId).toBe('conv-3');
+  });
+
+  it('opens the conversation of the shown tab at once, as before, when the kernel is still doing a turn for it', async () => {
+    const { manager, coordinator } = setup({ unfinished: ['conv-3'], failingLoads: ['conv-3'] });
+
+    await manager.restoreState(saved);
+    await settle();
+
+    // Taken over even though showing it failed: left alone, nothing would draw
+    // or finish saving that turn.
+    expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-3')).toHaveLength(1);
+    expect(manager.getTab('tab-3')!.projectionDeferred).toBeFalsy();
+  });
+
+  it('opens the conversation of the shown tab once when it is the first tab, shown in place of one not restored', async () => {
+    const { manager, coordinator } = setup();
+
+    await manager.restoreState({ ...saved, activeTabId: 'tab-gone' });
+    await settle();
+
+    expect(coordinator.attach.mock.calls.filter(call => call[0] === 'conv-1')).toHaveLength(1);
+    expect(coordinator.attach).toHaveBeenCalledTimes(1);
+  });
 });
