@@ -1,11 +1,28 @@
 import { closeChildThread } from '@/features/chat/roles/closeChildThread';
+import { notifyParentOfFinishedChild } from '@/features/chat/roles/notifyParentThread';
+
+jest.mock('@/features/chat/tabs/Tab', () => ({
+  getTabTitle: (tab: { title?: string }) => tab.title ?? '',
+}));
 
 interface FakeTab {
   id: string;
   title: string;
   conversationId: string | null;
   role?: { notePath: string; parent?: { conversationId: string } };
-  state: { currentConversationId: string | null; isStreaming: boolean; queue: { size: number } };
+  state: {
+    currentConversationId: string | null;
+    isStreaming: boolean;
+    queue: { size: number };
+    isSwitchingConversation?: boolean;
+  };
+  hasUnread?: boolean;
+}
+
+interface FakeInboxItem {
+  conversationId: string;
+  status: string;
+  delivery?: { state: string; held?: true };
 }
 
 function tab(id: string, conversationId: string, extra: Partial<FakeTab> = {}): FakeTab {
@@ -28,8 +45,9 @@ function child(id: string, conversationId: string, extra: Partial<FakeTab> = {})
 function setup(options: {
   tabs?: FakeTab[];
   background?: string[];
-  inbox?: { conversationId: string; status: string }[];
+  inbox?: FakeInboxItem[];
   closeResult?: boolean;
+  activeTabId?: string;
 } = {}) {
   const parent = tab('tab-parent', 'conv-parent', { role: { notePath: 'Roles/PM.md' } });
   const tabs = [parent, ...(options.tabs ?? [child('tab-child', 'conv-child', { title: 'T-001' })])];
@@ -42,6 +60,7 @@ function setup(options: {
     getAllTabs: () => tabs,
     closeTab,
     isWorkingInBackground: (tabId: string) => (options.background ?? []).includes(tabId),
+    getActiveTabId: () => options.activeTabId ?? 'tab-parent',
   };
   const deleteConversation = jest.fn();
   const plugin = {
@@ -50,7 +69,11 @@ function setup(options: {
     inbox: {
       isReady: () => true,
       entries: () => (options.inbox ?? []).map(item => ({
-        item: { status: item.status, origin: { conversationId: item.conversationId } },
+        item: {
+          status: item.status,
+          origin: { conversationId: item.conversationId },
+          ...(item.delivery ? { delivery: { attempts: 0, lastAttemptAt: 0, deliveredAt: 0, ...item.delivery } } : {}),
+        },
         updatedAt: 0,
       })),
     },
@@ -145,6 +168,92 @@ describe('closing a thread this one started', () => {
 
     expect(outcome).toEqual({ ok: true, title: 'T-001', openInboxItems: 1 });
     expect(context.closeTab).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an answer being delivered', { state: 'delivering' }],
+    ['an answer waiting to be delivered', { state: 'pending' }],
+  ])('refuses a child with %s, which would fail if its tab went', async (_label, delivery) => {
+    const context = setup({ inbox: [{ conversationId: 'conv-child', status: 'answered', delivery }] });
+
+    const outcome = await close(context, 'conv-child');
+
+    expect(outcome).toMatchObject({ ok: false, reason: 'working' });
+    expect(context.closeTab).not.toHaveBeenCalled();
+  });
+
+  it('closes a child whose answers are held for the person to send', async () => {
+    const context = setup({
+      inbox: [
+        { conversationId: 'conv-child', status: 'answered', delivery: { state: 'pending', held: true } },
+        { conversationId: 'conv-child', status: 'answered', delivery: { state: 'delivered' } },
+        { conversationId: 'conv-other', status: 'answered', delivery: { state: 'delivering' } },
+      ],
+    });
+
+    expect(await close(context, 'conv-child')).toMatchObject({ ok: true });
+    expect(context.closeTab).toHaveBeenCalled();
+  });
+
+  it('refuses a child still loading its conversation', async () => {
+    const context = setup({
+      tabs: [child('tab-child', 'conv-child', {
+        state: { currentConversationId: 'conv-child', isStreaming: false, queue: { size: 0 }, isSwitchingConversation: true },
+      })],
+    });
+
+    expect(await close(context, 'conv-child')).toMatchObject({ ok: false, reason: 'working' });
+    expect(context.closeTab).not.toHaveBeenCalled();
+  });
+
+  it('refuses the tab the person is looking at', async () => {
+    const context = setup({ activeTabId: 'tab-child' });
+
+    const outcome = await close(context, 'conv-child');
+
+    expect(outcome).toMatchObject({ ok: false, reason: 'shown' });
+    expect(context.closeTab).not.toHaveBeenCalled();
+  });
+
+  it('closes a child the person has not read yet', async () => {
+    const context = setup({ tabs: [child('tab-child', 'conv-child', { title: 'T-001', hasUnread: true })] });
+
+    expect(await close(context, 'conv-child')).toMatchObject({ ok: true });
+  });
+
+  it('refuses a grandchild: only the direct parent may close a thread', async () => {
+    const grandchild = tab('tab-grandchild', 'conv-grandchild', {
+      title: 'T-002',
+      role: { notePath: 'Roles/QA.md', parent: { conversationId: 'conv-child' } },
+    });
+    const context = setup({ tabs: [child('tab-child', 'conv-child', { title: 'T-001' }), grandchild] });
+
+    expect(await close(context, 'conv-grandchild')).toMatchObject({ ok: false, reason: 'not-yours' });
+    expect(await close(context, 'T-002')).toMatchObject({ ok: false, reason: 'not-yours' });
+    expect(context.closeTab).not.toHaveBeenCalled();
+  });
+
+  it('drops the closed child from the finished notice the parent has not had yet', async () => {
+    jest.useFakeTimers();
+    try {
+      const context = setup({
+        tabs: [child('tab-child', 'conv-child', { title: 'T-001' }), child('tab-other', 'conv-other', { title: 'T-003' })],
+      });
+      const sendMessage = jest.fn(async (_options: { content: string }) => undefined);
+      Object.assign(context.parent, { controllers: { inputController: { sendMessage } } });
+      const [, closing, other] = context.plugin.getAllViews()[0].getTabManager().getAllTabs();
+      notifyParentOfFinishedChild(context.plugin as never, closing as never);
+      notifyParentOfFinishedChild(context.plugin as never, other as never);
+
+      expect(await close(context, 'conv-child')).toMatchObject({ ok: true });
+      jest.advanceTimersByTime(5000);
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain('"T-003"');
+      expect(sendMessage.mock.calls[0][0].content).not.toContain('T-001');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('reports a tab the manager would not close', async () => {

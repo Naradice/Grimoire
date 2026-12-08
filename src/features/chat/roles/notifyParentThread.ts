@@ -21,8 +21,11 @@ import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
  */
 const GATHER_MS = 1500;
 
-/** Titles of finished children not yet told, per parent conversation. */
-const pending = new Map<string, Set<string>>();
+/**
+ * Finished children not yet told, per parent conversation: each child's title,
+ * by the child, so that closing one forgets it and not another of that title.
+ */
+const pending = new Map<string, Map<string, string>>();
 const timers = new Map<string, number>();
 
 function findParent(plugin: GrimoirePlugin, parentConversationId: string): TabData | null {
@@ -56,7 +59,7 @@ function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
   // Told when it stops: stopping brings the call back here.
   if (parent.state.isStreaming) return;
   pending.delete(parentConversationId);
-  void parent.controllers.inputController?.sendMessage({ content: noticeText([...titles]) })
+  void parent.controllers.inputController?.sendMessage({ content: noticeText([...new Set(titles.values())]) })
     .catch(() => undefined);
 }
 
@@ -69,14 +72,36 @@ function scheduleFlush(plugin: GrimoirePlugin, parentConversationId: string): vo
   );
 }
 
+function childKey(child: TabData, title: string): string {
+  return child.state?.currentConversationId ?? child.conversationId ?? child.id ?? title;
+}
+
 export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabData): void {
   const parentConversationId = child.role?.parent?.conversationId;
   if (!parentConversationId) return;
   const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
-  const titles = pending.get(parentConversationId) ?? new Set<string>();
-  titles.add(title);
+  const titles = pending.get(parentConversationId) ?? new Map<string, string>();
+  titles.set(childKey(child, title), title);
   pending.set(parentConversationId, titles);
   scheduleFlush(plugin, parentConversationId);
+}
+
+/**
+ * A child was closed: its parent is not told it finished. The parent closed it,
+ * so it knows; a notice after the close would cost it a turn for nothing.
+ */
+export function forgetFinishedChild(child: TabData): void {
+  const parentConversationId = child.role?.parent?.conversationId;
+  const titles = parentConversationId ? pending.get(parentConversationId) : undefined;
+  if (!parentConversationId || !titles) return;
+  for (const key of [child.state?.currentConversationId, child.conversationId, child.id]) {
+    if (key) titles.delete(key);
+  }
+  if (titles.size > 0) return;
+  pending.delete(parentConversationId);
+  const timer = timers.get(parentConversationId);
+  if (timer !== undefined) window.clearTimeout(timer);
+  timers.delete(parentConversationId);
 }
 
 /** A thread stopped working: tells it what finished while it was busy. */

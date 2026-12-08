@@ -2,6 +2,7 @@ import type { ThreadCloseArgs, ThreadCloseOutcome } from '../../../core/threads/
 import type GrimoirePlugin from '../../../main';
 import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
+import { forgetFinishedChild } from './notifyParentThread';
 
 /**
  * Closes a thread that the asking thread started, once it has nothing left to do.
@@ -14,7 +15,13 @@ import type { TabData } from '../tabs/types';
  *
  * A child that is working is not closed: one streaming, holding a queued
  * message, or with background work its session still counts. Closing it would
- * cut a turn short or drop what it was about to send.
+ * cut a turn short or drop what it was about to send. An answer on its way in
+ * counts as work too: between reopening the tab and the turn starting, the
+ * child looks idle, and closing it then fails the delivery. So does a tab
+ * still loading its conversation.
+ *
+ * The tab the person is looking at is not closed under them. One they have not
+ * read yet may be: the parent closes it after reading the report.
  */
 
 type TitleOf = (tab: TabData) => string;
@@ -23,6 +30,7 @@ interface ClosingManager {
   getAllTabs(): TabData[];
   closeTab(tabId: string, force?: boolean): Promise<boolean>;
   isWorkingInBackground(tabId: string): boolean;
+  getActiveTabId(): string | null;
 }
 
 function conversationOf(tab: TabData): string | null {
@@ -35,6 +43,21 @@ function openInboxItemsOf(plugin: GrimoirePlugin, conversationId: string | null)
   return store.entries().filter(entry => (
     entry.item.status === 'open' && entry.item.origin.conversationId === conversationId
   )).length;
+}
+
+/**
+ * An answer is being delivered, or is waiting to be: either reopens the tab and
+ * sends, and fails if the tab goes in between. A held answer waits for the
+ * person, not the tab, so it does not count.
+ */
+function hasAnswerOnTheWay(plugin: GrimoirePlugin, conversationId: string | null): boolean {
+  const store = plugin.inbox;
+  if (!conversationId || !store?.isReady()) return false;
+  return store.entries().some(({ item }) => {
+    if (item.origin.conversationId !== conversationId) return false;
+    const delivery = item.delivery;
+    return delivery?.state === 'delivering' || (delivery?.state === 'pending' && delivery.held !== true);
+  });
 }
 
 export async function closeChildThread(
@@ -78,8 +101,17 @@ export async function closeChildThread(
 
   const [{ tab, manager }] = children;
   const title = titleOf(tab);
-  if (tab.state.isStreaming || tab.state.queue.size > 0 || manager.isWorkingInBackground(tab.id)) {
+  if (
+    tab.state.isStreaming
+    || tab.state.queue.size > 0
+    || tab.state.isSwitchingConversation
+    || manager.isWorkingInBackground(tab.id)
+    || hasAnswerOnTheWay(plugin, conversationOf(tab))
+  ) {
     return { ok: false, reason: 'working', message: `"${title}" is still working. Close it after it finishes.` };
+  }
+  if (manager.getActiveTabId() === tab.id) {
+    return { ok: false, reason: 'shown', message: `"${title}" is the tab the person is looking at; it stays open.` };
   }
 
   const openInboxItems = openInboxItemsOf(plugin, conversationOf(tab));
@@ -91,5 +123,6 @@ export async function closeChildThread(
       message: `"${title}" was not closed: it is working, or it is the only tab of its project.`,
     };
   }
+  forgetFinishedChild(tab);
   return { ok: true, title, openInboxItems };
 }

@@ -10,7 +10,7 @@ export interface ThreadCloseArgs {
   readonly thread: string;
 }
 
-export type ThreadCloseRefusal = 'not-found' | 'not-yours' | 'ambiguous' | 'working' | 'unavailable';
+export type ThreadCloseRefusal = 'not-found' | 'not-yours' | 'ambiguous' | 'working' | 'shown' | 'unavailable';
 
 export type ThreadCloseOutcome =
   | { readonly ok: true; readonly title: string; readonly openInboxItems: number }
