@@ -1665,6 +1665,68 @@ describe('TabManager - restoring in two views', () => {
       expect(second.getActiveTabId()).toBe(shown);
     });
 
+    it('says a tab is there once it is brought back, to a delivery waiting for that opening (T-116)', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+      await Promise.resolve();
+      await second.restoreState(saved);
+      const ended = first.whenOpeningEnds('conv-a');
+      stopped.fail();
+      await opening;
+      await settle();
+
+      await expect(ended).resolves.toBe(true);
+      expect(holding([first, second], 'conv-a')).toBe(1);
+    });
+
+    it('says a tab is there when the opening ends before the restore has finished (T-116)', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+      const plugin = (first as any).plugin;
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+      await Promise.resolve();
+      // conv-b is still being read when the opening of conv-a fails.
+      let readB: () => void = () => undefined;
+      plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+        readB = () => resolve({ id, messages: [] });
+      }));
+      const restoring = second.restoreState(saved);
+      await settle();
+      const ended = first.whenOpeningEnds('conv-a');
+      stopped.fail();
+      await opening;
+      await settle();
+      readB();
+      await restoring;
+      await settle();
+
+      await expect(ended).resolves.toBe(true);
+      expect(holding([first, second], 'conv-a')).toBe(1);
+    });
+
+    it('says no tab when the restore gives up on it because its view closed (T-116)', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+      await Promise.resolve();
+      await second.restoreState(saved);
+      const ended = first.whenOpeningEnds('conv-a');
+      void second.destroy();
+      stopped.fail();
+      await opening;
+      await settle();
+
+      await expect(ended).resolves.toBe(false);
+      expect(holding([first, second], 'conv-a')).toBe(0);
+    });
+
     it('brings it back here when the opener had no tab to open it in', async () => {
       const { first, second } = twoViews();
       const stopped = stopOpeningAtProject(first);

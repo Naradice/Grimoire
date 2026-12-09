@@ -196,6 +196,33 @@ function openingsOf(plugin: object): Map<string, { readonly done: Promise<void> 
   return byConversation;
 }
 
+/**
+ * The restores that left a conversation out for an opening under way and will
+ * look at it again when that ends, per plugin (T-116): until each has, it may
+ * still bring the conversation's tab back, so `whenOpeningEnds` waits for it.
+ * `done` never rejects.
+ */
+const bringingBackAfterOpening = new WeakMap<object, Map<string, Set<Promise<void>>>>();
+
+/** Records a restore that will look at the conversation again; the returned function says it has. */
+function markBringingBackAfterOpening(plugin: object, conversationId: string): () => void {
+  let byConversation = bringingBackAfterOpening.get(plugin);
+  if (!byConversation) {
+    byConversation = new Map();
+    bringingBackAfterOpening.set(plugin, byConversation);
+  }
+  let ended: () => void = () => undefined;
+  const done = new Promise<void>(resolve => { ended = resolve; });
+  const pending = byConversation.get(conversationId) ?? new Set<Promise<void>>();
+  pending.add(done);
+  byConversation.set(conversationId, pending);
+  return () => {
+    pending.delete(done);
+    if (pending.size === 0 && byConversation.get(conversationId) === pending) byConversation.delete(conversationId);
+    ended();
+  };
+}
+
 /** When each conversation was last said to be still opening, per plugin. */
 const stillOpeningSaid = new WeakMap<object, Map<string, number>>();
 
@@ -266,6 +293,13 @@ function firstOf<T>(values: readonly Promise<T | null>[]): Promise<T | null> {
       });
     }
   });
+}
+
+/** A tab a restore left out for an opening under way; `lookedAt` once it has been looked at again. */
+interface LeftForOpening {
+  tabIndex: number;
+  tabState: PersistedTabState;
+  lookedAt: () => void;
 }
 
 /** A manager holding a conversation, and its view when that is another view. */
@@ -1701,13 +1735,20 @@ export class TabManager implements TabManagerInterface {
    * mounting it, however long that takes, with whether a tab in any view holds
    * it then. Nothing is opened or shown. An inbox delivery that gave up at the
    * opening's limit (`openForInbox`) tries once more when this says a tab is
-   * there (T-109).
+   * there (T-109). A restore that left the conversation out for that opening is
+   * waited for too, as it may bring its tab back when the opening gave none (T-116).
    */
   async whenOpeningEnds(conversationId: string): Promise<boolean> {
     for (;;) {
       const before = openingsOf(this.plugin).get(conversationId);
       if (before) {
         await before.done;
+        continue;
+      }
+      // A restore that left it out for that opening may bring its tab back now (T-116).
+      const restoring = bringingBackAfterOpening.get(this.plugin)?.get(conversationId);
+      if (restoring && restoring.size > 0) {
+        await Promise.all(restoring);
         continue;
       }
       const holders = this.holdersOf(conversationId);
@@ -1765,11 +1806,28 @@ export class TabManager implements TabManagerInterface {
       tabCount: state.openTabs.length,
     });
 
+    // Left out for an opening under way: looked at again when that has ended.
+    // Each is marked until it has been looked at again, for `whenOpeningEnds` (T-116).
+    const leftForOpening: LeftForOpening[] = [];
+    try {
+      await this.restoreTabs(state, leftForOpening);
+    } catch (error) {
+      for (const left of leftForOpening) left.lookedAt();
+      throw error;
+    }
+    if (leftForOpening.length === 0) return;
+    // Closed while restoring: none is brought back into it.
+    if (this.destroyed) {
+      for (const left of leftForOpening) left.lookedAt();
+      return;
+    }
+    void this.restoreAfterOpenings(state, leftForOpening);
+  }
+
+  private async restoreTabs(state: PersistedTabManagerState, leftForOpening: LeftForOpening[]): Promise<void> {
     let restoredTabCount = 0;
     let skippedTabCount = 0;
     let deferredTabCount = 0;
-    // Left out for an opening under way: looked at again when that has ended.
-    const leftForOpening: { tabIndex: number; tabState: PersistedTabState }[] = [];
     // Only the tab that will be shown is loaded now; the rest keep their heading
     // and load when they are bound. If it is left out (another view holds it),
     // the tab shown instead loads when it is switched to.
@@ -1789,7 +1847,13 @@ export class TabManager implements TabManagerInterface {
         if (tabState.conversationId) {
           const heldElsewhere = this.isHeldByAnotherView(tabState.conversationId);
           if (heldElsewhere || openingsOf(this.plugin).has(tabState.conversationId)) {
-            if (!heldElsewhere) leftForOpening.push({ tabIndex, tabState });
+            if (!heldElsewhere) {
+              leftForOpening.push({
+                tabIndex,
+                tabState,
+                lookedAt: markBringingBackAfterOpening(this.plugin, tabState.conversationId),
+              });
+            }
             this.recordRestoreEvent('tab.skipped', {
               hasConversation: true,
               reason: heldElsewhere ? 'open_in_another_view' : 'opening_under_way',
@@ -1891,8 +1955,6 @@ export class TabManager implements TabManagerInterface {
       skippedTabCount,
       tabCount: this.tabs.size,
     }, skippedTabCount > 0 ? 'warn' : 'debug');
-
-    if (leftForOpening.length > 0) void this.restoreAfterOpenings(state, leftForOpening);
   }
 
   /**
@@ -1904,9 +1966,9 @@ export class TabManager implements TabManagerInterface {
    */
   private async restoreAfterOpenings(
     state: PersistedTabManagerState,
-    left: readonly { tabIndex: number; tabState: PersistedTabState }[],
+    left: readonly LeftForOpening[],
   ): Promise<void> {
-    await Promise.all(left.map(async ({ tabIndex, tabState }) => {
+    await Promise.all(left.map(async ({ tabIndex, tabState, lookedAt }) => {
       const conversationId = tabState.conversationId as string;
       let ended: (() => void) | null = null;
       try {
@@ -1947,6 +2009,7 @@ export class TabManager implements TabManagerInterface {
         }, 'warn', error);
       } finally {
         ended?.();
+        lookedAt();
       }
     }));
   }
