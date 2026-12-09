@@ -1709,6 +1709,73 @@ describe('TabManager - restoring in two views', () => {
       expect(holding([first, second], 'conv-a')).toBe(1);
     });
 
+    it('waits for a restore still reading a tab saved before it, and says a tab is there once that brings it back (T-120)', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+      const plugin = (first as any).plugin;
+      const bFirst: PersistedTabManagerState = {
+        openTabs: [
+          { tabId: 'tab-b', conversationId: 'conv-b' },
+          { tabId: 'tab-a', conversationId: 'conv-a' },
+        ],
+        activeTabId: 'tab-b',
+      };
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+      await Promise.resolve();
+      // conv-b, saved before conv-a, is still being read when the opening of conv-a fails:
+      // the restore has not reached conv-a yet.
+      let readB: () => void = () => undefined;
+      plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+        readB = () => resolve({ id, messages: [] });
+      }));
+      const restoring = second.restoreState(bFirst);
+      await settle();
+      const ended = first.whenOpeningEnds('conv-a');
+      let said: boolean | null = null;
+      void ended.then(value => { said = value; });
+      stopped.fail();
+      await opening;
+      await settle();
+
+      expect(said).toBeNull();
+      readB();
+      await restoring;
+      await settle();
+
+      await expect(ended).resolves.toBe(true);
+      expect(holding([first, second], 'conv-a')).toBe(1);
+    });
+
+    it('lets go of what a restore was to bring back when it throws, or its view closed before it reached them (T-120)', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const plugin = (first as any).plugin;
+      const bFirst: PersistedTabManagerState = {
+        openTabs: [
+          { tabId: 'tab-b', conversationId: 'conv-b' },
+          { tabId: 'tab-a', conversationId: 'conv-a' },
+        ],
+        activeTabId: 'tab-b',
+      };
+
+      let readB: () => void = () => undefined;
+      plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+        readB = () => resolve({ id, messages: [] });
+      }));
+      const restoring = second.restoreState(bFirst);
+      await settle();
+      const ended = first.whenOpeningEnds('conv-a');
+      void second.destroy();
+      readB();
+      await restoring;
+      await settle();
+
+      await expect(ended).resolves.toBe(false);
+      expect(holding([first, second], 'conv-a')).toBe(0);
+    });
+
     it('says no tab when the restore gives up on it because its view closed (T-116)', async () => {
       const { first, second } = twoViews();
       await first.restoreState({ openTabs: [], activeTabId: null });
