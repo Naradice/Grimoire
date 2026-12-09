@@ -2308,6 +2308,213 @@ describe('TabManager - bringing back closed tabs in two views', () => {
   });
 });
 
+describe('TabManager - a view closed while a tab is mounted (T-113)', () => {
+  const conversations = ['conv-a', 'conv-b'];
+
+  function setup() {
+    jest.clearAllMocks();
+    mockCreateTab.mockImplementation((opts: any) => createMockTabData({
+      id: opts.tabId ?? `blank-${Math.random()}`,
+      conversationId: opts.conversation?.id ?? null,
+    }));
+    const views: any[] = [];
+    // Reading `stoppedId` waits until `release` is called.
+    const gate = { stoppedId: null as string | null, release: () => undefined as void, reached: false };
+    const plugin = createMockPlugin({
+      getConversationById: jest.fn(async (id: string) => {
+        await Promise.resolve();
+        if (id === gate.stoppedId) {
+          gate.reached = true;
+          await new Promise<void>(resolve => { gate.release = () => resolve(); });
+        }
+        return { id, messages: [] };
+      }),
+      getAllViews: () => views,
+    });
+    const make = (leafId: string) => {
+      const callbacks = { onTabCreated: jest.fn(), onTabOrderChanged: jest.fn(), onTabSwitched: jest.fn() };
+      const view: any = { leaf: { id: leafId }, getTabManager: () => manager };
+      const manager: TabManager = new TabManager(plugin, createMockMcpManager(), createMockEl(), view, callbacks);
+      views.push(view);
+      return { manager, view, callbacks };
+    };
+    const close = async (made: { manager: TabManager; view: any }) => {
+      views.splice(views.indexOf(made.view), 1);
+      await made.manager.destroy();
+    };
+    return { plugin, gate, make, close };
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  function mountedFor(conversationId: string): number {
+    return mockCreateTab.mock.calls.filter(([opts]) => opts.conversation?.id === conversationId).length;
+  }
+
+  /** Closes the view while its mounting of `conversationId` reads it, then lets that read end. */
+  async function closeWhileMounting(
+    made: ReturnType<ReturnType<typeof setup>['make']>,
+    gate: ReturnType<typeof setup>['gate'],
+    close: ReturnType<typeof setup>['close'],
+  ): Promise<{ created: number }> {
+    for (let i = 0; i < 50 && !gate.reached; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    expect(gate.reached).toBe(true);
+    await close(made);
+    const created = made.callbacks.onTabCreated.mock.calls.length;
+    made.callbacks.onTabOrderChanged.mockClear();
+    made.callbacks.onTabSwitched.mockClear();
+    // Later reads of it are not stopped.
+    gate.stoppedId = null;
+    gate.release();
+    await settle();
+    return { created };
+  }
+
+  function expectNothingLeft(made: ReturnType<ReturnType<typeof setup>['make']>, conversationId: string, created: number): void {
+    expect(made.manager.getAllTabs()).toEqual([]);
+    expect(made.manager.holdsConversation(conversationId)).toBe(false);
+    // Not built (no controllers, no DOM), so there is nothing to tear down.
+    expect(mountedFor(conversationId)).toBe(0);
+    expect(made.callbacks.onTabCreated).toHaveBeenCalledTimes(created);
+    expect(made.callbacks.onTabOrderChanged).not.toHaveBeenCalled();
+    expect(made.callbacks.onTabSwitched).not.toHaveBeenCalled();
+  }
+
+  it('leaves no tab when it closes while a tab left out for an opening is brought back', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    const second = make('leaf-2');
+    let fail: () => void = () => undefined;
+    jest.spyOn(first.manager as any, 'showProjectOfConversation')
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+        fail = () => reject(new Error('could not show the project'));
+      }));
+
+    const opening = first.manager.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+    await Promise.resolve();
+    await second.manager.restoreState({
+      openTabs: conversations.map(id => ({ tabId: `tab-${id.slice(-1)}`, conversationId: id })),
+      activeTabId: 'tab-b',
+    });
+    gate.stoppedId = 'conv-a';
+    fail();
+    await opening;
+
+    const { created } = await closeWhileMounting(second, gate, close);
+
+    expectNothingLeft(second, 'conv-a', created);
+    // Nothing holds it unseen: opened again, it gets one tab.
+    await first.manager.openConversation('conv-a', { preferNewTab: true });
+    expect(first.manager.getAllTabs().filter(tab => tab.conversationId === 'conv-a')).toHaveLength(1);
+  });
+
+  it('leaves no tab when it closes while a closed tab is brought back', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    gate.stoppedId = 'conv-a';
+
+    const restored = first.manager.restoreClosedTabs([{
+      tabId: 'tab-a', index: 0, title: 'Closed', wasActive: true, conversationId: 'conv-a',
+      draftModel: null, draftSettings: null, titleOverride: null, orchestratorMode: false,
+      projectId: null, inputValue: '',
+    }]);
+    const { created } = await closeWhileMounting(first, gate, close);
+
+    expect(await restored).toEqual([]);
+    expectNothingLeft(first, 'conv-a', created);
+  });
+
+  it('leaves no tab when it closes while an inbox answer opens one', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    gate.stoppedId = 'conv-a';
+
+    const opened = first.manager.openForInbox('conv-a');
+    const { created } = await closeWhileMounting(first, gate, close);
+
+    expect(await opened).toBeNull();
+    expectNothingLeft(first, 'conv-a', created);
+  });
+
+  it('leaves no tab when it closes while a conversation is opened in a new tab', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    gate.stoppedId = 'conv-a';
+
+    const opening = first.manager.openConversation('conv-a', { preferNewTab: true });
+    const { created } = await closeWhileMounting(first, gate, close);
+    await expect(opening).resolves.toBeUndefined();
+
+    expectNothingLeft(first, 'conv-a', created);
+  });
+
+  it('leaves no tab, and makes no blank one, when it closes while restoring', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    gate.stoppedId = 'conv-a';
+
+    const restoring = first.manager.restoreState({
+      openTabs: conversations.map(id => ({ tabId: `tab-${id.slice(-1)}`, conversationId: id })),
+      activeTabId: 'tab-a',
+    });
+    const { created } = await closeWhileMounting(first, gate, close);
+    await restoring;
+
+    expectNothingLeft(first, 'conv-a', created);
+    expect(mountedFor('conv-b')).toBe(0);
+    expect(mockCreateTab).not.toHaveBeenCalled();
+  });
+
+  it('brings a closed tab back here when the view holding it closes before it is shown', async () => {
+    const { gate, make, close } = setup();
+    const first = make('leaf-1');
+    const second = make('leaf-2');
+    gate.stoppedId = 'conv-a';
+    const mounting = second.manager.createTab('conv-a', 'tab-a2', { activate: false });
+
+    const restored = first.manager.restoreClosedTabs([{
+      tabId: 'tab-a', index: 0, title: 'Closed', wasActive: false, conversationId: 'conv-a',
+      draftModel: null, draftSettings: null, titleOverride: null, orchestratorMode: false,
+      projectId: null, inputValue: 'draft',
+    }]);
+    await closeWhileMounting(second, gate, close);
+    await mounting;
+
+    const tabs = await restored;
+    expect(tabs.map(tab => tab.id)).toEqual(['tab-a']);
+    expect(first.manager.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-a']);
+    expect(first.manager.getTab('tab-a')?.dom.inputEl.value).toBe('draft');
+    expect(second.manager.getAllTabs()).toEqual([]);
+  });
+
+  it('brings a closed tab back here when the mounting in the view holding it fails', async () => {
+    const { plugin, make } = setup();
+    const first = make('leaf-1');
+    const second = make('leaf-2');
+    let fail: () => void = () => undefined;
+    plugin.getConversationById.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      fail = () => reject(new Error('could not read it'));
+    }));
+    const mounting = second.manager.createTab('conv-a', 'tab-a2', { activate: false }).catch(() => null);
+    await Promise.resolve();
+
+    const restored = first.manager.restoreClosedTabs([{
+      tabId: 'tab-a', index: 0, title: 'Closed', wasActive: false, conversationId: 'conv-a',
+      draftModel: null, draftSettings: null, titleOverride: null, orchestratorMode: false,
+      projectId: null, inputValue: '',
+    }]);
+    await settle();
+    fail();
+    await mounting;
+
+    expect((await restored).map(tab => tab.id)).toEqual(['tab-a']);
+    expect(first.manager.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-a']);
+    expect(second.manager.getAllTabs()).toEqual([]);
+  });
+});
+
 describe('TabManager - Broadcast', () => {
   let manager: TabManager;
 
