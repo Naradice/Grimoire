@@ -899,7 +899,11 @@
           "notOpen": "L’élément n’est plus ouvert.",
           "invalid": "Écrivez une question de 2000 caractères au plus.",
           "gone": "La conversation n’existe plus."
-        }
+        },
+        "failedRegistrationsTitle": "{count} élément(s) en file d’attente n’ont pas pu être enregistrés",
+        "discard": "Supprimer",
+        "failedRegistrationRetryLabel": "Réessayer l’enregistrement de {question}",
+        "failedRegistrationDiscardLabel": "Supprimer l’enregistrement échoué de {question}"
       }
     }
   },

@@ -899,7 +899,11 @@
           "notOpen": "O item não está mais aberto.",
           "invalid": "Escreva uma pergunta com no máximo 2000 caracteres.",
           "gone": "A conversa não existe mais."
-        }
+        },
+        "failedRegistrationsTitle": "{count} item(ns) na fila não puderam ser registrados",
+        "discard": "Descartar",
+        "failedRegistrationRetryLabel": "Tentar registrar novamente {question}",
+        "failedRegistrationDiscardLabel": "Descartar registro falho de {question}"
       }
     }
   },

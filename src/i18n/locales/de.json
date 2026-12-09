@@ -899,7 +899,11 @@
           "notOpen": "Der Eintrag ist nicht mehr offen.",
           "invalid": "Schreibe eine Frage mit höchstens 2000 Zeichen.",
           "gone": "Die Unterhaltung gibt es nicht mehr."
-        }
+        },
+        "failedRegistrationsTitle": "{count} vorgemerkte Posteingangseinträge konnten nicht registriert werden",
+        "discard": "Verwerfen",
+        "failedRegistrationRetryLabel": "Registrierung für {question} erneut versuchen",
+        "failedRegistrationDiscardLabel": "Fehlgeschlagene Registrierung {question} verwerfen"
       }
     }
   },

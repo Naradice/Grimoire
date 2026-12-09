@@ -899,7 +899,11 @@
           "notOpen": "이 항목은 더 이상 열려 있지 않습니다.",
           "invalid": "2000자 이내로 질문을 쓰세요.",
           "gone": "대화가 더 이상 없습니다."
-        }
+        },
+        "failedRegistrationsTitle": "대기 중인 받은편지함 항목 {count}건을 등록하지 못했습니다",
+        "discard": "폐기",
+        "failedRegistrationRetryLabel": "{question} 등록 다시 시도",
+        "failedRegistrationDiscardLabel": "실패한 등록 {question} 폐기"
       }
     }
   },

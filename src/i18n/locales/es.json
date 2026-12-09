@@ -899,7 +899,11 @@
           "notOpen": "El elemento ya no está abierto.",
           "invalid": "Escribe una pregunta de 2000 caracteres como máximo.",
           "gone": "La conversación ya no existe."
-        }
+        },
+        "failedRegistrationsTitle": "No se pudieron registrar {count} elementos en cola",
+        "discard": "Descartar",
+        "failedRegistrationRetryLabel": "Reintentar registro de {question}",
+        "failedRegistrationDiscardLabel": "Descartar registro fallido de {question}"
       }
     }
   },

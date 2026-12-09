@@ -27,21 +27,106 @@ interface OutboxFileFormat {
   readonly entries: readonly WordstationOutboxEntry[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === 'string';
+}
+
+function isValidOrigin(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return isNonEmptyString(value.conversationId)
+    && isNonEmptyString(value.providerId)
+    && typeof value.threadTitle === 'string'
+    && isOptionalString(value.projectId)
+    && isOptionalString(value.roleNotePath)
+    && isOptionalString(value.parentConversationId);
+}
+
+function isValidOption(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return isNonEmptyString(value.id)
+    && isNonEmptyString(value.label)
+    && isOptionalString(value.description)
+    && (value.style === undefined || value.style === 'default' || value.style === 'primary' || value.style === 'danger');
+}
+
+function isValidLink(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (value.kind === 'url' || value.kind === 'obsidian-note')
+    && isNonEmptyString(value.label)
+    && isNonEmptyString(value.href)
+    && isOptionalString(value.vault)
+    && isOptionalString(value.file)
+    && isOptionalString(value.heading);
+}
+
+function isValidSource(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return isNonEmptyString(value.system)
+    && isNonEmptyString(value.key)
+    && isNonEmptyString(value.displayName)
+    && isRecord(value.ref)
+    && isOptionalString(value.url)
+    && isOptionalString(value.parentRef);
+}
+
+function isValidDeliverTo(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const validMode = value.mode === 'adapter' || value.mode === 'none';
+  const validAdapter = value.mode === 'adapter'
+    ? isNonEmptyString(value.adapter)
+    : isOptionalString(value.adapter);
+  const validTarget = value.target === undefined || isRecord(value.target);
+  const validGuarantee = value.idempotencyGuarantee === 'guaranteed'
+    || value.idempotencyGuarantee === 'best-effort'
+    || value.idempotencyGuarantee === 'none';
+  return validMode && validAdapter && validTarget && validGuarantee;
+}
+
+function isValidPayload(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (value.type === 'decision' || value.type === 'task')
+    && isNonEmptyString(value.question)
+    && typeof value.allowFreeform === 'boolean'
+    && isOptionalString(value.title)
+    && isOptionalNullableString(value.detail)
+    && isOptionalNullableString(value.dueAt)
+    && (value.dangerLevel === undefined || value.dangerLevel === 'normal' || value.dangerLevel === 'high')
+    && (value.options === undefined || (Array.isArray(value.options) && value.options.every(isValidOption)))
+    && (value.links === undefined || (Array.isArray(value.links) && value.links.every(isValidLink)))
+    && isValidSource(value.source)
+    && isValidDeliverTo(value.deliverTo);
+}
+
 function isOutboxEntry(value: unknown): value is WordstationOutboxEntry {
-  if (!value || typeof value !== 'object') return false;
-  const record = value as Record<string, unknown>;
-  const validState = record.state === undefined
-    || record.state === 'pending'
-    || record.state === 'failed';
-  return typeof record.localId === 'string'
-    && typeof record.idempotencyKey === 'string'
-    && typeof record.createdAt === 'number'
-    && typeof record.attempts === 'number'
+  if (!isRecord(value)) return false;
+  const validState = value.state === undefined
+    || value.state === 'pending'
+    || value.state === 'failed';
+  return isNonEmptyString(value.localId)
+    && isNonEmptyString(value.idempotencyKey)
+    && typeof value.createdAt === 'number'
+    && Number.isFinite(value.createdAt)
+    && typeof value.attempts === 'number'
+    && Number.isInteger(value.attempts)
+    && value.attempts >= 0
     && validState
-    && record.payload !== null
-    && typeof record.payload === 'object'
-    && record.origin !== null
-    && typeof record.origin === 'object';
+    && isOptionalString(value.lastErrorCode)
+    && isOptionalString(value.lastErrorMessage)
+    && (value.failedAt === undefined || (typeof value.failedAt === 'number' && Number.isFinite(value.failedAt)))
+    && isValidOrigin(value.origin)
+    && isValidPayload(value.payload);
 }
 
 /**

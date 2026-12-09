@@ -899,7 +899,11 @@
           "notOpen": "此项已不再开放。",
           "invalid": "请写一个不超过 2000 字的问题。",
           "gone": "对话已不存在。"
-        }
+        },
+        "failedRegistrationsTitle": "{count} 条排队中的收件箱条目无法注册",
+        "discard": "丢弃",
+        "failedRegistrationRetryLabel": "重试注册 {question}",
+        "failedRegistrationDiscardLabel": "丢弃失败的注册 {question}"
       }
     }
   },

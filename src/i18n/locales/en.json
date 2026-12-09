@@ -899,7 +899,11 @@
           "notOpen": "The item is no longer open.",
           "invalid": "Write a question of at most 2000 characters.",
           "gone": "The conversation is gone."
-        }
+        },
+        "failedRegistrationsTitle": "{count} queued inbox item(s) could not be registered",
+        "discard": "Discard",
+        "failedRegistrationRetryLabel": "Retry registering {question}",
+        "failedRegistrationDiscardLabel": "Discard failed registration {question}"
       }
     }
   },

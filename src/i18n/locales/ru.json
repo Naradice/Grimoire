@@ -899,7 +899,11 @@
           "notOpen": "Пункт больше не открыт.",
           "invalid": "Напишите вопрос не длиннее 2000 символов.",
           "gone": "Беседы больше нет."
-        }
+        },
+        "failedRegistrationsTitle": "Не удалось зарегистрировать {count} отложенных элементов",
+        "discard": "Удалить",
+        "failedRegistrationRetryLabel": "Повторить регистрацию {question}",
+        "failedRegistrationDiscardLabel": "Удалить неудачную регистрацию {question}"
       }
     }
   },

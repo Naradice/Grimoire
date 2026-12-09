@@ -8,7 +8,11 @@ import type {
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
-import type { InboxBackend, InboxChangeResult } from './InboxBackend';
+import type {
+  FailedInboxRegistration,
+  InboxBackend,
+  InboxChangeResult,
+} from './InboxBackend';
 import { summarizeChildInbox } from './inboxStatus';
 import type {
   InboxDeliveryError,
@@ -178,7 +182,9 @@ export class WordstationInboxStore implements InboxBackend {
     for (const entry of this.cache.values()) {
       result.push({ item: entry.item, updatedAt: entry.updatedAt });
     }
-    for (const pending of this.outbox.entries()) {
+    // Only pending (retrying) outbox items appear as open items; permanent 4xx
+    // failures are surfaced separately via `failedRegistrations()`.
+    for (const pending of this.outbox.pendingEntries()) {
       result.push({
         item: this.outbox.toInboxItem(pending),
         updatedAt: pending.createdAt,
@@ -196,6 +202,17 @@ export class WordstationInboxStore implements InboxBackend {
     return this.outbox.failedEntries();
   }
 
+  failedRegistrations(): readonly FailedInboxRegistration[] {
+    return this.outbox.failedEntries().map(entry => ({
+      id: entry.localId,
+      question: entry.payload.question,
+      threadTitle: entry.origin.threadTitle,
+      ...(entry.lastErrorCode ? { errorCode: entry.lastErrorCode } : {}),
+      ...(entry.lastErrorMessage ? { errorMessage: entry.lastErrorMessage } : {}),
+      failedAt: entry.failedAt ?? entry.createdAt,
+    }));
+  }
+
   /** Explicitly retries a permanently failed outbox entry. */
   async retryOutboxEntry(localId: string): Promise<boolean> {
     const reset = await this.outbox.retryFailed(localId);
@@ -205,16 +222,24 @@ export class WordstationInboxStore implements InboxBackend {
     return true;
   }
 
+  retryFailedRegistration(id: string): Promise<boolean> {
+    return this.retryOutboxEntry(id);
+  }
+
   /** Explicitly discards an outbox entry (e.g. a permanently failed registration). */
   async discardOutboxEntry(localId: string): Promise<void> {
     await this.outbox.remove(localId);
     this.notify();
   }
 
+  discardFailedRegistration(id: string): Promise<void> {
+    return this.discardOutboxEntry(id);
+  }
+
   get(id: string): InboxItem | undefined {
     const cached = this.cache.get(id);
     if (cached) return cached.item;
-    const pending = this.outbox.entries().find(entry => entry.localId === id);
+    const pending = this.outbox.pendingEntries().find(entry => entry.localId === id);
     return pending ? this.outbox.toInboxItem(pending) : undefined;
   }
 

@@ -1005,6 +1005,53 @@ describe('WordstationInboxStore', () => {
     }
   });
 
+  it('rejects nested-corrupt outbox entries with empty payload/partial origin, quarantines them, and allows subsequent register()', async () => {
+    const rawNestedCorrupt = JSON.stringify({
+      version: 1,
+      entries: [{
+        localId: 'pending_nested_corrupt',
+        idempotencyKey: 'grimoire-reg-nested-corrupt',
+        createdAt: 1700000000000,
+        attempts: 1,
+        payload: {},
+        origin: { conversationId: 'conv-1' },
+      }],
+    });
+    const adapter = createDurableInMemoryVaultAdapter({
+      [INBOX_REMOTE_OUTBOX_PATH]: rawNestedCorrupt,
+    });
+    const storage = new VaultDurableStorage(adapter);
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+      now: () => 1700000002222,
+    });
+    try {
+      await store.load();
+      expect(store.entries()).toHaveLength(0);
+      const unreadable = store.unreadable();
+      expect(unreadable).toHaveLength(1);
+      expect(unreadable[0]).toEqual({
+        id: 'remote-outbox-partial',
+        reason: 'corrupt',
+        path: `${INBOX_REMOTE_OUTBOX_QUARANTINE_DIR}/remote-outbox-partial-1700000002222.json`,
+      });
+      expect(adapter.files.get(unreadable[0].path)).toBe(rawNestedCorrupt);
+      expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(false);
+
+      // Registering a new item from the same conversation conv-1 must succeed without throwing
+      const reg = await store.register(
+        { kind: 'task', question: 'Follow-up after nested corruption' },
+        { conversationId: 'conv-1', providerId: 'claude', threadTitle: 'Conv 1' },
+        TODAY,
+      );
+      expect(reg).toMatchObject({ ok: true, id: 'itm_1', duplicate: false });
+    } finally {
+      store.dispose();
+    }
+  });
+
   it('retains permanent 4xx outbox entries as failed instead of deleting them and supports explicit retry/discard', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
@@ -1038,8 +1085,17 @@ describe('WordstationInboxStore', () => {
         lastErrorMessage: 'Invalid item payload',
         failedAt: 1700000005555,
       });
-      // Still visible in entries()
-      expect(store.get(reg.id)).toBeDefined();
+      // Permanently failed entries are NOT mixed into normal open items; they are surfaced via failedRegistrations()
+      expect(store.get(reg.id)).toBeUndefined();
+      expect(store.entries()).toHaveLength(0);
+      expect(store.failedRegistrations()).toEqual([{
+        id: reg.id,
+        question: 'Permanent 4xx test',
+        threadTitle: ORIGIN.threadTitle,
+        errorCode: 'VALIDATION_ERROR',
+        errorMessage: 'Invalid item payload',
+        failedAt: 1700000005555,
+      }]);
 
       // Automatic flushOutbox skips permanently failed entries
       const postCountBefore = server.requests.filter(r => r.method === 'POST' && r.url === '/api/v1/items').length;
@@ -1047,9 +1103,10 @@ describe('WordstationInboxStore', () => {
       expect(server.requests.filter(r => r.method === 'POST' && r.url === '/api/v1/items').length).toBe(postCountBefore);
 
       // Explicit retry resets to pending and succeeds when server accepts it
-      const retried = await store.retryOutboxEntry(reg.id);
+      const retried = await store.retryFailedRegistration(reg.id);
       expect(retried).toBe(true);
       expect(store.failedOutboxEntries()).toHaveLength(0);
+      expect(store.failedRegistrations()).toHaveLength(0);
       expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(false);
       expect(server.itemCount()).toBe(1);
     } finally {

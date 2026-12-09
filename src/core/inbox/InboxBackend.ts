@@ -17,6 +17,16 @@ export type InboxChangeResult =
   | { readonly ok: true; readonly item: InboxItem }
   | { readonly ok: false; readonly reason: 'not-found' | 'not-open' | 'invalid' | 'unavailable'; readonly message: string };
 
+/** An outbound registration that failed permanently (e.g. 4xx) and needs explicit retry or discard. */
+export interface FailedInboxRegistration {
+  readonly id: string;
+  readonly question: string;
+  readonly threadTitle: string;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly failedAt: number;
+}
+
 /**
  * Storage-neutral port for the human inbox.
  *
@@ -55,6 +65,13 @@ export interface InboxBackend {
   orphanConversation(conversationId: string): Promise<void>;
   sweep(): Promise<string[]>;
   childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome | Promise<InboxStatusOutcome>;
+
+  /** Permanently failed outbound registrations awaiting explicit user retry or discard. */
+  failedRegistrations?(): readonly FailedInboxRegistration[];
+  /** Explicitly retries a permanently failed outbound registration. */
+  retryFailedRegistration?(id: string): Promise<boolean>;
+  /** Explicitly discards a permanently failed outbound registration. */
+  discardFailedRegistration?(id: string): Promise<void>;
 
   /** Releases timers and network connections on plugin unload or backend switch. */
   dispose?(): void;

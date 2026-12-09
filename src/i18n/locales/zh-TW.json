@@ -899,7 +899,11 @@
           "notOpen": "此項已不再開放。",
           "invalid": "請寫一個不超過 2000 字的問題。",
           "gone": "對話已不存在。"
-        }
+        },
+        "failedRegistrationsTitle": "{count} 筆排隊中的收件匣項目無法註冊",
+        "discard": "捨棄",
+        "failedRegistrationRetryLabel": "重試註冊 {question}",
+        "failedRegistrationDiscardLabel": "捨棄失敗的註冊 {question}"
       }
     }
   },

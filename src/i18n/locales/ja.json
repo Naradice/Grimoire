@@ -899,7 +899,11 @@
           "notOpen": "この項目はもう開いていません。",
           "invalid": "2000 字までの質問を書いてください。",
           "gone": "会話がもうありません。"
-        }
+        },
+        "failedRegistrationsTitle": "送信待ちの受信箱項目 {count} 件の登録に失敗しました",
+        "discard": "破棄",
+        "failedRegistrationRetryLabel": "{question} の登録を再試行",
+        "failedRegistrationDiscardLabel": "失敗した登録 {question} を破棄"
       }
     }
   },
