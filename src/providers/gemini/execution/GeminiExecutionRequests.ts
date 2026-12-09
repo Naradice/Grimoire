@@ -79,6 +79,7 @@ export class GeminiExecutionRequests {
   private readonly pending = new Map<string, GeminiExecutionRequest>();
   private readonly startups = new Map<string, ManagedAcpLaunchInvocation>();
   private readonly dynamics = new Map<string, GeminiAcpDynamicConfig>();
+  /** The Grimoire tool session release of each conversation, keyed as registered. */
   private readonly cleanups = new Map<string, () => void>();
 
   constructor(
@@ -131,20 +132,29 @@ export class GeminiExecutionRequests {
     }
     const mcpServers = toAcpMcpServers([...environment.mcpServers]);
     const sessionKey = request.scopeKey ?? requestRef;
+    let toolsOffered = false;
     if (request.capabilities && environment.grimoireMcpServer) {
       const tools = getGrimoireToolDefinitions(request.capabilities);
       if (tools.length > 0) {
-        await environment.grimoireMcpServer.start();
-        const cleanup = environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities);
-        this.cleanups.set(requestRef, cleanup);
-        const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
-        mcpServers.push({
-          type: 'stdio',
-          name: config.name,
-          command: config.command,
-          args: [...config.args],
-          env: [],
-        });
+        // The tools are an extra: a server that cannot start (a port, the
+        // relay script) leaves this turn without them rather than failing it.
+        try {
+          await environment.grimoireMcpServer.start();
+          const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
+          // One registration per conversation: a later turn replaces it, so
+          // what is held does not grow with every turn.
+          this.cleanups.set(sessionKey, environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities));
+          mcpServers.push({
+            type: 'stdio',
+            name: config.name,
+            command: config.command,
+            args: [...config.args],
+            env: [],
+          });
+          toolsOffered = true;
+        } catch {
+          toolsOffered = false;
+        }
       }
     }
     const capabilityFingerprint = request.capabilities ? [
@@ -153,7 +163,7 @@ export class GeminiExecutionRequests {
       Boolean(request.capabilities.humanAsker),
       Boolean(request.capabilities.childInboxReader),
     ] : [];
-    const toolBlocks = request.capabilities && getGrimoireToolDefinitions(request.capabilities).length > 0
+    const toolBlocks = toolsOffered && request.capabilities
       ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities) }]
       : [];
     const extraBlocks = [
@@ -213,10 +223,10 @@ export class GeminiExecutionRequests {
     return dynamic;
   }
 
-  /** Releases invocation resources once the run can no longer retry them. */
-  release(requestRef: string): void {
-    this.cleanups.get(requestRef)?.();
-    this.cleanups.delete(requestRef);
+  /** Releases the Grimoire tool session of a conversation (or of a request without one). */
+  release(sessionKey: string): void {
+    this.cleanups.get(sessionKey)?.();
+    this.cleanups.delete(sessionKey);
   }
 
   /** Drops everything held for turns that will never dispatch. */

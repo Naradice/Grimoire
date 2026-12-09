@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -87,6 +87,17 @@ rl.on('line', (line) => {
 });
 `;
 
+/** Largest request body accepted, in bytes. */
+const MAX_BODY_BYTES = 1024 * 1024;
+
+/** Compares two secrets without leaking, through timing, where they differ. */
+function sameSecret(given: string | null | undefined, expected: string): boolean {
+  if (typeof given !== 'string') return false;
+  const a = Buffer.from(given, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
@@ -102,6 +113,7 @@ export class GrimoireMcpServer {
   private readonly cleanupTimers = new Set<number>();
   private startPromise: Promise<void> | null = null;
   private proxyScriptPath: string | null = null;
+  private proxyScriptDirs: string[] = [];
 
   /** Whether the server is currently listening. */
   get isRunning(): boolean {
@@ -135,19 +147,45 @@ export class GrimoireMcpServer {
     };
   }
 
-  /** Gets or creates the local stdio relay script for CLI clients. */
+  /**
+   * Gets or creates the local stdio relay script for CLI clients.
+   *
+   * The script is run by node, so it is written to a fresh folder with a
+   * random name (`mkdtemp`), created only by this, and checked to still hold
+   * what was written each time it is handed out: one someone else wrote or
+   * changed is never run. A write that fails throws rather than hand out a path
+   * to whatever is there.
+   */
   private ensureProxyScript(): string {
-    if (this.proxyScriptPath && existsSync(this.proxyScriptPath)) {
+    if (this.proxyScriptPath && this.proxyScriptIntact(this.proxyScriptPath)) {
       return this.proxyScriptPath;
     }
-    const scriptPath = join(tmpdir(), 'grimoire-mcp-stdio-proxy.cjs');
-    try {
-      writeFileSync(scriptPath, PROXY_SCRIPT_CONTENT, { encoding: 'utf8' });
-    } catch {
-      // Best-effort write
-    }
+    const dir = mkdtempSync(join(tmpdir(), 'grimoire-mcp-'));
+    this.proxyScriptDirs.push(dir);
+    const scriptPath = join(dir, 'stdio-proxy.cjs');
+    writeFileSync(scriptPath, PROXY_SCRIPT_CONTENT, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     this.proxyScriptPath = scriptPath;
     return scriptPath;
+  }
+
+  private proxyScriptIntact(scriptPath: string): boolean {
+    try {
+      return readFileSync(scriptPath, 'utf8') === PROXY_SCRIPT_CONTENT;
+    } catch {
+      return false;
+    }
+  }
+
+  private removeProxyScripts(): void {
+    for (const dir of this.proxyScriptDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // A CLI may still hold it open on Windows; it is in the temp folder.
+      }
+    }
+    this.proxyScriptDirs = [];
+    this.proxyScriptPath = null;
   }
 
   /** Gets the stdio MCP server configuration object for a specific session. */
@@ -203,23 +241,43 @@ export class GrimoireMcpServer {
     this.server = null;
     this.port = 0;
     this.startPromise = null;
+    this.removeProxyScripts();
 
     if (!server) return;
 
     return new Promise<void>((resolve) => {
       server.close(() => resolve());
+      // Open SSE streams would otherwise keep the close waiting.
+      server.closeAllConnections?.();
     });
   }
 
   private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+    // A page in a browser (an Origin header) or a name that resolves here by
+    // DNS rebinding (another Host) is never a CLI relay.
+    const host = req.headers.host ?? '';
+    if (req.headers.origin !== undefined || !this.isLoopbackHost(host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Forbidden' }));
+      return;
+    }
+    // The Host is checked above; the base is fixed so a bad one cannot throw here.
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Bad Request' }));
+      return;
+    }
 
     // Validate authorization
     const authHeader = req.headers.authorization;
     const tokenQuery = url.searchParams.get('token');
-    const isAuthorized =
-      (authHeader && authHeader === `Bearer ${this.authToken}`) ||
-      tokenQuery === this.authToken;
+    const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length)
+      : null;
+    const isAuthorized = sameSecret(bearer, this.authToken) || sameSecret(tokenQuery, this.authToken);
 
     if (!isAuthorized) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -264,21 +322,51 @@ export class GrimoireMcpServer {
         ? req.headers['x-grimoire-session']
         : '');
 
-    let body = '';
-    req.setEncoding('utf8');
-    req.on('data', chunk => {
-      body += chunk;
-      // Cap at 1MB
-      if (body.length > 1024 * 1024) {
-        res.writeHead(413, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Payload Too Large' }));
-        req.destroy();
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      this.refuseTooLarge(req, res);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let refused = false;
+    req.on('data', (chunk: Buffer) => {
+      if (refused) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        refused = true;
+        this.refuseTooLarge(req, res);
+        return;
       }
+      chunks.push(chunk);
     });
 
     req.on('end', () => {
-      void this.processRpcPayload(sessionId, body, res);
+      if (refused) return;
+      const body = Buffer.concat(chunks).toString('utf8');
+      this.processRpcPayload(sessionId, body, res).catch((error: unknown) => {
+        if (res.headersSent) {
+          res.end();
+          return;
+        }
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+        }));
+      });
     });
+  }
+
+  private refuseTooLarge(req: http.IncomingMessage, res: http.ServerResponse): void {
+    res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+    res.end(JSON.stringify({ error: 'Payload Too Large' }));
+    req.resume();
+  }
+
+  private isLoopbackHost(host: string): boolean {
+    return host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
   }
 
   private async processRpcPayload(
@@ -299,7 +387,8 @@ export class GrimoireMcpServer {
       return;
     }
 
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+      || typeof (payload as { method?: unknown }).method !== 'string') {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         jsonrpc: '2.0',
@@ -310,7 +399,17 @@ export class GrimoireMcpServer {
     }
 
     const rpc = payload as JsonRpcRequest;
-    const response = await this.handleRpcMethod(sessionId, rpc);
+    let response: Record<string, unknown> | undefined;
+    try {
+      response = await this.handleRpcMethod(sessionId, rpc);
+    } catch (error) {
+      // A tool that throws still gets an answer: the relay would wait forever.
+      response = {
+        jsonrpc: '2.0',
+        id: rpc.id ?? null,
+        error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
 
     if (response === undefined) {
       // Notification, no content response
@@ -383,6 +482,8 @@ export class GrimoireMcpServer {
       }
 
       default:
+        // A notification (no id) is never answered, whatever its method.
+        if (rpc.id === undefined && rpc.method.startsWith('notifications/')) return undefined;
         return {
           jsonrpc: '2.0',
           id,

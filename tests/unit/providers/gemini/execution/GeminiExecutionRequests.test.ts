@@ -231,4 +231,48 @@ describe('GeminiExecutionRequests', () => {
     ]);
     expect(withCaps.restartFingerprint).not.toBe(withoutCaps.restartFingerprint);
   });
+  it('runs the turn without the Grimoire tools when the local server cannot start (T-115)', async () => {
+    const mockMcpServer = {
+      start: jest.fn().mockRejectedValue(new Error('EACCES')),
+      registerSession: jest.fn().mockReturnValue(jest.fn()),
+      getMcpServerConfig: jest.fn(),
+    };
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+
+    const invocation = await store.resolve(store.reference({
+      prompt,
+      capabilities: { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } },
+    }));
+
+    expect(invocation.mcpServers).toEqual([]);
+    expect(JSON.stringify(invocation.prompt)).not.toContain('Grimoire In-Vault MCP Tools');
+    expect(mockMcpServer.registerSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps one session release per conversation, not one per turn (T-115)', async () => {
+    const releases: jest.Mock[] = [];
+    const mockMcpServer = {
+      start: jest.fn().mockResolvedValue(undefined),
+      registerSession: jest.fn(() => {
+        const release = jest.fn();
+        releases.push(release);
+        return release;
+      }),
+      getMcpServerConfig: jest.fn().mockReturnValue({
+        type: 'stdio' as const, name: 'grimoire', command: 'node', args: ['p.cjs', 'u'], env: [],
+      }),
+    };
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+    const capabilities = { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } };
+    for (let turn = 0; turn < 3; turn += 1) {
+      await store.resolve(store.reference({ prompt, capabilities, scopeKey: 'conv-1' }));
+    }
+    store.dispose();
+    // Only the live registration is released at dispose; the earlier ones were replaced.
+    expect(releases.map(release => release.mock.calls.length)).toEqual([0, 0, 1]);
+  });
 });

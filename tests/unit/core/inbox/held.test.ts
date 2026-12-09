@@ -111,6 +111,12 @@ describe('a thread\'s held answers and open items (§6.6)', () => {
     expect(threadHasOpenInboxItems(items, 'conv-1', 'open-1')).toBe(false);
     expect(threadHasOpenInboxItems(items, 'conv-2')).toBe(false);
   });
+
+  it('still counts another open item when the one just answered is left out (T-115)', () => {
+    const two = [...items, decision({ id: 'open-2' })];
+    expect(threadHasOpenInboxItems(two, 'conv-1', 'open-1')).toBe(true);
+    expect(threadHasOpenInboxItems(two, 'conv-1', 'open-2')).toBe(true);
+  });
 });
 
 describe('the message that carries several answers (§6.6)', () => {

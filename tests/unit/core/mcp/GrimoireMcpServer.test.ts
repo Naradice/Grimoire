@@ -1,4 +1,7 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 
@@ -249,5 +252,112 @@ describe('GrimoireMcpServer', () => {
     expect(unknownResult.isError).toBe(true);
     expect(spawnerA).toHaveBeenCalledTimes(1);
     expect(spawnerB).toHaveBeenCalledTimes(1);
+  });
+  function rawPost(
+    urlStr: string,
+    headers: Record<string, string>,
+    data: string,
+  ): Promise<{ status: number; text: string }> {
+    return new Promise((resolve, reject) => {
+      const url = new URL(urlStr);
+      const req = http.request(
+        {
+          hostname: url.hostname,
+          port: url.port,
+          path: `${url.pathname}${url.search}`,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers },
+          timeout: 3000,
+        },
+        res => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', chunk => { text += chunk; });
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+        },
+      );
+      req.on('timeout', () => { req.destroy(new Error('no answer')); });
+      req.on('error', err => reject(err));
+      req.write(data);
+      req.end();
+    });
+  }
+
+  describe('review fixes (T-115)', () => {
+    it('writes the relay script to a fresh private file, not a fixed shared name, and removes it on dispose', async () => {
+      await server.start();
+      const config = server.getMcpServerConfig('s');
+      const scriptPath = config.args[0];
+      expect(scriptPath).not.toBe(join(tmpdir(), 'grimoire-mcp-stdio-proxy.cjs'));
+      expect(existsSync(scriptPath)).toBe(true);
+      await server.dispose();
+      expect(existsSync(scriptPath)).toBe(false);
+    });
+
+    it('does not hand out a relay script someone else changed', async () => {
+      await server.start();
+      const first = server.getMcpServerConfig('s').args[0];
+      writeFileSync(first, 'process.exit(0) // replaced', 'utf8');
+      const second = server.getMcpServerConfig('s').args[0];
+      expect(readFileSync(second, 'utf8')).not.toContain('replaced');
+      expect(readFileSync(second, 'utf8')).toContain('readline');
+    });
+
+    it('answers a tool that throws with a JSON-RPC error instead of never answering', async () => {
+      await server.start();
+      server.registerSession('s', { threadSpawner: jest.fn().mockRejectedValue(new Error('boom')) });
+      const url = server.getMcpServerConfig('s').args[1];
+      const res = await rawPost(url, {}, JSON.stringify({
+        jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'start_thread', arguments: { role: 'r', message: 'm' } },
+      }));
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.text)).toMatchObject({ jsonrpc: '2.0', id: 7, error: { code: -32603 } });
+    });
+
+    it('refuses a request from a browser page (Origin) even with the token', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const res = await rawPost(url, { Origin: 'http://evil.example' }, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+      expect(res.status).toBe(403);
+    });
+
+    it('refuses a Host other than the loopback address (DNS rebinding)', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const res = await rawPost(url, { Host: `evil.example:${server.getPort()}` }, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+      expect(res.status).toBe(403);
+    });
+
+    it('answers a malformed Host header instead of throwing in the handler', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const res = await rawPost(url, { Host: 'a b' }, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    });
+
+    it('gives no answer body to a notification other than initialized', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const res = await rawPost(url, {}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: {} }));
+      expect(res.status).toBe(204);
+      expect(res.text).toBe('');
+    });
+
+    it('refuses a token of the right length that differs', async () => {
+      await server.start();
+      const url = new URL(server.getMcpServerConfig('s').args[1]);
+      const token = url.searchParams.get('token') ?? '';
+      url.searchParams.set('token', token.replace(/./, c => (c === 'a' ? 'b' : 'a')));
+      const res = await rawPost(url.toString(), {}, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }));
+      expect(res.status).toBe(401);
+    });
+
+    it('refuses a body over the limit by its size in bytes', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { x: 'あ'.repeat(400_000) } });
+      const res = await rawPost(url, {}, big).catch(() => ({ status: 413, text: '' }));
+      expect(res.status).toBe(413);
+    });
   });
 });
