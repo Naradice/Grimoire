@@ -31,6 +31,8 @@ export interface GeminiExecutionRequest {
   readonly onRefused?: (message: string) => void;
   /** Grimoire tool capabilities (ask_human, start_thread, etc.) for this turn */
   readonly capabilities?: GrimoireToolCapabilities;
+  /** Stable identifier for the calling tab or conversation, preventing cross-tab tool crosstalk */
+  readonly scopeKey?: string;
 }
 
 /**
@@ -128,13 +130,14 @@ export class GeminiExecutionRequests {
       this.dynamics.set(dynamicRef, request.dynamic);
     }
     const mcpServers = toAcpMcpServers([...environment.mcpServers]);
+    const sessionKey = request.scopeKey ?? requestRef;
     if (request.capabilities && environment.grimoireMcpServer) {
       const tools = getGrimoireToolDefinitions(request.capabilities);
       if (tools.length > 0) {
         await environment.grimoireMcpServer.start();
-        const cleanup = environment.grimoireMcpServer.registerSession(requestRef, request.capabilities);
+        const cleanup = environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities);
         this.cleanups.set(requestRef, cleanup);
-        const config = environment.grimoireMcpServer.getMcpServerConfig(requestRef);
+        const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
         mcpServers.push({
           type: 'stdio',
           name: config.name,

@@ -108,6 +108,7 @@ describe('a thread\'s held answers and open items (§6.6)', () => {
 
   it('knows whether the thread still has an open item', () => {
     expect(threadHasOpenInboxItems(items, 'conv-1')).toBe(true);
+    expect(threadHasOpenInboxItems(items, 'conv-1', 'open-1')).toBe(false);
     expect(threadHasOpenInboxItems(items, 'conv-2')).toBe(false);
   });
 });

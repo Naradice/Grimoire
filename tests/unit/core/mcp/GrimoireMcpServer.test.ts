@@ -179,4 +179,75 @@ describe('GrimoireMcpServer', () => {
     const result = res.body.result as { content: Array<{ type: string; text: string }> };
     expect(result.content[0]?.text).toContain('Registered inbox item inbox-item-99');
   });
+
+  it('strictly isolates sessions and prevents cross-tab tool crosstalk', async () => {
+    await server.start();
+    const sessionA = 'tab-parent-a';
+    const sessionB = 'tab-parent-b';
+
+    const spawnerA = jest.fn().mockResolvedValue({
+      ok: true,
+      threadId: 'child-a',
+      title: 'Task A',
+    });
+    const spawnerB = jest.fn().mockResolvedValue({
+      ok: true,
+      threadId: 'child-b',
+      title: 'Task B',
+    });
+
+    server.registerSession(sessionA, { threadSpawner: spawnerA });
+    server.registerSession(sessionB, { threadSpawner: spawnerB });
+
+    const configA = server.getMcpServerConfig(sessionA);
+    const configB = server.getMcpServerConfig(sessionB);
+
+    // Call from session A
+    const resA = await postJsonRpc(configA.args[1], {}, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'start_thread',
+        arguments: { role: 'Roles/Dev.md', message: 'Do work A' },
+      },
+    });
+
+    expect(resA.status).toBe(200);
+    expect(spawnerA).toHaveBeenCalledTimes(1);
+    expect(spawnerB).not.toHaveBeenCalled();
+
+    // Call from session B
+    const resB = await postJsonRpc(configB.args[1], {}, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'start_thread',
+        arguments: { role: 'Roles/Dev.md', message: 'Do work B' },
+      },
+    });
+
+    expect(resB.status).toBe(200);
+    expect(spawnerB).toHaveBeenCalledTimes(1);
+    expect(spawnerA).toHaveBeenCalledTimes(1);
+
+    // Unknown session cannot access other sessions' tools
+    const unknownUrl = configA.args[1].replace(sessionA, 'unknown-session');
+    const resUnknown = await postJsonRpc(unknownUrl, {}, {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'start_thread',
+        arguments: { role: 'Roles/Dev.md', message: 'Do work' },
+      },
+    });
+
+    expect(resUnknown.status).toBe(200);
+    const unknownResult = resUnknown.body.result as { isError?: boolean };
+    expect(unknownResult.isError).toBe(true);
+    expect(spawnerA).toHaveBeenCalledTimes(1);
+    expect(spawnerB).toHaveBeenCalledTimes(1);
+  });
 });

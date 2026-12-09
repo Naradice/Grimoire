@@ -21,8 +21,16 @@ export function heldInboxItems(items: readonly InboxItem[], conversationId: stri
 }
 
 /** Whether the thread still waits on the person for something it asked. */
-export function threadHasOpenInboxItems(items: readonly InboxItem[], conversationId: string): boolean {
-  return items.some(item => item.status === 'open' && item.origin.conversationId === conversationId);
+export function threadHasOpenInboxItems(
+  items: readonly InboxItem[],
+  conversationId: string,
+  excludingItemId?: string,
+): boolean {
+  return items.some(item => (
+    item.status === 'open' &&
+    item.origin.conversationId === conversationId &&
+    item.id !== excludingItemId
+  ));
 }
 
 function heldAt(item: InboxItem): number {

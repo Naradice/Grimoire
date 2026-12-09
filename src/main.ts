@@ -960,10 +960,10 @@ export default class GrimoirePlugin extends Plugin {
    * Sends what is held for the thread once nothing of it is open any more: its
    * last item was answered, dismissed or withdrawn (§6.6).
    */
-  sendHeldInboxAnswersIfAllAnswered(conversationId: string): Promise<void> {
+  sendHeldInboxAnswersIfAllAnswered(conversationId: string, excludingItemId?: string): Promise<void> {
     const delivery = this.inboxDelivery;
     if (!delivery) return Promise.resolve();
-    return delivery.sendHeldIfAllAnswered(conversationId).catch((error: unknown) => {
+    return delivery.sendHeldIfAllAnswered(conversationId, excludingItemId).catch((error: unknown) => {
       this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
     });
   }

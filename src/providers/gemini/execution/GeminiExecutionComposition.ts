@@ -416,6 +416,7 @@ export class GeminiExecution {
           }),
           ...(dynamic ? { dynamic } : {}),
           ...(capabilities ? { capabilities } : {}),
+          scopeKey: conversation?.id ?? geminiTab,
         });
       },
       /**

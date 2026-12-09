@@ -100,7 +100,6 @@ export class GrimoireMcpServer {
   private readonly authToken = randomBytes(16).toString('hex');
   private readonly sessions = new Map<string, GrimoireToolCapabilities>();
   private readonly cleanupTimers = new Set<number>();
-  private latestCapabilities: GrimoireToolCapabilities = {};
   private startPromise: Promise<void> | null = null;
   private proxyScriptPath: string | null = null;
 
@@ -123,7 +122,6 @@ export class GrimoireMcpServer {
    */
   registerSession(sessionId: string, capabilities: GrimoireToolCapabilities): () => void {
     this.sessions.set(sessionId, capabilities);
-    this.latestCapabilities = capabilities;
     return () => {
       // Delay deletion slightly so lingering or multi-turn tool calls on the same
       // retained CLI process can still resolve capabilities.
@@ -201,7 +199,6 @@ export class GrimoireMcpServer {
     }
     this.cleanupTimers.clear();
     this.sessions.clear();
-    this.latestCapabilities = {};
     const server = this.server;
     this.server = null;
     this.port = 0;
@@ -331,7 +328,7 @@ export class GrimoireMcpServer {
     rpc: JsonRpcRequest,
   ): Promise<Record<string, unknown> | undefined> {
     const id = rpc.id ?? null;
-    const capabilities = this.sessions.get(sessionId) ?? this.latestCapabilities;
+    const capabilities = this.sessions.get(sessionId) ?? {};
 
     switch (rpc.method) {
       case 'initialize':
