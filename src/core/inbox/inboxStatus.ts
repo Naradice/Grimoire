@@ -138,7 +138,8 @@ function talkLines(item: InboxItem, since: InboxCursor | undefined): string[] {
  * all of that talk (`id=n@<12 hex>`, `talkMark`), so an item changed again
  * later does not repeat it (T-094, T-098, T-101). Talk without a count is
  * shown in full again, so the count is kept for every child whose talk was
- * shown, as long as it still matches (T-102). Written as
+ * shown, as long as it still matches (T-102), and until the child is finished
+ * and passed (T-104, `cursorAt`). Written as
  * `<ms>;<id@revision,…>;<id=n@hash,…>`; the last part is left out when empty.
  */
 interface InboxCursor {
@@ -183,11 +184,20 @@ function parseCursor(since: InboxStatusCursorInput): InboxCursor | undefined {
  * The cursor after a reply whose newest change is `at`: every child at that
  * millisecond counts as seen; `shownTalk` is how much talk of each item the
  * parent has now been shown, kept while it still matches the item's talk.
+ *
+ * The count of a finished item (`isInboxItemFinished`) the cursor has passed
+ * (`updatedAt <= at`) is dropped: it was shown finished, and a finished item
+ * does not change again, so the count is never needed in the usual flow. The
+ * cursor then grows only with the children still in progress that have talk.
+ * One left for the next page keeps its count until that page shows it. If a
+ * dropped item changes after all (another device's copy), its talk is shown
+ * in full again: repeated, never lost (T-104).
  */
 function cursorAt(children: readonly InboxEntry[], at: number, shownTalk: ReadonlyMap<string, ShownTalk>): string {
   const marks = children.filter(entry => entry.updatedAt === at).map(seenMark).sort();
   const talk = children
     .flatMap(entry => {
+      if (entry.updatedAt <= at && isInboxItemFinished(entry.item)) return [];
       const shown = shownTalk.get(entry.item.id);
       const all = entry.item.clarifications ?? [];
       const keep = shown !== undefined && countStillHolds(all, shown);
