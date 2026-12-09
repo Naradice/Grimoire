@@ -313,7 +313,13 @@ export type ChatContentItem =
     subagentId?: string;
   }
   | { type: 'tool_output'; id: string; content: string }
-  | { type: 'notice'; content: string; level?: 'info' | 'warning' }
+  /**
+   * Something the person should know about the turn. `trace` is the quiet
+   * one: a line saying what Grimoire did on the person's behalf — a permission
+   * it allowed without asking — kept so it can be found afterwards, not raised
+   * as a warning.
+   */
+  | { type: 'notice'; content: string; level?: 'info' | 'warning' | 'trace' }
   | {
     type: 'usage';
     usage: UsageInfo;

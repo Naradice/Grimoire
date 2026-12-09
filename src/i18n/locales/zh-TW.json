@@ -920,6 +920,7 @@
     "display": "顯示",
     "conversations": "對話",
     "content": "內容",
+    "permissions": "權限",
     "input": "輸入",
     "diagnostics": "診斷",
     "setup": "設定",
@@ -1166,6 +1167,12 @@
     "humanInboxNotice": {
       "name": "收件匣有新項目時通知",
       "desc": "當收件匣檢視不在視野中時，如有執行緒向你提問則顯示通知。預設關閉：執行緒多時通知也會很多。"
+    },
+    "autoApprovePermissions": {
+      "name": "自動允許所有權限請求",
+      "desc": "預設關閉。開啟後，僅在自動核准模式下，Grimoire 會直接允許 Claude Code 與 Gemini CLI 仍然發出的權限請求，而不顯示它們。刪除、指令以及對外部服務的請求都將在無人查看的情況下執行，包括 Claude Code 自身安全檢查會攔下的操作。安全模式與計畫模式仍會詢問，向你提出的問題絕不會被代為回答。以此方式允許的每個請求都會在聊天中留下一行紀錄。",
+      "confirm": "在自動核准模式下允許所有權限請求？Claude Code 與 Gemini CLI 將在不詢問你的情況下刪除檔案、執行指令並向外部服務傳送資料，包括 Claude Code 自身安全檢查會攔下的操作。只在可以承受失誤的地方開啟。",
+      "confirmButton": "開啟"
     },
     "tabBarPosition": {
       "name": "標籤列位置",

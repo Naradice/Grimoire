@@ -1,4 +1,5 @@
 import type { ChatTurnMetadata } from '@/core/runtime/types';
+import { describeAutoApproval } from '@/core/security/autoApproval';
 import type { StreamChunk } from '@/core/types';
 import { AcpSessionUpdateNormalizer } from '@/providers/acp/AcpSessionUpdateNormalizer';
 import { buildAcpUsageInfo } from '@/providers/acp/buildAcpUsageInfo';
@@ -41,6 +42,12 @@ export interface GeminiContentPresenterPorts {
   readonly onCost?: (cost: AcpUsageUpdate['cost']) => void;
   /** The mode the session switched to, which the user may not have chosen. */
   readonly onCurrentMode?: (modeId: string) => void;
+  /**
+   * The session would not take the mode the toolbar asked for, and is still in
+   * the one it had. Answers with the toolbar's word for that mode, once the
+   * toolbar shows it, so the notice can say what the turn actually ran in.
+   */
+  readonly onModeRefused?: (requestedModeId: string) => 'normal' | 'full_access' | 'plan' | undefined;
   /**
    * What became of the saved session this dispatch tried to resume.
    *
@@ -165,7 +172,15 @@ export class GeminiContentPresenter {
       return [];
     }
     if (content?.kind === 'mode-refused' && content.modeId) {
-      return [presentRefusedMode(content.modeId, content.detail)];
+      const actual = this.ports.onModeRefused?.(content.modeId);
+      return [presentRefusedMode(content.modeId, content.detail, actual)];
+    }
+    if (content?.kind === 'permission-auto-approved' && content.toolName) {
+      return [{
+        type: 'notice',
+        level: 'trace',
+        content: describeAutoApproval(content.toolName, content.detail),
+      }];
     }
     if (content?.kind !== 'session-update' || !content.notification) {
       return [];
@@ -290,16 +305,35 @@ export class GeminiContentPresenter {
  * Auto-approve and the user never typed `yolo` — with the agent's own reason
  * behind it, which is the half that says what to do about it.
  */
-function presentRefusedMode(modeId: string, detail?: string): StreamChunk {
+function presentRefusedMode(
+  modeId: string,
+  detail?: string,
+  actual?: 'normal' | 'full_access' | 'plan',
+): StreamChunk {
   const asked = PERMISSION_LABELS[mapGeminiModeToGrimoire(modeId)];
+  const reason = detail ? `: ${trimSentence(detail)}.` : '.';
+  // Said in full because this is the one place the person learns why the
+  // toolbar moved: what the turn ran in, that Gemini will keep asking, and the
+  // two steps that make Auto-approve take — trusting the folder is Gemini's
+  // own setting, and the running Gemini process keeps the answer it started
+  // with until it is restarted.
+  const ranIn = actual
+    ? ` This turn ran in ${PERMISSION_LABELS[actual]}, and the toolbar now shows it: Gemini asks `
+      + 'before each action.'
+    : ' This turn ran in the mode the session was already in.';
+  const remedy = mapGeminiModeToGrimoire(modeId) === 'full_access'
+    ? ` To use ${asked}, trust this folder in Gemini CLI, restart Obsidian so Gemini starts again, `
+      + `and pick ${asked} again.`
+    : '';
   return {
     type: 'notice',
     level: 'warning',
-    content: detail
-      ? `Gemini did not switch to ${asked}: ${detail} This turn ran in the mode the session was `
-        + 'already in.'
-      : `Gemini did not switch to ${asked}. This turn ran in the mode the session was already in.`,
+    content: `Gemini did not switch to ${asked}${reason}${ranIn}${remedy}`,
   };
+}
+
+function trimSentence(text: string): string {
+  return text.trim().replace(/[.。]+$/, '');
 }
 
 /** The toolbar's own words for its three values. */

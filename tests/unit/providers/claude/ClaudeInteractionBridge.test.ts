@@ -263,4 +263,69 @@ describe('Claude interaction bridge', () => {
 
     expect(prepared.kind).toBe('approval');
   });
+  describe('the opt-in that lets Auto-approve allow every permission prompt (T-145)', () => {
+    /**
+     * The bridge is told only "may this be allowed without asking", which the
+     * composition answers from the mode *and* the setting together; here the
+     * two are put together the same way so the cases read as the person sees
+     * them.
+     */
+    function createOptedBridge(mode: PermissionMode, optedIn: boolean): ClaudeInteractionBridge {
+      return new ClaudeInteractionBridge({
+        permissionMode: () => mode,
+        resolveSdkPermissionMode: permissionMode => (
+          permissionMode === 'full_access' ? 'bypassPermissions' : 'default'
+        ),
+        autoApprovePermissions: () => mode === 'full_access' && optedIn,
+      });
+    }
+
+    it('allows the prompt Claude Code still raises in Auto-approve, once, and says so', async () => {
+      const bridge = createOptedBridge('full_access', true);
+
+      const prepared = await prepare(bridge, 'Bash', { command: 'rm -rf /c/tmp/work' });
+
+      // Allowed for this call only: no rule is written, so turning the setting
+      // off is the whole of undoing it.
+      expect(prepared).toEqual({
+        kind: 'resolved',
+        result: { behavior: 'allow', updatedInput: { command: 'rm -rf /c/tmp/work' } },
+        notice: 'Auto-approved `Bash`: `Run command: rm -rf /c/tmp/work`',
+      });
+    });
+
+    it('still asks with the setting off', async () => {
+      const prepared = await prepare(createOptedBridge('full_access', false), 'Bash', { command: 'ls' });
+
+      expect(prepared.kind).toBe('approval');
+    });
+
+    it('still asks in Safe and in Plan with the setting on', async () => {
+      for (const mode of ['normal', 'plan'] as const) {
+        const prepared = await prepare(createOptedBridge(mode, true), 'Bash', { command: 'ls' });
+
+        expect(prepared.kind).toBe('approval');
+      }
+    });
+
+    it('never answers a question or a plan for the person', async () => {
+      const bridge = createOptedBridge('full_access', true);
+
+      const question = await prepare(bridge, 'AskUserQuestion', {
+        questions: [{ question: 'Which one?', options: [{ label: 'A' }] }],
+      });
+      const plan = await prepare(bridge, 'ExitPlanMode', { plan: 'do it' });
+
+      expect(question.kind).toBe('question');
+      expect(plan.kind).toBe('plan-decision');
+    });
+
+    it('keeps refusing a tool outside the query allow-list', async () => {
+      const prepared = await prepare(createOptedBridge('full_access', true), 'Bash', {}, {
+        allowedTools: ['Read'],
+      });
+
+      expect(prepared).toMatchObject({ kind: 'resolved', result: { behavior: 'deny' } });
+    });
+  });
 });

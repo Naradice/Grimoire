@@ -617,6 +617,34 @@ describe('ClaudeExecutionBackend', () => {
     expect(resolveCalls).toBe(1);
   });
 
+  it('answers a permission the bridge resolved, opens nothing, and keeps its notice on the turn', async () => {
+    const fixture = createFixture({
+      interactionPrepare: async ({ toolInput }) => ({
+        kind: 'resolved',
+        result: { behavior: 'allow', updatedInput: { ...toolInput } },
+        notice: 'Auto-approved `Bash`: `Run command: ls`',
+      }),
+    });
+    const session = await createSession(fixture.backend);
+    const observed: ProviderExecutionEvent[] = [];
+    session.subscribe(event => observed.push(event));
+    session.createRun(request('1', 'default'));
+    await waitFor(() => fixture.query.received.length === 1);
+
+    const permission = await fixture.factory.inputs[0].canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      requestId: 'request-auto',
+      toolUseId: 'tool-auto',
+    });
+
+    expect(permission).toEqual({ behavior: 'allow', updatedInput: { command: 'ls' } });
+    expect(observed.some(event => event.event.kind === 'interaction-opened')).toBe(false);
+    expect(observed.map(event => event.event)).toContainEqual({
+      kind: 'provider-content',
+      payload: { type: 'grimoire_notice', content: 'Auto-approved `Bash`: `Run command: ls`' },
+    });
+  });
+
   it('preserves approval, question, and plan-exit interaction kinds as independent durable requests', async () => {
     const kinds = new Map([
       ['Write', 'approval' as const],

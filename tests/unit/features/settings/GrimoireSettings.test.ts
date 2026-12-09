@@ -9,10 +9,16 @@ import { providerCatalog } from '@/core/providers/ProviderCatalog';
 import { GrimoireSettingTab } from '@/features/settings/GrimoireSettings';
 import { setLocale, t } from '@/i18n/i18n';
 import type { Locale } from '@/i18n/types';
+import { confirm } from '@/shared/modals/ConfirmModal';
 import { showWhatsNewModal } from '@/shared/modals/WhatsNewModal';
 
 jest.mock('@/shared/modals/WhatsNewModal', () => ({
   showWhatsNewModal: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/shared/modals/ConfirmModal', () => ({
+  ...jest.requireActual('@/shared/modals/ConfirmModal'),
+  confirm: jest.fn(),
 }));
 
 jest.mock('@/app/changelog/source', () => ({
@@ -267,6 +273,79 @@ describe('GrimoireSettingTab general tab settings', () => {
 
     expect(plugin.settings.humanInboxNotice).toBe(true);
     expect(plugin.saveSettings).toHaveBeenCalled();
+  });
+
+  describe('auto-approving every permission prompt (T-145)', () => {
+    const findInput = (el: any): any => (String(el.tagName).toUpperCase() === 'INPUT'
+      ? el
+      : (el.children ?? []).map(findInput).find(Boolean));
+
+    function render(overrides: Record<string, any> = {}): { plugin: any; toggle: any; row: any } {
+      const plugin = createSettingsPlugin(overrides);
+      const tab = new GrimoireSettingTab({ hotkeyManager: {} } as any, plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+      (tab as any).renderGeneralTab(container);
+      const row = container.querySelectorAll('.setting-item')
+        .find((item: any) => collectText(item).includes('Auto-approve every permission prompt'));
+      return { plugin, row, toggle: row ? findInput(row) : undefined };
+    }
+
+    async function flush(): Promise<void> {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    }
+
+    beforeEach(() => {
+      (confirm as jest.Mock).mockReset();
+    });
+
+    it('is off by default and says what it lets through', () => {
+      const { row, toggle } = render();
+
+      expect(DEFAULT_GRIMOIRE_SETTINGS.autoApprovePermissions).toBe(false);
+      expect(toggle.checked).toBe(false);
+      const text = collectText(row);
+      expect(text).toContain('only in the Auto-approve mode');
+      expect(text).toContain("Claude Code's own safety check");
+      expect(text).toContain('never answered for you');
+    });
+
+    it('turns on only after the person confirms', async () => {
+      (confirm as jest.Mock).mockResolvedValue(true);
+      const { plugin, toggle } = render();
+
+      toggle.checked = true;
+      toggle.dispatchEvent('change');
+      await flush();
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect((confirm as jest.Mock).mock.calls[0][1]).toContain("Claude Code's own safety check");
+      expect(plugin.settings.autoApprovePermissions).toBe(true);
+      expect(plugin.saveSettings).toHaveBeenCalled();
+    });
+
+    it('stays off when the confirmation is cancelled', async () => {
+      (confirm as jest.Mock).mockResolvedValue(false);
+      const { plugin, toggle } = render();
+
+      toggle.checked = true;
+      toggle.dispatchEvent('change');
+      await flush();
+
+      expect(plugin.settings.autoApprovePermissions).toBe(false);
+      expect(toggle.checked).toBe(false);
+    });
+
+    it('turns off without asking', async () => {
+      const { plugin, toggle } = render({ autoApprovePermissions: true });
+
+      toggle.checked = false;
+      toggle.dispatchEvent('change');
+      await flush();
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(plugin.settings.autoApprovePermissions).toBe(false);
+    });
   });
 
   it('renders the debug logging toggle in the Advanced General section', () => {

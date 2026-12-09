@@ -246,4 +246,46 @@ describe('Gemini content presenter', () => {
     }));
     expect(presenter.consumeTurnMetadata()).toEqual({});
   });
+  describe('Auto-approve that did not take, and permissions allowed without asking (T-145)', () => {
+    it('moves the toolbar to the mode the session is in and says why, with the way out', () => {
+      const refused: string[] = [];
+      const presenter = new GeminiContentPresenter({
+        displayModel: () => undefined,
+        onModeRefused: requested => {
+          refused.push(requested);
+          return 'normal';
+        },
+      });
+
+      const chunks = presenter.present({
+        kind: 'mode-refused',
+        modeId: 'yolo',
+        detail: 'Cannot enable privileged approval modes in an untrusted folder.',
+      } satisfies GeminiContentPayload);
+
+      expect(refused).toEqual(['yolo']);
+      expect(chunks).toEqual([{
+        type: 'notice',
+        level: 'warning',
+        content: 'Gemini did not switch to Auto-approve: Cannot enable privileged approval modes in '
+          + 'an untrusted folder. This turn ran in Safe, and the toolbar now shows it: Gemini asks '
+          + 'before each action. To use Auto-approve, trust this folder in Gemini CLI, restart '
+          + 'Obsidian so Gemini starts again, and pick Auto-approve again.',
+      }]);
+    });
+
+    it('draws an allowed permission as a quiet line', () => {
+      const { presenter } = createPresenter();
+
+      expect(presenter.present({
+        kind: 'permission-auto-approved',
+        toolName: 'execute',
+        detail: 'rm -rf build',
+      } satisfies GeminiContentPayload)).toEqual([{
+        type: 'notice',
+        level: 'trace',
+        content: 'Auto-approved `execute`: `rm -rf build`',
+      }]);
+    });
+  });
 });

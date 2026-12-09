@@ -920,6 +920,7 @@
     "display": "Exibição",
     "conversations": "Conversas",
     "content": "Conteúdo",
+    "permissions": "Permissões",
     "input": "Entrada",
     "diagnostics": "Diagnóstico",
     "setup": "Configuração",
@@ -1166,6 +1167,12 @@
     "humanInboxNotice": {
       "name": "Avisar sobre novos itens na caixa de entrada",
       "desc": "Mostra um aviso quando uma thread pergunta algo e a visualização da caixa de entrada não está à vista. Desativado por padrão: muitas threads, muitos avisos."
+    },
+    "autoApprovePermissions": {
+      "name": "Aprovar automaticamente todos os pedidos de permissão",
+      "desc": "Desativado por padrão. Quando ativado, e apenas no modo de aprovação automática, o Grimoire permite os pedidos de permissão que o Claude Code e o Gemini CLI ainda fazem, sem mostrá-los. Exclusões, comandos e pedidos a serviços externos passam a ser executados sem ninguém olhar, incluindo os que a própria verificação de segurança do Claude Code interrompe. Seguro e Plano continuam perguntando, e perguntas para você nunca são respondidas por você. Cada pedido permitido assim deixa uma linha no chat.",
+      "confirm": "Permitir todos os pedidos de permissão no modo de aprovação automática? O Claude Code e o Gemini CLI vão excluir arquivos, executar comandos e enviar dados a serviços externos sem perguntar a você, incluindo o que a própria verificação de segurança do Claude Code interromperia. Ative apenas onde um erro for aceitável.",
+      "confirmButton": "Ativar"
     },
     "tabBarPosition": {
       "name": "Posição da barra de abas",

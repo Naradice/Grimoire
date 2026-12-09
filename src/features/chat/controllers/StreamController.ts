@@ -283,6 +283,12 @@ export class StreamController {
 
       case 'notice':
         this.flushPendingTools();
+        if (chunk.level === 'trace') {
+          // Small and in the transcript: a record of what was done without
+          // asking, not something to stop and read.
+          await this.appendText(`\n\n*${chunk.content}*`);
+          break;
+        }
         await this.appendText(`\n\n⚠️ **${chunk.level === 'warning'
           ? t('chat.ui.messages.noticeBlocked')
           : t('chat.ui.messages.noticeLabel')}:** ${chunk.content}`);

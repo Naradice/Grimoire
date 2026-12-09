@@ -509,6 +509,19 @@ describe('StreamController - Text Content', () => {
 
       expect(deps.state.currentTextContent).toContain('Blocked');
     });
+
+    it('appends a trace notice as a quiet line, not a warning (T-145)', async () => {
+      const msg = createTestMessage();
+      deps.state.currentTextEl = createMockEl();
+
+      await controller.handleStreamChunk(
+        { type: 'notice', content: 'Auto-approved `Bash`: `ls`', level: 'trace' },
+        msg
+      );
+
+      expect(deps.state.currentTextContent).toContain('*Auto-approved `Bash`: `ls`*');
+      expect(deps.state.currentTextContent).not.toContain('⚠️');
+    });
   });
 
   describe('context_compacted handling', () => {

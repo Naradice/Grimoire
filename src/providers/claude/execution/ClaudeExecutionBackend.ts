@@ -183,6 +183,12 @@ export interface ClaudePreparedInteraction {
 export interface ClaudeResolvedPermission {
   readonly kind: 'resolved';
   readonly result: PermissionResult;
+  /**
+   * The line the conversation keeps for an answer nobody was shown, where the
+   * policy is one the person should be able to find afterwards — the opt-in
+   * that lets Auto-approve allow every prompt.
+   */
+  readonly notice?: string;
 }
 
 export interface ClaudeInteractionBridge {
@@ -631,6 +637,9 @@ ExecutionRecoveryPort {
     if (prepared.kind === 'resolved') {
       // Answered by policy: no interaction is opened, so nothing has to be
       // shown, settled, or cancelled when the run ends.
+      if (prepared.notice) {
+        run.presentNotice(prepared.notice);
+      }
       return prepared.result;
     }
     validatePreparedInteraction(prepared);
@@ -2215,6 +2224,14 @@ class ClaudeExecutionRun implements ExecutionRun {
    * it derives, and sharing it would make the first reader hide the message
    * from the second.
    */
+  /** A quiet line in the turn, for something Grimoire did without asking. */
+  presentNotice(content: string): void {
+    if (this.terminal) {
+      return;
+    }
+    this.emit({ kind: 'provider-content', payload: { type: 'grimoire_notice', content } });
+  }
+
   presentMessage(message: SDKMessage): void {
     if (this.terminal) {
       return;

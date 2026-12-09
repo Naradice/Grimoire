@@ -17,6 +17,13 @@ export interface GeminiAcpDynamicConfigResolver {
 export type GeminiModeRefusedReporter = (input: {
   readonly modeId: string;
   readonly error: unknown;
+  readonly sessionId: string;
+}) => void;
+
+/** Told when the agent took the mode a turn asked for. */
+export type GeminiModeAppliedReporter = (input: {
+  readonly modeId: string;
+  readonly sessionId: string;
 }) => void;
 
 /**
@@ -53,6 +60,7 @@ export class GeminiAcpDynamicConfigApplier implements GeminiExecutionDynamicAppl
   constructor(
     private readonly resolver: GeminiAcpDynamicConfigResolver,
     private readonly onModeRefused?: GeminiModeRefusedReporter,
+    private readonly onModeApplied?: GeminiModeAppliedReporter,
   ) {}
 
   async apply(input: Parameters<GeminiExecutionDynamicApplier['apply']>[0]): Promise<void> {
@@ -100,11 +108,12 @@ export class GeminiAcpDynamicConfigApplier implements GeminiExecutionDynamicAppl
       // A session that took it is one a later refusal is worth reporting on
       // again — the folder can be trusted between turns.
       this.reportedSessions.delete(input.sessionId);
+      this.onModeApplied?.({ modeId, sessionId: input.sessionId });
     } catch (error) {
       if (input.signal.aborted) {
         throw error;
       }
-      this.onModeRefused?.({ modeId, error });
+      this.onModeRefused?.({ modeId, error, sessionId: input.sessionId });
       if (this.reportedSessions.has(input.sessionId)) {
         return;
       }

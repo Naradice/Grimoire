@@ -35,6 +35,12 @@ describe('ClaudeContentPresenter', () => {
     }))];
   }
 
+  it('draws a permission allowed without asking as a quiet line (T-145)', () => {
+    expect(presenter().present({ type: 'grimoire_notice', content: 'Auto-approved `Bash`: `ls`' }))
+      .toEqual([{ type: 'notice', level: 'trace', content: 'Auto-approved `Bash`: `ls`' }]);
+    expect(presenter().present({ type: 'grimoire_notice' })).toEqual([]);
+  });
+
   it('builds the plan panel from the task tools, because it holds the ledger', () => {
     const chunks = createAndAnswer(presenter());
 

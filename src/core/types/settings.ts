@@ -212,6 +212,17 @@ export interface GrimoireSettings {
 
   // Security
   permissionMode: PermissionMode;
+  /**
+   * Whether Auto-approve also answers the permission prompts a provider still
+   * raises, instead of showing them. Off by default.
+   *
+   * Only in the Auto-approve mode, and only permission prompts: a question for
+   * the person (Claude's `AskUserQuestion`, Gemini's `ask_user`, a plan to
+   * approve, the inbox) is never answered for them. On, a deletion or an
+   * outbound request the provider's own safety check stopped goes through with
+   * nobody looking — which is why it is opt-in and confirmed when turned on.
+   */
+  autoApprovePermissions: boolean;
 
   // Model & thinking (provider interprets values)
   model: string;
