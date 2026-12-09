@@ -5,6 +5,7 @@ import type {
   AskHumanArgs,
   AskHumanOutcome,
   ClarifyHumanRequestOutcome,
+  InboxStatusCursorInput,
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
@@ -492,14 +493,21 @@ export class WordstationInboxStore implements InboxBackend {
     return Promise.resolve([]);
   }
 
-  async childStatus(parentConversationId: string, since: number | undefined): Promise<InboxStatusOutcome> {
+  async childStatus(parentConversationId: string, since: InboxStatusCursorInput): Promise<InboxStatusOutcome> {
     const params = new URLSearchParams({
       sourceSystem: 'grimoire',
       parentRef: parentConversationId,
       limit: '30',
     });
     if (since !== undefined) {
-      params.set('sinceSeq', String(since));
+      const parsedSeq = typeof since === 'number'
+        ? since
+        : /^\d+$/.test(since.trim())
+          ? Number.parseInt(since.trim(), 10)
+          : undefined;
+      if (parsedSeq !== undefined && Number.isFinite(parsedSeq)) {
+        params.set('sinceSeq', String(parsedSeq));
+      }
     }
     const res = await this.http.request<WordstationChildStatusResponse>(
       'GET',

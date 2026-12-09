@@ -135,6 +135,12 @@ export interface InboxItem {
 export interface InboxEntry {
   readonly item: InboxItem;
   readonly updatedAt: number;
+  /**
+   * The record's revision. `inbox_status` puts it in its cursor to tell an
+   * item already shown at the cursor's millisecond from one changed again in
+   * that same millisecond (T-090). Absent, the item's id alone is used.
+   */
+  readonly revision?: number;
 }
 
 /** A record this build will not act on, listed with its path rather than dropped. */

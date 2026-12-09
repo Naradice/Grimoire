@@ -545,7 +545,7 @@ function createDelivererFor(
       ? [{
         getTabManager: () => ({
           getAllTabs: () => [options.tab!],
-          createTab: async () => options.tab!,
+          openForInbox: async () => options.tab!,
         }),
       }]
       : []),
@@ -901,7 +901,7 @@ describe('WordstationInboxStore', () => {
 
     const childStatus = await remote.childStatus('conv-pm-1', undefined);
     expect(childStatus.text).toContain(remoteReg.id);
-    expect(childStatus.cursor).toBeGreaterThan(0);
+    expect(Number(childStatus.cursor)).toBeGreaterThan(0);
 
     const wd = await remote.withdraw(remoteReg.id, ORIGIN.conversationId);
     expect(wd).toEqual({ ok: true, id: remoteReg.id });

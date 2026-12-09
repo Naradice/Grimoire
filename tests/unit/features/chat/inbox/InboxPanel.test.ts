@@ -75,7 +75,10 @@ function setup(entries: InboxEntry[], overrides: Partial<InboxPanelDeps> = {}) {
     openLink: jest.fn(),
     linkExists: link => link.startsWith('Notes/'),
     renderMarkdown: (markdown, el) => { el.textContent = markdown; },
-    seen: new Set<string>(),
+    seen: new Map<string, number>(),
+    now: () => 1000,
+    // Before every item the tests make, so each one came after the start.
+    startedAt: -1,
     ...overrides,
   };
   const panel = new InboxPanel(deps);
@@ -449,13 +452,36 @@ describe('InboxPanel', () => {
     const count = rootEl.querySelector('.grimoire-inbox-count')!;
 
     expect(count.getAttribute('aria-live')).toBe('polite');
-    expect(count.textContent).toBe('2 unanswered');
+    expect(count.textContent).toBe('2 unanswered · 2 new');
     expect([...rootEl.querySelectorAll('.grimoire-inbox-lane-heading')].map(el => el.textContent))
       .toEqual(['Vault1 open', 'Alpha1 open']);
 
     setEntries([entry(item('one'))]);
     expect(rootEl.querySelector('.grimoire-inbox-count')).toBe(count);
+    expect(count.textContent).toBe('1 unanswered · 1 new');
+
+    header(rootEl, 'one').click();
     expect(count.textContent).toBe('1 unanswered');
+  });
+
+  it('right after the start says nothing is new, then counts what comes after it (T-083)', () => {
+    const { rootEl, setEntries } = setup([entry(item('one')), entry(item('two'))], { startedAt: 100 });
+    const count = rootEl.querySelector('.grimoire-inbox-count')!;
+    const isUnread = (id: string) => rootEl.querySelector(`[data-item-id="${id}"]`)!.classList.contains('is-unread');
+
+    // There before the start: the rows keep their dot, the heading has no "new".
+    expect(count.textContent).toBe('2 unanswered');
+    expect(isUnread('one')).toBe(true);
+
+    setEntries([entry(item('one')), entry(item('two')), entry(item('three', { createdAt: 200 }))]);
+    expect(count.textContent).toBe('3 unanswered · 1 new');
+
+    setEntries([
+      entry(item('one', { clarifications: [{ by: 'thread', text: 'B skips the retry.', at: 300 }] })),
+      entry(item('two')),
+      entry(item('three', { createdAt: 200 })),
+    ]);
+    expect(count.textContent).toBe('3 unanswered · 2 new');
   });
 
   it('opens a row in place, as a labelled group of choices, and moves focus to the first choice', () => {
@@ -811,5 +837,86 @@ describe('InboxPanel', () => {
     discardBtn.click();
     await flush();
     expect(discardFailedRegistration).toHaveBeenCalledWith('pending_4xx_1');
+  });
+
+  describe('an explanation makes the row unread (docs/inbox-design.md §6.7, T-078)', () => {
+    const asked = item('one', { clarifications: [{ by: 'person', text: 'What is fail fast?', at: 900 }] });
+    const explained = {
+      ...asked,
+      clarifications: [...asked.clarifications!, { by: 'thread' as const, text: 'It stops at the first error.', at: 2000 }],
+    };
+    const isUnread = (rootEl: HTMLElement) => rootEl.querySelector('[data-item-id="one"]')!.classList.contains('is-unread');
+
+    it('marks the row unread and counts it when the thread explains, and read again once opened', () => {
+      const { rootEl, deps, setEntries } = setup([entry(asked)], { seen: new Map([['one', 950]]), now: () => 3000 });
+      expect(isUnread(rootEl)).toBe(false);
+
+      setEntries([entry(explained)]);
+
+      expect(isUnread(rootEl)).toBe(true);
+      expect(rootEl.querySelector('.grimoire-inbox-count')?.textContent).toBe('1 unanswered · 1 new');
+      expect(header(rootEl, 'one').getAttribute('aria-label')).toMatch(/^New\./);
+
+      header(rootEl, 'one').click();
+
+      expect(deps.seen.get('one')).toBe(3000);
+      expect(isUnread(rootEl)).toBe(false);
+      expect(rootEl.querySelector('.grimoire-inbox-count')?.textContent).toBe('1 unanswered');
+    });
+
+    it('does not mark the row unread for the person\'s own question', () => {
+      const { rootEl, setEntries } = setup([entry(item('one'))], { seen: new Map([['one', 500]]) });
+      setEntries([entry(asked)]);
+      expect(isUnread(rootEl)).toBe(false);
+      expect(rootEl.querySelector('.grimoire-inbox-count')?.textContent).toBe('1 unanswered');
+    });
+
+    it('marks an open card read again when the person works in it', () => {
+      const { rootEl, deps, setEntries } = setup([entry(asked)], { now: () => 1000 });
+      header(rootEl, 'one').click();
+      setEntries([entry(explained)]);
+      expect(isUnread(rootEl)).toBe(true);
+      expect(rootEl.querySelector('.grimoire-inbox-card')).not.toBeNull();
+
+      // Focus put back by the redraw is not reading; moving within the card is.
+      deps.now = () => 3000;
+      rootEl.querySelectorAll<HTMLElement>('.grimoire-inbox-card button[role="radio"]')[1].focus();
+
+      expect(deps.seen.get('one')).toBe(3000);
+      expect(isUnread(rootEl)).toBe(false);
+      expect(rootEl.querySelector('.grimoire-inbox-card')).not.toBeNull();
+    });
+
+    it('marks an open card read when the person closes it from its header (T-083)', () => {
+      const { rootEl, deps, setEntries } = setup([entry(asked)], { now: () => 1000 });
+      header(rootEl, 'one').click();
+      setEntries([entry(explained)]);
+      expect(isUnread(rootEl)).toBe(true);
+
+      deps.now = () => 3000;
+      header(rootEl, 'one').click();
+
+      expect(rootEl.querySelector('.grimoire-inbox-card')).toBeNull();
+      expect(deps.seen.get('one')).toBe(3000);
+      expect(isUnread(rootEl)).toBe(false);
+      expect(rootEl.querySelector('.grimoire-inbox-count')?.textContent).toBe('1 unanswered');
+    });
+
+    it('leaves held answers and Send N as they were (§6.6)', () => {
+      const dev = { conversationId: 'dev', providerId: 'claude', threadTitle: 'Developer' };
+      const heldAnswer = item('h1', {
+        status: 'answered',
+        answer: { optionId: 'a', answeredAt: 5 },
+        delivery: { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0, held: true },
+        origin: dev,
+      });
+      const { rootEl, deps, setEntries } = setup([entry(heldAnswer), entry({ ...asked, origin: dev })], { seen: new Map([['one', 950]]) });
+      setEntries([entry(heldAnswer), entry({ ...explained, origin: dev })]);
+
+      expect(rootEl.querySelector('.grimoire-inbox-held-label')?.textContent).toBe('Developer: 1 not sent yet');
+      expect(rootEl.querySelector('[data-item-id="h1"] button.grimoire-inbox-send-now')).not.toBeNull();
+      expect(deps.sendHeld).not.toHaveBeenCalled();
+      expect(deps.sendNow).not.toHaveBeenCalled();
+    });
   });
 });

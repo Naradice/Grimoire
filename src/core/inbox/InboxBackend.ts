@@ -2,6 +2,7 @@ import type {
   AskHumanArgs,
   AskHumanOutcome,
   ClarifyHumanRequestOutcome,
+  InboxStatusCursorInput,
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
@@ -64,7 +65,7 @@ export interface InboxBackend {
 
   orphanConversation(conversationId: string): Promise<void>;
   sweep(): Promise<string[]>;
-  childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome | Promise<InboxStatusOutcome>;
+  childStatus(parentConversationId: string, since: InboxStatusCursorInput): InboxStatusOutcome | Promise<InboxStatusOutcome>;
 
   /** Permanently failed outbound registrations awaiting explicit user retry or discard. */
   failedRegistrations?(): readonly FailedInboxRegistration[];

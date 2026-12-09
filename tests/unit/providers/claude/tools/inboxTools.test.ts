@@ -143,13 +143,22 @@ describe('the inbox tools', () => {
   });
 
   it('passes the cursor to inbox_status and returns its text and next cursor', async () => {
-    const reader = jest.fn(async () => ({ text: 'No change since 5.', cursor: 5 }));
+    const reader = jest.fn(async () => ({ text: 'No change since 5.', cursor: '5;item-0@2' }));
     const server = createGrimoireToolServer({ childInboxReader: reader }) as unknown as FakeServer;
 
-    const result = await toolNamed(server, 'inbox_status').handler({ since: 5 });
+    const result = await toolNamed(server, 'inbox_status').handler({ since: '5;item-0@2' });
+
+    expect(reader).toHaveBeenCalledWith('5;item-0@2');
+    expect(result.content[0].text).toBe('No change since 5.\ncursor: 5;item-0@2');
+  });
+
+  it('still passes an older build\'s numeric cursor to inbox_status (T-090)', async () => {
+    const reader = jest.fn(async () => ({ text: 'No change since 5.', cursor: '5;' }));
+    const server = createGrimoireToolServer({ childInboxReader: reader }) as unknown as FakeServer;
+
+    await toolNamed(server, 'inbox_status').handler({ since: 5 });
 
     expect(reader).toHaveBeenCalledWith(5);
-    expect(result.content[0].text).toBe('No change since 5.\ncursor: 5');
   });
 
   it('adds an explanation to an open item with clarify_human_request, in a short description (§6.7)', async () => {

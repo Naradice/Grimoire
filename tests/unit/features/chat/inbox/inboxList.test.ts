@@ -4,9 +4,11 @@ import {
   countCollapsed,
   countHeld,
   countUnanswered,
+  countUnread,
   inboxRowState,
   isInboxItemAwaitingDelivery,
   isInboxItemListed,
+  isInboxItemUnread,
 } from '@/features/chat/inbox/inboxList';
 
 const TODAY = '2026-12-07';
@@ -231,5 +233,62 @@ describe('held answers in the list (docs/inbox-design.md §6.6)', () => {
       { conversationId: 'qa', threadTitle: 'QA', count: 1 },
       { conversationId: 'dev', threadTitle: 'Developer', count: 2 },
     ]);
+  });
+});
+
+describe('unread items (docs/inbox-design.md §6.7, T-078)', () => {
+  const explained = (id: string, at: number) => item(id, {
+    clarifications: [
+      { by: 'person', text: 'What is B?', at: at - 10 },
+      { by: 'thread', text: 'B skips the retry.', at },
+    ],
+  });
+
+  it('is unread while open and never opened, read once opened', () => {
+    expect(isInboxItemUnread(item('a'), new Map())).toBe(true);
+    expect(isInboxItemUnread(item('a'), new Map([['a', 5]]))).toBe(false);
+  });
+
+  it('is unread again when the thread explains after the person last opened it', () => {
+    expect(isInboxItemUnread(explained('a', 100), new Map([['a', 50]]))).toBe(true);
+    expect(isInboxItemUnread(explained('a', 100), new Map([['a', 150]]))).toBe(false);
+  });
+
+  it('is not made unread by the person\'s own question', () => {
+    const asked = item('a', { clarifications: [{ by: 'person', text: 'What is B?', at: 100 }] });
+    expect(isInboxItemUnread(asked, new Map([['a', 50]]))).toBe(false);
+  });
+
+  it('is never unread once it is not open', () => {
+    expect(isInboxItemUnread({ ...explained('a', 100), status: 'answered' }, new Map())).toBe(false);
+  });
+
+  it('counts the unread items', () => {
+    expect(countUnread([
+      item('new'),
+      explained('explained', 100),
+      item('read'),
+      { ...item('done'), status: 'withdrawn' },
+    ], new Map([['explained', 50], ['read', 50]]), -1)).toBe(2);
+  });
+
+  it('counts as new only what came after the start: a new item, or an explanation (T-083)', () => {
+    const START = 1000;
+    const before = (id: string) => item(id, { createdAt: 10 });
+    const explainedBefore = (id: string, at: number) => ({ ...explained(id, at), createdAt: 10 });
+    const count = (value: InboxItem, readAt: ReadonlyMap<string, number> = new Map()) => countUnread([value], readAt, START);
+
+    // There at the start and never opened: unread (the dot), but not new.
+    expect(isInboxItemUnread(before('old'), new Map())).toBe(true);
+    expect(count(before('old'))).toBe(0);
+    expect(count(explainedBefore('old', 500))).toBe(0);
+    // Created after the start.
+    expect(count(item('fresh', { createdAt: 1500 }))).toBe(1);
+    // There at the start, explained after it: new whether or not it was opened before.
+    expect(count(explainedBefore('later', 1500))).toBe(1);
+    expect(count(explainedBefore('later', 1500), new Map([['later', 1200]]))).toBe(1);
+    // Opened after the explanation: read.
+    expect(count(explainedBefore('later', 1500), new Map([['later', 1600]]))).toBe(0);
+    expect(count(item('fresh', { createdAt: 1500 }), new Map([['fresh', 1600]]))).toBe(0);
   });
 });

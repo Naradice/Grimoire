@@ -82,6 +82,7 @@ export class InboxView extends ItemView {
         void MarkdownRenderer.render(this.app, markdown, el, '', this);
       },
       seen: plugin.inboxSeen,
+      startedAt: plugin.inboxStartedAt,
     });
     this.panel.update();
     return Promise.resolve();

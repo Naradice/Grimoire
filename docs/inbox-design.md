@@ -329,10 +329,10 @@ pushed to it.
 |---|---|
 | Name | `mcp__grimoire__inbox_status`, read-only, same `grimoire` server |
 | Offered to | A thread that may start children (the same condition that offers `start_thread`: a role note whose frontmatter has `spawn:`). Not to every thread: a tool's description is context the model re-reads each turn, and a thread with no children has nothing to read. |
-| Arguments | `since` (optional number: the `cursor` the previous call returned; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
+| Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`, the newest change shown, the items already seen at that millisecond, and how much of an item's talk was already shown with a short hash of all that talk (T-094, T-098, T-101, T-102); an older build's bare number is still read, showing that millisecond again and all the talk of the items it selects; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
-| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`. At most 30 lines, then "N more; call again with this cursor". No `detail`, no links, no option descriptions: the child that asked has those. |
-| Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
+| Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations not yet shown to this cursor (§6.7, T-094). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond — so it may hold fewer, or in that rare case more (talk needs no care at the cut since T-102: it is never picked by time). No `detail`, no links, no option descriptions: the child that asked has those. |
+| Cost | A few dozen tokens per changed item, plus the cursor, which every reply carries — `No change since <cursor>.` too — and the next call passes back. The cursor is about 50 characters per child that has talk and is **not yet finished** (§6.7, T-104): a finished child's count is dropped once the cursor has passed it, so it does not grow with the record. That is the whole point against reading a note: the cost scales with what *changed* and what is still in progress, not with the size of the record. |
 | Effects | None. It does not mark anything read, does not deliver, does not touch the item. |
 
 Intended use: the PM calls it once each time it wakes for its own reasons (its watch cycle, a child's
@@ -675,6 +675,58 @@ not know the field reads the item as before (and drops the list at its next writ
 
 **On the row.** The card draws the talk under the material; the row's meta line ends with what came
 last: *You asked the thread* or *Explanation added* (design-system §11.6a).
+
+**Unread again (T-078).** The view keeps, in memory, when the person last opened each row; an
+explanation from the thread after that makes the row unread (the dot, "New." in its name) and counts
+it in the heading's "N new". Opening the row, moving focus within its open card, or closing the card
+reads it; focus put back by a redraw does not.
+
+**What the heading calls new (T-083).** Only what came after the plugin started: an item made after
+it, or one the thread explained after it, while unread. What was already waiting at the start keeps
+the dot on its row but is not counted, so the heading right after a start reads "5 unanswered", not
+"5 unanswered · 5 new". The person's own question never makes it unread. Nothing is saved
+for this, and nothing about held answers or their sending changes.
+
+**For the parent (T-078).** `inbox_status` puts the talk under the item's line, indented:
+`person asked|thread explained <UTC minute>Z: <text, one line, ≤ 120 chars>`, only what was said
+after the cursor — what the cursor has not counted as shown (below; until T-102 it was picked by
+time) — at most the last 4 per item with `(N earlier)` above them.
+Two writes can still share a millisecond, so the cursor also names the items (`id@revision`) it
+had seen at its millisecond: an item saved again in that millisecond — an explanation recorded
+right after the parent took the cursor — has a new revision and is shown on the next call, and
+one not changed again is not (T-090).
+Talk already shown is not shown again when its item changes later — a new explanation, or only a
+new status (T-094). Talk is only ever appended (`addInboxClarification`; nothing removes or reorders
+it), so the cursor counts, per item, how much talk it has shown (`id=n`) and the next call shows only
+what comes after. On one device that holds; across devices a sync conflict can replace the item's file
+with another copy whose talk differs — any of it, not only the last entry. So the count carries a
+short hash of all the talk it counted (`id=n@<12 hex digits>`: every entry's time, side and text, in
+order), and is used only while the item's first `n` entries still hash to it (T-098, T-101).
+Otherwise all of the item's talk is shown again — never picked by time, because talk from another
+copy can be timed before the cursor (`[A, B]` → `[X, B]` with X older than the cursor; T-102). The
+same holds for a count larger than the item's talk, a part it cannot read (one without a mark, from
+before T-098, or with T-098's `<at><p|t>` mark), and a cursor from an older build that names no
+count: said twice rather than lost, still within the 4 lines and `(N earlier)`. So the cursor keeps
+the count of every child whose talk it has shown, for as long as it still matches (it used to drop
+it once the cursor had moved past the talk; T-102), and an item changed later — answered, say —
+repeats none of it. A **finished** item (`isInboxItemFinished`: delivered, skipped, withdrawn,
+orphaned) does not change again, so its count is dropped once the cursor has passed it
+(`updatedAt <= cursor`), that is, once it has been shown finished; one the page cut leaves for the
+next page keeps its count until then (T-104). The cursor therefore grows by one short part
+(`<uuid>=<n>@<mark>`, about 50 characters) per child that has talk and is not yet finished — not per
+child that ever had talk. If a dropped item does change after all (another device's copy), all of its
+talk is shown again: repeated, never lost. The hash only tells one
+talk from another (48 bits, no secrecy): a chance match could hide new talk, but the odds are
+negligible. A part it cannot read is not passed on in the next cursor: it carries nothing that could
+be trusted, and dropping it can only repeat talk, never lose it.
+
+Limits that remain (T-102, not addressed): (1) another device's copy saved in the cursor's own
+millisecond with the **same revision** as the one already seen is not selected at all — the item,
+not only its talk, waits for its next change (`id@revision` assumes a revision is not reused).
+(2) Clocks that differ between devices: item selection is by `updatedAt`, so a copy written by a
+device whose clock runs behind can sort before the cursor and not be selected. (3) The same holds
+for another device's **older copy** coming back through sync with an `updatedAt` before the cursor:
+the item is not selected until it next changes (QA T-103).
 
 ## 7. Storage
 

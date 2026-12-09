@@ -54,7 +54,9 @@ class FakeChatView {
   getTabManager() {
     return {
       getAllTabs: () => this.tabs,
-      createTab: async (conversationId: string, _tabId: undefined, options: { activate: false }) => {
+      // As `TabManager.openForInbox` does: a tab of its own, not shown.
+      openForInbox: async (conversationId: string) => {
+        const options = { activate: false, bypassTabLimit: true };
         this.opened.push({ conversationId, options });
         return this.open(conversationId, { bound: false, activate: options.activate });
       },

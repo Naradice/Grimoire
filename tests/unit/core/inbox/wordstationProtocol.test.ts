@@ -213,7 +213,7 @@ describe('wordstationProtocol', () => {
 
   it('formats child-status responses with seq cursor', () => {
     const empty = formatWordstationChildStatus({ items: [], nextSeq: 7 }, 7);
-    expect(empty).toEqual({ text: 'No change since 7.', cursor: 7 });
+    expect(empty).toEqual({ text: 'No change since 7.', cursor: '7' });
 
     const populated = formatWordstationChildStatus({
       items: [{
@@ -231,7 +231,7 @@ describe('wordstationProtocol', () => {
     }, undefined);
     expect(populated).toEqual({
       text: 'itm_1 · Choose DB · answered · delivery delivered',
-      cursor: 12,
+      cursor: '12',
     });
   });
 

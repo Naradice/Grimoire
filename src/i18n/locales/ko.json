@@ -813,6 +813,7 @@
       "inbox": {
         "heading": "받은 편지함",
         "count": "답하지 않은 항목 {count}개",
+        "countUnread": "답하지 않은 항목 {count}개 · 새 항목 {unread}개",
         "laneCount": "{count}개 열림",
         "empty": "기다리고 있는 항목이 없습니다.",
         "notReady": "받은 편지함을 읽을 수 없습니다. 읽을 수 있게 되면 여기에 항목이 표시됩니다.",

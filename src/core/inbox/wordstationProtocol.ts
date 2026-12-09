@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { InboxStatusOutcome } from './askHuman';
+import type { InboxStatusCursorInput, InboxStatusOutcome } from './askHuman';
 import type {
   InboxAnswer,
   InboxDelivery,
@@ -394,13 +394,14 @@ export function mapWordstationErrorCodeToGrimoire(code: string): string {
 /** Formats wordstation `GET /api/v1/items/child-status` response as `InboxStatusOutcome`. */
 export function formatWordstationChildStatus(
   response: WordstationChildStatusResponse,
-  since: number | undefined,
+  since: InboxStatusCursorInput,
 ): InboxStatusOutcome {
   if (response.items.length === 0) {
     if (since !== undefined) {
-      return { text: `No change since ${since}.`, cursor: response.nextSeq || since };
+      const fallbackCursor = response.nextSeq > 0 ? String(response.nextSeq) : String(since);
+      return { text: `No change since ${since}.`, cursor: fallbackCursor };
     }
-    return { text: 'No inbox items from your threads.', cursor: response.nextSeq };
+    return { text: 'No inbox items from your threads.', cursor: String(response.nextSeq) };
   }
   const lines = response.items.map(item => [
     item.id,
@@ -410,7 +411,7 @@ export function formatWordstationChildStatus(
   ].join(' · '));
   return {
     text: lines.join('\n'),
-    cursor: response.nextSeq,
+    cursor: String(response.nextSeq),
   };
 }
 

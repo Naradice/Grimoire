@@ -813,6 +813,7 @@
       "inbox": {
         "heading": "Caixa de entrada",
         "count": "{count} sem resposta",
+        "countUnread": "{count} sem resposta · {unread} novos",
         "laneCount": "{count} abertos",
         "empty": "Nada está esperando por você.",
         "notReady": "Não foi possível ler a caixa de entrada. Os itens aparecerão aqui quando for possível.",
