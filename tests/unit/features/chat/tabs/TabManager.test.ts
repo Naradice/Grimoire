@@ -1632,6 +1632,93 @@ describe('TabManager - restoring in two views', () => {
     expect(holding([first, second], 'conv-b')).toBe(1);
   });
 
+  describe('a conversation left out for an opening under way (T-110)', () => {
+    async function settle(): Promise<void> {
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    function stopOpeningAtProject(manager: TabManager): { release: () => void; fail: () => void } {
+      const ends = { release: () => undefined as void, fail: () => undefined as void };
+      jest.spyOn(manager as any, 'showProjectOfConversation')
+        .mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+          ends.release = () => resolve();
+          ends.fail = () => reject(new Error('could not show the project'));
+        }));
+      return ends;
+    }
+
+    it('brings it back here, not shown, when that opening gives no tab', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true }).catch(() => undefined);
+      await Promise.resolve();
+      await second.restoreState(saved);
+      const shown = second.getActiveTabId();
+      stopped.fail();
+      await opening;
+      await settle();
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(second.getAllTabs().map(tab => tab.conversationId)).toEqual(['conv-a', 'conv-b']);
+      expect(second.getActiveTabId()).toBe(shown);
+    });
+
+    it('brings it back here when the opener had no tab to open it in', async () => {
+      const { first, second } = twoViews();
+      const stopped = stopOpeningAtProject(first);
+
+      // No preferNewTab and no tab in the first view: the opening ends with no tab.
+      const opening = first.openConversation('conv-a');
+      await Promise.resolve();
+      await second.restoreState(saved);
+      stopped.release();
+      await opening;
+      await settle();
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(second.getAllTabs().map(tab => tab.conversationId)).toContain('conv-a');
+    });
+
+    it('does not bring it back when that opening gives its tab', async () => {
+      const { first, second } = twoViews();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      const stopped = stopOpeningAtProject(first);
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true });
+      await Promise.resolve();
+      await second.restoreState(saved);
+      stopped.release();
+      await opening;
+      await settle();
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(first.getAllTabs().map(tab => tab.conversationId)).toContain('conv-a');
+      expect(second.getAllTabs().map(tab => tab.conversationId)).not.toContain('conv-a');
+    });
+
+    it('records it apart from a conversation another view holds', async () => {
+      const { first, second } = twoViews();
+      const plugin = (first as any).plugin;
+      plugin.recordDebugLog = jest.fn();
+      await first.restoreState({ openTabs: [{ tabId: 'tab-b', conversationId: 'conv-b' }], activeTabId: 'tab-b' });
+      const stopped = stopOpeningAtProject(first);
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true });
+      await Promise.resolve();
+      await second.restoreState(saved);
+      stopped.release();
+      await opening;
+
+      const reasons = plugin.recordDebugLog.mock.calls
+        .map(([entry]: any[]) => entry)
+        .filter((entry: any) => entry.event === 'tab.skipped')
+        .map((entry: any) => [entry.data.tabIndex, entry.data.reason]);
+      expect(reasons).toEqual([[0, 'opening_under_way'], [1, 'open_in_another_view']]);
+    });
+  });
+
   it('still restores a conversation whose tab in another view has closed', async () => {
     const { first, second } = twoViews();
     await first.restoreState(saved);
@@ -2167,6 +2254,48 @@ describe('TabManager - bringing back closed tabs in two views', () => {
     expect(holding([first, second], 'conv-a')).toBe(1);
     expect(restored.map(tab => tab.id)).toEqual(['tab-a']);
     expect(first.getActiveTabId()).toBe('tab-a');
+  });
+
+  it('shows the tab another view holds, rather than saying nothing (T-110)', async () => {
+    const { plugin, first, second } = twoViews();
+    await second.openConversation('conv-a', { preferNewTab: true });
+    const held = second.getAllTabs().find(tab => tab.conversationId === 'conv-a')!;
+    await second.createTab(null, 'tab-other', { activate: true });
+    expect(second.getActiveTabId()).toBe('tab-other');
+    plugin.app.workspace.revealLeaf.mockClear();
+
+    const restored = await first.restoreClosedTabs([closed('tab-a', 'conv-a')]);
+
+    expect(restored).toEqual([]);
+    expect(holding([first, second], 'conv-a')).toBe(1);
+    expect(plugin.app.workspace.revealLeaf).toHaveBeenCalledWith({ id: 'leaf-2' });
+    expect(second.getActiveTabId()).toBe(held.id);
+  });
+
+  describe('when an opening of it does not end (T-110)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('says it is still opening after the limit, and brings back the rest', async () => {
+      const { first, second } = twoViews();
+      jest.spyOn(second as any, 'showProjectOfConversation')
+        .mockImplementationOnce(() => new Promise<void>(() => undefined));
+      (Notice as unknown as jest.Mock).mockClear();
+
+      void second.openConversation('conv-a', { preferNewTab: true });
+      await jest.advanceTimersByTimeAsync(0);
+      let restored: any[] | null = null;
+      void first.restoreClosedTabs([closed('tab-a', 'conv-a'), closed('tab-n', null)])
+        .then(tabs => { restored = tabs; });
+      await jest.advanceTimersByTimeAsync(59_000);
+      expect(restored).toBeNull();
+      expect(Notice).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1_000);
+
+      expect(restored!.map(tab => tab.id)).toEqual(['tab-n']);
+      expect(Notice).toHaveBeenCalledTimes(1);
+      expect(holding([first, second], 'conv-a')).toBe(0);
+    });
   });
 
   it('still brings back a conversation no view holds', async () => {
