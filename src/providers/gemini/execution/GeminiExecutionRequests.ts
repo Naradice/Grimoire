@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import type { ManagedAcpLaunchInvocation } from '@/app/execution/acp/NodeManagedAcpProcessLauncher';
+import type { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
+import {
+  getGrimoireToolDefinitions,
+  type GrimoireToolCapabilities,
+} from '@/core/mcp/grimoireToolDefinitions';
 import type { ManagedMcpServer } from '@/core/types';
 import { toAcpMcpServers } from '@/providers/acp/mcp/toAcpMcpServers';
 import type { AcpContentBlock } from '@/providers/acp/types';
@@ -24,6 +29,15 @@ export interface GeminiExecutionRequest {
   readonly onPlaced?: (placement: GeminiPlacement | undefined) => void;
   /** Told why a turn was not started, in words meant for the person. */
   readonly onRefused?: (message: string) => void;
+  /** Grimoire tool capabilities (ask_human, start_thread, etc.) for this turn */
+  readonly capabilities?: GrimoireToolCapabilities;
+  /** Stable identifier for the calling tab or conversation, preventing cross-tab tool crosstalk */
+  readonly scopeKey?: string;
+  /**
+   * Who registered the tools: the tab. Its close releases what it registered,
+   * and nothing a later tab registered under the same key.
+   */
+  readonly scopeOwner?: string;
 }
 
 /**
@@ -45,9 +59,13 @@ export interface GeminiInvocationEnvironment {
   readonly mcpServers: readonly ManagedMcpServer[];
   /** Set where the turn runs in a project's folder rather than the vault root. */
   readonly project?: GeminiPlacement;
+  /** Grimoire's local MCP server for providing in-vault tools to external agents. */
+  readonly grimoireMcpServer?: GrimoireMcpServer;
 }
 
 const DEFAULT_LIMIT = 64;
+/** How many closed tabs are remembered; far more than are ever being prepared at once. */
+const CLOSED_OWNER_LIMIT = 256;
 
 /**
  * The store behind Gemini's request, startup and dynamic references.
@@ -68,6 +86,17 @@ export class GeminiExecutionRequests {
   private readonly pending = new Map<string, GeminiExecutionRequest>();
   private readonly startups = new Map<string, ManagedAcpLaunchInvocation>();
   private readonly dynamics = new Map<string, GeminiAcpDynamicConfig>();
+  /** The Grimoire tool session release of each conversation, keyed as registered, and the tab that registered it. */
+  private readonly cleanups = new Map<string, {
+    readonly owner: string | undefined;
+    readonly release: (options?: { readonly now?: boolean }) => void;
+  }>();
+  /**
+   * Tabs that have closed. A turn still being prepared when its tab closed
+   * (waiting on the server to start) must not register afterwards: nothing
+   * would release it before unload. Tab ids are never reused; bounded anyway.
+   */
+  private readonly closedOwners = new Set<string>();
 
   constructor(
     private readonly nextReference: () => string,
@@ -117,19 +146,65 @@ export class GeminiExecutionRequests {
       dynamicRef = this.nextReference();
       this.dynamics.set(dynamicRef, request.dynamic);
     }
+    const mcpServers = toAcpMcpServers([...environment.mcpServers]);
+    const sessionKey = request.scopeKey ?? requestRef;
+    let toolsOffered = false;
+    if (request.capabilities && environment.grimoireMcpServer) {
+      const tools = getGrimoireToolDefinitions(request.capabilities);
+      if (tools.length > 0) {
+        // The tools are an extra: a server that cannot start (a port, the
+        // relay script) leaves this turn without them rather than failing it.
+        try {
+          await environment.grimoireMcpServer.start();
+          if (request.scopeOwner !== undefined && this.closedOwners.has(request.scopeOwner)) {
+            // The tab closed while this turn was being prepared: no tools,
+            // and nothing left registered for a tab that is gone.
+            throw new Error('The tab closed before its tools were registered.');
+          }
+          const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
+          // One registration per conversation: a later turn replaces it, so
+          // what is held does not grow with every turn.
+          this.cleanups.set(sessionKey, {
+            owner: request.scopeOwner,
+            release: environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities),
+          });
+          mcpServers.push({
+            type: 'stdio',
+            name: config.name,
+            command: config.command,
+            args: [...config.args],
+            env: [],
+          });
+          toolsOffered = true;
+        } catch {
+          toolsOffered = false;
+        }
+      }
+    }
+    const capabilityFingerprint = request.capabilities ? [
+      Boolean(request.capabilities.threadSpawner),
+      Boolean(request.capabilities.threadCloser),
+      Boolean(request.capabilities.humanAsker),
+      Boolean(request.capabilities.childInboxReader),
+    ] : [];
+    const toolBlocks = toolsOffered && request.capabilities
+      ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities) }]
+      : [];
+    const extraBlocks = [
+      ...(project ? [{ type: 'text' as const, text: projectNote(project) }] : []),
+      ...toolBlocks,
+    ];
     return {
       startupRef,
       // The folders are on the command line, so only a new process learns them.
-      restartFingerprint: fingerprint(included.length
-        ? JSON.stringify([environment.launchKey, included, ...(project ? [project.folder] : [])])
+      restartFingerprint: fingerprint(included.length || capabilityFingerprint.length
+        ? JSON.stringify([environment.launchKey, included, ...(project ? [project.folder] : []), ...capabilityFingerprint])
         : project ? JSON.stringify([environment.launchKey, project.folder]) : environment.launchKey),
       cwd: environment.cwd,
       // Context paths in a prompt are relative to the vault, which is no longer
       // where the CLI is. After the prompt, whose first block may be a `/command`.
-      prompt: project
-        ? [...request.prompt, { type: 'text', text: projectNote(project) }]
-        : [...request.prompt],
-      mcpServers: toAcpMcpServers([...environment.mcpServers]),
+      prompt: extraBlocks.length ? [...request.prompt, ...extraBlocks] : [...request.prompt],
+      mcpServers,
       ...(request.messageId ? { messageId: request.messageId } : {}),
       ...(dynamicRef ? { dynamicRef } : {}),
     };
@@ -172,11 +247,33 @@ export class GeminiExecutionRequests {
     return dynamic;
   }
 
+  /**
+   * Releases, at once, the Grimoire tool sessions a closed tab registered.
+   *
+   * Only those it still owns: the same conversation opened again in another
+   * tab has replaced the entry, and a late close of the old tab leaves it.
+   */
+  releaseOwner(owner: string): void {
+    this.closedOwners.delete(owner);
+    evict(this.closedOwners, CLOSED_OWNER_LIMIT);
+    this.closedOwners.add(owner);
+    for (const [sessionKey, entry] of [...this.cleanups]) {
+      if (entry.owner !== owner) continue;
+      this.cleanups.delete(sessionKey);
+      entry.release({ now: true });
+    }
+  }
+
   /** Drops everything held for turns that will never dispatch. */
   dispose(): void {
+    for (const cleanup of this.cleanups.values()) {
+      cleanup.release();
+    }
+    this.cleanups.clear();
     this.pending.clear();
     this.startups.clear();
     this.dynamics.clear();
+    this.closedOwners.clear();
   }
 
   private take(requestRef: string): GeminiExecutionRequest {
@@ -203,7 +300,7 @@ function fingerprint(launchKey: string): string {
   return createHash('sha256').update(launchKey).digest('hex');
 }
 
-function evict(store: Map<string, unknown>, limit: number): void {
+function evict(store: Map<string, unknown> | Set<string>, limit: number): void {
   while (store.size >= limit) {
     const oldest = store.keys().next();
     if (oldest.done) {
@@ -217,4 +314,39 @@ function projectNote(project: GeminiPlacement): string {
   return `[The current working directory is the project folder \`${project.folder}\` `
     + `inside the user's vault, whose root is \`${project.vaultPath}\`. Paths given for notes and `
     + 'context files are relative to the vault root.]';
+}
+
+function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
+  const parts: string[] = [
+    '[Grimoire In-Vault MCP Tools]',
+    'You have access to the following Grimoire MCP tools in this session:',
+  ];
+  if (capabilities.humanAsker) {
+    parts.push(
+      '- `ask_human` (or `grimoire/ask_human`): Use this tool when you need a decision or action from a human. '
+      + 'Do NOT write code or attempt to implement this tool; invoke the tool directly. '
+      + 'Arguments: `kind` ("decision" or "task"), `question` (short string), optional `options`, `detail`, `links`, etc. '
+      + 'The person answers in the Grimoire Inbox UI, and their answer will be delivered to this conversation.',
+      '- `withdraw_human_request`: Use this tool to withdraw an open question previously registered with ask_human.',
+      '- `clarify_human_request`: Use this tool to answer a question the person asked about an open inbox item.',
+    );
+  }
+  if (capabilities.childInboxReader) {
+    parts.push(
+      '- `inbox_status`: Use this tool to read the status and answers of child threads registered in the inbox.',
+    );
+  }
+  if (capabilities.threadSpawner) {
+    parts.push(
+      '- `start_thread`: Use this tool to start a background child chat thread. '
+      + 'Do NOT implement this tool; invoke it with `role` (vault note path) and `message`.',
+    );
+  }
+  if (capabilities.threadCloser) {
+    parts.push(
+      '- `close_thread`: Use this tool to close the tab of a child thread you started that has finished work.',
+    );
+  }
+  parts.push('When asked to ask a human or manage threads, invoke the corresponding MCP tool above.');
+  return parts.join('\n');
 }

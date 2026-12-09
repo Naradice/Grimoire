@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 import type { ManagedMcpServer } from '@/core/types';
 import type { AcpContentBlock } from '@/providers/acp/types';
 import {
@@ -190,5 +191,161 @@ describe('GeminiExecutionRequests', () => {
 
     await expect(store.resolve(requestRef)).rejects.toThrow('Unknown Gemini request reference.');
     await expect(store.resolveLaunch(startupRef)).rejects.toThrow('Unknown Gemini startup reference.');
+  });
+
+  it('injects grimoire MCP server when capabilities are present and affects fingerprint', async () => {
+    const mockMcpServer = {
+      start: jest.fn().mockResolvedValue(undefined),
+      registerSession: jest.fn().mockReturnValue(jest.fn()),
+      getMcpServerConfig: jest.fn().mockReturnValue({
+        type: 'stdio' as const,
+        name: 'grimoire',
+        command: 'node',
+        args: ['proxy.cjs', 'http://127.0.0.1:12345/mcp'],
+        env: [],
+      }),
+    };
+
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+
+    const withoutCaps = await store.resolve(store.reference({ prompt }));
+    expect(withoutCaps.mcpServers).toEqual([]);
+
+    const withCaps = await store.resolve(store.reference({
+      prompt,
+      capabilities: {
+        threadSpawner: jest.fn(),
+        humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() },
+      },
+    }));
+
+    expect(mockMcpServer.start).toHaveBeenCalled();
+    expect(mockMcpServer.registerSession).toHaveBeenCalled();
+    expect(withCaps.mcpServers).toEqual([
+      expect.objectContaining({
+        name: 'grimoire',
+        type: 'stdio',
+      }),
+    ]);
+    expect(withCaps.restartFingerprint).not.toBe(withoutCaps.restartFingerprint);
+  });
+  it('runs the turn without the Grimoire tools when the local server cannot start (T-115)', async () => {
+    const mockMcpServer = {
+      start: jest.fn().mockRejectedValue(new Error('EACCES')),
+      registerSession: jest.fn().mockReturnValue(jest.fn()),
+      getMcpServerConfig: jest.fn(),
+    };
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+
+    const invocation = await store.resolve(store.reference({
+      prompt,
+      capabilities: { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } },
+    }));
+
+    expect(invocation.mcpServers).toEqual([]);
+    expect(JSON.stringify(invocation.prompt)).not.toContain('Grimoire In-Vault MCP Tools');
+    expect(mockMcpServer.registerSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps one session release per conversation, not one per turn (T-115)', async () => {
+    const releases: jest.Mock[] = [];
+    const mockMcpServer = {
+      start: jest.fn().mockResolvedValue(undefined),
+      registerSession: jest.fn(() => {
+        const release = jest.fn();
+        releases.push(release);
+        return release;
+      }),
+      getMcpServerConfig: jest.fn().mockReturnValue({
+        type: 'stdio' as const, name: 'grimoire', command: 'node', args: ['p.cjs', 'u'], env: [],
+      }),
+    };
+    const { store } = createStore({
+      grimoireMcpServer: mockMcpServer as unknown as GrimoireMcpServer,
+    });
+    const capabilities = { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } };
+    for (let turn = 0; turn < 3; turn += 1) {
+      await store.resolve(store.reference({ prompt, capabilities, scopeKey: 'conv-1' }));
+    }
+    store.dispose();
+    // Only the live registration is released at dispose; the earlier ones were replaced.
+    expect(releases.map(release => release.mock.calls.length)).toEqual([0, 0, 1]);
+  });
+
+  describe("releasing a closed tab's tools (T-118)", () => {
+    let server: GrimoireMcpServer;
+    beforeEach(() => { server = new GrimoireMcpServer(); });
+    afterEach(async () => { await server.dispose(); });
+
+    const asker = () => ({ humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } });
+
+    it('drops the session of a tab that closed', async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      expect(server.hasSession('conv-1')).toBe(true);
+
+      store.releaseOwner('tab-1');
+      expect(server.hasSession('conv-1')).toBe(false);
+    });
+
+    it("keeps a reopened conversation and other conversations when a closed tab's release comes late", async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-2', scopeOwner: 'tab-2' }));
+      // The same conversation opened again in a new tab before the old one's cleanup ran.
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-3' }));
+
+      store.releaseOwner('tab-1');
+      expect(server.hasSession('conv-1')).toBe(true);
+      expect(server.hasSession('conv-2')).toBe(true);
+
+      store.releaseOwner('tab-3');
+      expect(server.hasSession('conv-1')).toBe(false);
+      expect(server.hasSession('conv-2')).toBe(true);
+    });
+
+    it("releases every key a tab registered under, its first turn's and its conversation's", async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'geminitab-1', scopeOwner: 'geminitab-1' }));
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-9', scopeOwner: 'geminitab-1' }));
+
+      store.releaseOwner('geminitab-1');
+      expect(server.hasSession('geminitab-1')).toBe(false);
+      expect(server.hasSession('conv-9')).toBe(false);
+    });
+
+    it('registers nothing for a tab that closed while its turn was being prepared (T-122)', async () => {
+      const realStart = server.start.bind(server);
+      let closeTab: () => void = () => undefined;
+      const { store } = createStore({ grimoireMcpServer: server });
+      jest.spyOn(server, 'start').mockImplementation(async () => {
+        await realStart();
+        // The tab closes while `start()` is still being awaited.
+        closeTab();
+      });
+      closeTab = () => store.releaseOwner('tab-1');
+
+      const invocation = await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      expect(server.hasSession('conv-1')).toBe(false);
+      expect(server.sessionCount).toBe(0);
+      expect(invocation.mcpServers).toEqual([]);
+
+      // Another tab is unaffected, and the conversation opened again gets its tools.
+      closeTab = () => undefined;
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-2' }));
+      expect(server.hasSession('conv-1')).toBe(true);
+    });
+
+    it('registers nothing for a tab that closed before its turn was resolved (T-122)', async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      const ref = store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' });
+      store.releaseOwner('tab-1');
+      await store.resolve(ref);
+      expect(server.sessionCount).toBe(0);
+    });
   });
 });

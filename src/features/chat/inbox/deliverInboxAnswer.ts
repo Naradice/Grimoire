@@ -186,10 +186,10 @@ export class InboxDeliverer {
    * The thread has nothing open left — its last item was answered, dismissed
    * or withdrawn — so what is held for it goes now, together (§6.6).
    */
-  async sendHeldIfAllAnswered(conversationId: string): Promise<void> {
+  async sendHeldIfAllAnswered(conversationId: string, excludingItemId?: string): Promise<void> {
     const store = this.host.inbox;
     if (!store?.isReady()) return;
-    if (threadHasOpenInboxItems(store.entries().map(entry => entry.item), conversationId)) return;
+    if (threadHasOpenInboxItems(store.entries().map(entry => entry.item), conversationId, excludingItemId)) return;
     await this.sendHeld(conversationId);
   }
 

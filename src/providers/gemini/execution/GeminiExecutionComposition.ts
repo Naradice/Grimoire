@@ -13,6 +13,8 @@ import type {
   BackendLifecycleRegistration,
   ExecutionLifecycleRegistry,
 } from '@/core/execution/ExecutionLifecycleRegistry';
+import type { ChildInboxReader, HumanAsker } from '@/core/inbox/askHuman';
+import type { GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
 import { getRuntimeEnvironmentText } from '@/core/providers/providerEnvironment';
 import type {
   ProviderRuntimePorts,
@@ -30,6 +32,8 @@ import type {
   ChatTurnRequest,
   PreparedChatTurn,
 } from '@/core/runtime/types';
+import type { ThreadCloser } from '@/core/threads/threadClose';
+import type { ThreadSpawner } from '@/core/threads/threadSpawn';
 import type { ChatMessage } from '@/core/types';
 import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import type GrimoirePlugin from '@/main';
@@ -394,6 +398,7 @@ export class GeminiExecution {
         const projectId = options?.projectId ?? conversation?.projectId;
         const resuming = Boolean(ports.currentSessionId());
         launchRefusal = undefined;
+        const capabilities = grimoireToolCapabilitiesFor(adapter);
         return this.requests.reference({
           ...(externalFolders.length ? { externalDirectories: externalFolders } : {}),
           placement: {
@@ -410,6 +415,9 @@ export class GeminiExecution {
             ...(options?.orchestratorMode ? { orchestratorMode: true } : {}),
           }),
           ...(dynamic ? { dynamic } : {}),
+          ...(capabilities ? { capabilities } : {}),
+          scopeKey: conversation?.id ?? geminiTab,
+          scopeOwner: geminiTab,
         });
       },
       /**
@@ -557,6 +565,8 @@ export class GeminiExecution {
         // when a write on its sessions has nobody left to ask.
         presenter.dismissAll();
         releaseSettled();
+        // Its Grimoire tools: a closed conversation's callbacks hold the tab.
+        this.requests.releaseOwner(geminiTab);
         this.presenters.delete(presenter);
         for (const sessionId of ownedSessions) {
           this.writeApprovers.delete(sessionId);
@@ -802,6 +812,7 @@ export class GeminiExecution {
         mcpServers,
       }),
       mcpServers,
+      grimoireMcpServer: this.plugin.grimoireMcpServer,
     };
   }
 }
@@ -869,4 +880,27 @@ class GeminiRuntimeAdapter extends ExecutionChatRuntimeAdapter {
  */
 function runtimeOnly(port: string): never {
   throw new Error(`Runtime port "${port}" is not available from a workspace context.`);
+}
+
+function grimoireToolCapabilitiesFor(
+  adapter: {
+    interactionCallbacks(): {
+      readonly threadSpawner?: () => ThreadSpawner | null;
+      readonly threadCloser?: () => ThreadCloser | null;
+      readonly humanAsker?: () => HumanAsker | null;
+      readonly childInboxReader?: () => ChildInboxReader | null;
+    };
+  } | undefined,
+): GrimoireToolCapabilities | undefined {
+  const spawner = adapter?.interactionCallbacks().threadSpawner?.();
+  const closer = adapter?.interactionCallbacks().threadCloser?.();
+  const asker = adapter?.interactionCallbacks().humanAsker?.();
+  const reader = adapter?.interactionCallbacks().childInboxReader?.();
+  if (!spawner && !closer && !asker && !reader) return undefined;
+  return {
+    ...(spawner ? { threadSpawner: spawner } : {}),
+    ...(closer ? { threadCloser: closer } : {}),
+    ...(asker ? { humanAsker: asker } : {}),
+    ...(reader ? { childInboxReader: reader } : {}),
+  };
 }

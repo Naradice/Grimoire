@@ -55,6 +55,7 @@ import type { InboxBackend } from './core/inbox/InboxBackend';
 import { InboxStore } from './core/inbox/InboxStore';
 import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
+import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -209,6 +210,11 @@ export default class GrimoirePlugin extends Plugin {
   private ribbonIconEl: HTMLElement | null = null;
   private readonly shellCommands = new Map<string, Command>();
   private providerWorkspaces: ProviderWorkspaceManager<ProviderWorkspaceServices> | null = null;
+  /**
+   * The local MCP server offering Grimoire tools (ask_human, start_thread, etc.)
+   * to external CLI agents over loopback HTTP JSON-RPC.
+   */
+  readonly grimoireMcpServer = new GrimoireMcpServer();
   /**
    * Conversations the vault holds and this build cannot read.
    *
@@ -533,6 +539,7 @@ export default class GrimoirePlugin extends Plugin {
     this.unloading = true;
     this.keepTabsWhileUnloading();
     this.inboxDelivery?.dispose();
+    void this.grimoireMcpServer?.dispose();
     this.inbox?.dispose?.();
     this.recordDebugLog({
       event: 'unload',
@@ -957,10 +964,10 @@ export default class GrimoirePlugin extends Plugin {
    * Sends what is held for the thread once nothing of it is open any more: its
    * last item was answered, dismissed or withdrawn (§6.6).
    */
-  sendHeldInboxAnswersIfAllAnswered(conversationId: string): Promise<void> {
+  sendHeldInboxAnswersIfAllAnswered(conversationId: string, excludingItemId?: string): Promise<void> {
     const delivery = this.inboxDelivery;
     if (!delivery) return Promise.resolve();
-    return delivery.sendHeldIfAllAnswered(conversationId).catch((error: unknown) => {
+    return delivery.sendHeldIfAllAnswered(conversationId, excludingItemId).catch((error: unknown) => {
       this.recordDebugLog({ error, event: 'inbox.deliveryFailed', level: 'warn', scope: 'plugin' });
     });
   }

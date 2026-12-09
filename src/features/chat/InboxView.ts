@@ -112,7 +112,7 @@ async function settle(
  */
 function thenSendIfAllAnswered(plugin: GrimoirePlugin, id: string, saved: InboxActionResult): InboxActionResult {
   const conversationId = plugin.inbox?.get(id)?.origin.conversationId;
-  if (saved.ok && conversationId) void plugin.sendHeldInboxAnswersIfAllAnswered(conversationId);
+  if (saved.ok && conversationId) void plugin.sendHeldInboxAnswersIfAllAnswered(conversationId, id);
   return saved;
 }
 
