@@ -332,7 +332,7 @@ pushed to it.
 | Arguments | `since` (optional: the `cursor` the previous call returned, passed back as it is — `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`, the newest change shown, the items already seen at that millisecond, and how much of an item's talk was already shown with a short hash of all that talk (T-094, T-098, T-101, T-102); an older build's bare number is still read, showing that millisecond again and all the talk of the items it selects; absent means "everything not yet finished, plus anything finished in the last 24 h"). |
 | Selects | Items whose `origin.parentConversationId` is the caller's own conversation, and whose `updatedAt` is newer than `since`. Direct children only: `parentConversationId` is one level, so a PMP does not see a Developer under a PM. |
 | Returns | One line per item and a `cursor`. A line: `id · child thread title · kind · status · question (≤ 80 chars) · answer (≤ 120 chars, if any) · due · delivery state`, then, indented, the questions back and explanations not yet shown to this cursor (§6.7, T-094). At most 30 items (each with up to 5 lines of talk under it), then "N more; call again with this cursor"; a page is cut only where nothing is lost — not inside a millisecond — so it may hold fewer, or in that rare case more (talk needs no care at the cut since T-102: it is never picked by time). No `detail`, no links, no option descriptions: the child that asked has those. |
-| Cost | A few dozen tokens per changed item, and nothing when nothing changed (`No change since <cursor>.`). That is the whole point against reading a note: the cost scales with what *changed*, not with the size of the record. |
+| Cost | A few dozen tokens per changed item, plus the cursor, which every reply carries — `No change since <cursor>.` too — and the next call passes back. The cursor is about 50 characters per child that has talk and is **not yet finished** (§6.7, T-104): a finished child's count is dropped once the cursor has passed it, so it does not grow with the record. That is the whole point against reading a note: the cost scales with what *changed* and what is still in progress, not with the size of the record. |
 | Effects | None. It does not mark anything read, does not deliver, does not touch the item. |
 
 Intended use: the PM calls it once each time it wakes for its own reasons (its watch cycle, a child's
@@ -708,8 +708,14 @@ same holds for a count larger than the item's talk, a part it cannot read (one w
 before T-098, or with T-098's `<at><p|t>` mark), and a cursor from an older build that names no
 count: said twice rather than lost, still within the 4 lines and `(N earlier)`. So the cursor keeps
 the count of every child whose talk it has shown, for as long as it still matches (it used to drop
-it once the cursor had moved past the talk; T-102): the cursor grows by one short part per child
-with talk, and an item changed later — answered, say — repeats none of it. The hash only tells one
+it once the cursor had moved past the talk; T-102), and an item changed later — answered, say —
+repeats none of it. A **finished** item (`isInboxItemFinished`: delivered, skipped, withdrawn,
+orphaned) does not change again, so its count is dropped once the cursor has passed it
+(`updatedAt <= cursor`), that is, once it has been shown finished; one the page cut leaves for the
+next page keeps its count until then (T-104). The cursor therefore grows by one short part
+(`<uuid>=<n>@<mark>`, about 50 characters) per child that has talk and is not yet finished — not per
+child that ever had talk. If a dropped item does change after all (another device's copy), all of its
+talk is shown again: repeated, never lost. The hash only tells one
 talk from another (48 bits, no secrecy): a chance match could hide new talk, but the odds are
 negligible. A part it cannot read is not passed on in the next cursor: it carries nothing that could
 be trusted, and dropping it can only repeat talk, never lose it.
@@ -718,7 +724,9 @@ Limits that remain (T-102, not addressed): (1) another device's copy saved in th
 millisecond with the **same revision** as the one already seen is not selected at all — the item,
 not only its talk, waits for its next change (`id@revision` assumes a revision is not reused).
 (2) Clocks that differ between devices: item selection is by `updatedAt`, so a copy written by a
-device whose clock runs behind can sort before the cursor and not be selected.
+device whose clock runs behind can sort before the cursor and not be selected. (3) The same holds
+for another device's **older copy** coming back through sync with an `updatedAt` before the cursor:
+the item is not selected until it next changes (QA T-103).
 
 ## 7. Storage
 

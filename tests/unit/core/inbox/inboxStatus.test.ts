@@ -241,6 +241,129 @@ describe('summarizeChildInbox', () => {
     });
   });
 
+  // T-104: a finished item (delivered, skipped, withdrawn, orphaned) does not
+  // change again, so its count is dropped once the cursor has passed it. The
+  // cursor then grows only with the children still in progress that have talk.
+  describe('the cursor drops the counts of finished items (T-104)', () => {
+    const T = NOW - 100_000;
+    const said = (by: 'person' | 'thread', text: string, at: number): InboxClarification => ({ by, text, at });
+    const talkOf = (text: string): string[] => text.split('\n').filter(line => line.startsWith('  '));
+    const talkPart = (cursor: string): string[] => (cursor.split(';')[2] ?? '').split(',').filter(part => part.length > 0);
+    const delivered = (at: number): Partial<InboxItem> => ({
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: at },
+      delivery: { state: 'delivered', attempts: 1, lastAttemptAt: at, deliveredAt: at },
+    });
+
+    /** Calls until "No change", returning every reply's text and the last cursor. */
+    function drain(entries: readonly InboxEntry[], since: string | number): { texts: string[]; cursor: string } {
+      const texts: string[] = [];
+      let cursor = since;
+      for (let call = 0; call < 20; call += 1) {
+        const result = summarizeChildInbox(entries, 'conv-pm', cursor, NOW);
+        cursor = result.cursor;
+        if (result.text.startsWith('No change')) return { texts, cursor };
+        texts.push(result.text);
+      }
+      throw new Error('did not settle');
+    }
+
+    it('keeps counts only for the children still in progress that have talk', () => {
+      // 100 children, 30 with talk; 25 of those are delivered, 5 still open.
+      const entries: InboxEntry[] = Array.from({ length: 100 }, (_, index) => {
+        const id = `c${String(index).padStart(3, '0')}`;
+        const at = T + index;
+        if (index >= 30) return { ...entry(id, at), revision: 1 };
+        const talk = [said('person', `why ${id}`, at), said('thread', `because ${id}`, at)];
+        return { ...entry(id, at, { clarifications: talk, ...(index < 25 ? delivered(at) : {}) }), revision: 2 };
+      });
+
+      const { texts, cursor } = drain(entries, T - 1);
+
+      expect(texts.join('\n')).toContain('because c000');
+      expect(talkPart(cursor).map(part => part.split('=')[0])).toEqual(['c025', 'c026', 'c027', 'c028', 'c029']);
+    });
+
+    it('shows each piece of talk once through ask back → explain → answer → deliver, then nothing', () => {
+      const ask = said('person', 'Which one?', T + 1);
+      const explain = said('thread', 'The first.', T + 2);
+      const steps: InboxEntry[] = [
+        { ...entry('i1', T), revision: 1 },
+        { ...entry('i1', T + 1, { clarifications: [ask] }), revision: 2 },
+        { ...entry('i1', T + 2, { clarifications: [ask, explain] }), revision: 3 },
+        {
+          ...entry('i1', T + 3, {
+            clarifications: [ask, explain],
+            status: 'answered',
+            answer: { optionId: 'a', answeredAt: T + 3 },
+            delivery: { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0 },
+          }),
+          revision: 4,
+        },
+        { ...entry('i1', T + 4, { clarifications: [ask, explain], ...delivered(T + 4) }), revision: 5 },
+      ];
+
+      let cursor: string | number = T - 1;
+      const talk: string[] = [];
+      for (const step of steps) {
+        const { texts, cursor: next } = drain([step, { ...entry('o1', T - 50), revision: 1 }], cursor);
+        talk.push(...texts.flatMap(talkOf));
+        cursor = next;
+      }
+
+      expect(talk).toEqual([expect.stringContaining('Which one?'), expect.stringContaining('The first.')]);
+      expect(talkPart(String(cursor))).toEqual([]);
+      const last = steps[steps.length - 1];
+      expect(summarizeChildInbox([last], 'conv-pm', cursor, NOW).text).toBe(`No change since ${T + 4}.`);
+    });
+
+    it.each([
+      ['skipped', { status: 'answered', answer: { optionId: 'a', answeredAt: T + 5 }, delivery: { state: 'skipped', attempts: 0, lastAttemptAt: 0, deliveredAt: 0 } }],
+      ['withdrawn', { status: 'withdrawn' }],
+      ['orphaned', { status: 'orphaned' }],
+    ] as const)('drops the count once a %s item is shown, repeating none of its talk', (_name, finish) => {
+      const ask = said('person', 'Which one?', T + 1);
+      const open = [{ ...entry('i1', T + 1, { clarifications: [ask] }), revision: 1 }];
+      const first = drain(open, T);
+      expect(talkPart(first.cursor)).toHaveLength(1);
+
+      const done = [{ ...entry('i1', T + 5, { clarifications: [ask], ...(finish as Partial<InboxItem>) }), revision: 2 }];
+      const second = drain(done, first.cursor);
+
+      expect(second.texts).toHaveLength(1);
+      expect(talkOf(second.texts[0])).toEqual([]);
+      expect(talkPart(second.cursor)).toEqual([]);
+    });
+
+    it('keeps the count of a finished item the page cut leaves for the next page, so it repeats nothing', () => {
+      const ask = said('person', 'Which one?', T);
+      const first = drain([{ ...entry('i1', T, { clarifications: [ask] }), revision: 1 }], T - 1);
+
+      const others = Array.from({ length: 40 }, (_, index) => ({ ...entry(`o${String(index).padStart(2, '0')}`, T + 1 + index), revision: 1 }));
+      const later = [...others, { ...entry('i1', T + 100, { clarifications: [ask], ...delivered(T + 100) }), revision: 2 }];
+      const page1 = summarizeChildInbox(later, 'conv-pm', first.cursor, NOW);
+      expect(page1.text).toMatch(/more; call again/);
+      expect(talkPart(page1.cursor)).toHaveLength(1);
+      const rest = drain(later, page1.cursor);
+
+      expect([page1.text, ...rest.texts].join('\n')).toMatch(/^i1 .* delivery delivered$/m);
+      expect([page1.text, ...rest.texts].flatMap(talkOf)).toEqual([]);
+      expect(talkPart(rest.cursor)).toEqual([]);
+    });
+
+    it('shows all the talk again when a dropped item changes later: repeated, never lost', () => {
+      const ask = said('person', 'Which one?', T);
+      const done = { ...entry('i1', T, { clarifications: [ask], ...delivered(T) }), revision: 1 };
+      const first = drain([done], T - 1);
+      expect(talkPart(first.cursor)).toEqual([]);
+
+      const replaced = [{ ...entry('i1', T + 10, { clarifications: [ask, said('thread', 'From the other copy.', T + 9)], ...delivered(T) }), revision: 2 }];
+      const second = drain(replaced, first.cursor);
+
+      expect(second.texts.flatMap(talkOf)).toEqual([expect.stringContaining('Which one?'), expect.stringContaining('From the other copy.')]);
+    });
+  });
+
   describe('talk replaced by another device\'s copy of the item (T-098)', () => {
     const T = NOW - 1000;
     const thread = (text: string, at: number): InboxClarification => ({ by: 'thread', text, at });

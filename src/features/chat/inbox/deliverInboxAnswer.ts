@@ -1,6 +1,7 @@
 import {
   inboxAskBackMessage,
   inboxBatchMessage,
+  inboxDeliveryErrorCode,
   inboxDeliveryWaitsForPerson,
   type InboxTranscriptMessage,
   textCarriesInboxAnswer,
@@ -51,11 +52,19 @@ export interface InboxDeliveryTab {
 
 export interface InboxDeliveryTabManager {
   getAllTabs(): readonly InboxDeliveryTab[];
-  createTab(
-    conversationId: string,
-    tabId: undefined,
-    options: { activate: false; bypassTabLimit: true },
-  ): Promise<InboxDeliveryTab | null>;
+  /**
+   * The conversation's tab, opened without showing it when no view has it, as
+   * an opening of it (`TabManager.openForInbox`): it waits for an opening or a
+   * mounting of it under way in any view rather than mounting it beside that
+   * (§2). `null` when none could be opened within the opening's limit.
+   */
+  openForInbox(conversationId: string): Promise<InboxDeliveryTab | null>;
+  /**
+   * Resolves once no opening or mounting of the conversation is under way in
+   * any view, with whether a tab holds it then (`TabManager.whenOpeningEnds`).
+   * Without it, a delivery that gave up at the limit waits for a person.
+   */
+  whenOpeningEnds?(conversationId: string): Promise<boolean>;
 }
 
 export interface InboxDeliveryView {
@@ -116,6 +125,14 @@ export class InboxDeliverer {
   private readonly pollMs: number;
   /** Items whose message waits in a chat queue that is paused. In memory: only a running watch knows it. */
   private readonly inPausedQueue = new Set<string>();
+  /**
+   * Items whose delivery ended `no-tab` because the opening of their
+   * conversation did not end within its limit, waiting for it to end to be
+   * tried once more (T-109). In memory, as the wait is.
+   */
+  private readonly awaitingOpening = new Set<string>();
+  /** Items being delivered as that one more try: a `no-tab` there waits for a person. */
+  private readonly retrying = new Set<string>();
   private disposed = false;
 
   constructor(private readonly host: InboxDeliveryHost, options: InboxDeliveryOptions = {}) {
@@ -322,6 +339,7 @@ export class InboxDeliverer {
     }
     if (!located) {
       await this.failAll(store, ids, 'no-tab', undefined, outcomes);
+      this.tryAgainOnceOpened(conversationId, ids.filter(id => !this.retrying.has(id)));
       return null;
     }
     const tab = located;
@@ -359,6 +377,48 @@ export class InboxDeliverer {
     // `watch` reads how it ended; this only keeps a rejection on the way there from going unhandled.
     sending.catch(() => undefined);
     return { tab, ids: begun.map(item => item.id), sending };
+  }
+
+  /**
+   * A delivery that found no tab — usually an opening or mounting of the
+   * conversation that did not end within the limit — is tried once more when
+   * that ends with a tab (T-109). Through `deliver`, so a person's Retry or the
+   * start-up pass at the same moment shares the one delivery, and only an item
+   * still failed `no-tab` goes: one a person retried meanwhile is left as it
+   * is. The one more try does not wait again: a second `no-tab`, or an opening
+   * that gave no tab, stays failed for a person's Retry.
+   */
+  private tryAgainOnceOpened(conversationId: string, ids: readonly string[]): void {
+    const fresh = ids.filter(id => !this.awaitingOpening.has(id));
+    if (fresh.length === 0 || this.disposed) return;
+    const manager = this.firstTabManager();
+    if (!manager?.whenOpeningEnds) return;
+    for (const id of fresh) this.awaitingOpening.add(id);
+    void manager.whenOpeningEnds(conversationId)
+      .catch(() => false)
+      .then(async opened => {
+        for (const id of fresh) this.awaitingOpening.delete(id);
+        if (!opened) return;
+        for (const id of fresh) {
+          if (this.disposed) return;
+          const item = this.host.inbox?.get(id);
+          if (item?.delivery?.state !== 'failed' || inboxDeliveryErrorCode(item.delivery.lastError) !== 'no-tab') continue;
+          this.retrying.add(id);
+          try {
+            await this.deliver(id);
+          } catch (error) {
+            this.host.reportError?.(id, 'no-tab', error);
+          } finally {
+            this.retrying.delete(id);
+          }
+        }
+      });
+  }
+
+  private firstTabManager(): InboxDeliveryTabManager | null {
+    return this.host.getAllViews()
+      .map(view => view.getTabManager())
+      .find((candidate): candidate is InboxDeliveryTabManager => candidate !== null) ?? null;
   }
 
   /** Loads the conversation into the tab without showing it (`bindTabToConversation`). */
@@ -425,11 +485,11 @@ export class InboxDeliverer {
     await this.host.whenChatViewsReady();
     const restored = this.findOpenTab(conversationId);
     if (restored) return restored;
-    const manager = this.host.getAllViews()
-      .map(view => view.getTabManager())
-      .find((candidate): candidate is InboxDeliveryTabManager => candidate !== null);
+    const manager = this.firstTabManager();
     if (!manager) return null;
-    return manager.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true });
+    // An opening of it under way, or a view mounting it, gives its tab; one
+    // that has not within the limit ends this delivery `no-tab`, kept for Retry.
+    return manager.openForInbox(conversationId);
   }
 
   private findMountedTab(conversationId: string): InboxDeliveryTab | null {
