@@ -1,5 +1,22 @@
-import type { InboxDelivery, InboxDeliveryError, InboxItem } from './types';
-import { INBOX_LIMITS } from './validation';
+import {
+  addClarification,
+  answerItem,
+  awaitsDelivery,
+  beginDelivery,
+  confirmDeliveredByEvidence,
+  failDelivery,
+  GRIMOIRE_TO_COMMON_ERROR,
+  type InboxRecord,
+  isRecordFinished,
+  orphanItem,
+  retryDelivery,
+  skipDelivery,
+  type Transition,
+  withdrawItem,
+} from '@naradice/inbox';
+
+import { fromCommonRecord, isoTime, toCommonRecord } from './commonRecord';
+import type { InboxDeliveryError, InboxItem } from './types';
 
 /** Terminal items are kept this long after they end (§3.6). */
 export const INBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -8,17 +25,27 @@ export type InboxTransition =
   | { readonly ok: true; readonly item: InboxItem }
   | { readonly ok: false; readonly reason: 'not-open' | 'invalid'; readonly message: string };
 
-/** What the person saves waits for them to send it, or for the thread's last open item (§6.6). */
-function heldDelivery(): InboxDelivery {
-  return { state: 'pending', attempts: 0, lastAttemptAt: 0, deliveredAt: 0, held: true };
+/**
+ * How an item moves: the shared rules (`@naradice/inbox`) decide, on the
+ * common shape, and the result is written back in Grimoire's file shape.
+ *
+ * What the person saves is held (§6.6): it waits for them to send it, or for
+ * the thread's last open item. A transition that changes nothing returns the
+ * same item, so the store writes nothing.
+ */
+const HOLD = { hold: true } as const;
+
+function settle(item: InboxItem, record: InboxRecord, result: Transition): InboxTransition {
+  if (!result.ok) {
+    return { ok: false, reason: result.reason === 'invalid' ? 'invalid' : 'not-open', message: result.message };
+  }
+  if (result.value === record) return { ok: true, item };
+  return { ok: true, item: fromCommonRecord(result.value) };
 }
 
-function notOpen(item: InboxItem): InboxTransition {
-  return {
-    ok: false,
-    reason: 'not-open',
-    message: `Inbox item ${item.id} is ${item.status}, no longer open; nothing changed.`,
-  };
+function apply(item: InboxItem, rule: (record: InboxRecord) => Transition): InboxTransition {
+  const record = toCommonRecord(item);
+  return settle(item, record, rule(record));
 }
 
 /**
@@ -29,16 +56,7 @@ function notOpen(item: InboxItem): InboxTransition {
  * the way an answer does — the thread must not wait for ever (§3.2).
  */
 export function withdrawInboxItem(item: InboxItem, by: 'thread' | 'person', at: number): InboxTransition {
-  if (item.status !== 'open') return notOpen(item);
-  return {
-    ok: true,
-    item: {
-      ...item,
-      status: 'withdrawn',
-      withdrawn: { at, by },
-      ...(by === 'person' ? { delivery: heldDelivery() } : {}),
-    },
-  };
+  return apply(item, record => withdrawItem(record, by === 'thread' ? 'source' : 'person', isoTime(at), HOLD));
 }
 
 /** Records the person's answer; it waits for delivery (§6.3 step 1). */
@@ -47,31 +65,7 @@ export function answerInboxItem(
   answer: { readonly optionId?: string; readonly text?: string },
   at: number,
 ): InboxTransition {
-  if (item.status !== 'open') return notOpen(item);
-  const text = answer.text?.trim() || undefined;
-  const optionId = answer.optionId || undefined;
-  if (item.kind === 'decision') {
-    if (optionId && !item.options?.some(option => option.id === optionId)) {
-      return { ok: false, reason: 'invalid', message: `Inbox item ${item.id} has no option "${optionId}".` };
-    }
-    if (text && !item.allowFreeform) {
-      return { ok: false, reason: 'invalid', message: `Inbox item ${item.id} does not take a written answer.` };
-    }
-    if (!optionId && !text) {
-      return { ok: false, reason: 'invalid', message: 'An answer needs a chosen option or written text.' };
-    }
-  } else if (optionId) {
-    return { ok: false, reason: 'invalid', message: 'A task has no options to choose.' };
-  }
-  return {
-    ok: true,
-    item: {
-      ...item,
-      status: 'answered',
-      answer: { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), answeredAt: at },
-      delivery: heldDelivery(),
-    },
-  };
+  return apply(item, record => answerItem(record, answer, isoTime(at), HOLD));
 }
 
 /**
@@ -84,21 +78,7 @@ export function addInboxClarification(
   text: string,
   at: number,
 ): InboxTransition {
-  if (item.status !== 'open') return notOpen(item);
-  const said = text.trim();
-  if (!said) return { ok: false, reason: 'invalid', message: 'The text is empty.' };
-  if (said.length > INBOX_LIMITS.clarification) {
-    return { ok: false, reason: 'invalid', message: `The text is longer than ${INBOX_LIMITS.clarification} characters.` };
-  }
-  const earlier = item.clarifications ?? [];
-  if (earlier.length >= INBOX_LIMITS.clarifications) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: `Inbox item ${item.id} already has ${INBOX_LIMITS.clarifications} questions and explanations.`,
-    };
-  }
-  return { ok: true, item: { ...item, clarifications: [...earlier, { by, text: said, at }] } };
+  return apply(item, record => addClarification(record, by, text, isoTime(at)));
 }
 
 /**
@@ -107,46 +87,32 @@ export function addInboxClarification(
  * its delivery is skipped and the answer stays on the item (§3.3).
  */
 export function orphanInboxItem(item: InboxItem): InboxItem {
-  if (item.status === 'open') return { ...item, status: 'orphaned' };
-  const skipped = skipInboxDelivery(item);
-  return skipped.ok ? skipped.item : item;
+  const result = apply(item, record => orphanItem(record, isoTime(item.createdAt)));
+  return result.ok ? result.item : item;
 }
 
 /** An answer or a dismissal whose delivery has not finished: pending, delivering or failed. */
 export function inboxItemAwaitsDelivery(item: InboxItem): boolean {
-  const state = item.delivery?.state;
-  return state === 'pending' || state === 'delivering' || state === 'failed';
-}
-
-function notDeliverable(item: InboxItem): InboxTransition {
-  return {
-    ok: false,
-    reason: 'not-open',
-    message: `Inbox item ${item.id} has no delivery to make (${item.delivery?.state ?? item.status}).`,
-  };
+  return awaitsDelivery(toCommonRecord(item));
 }
 
 /**
  * The attempt is written before the send (§6.3 step 2), so a restart in the
  * middle finds `delivering` and checks the transcript rather than guessing.
  * Only a pending or failed delivery begins: one under way belongs to whoever
- * began it. Beginning a held answer is sending it, so `held` is gone (§6.6).
+ * began it. A failed one is sent again (the rules' *retry*), and the old
+ * reason is not kept on the attempt. Beginning a held answer is sending it,
+ * so `held` is gone (§6.6).
  */
 export function beginInboxDelivery(item: InboxItem, at: number): InboxTransition {
-  const delivery = item.delivery;
-  if (!delivery || (delivery.state !== 'pending' && delivery.state !== 'failed')) return notDeliverable(item);
-  return {
-    ok: true,
-    item: {
-      ...item,
-      delivery: {
-        state: 'delivering',
-        attempts: delivery.attempts + 1,
-        lastAttemptAt: at,
-        deliveredAt: 0,
-      },
-    },
-  };
+  const now = isoTime(at);
+  return apply(item, record => {
+    const pending = record.delivery?.state === 'failed' ? retryDelivery(record, now) : { ok: true as const, value: record };
+    if (!pending.ok) return pending;
+    const begun = beginDelivery(pending.value, now);
+    if (!begun.ok || !begun.value.delivery) return begun;
+    return { ok: true, value: { ...begun.value, delivery: { ...begun.value.delivery, lastErrorCode: null, lastErrorMessage: null } } };
+  });
 }
 
 /**
@@ -155,23 +121,29 @@ export function beginInboxDelivery(item: InboxItem, at: number): InboxTransition
  * whatever the record said. Already delivered changes nothing.
  */
 export function finishInboxDelivery(item: InboxItem, at: number): InboxTransition {
-  if (item.delivery?.state === 'delivered') return { ok: true, item };
-  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
-  const { lastError: _lastError, ...delivery } = item.delivery!;
-  return { ok: true, item: { ...item, delivery: { ...delivery, state: 'delivered', deliveredAt: at } } };
+  return apply(item, record => confirmDeliveredByEvidence(record, isoTime(at)));
 }
 
-/** The attempt did not land. Never written over a delivery that finished. */
+/**
+ * The attempt did not land. Never written over a delivery that finished. A
+ * delivery that fails before it began (pending, or failed again) is read as
+ * the attempt it stands for, so the rules decide the same way.
+ */
 export function failInboxDelivery(item: InboxItem, error: InboxDeliveryError): InboxTransition {
-  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
-  return { ok: true, item: { ...item, delivery: { ...item.delivery!, state: 'failed', lastError: error } } };
+  const failure = { errorCode: GRIMOIRE_TO_COMMON_ERROR[error] ?? error };
+  return apply(item, record => {
+    const delivery = record.delivery;
+    if (!delivery || delivery.state === 'delivering' || !awaitsDelivery(record)) {
+      return failDelivery(record, failure, delivery?.lastAttemptAt ?? isoTime(item.createdAt));
+    }
+    const attempt: InboxRecord = { ...record, delivery: { ...delivery, state: 'delivering' } };
+    return failDelivery(attempt, failure, delivery.lastAttemptAt ?? isoTime(item.createdAt));
+  });
 }
 
 /** The origin conversation is gone: nothing is sent, and the answer stays on the item. */
 export function skipInboxDelivery(item: InboxItem): InboxTransition {
-  if (!inboxItemAwaitsDelivery(item)) return notDeliverable(item);
-  const { lastError: _lastError, ...delivery } = item.delivery!;
-  return { ok: true, item: { ...item, delivery: { ...delivery, state: 'skipped' } } };
+  return apply(item, record => skipDelivery(record, isoTime(item.createdAt)));
 }
 
 /**
@@ -182,10 +154,7 @@ export function skipInboxDelivery(item: InboxItem): InboxTransition {
  * person must see, so it never ages out.
  */
 export function isInboxItemFinished(item: InboxItem): boolean {
-  if (item.status === 'open') return false;
-  if (item.status === 'orphaned') return true;
-  if (!item.delivery) return item.status === 'withdrawn';
-  return item.delivery.state === 'delivered' || item.delivery.state === 'skipped';
+  return isRecordFinished(toCommonRecord(item));
 }
 
 /**

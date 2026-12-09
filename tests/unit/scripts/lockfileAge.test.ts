@@ -127,6 +127,19 @@ describe('lockfile release-age gate', () => {
     }))).toThrow('missing or invalid integrity metadata');
   });
 
+  it('skips only an own git dependency pinned to a full commit', () => {
+    const sha = 'ef218392785ab1308c1c2e0fe1d733a2f56bd642';
+    expect(collectLockedRegistryPackages(lock({
+      'node_modules/@naradice/inbox': { version: '0.1.0', resolved: `git+ssh://git@github.com/Naradice/inbox.git#${sha}` },
+    }))).toEqual([]);
+    expect(() => collectLockedRegistryPackages(lock({
+      'node_modules/@naradice/inbox': { version: '0.1.0', resolved: 'git+ssh://git@github.com/Naradice/inbox.git#v0.1.0' },
+    }))).toThrow('unexpected resolved URL origin');
+    expect(() => collectLockedRegistryPackages(lock({
+      'node_modules/other': { version: '1.0.0', resolved: `git+ssh://git@github.com/someone/other.git#${sha}` },
+    }))).toThrow('unexpected resolved URL origin');
+  });
+
   it('rejects same-registry tarball and valid integrity mismatches', async () => {
     const fixture = lock({ 'node_modules/example': registryEntry('example', '1.0.0') });
     await expect(validateLockfileAge(fixture, npmrc, {

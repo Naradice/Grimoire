@@ -200,7 +200,10 @@ export class InboxDeliverer {
    * One that could not be checked waits for a person's Retry, at this start
    * and every later one: the transcript that could not be read usually still
    * cannot, and sending on would be a guess toward a second send. A held
-   * answer waits for the person too: it was never sent (§6.6).
+   * answer waits for the person too: it was never sent (§6.6). So does a
+   * failure the shared retry rules leave to a person (the provider turned off,
+   * or five attempts). This is the only automatic retry: the shared back-off
+   * times (`isRetryDue`) are not used, so nothing is sent twice.
    */
   async deliverWaiting(): Promise<void> {
     const store = this.host.inbox;

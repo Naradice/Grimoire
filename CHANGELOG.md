@@ -44,6 +44,7 @@ User-facing changes by release.
 
 ### Improved
 
+- The Inbox follows the shared inbox rules (`@naradice/inbox`), the same ones the wordstation inbox server uses; its files are read and written as before. An answer whose delivery failed because its provider is turned off, or that failed five times, is no longer sent again at every start: it waits for your Retry.
 - Ask before deleting a single conversation from history. The history search now stays in place while you delete, and answering a dialog or using a menu no longer closes the panel.
 
 ## 2.0.16 - 2026-11-28

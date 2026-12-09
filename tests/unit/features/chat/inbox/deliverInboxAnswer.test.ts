@@ -794,6 +794,28 @@ describe('after a restart (§6.3)', () => {
     expect(markerCount(env.conversations.get('conv-dev')!.messages, heldId)).toBe(0);
     expect(env.manager.openForInbox).toHaveBeenCalledTimes(1);
   });
+
+  it('leaves for a person what the shared retry rules leave to one: a provider turned off, a fifth failure', async () => {
+    const env = await setup();
+    const offId = await answered(env.store, 'First?');
+    const fifthId = await answered(env.store, 'Second?');
+    await env.store.beginDelivery(offId);
+    await env.store.markDeliveryFailed(offId, 'provider-off');
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await env.store.beginDelivery(fifthId);
+      await env.store.markDeliveryFailed(fifthId, 'closed');
+    }
+
+    await env.deliverer.deliverWaiting();
+
+    expect(env.manager.openForInbox).not.toHaveBeenCalled();
+    expect(env.store.get(offId)?.delivery).toMatchObject({ state: 'failed', attempts: 1, lastError: 'provider-off' });
+    expect(env.store.get(fifthId)?.delivery).toMatchObject({ state: 'failed', attempts: 5, lastError: 'closed' });
+
+    // Retry sends it.
+    await expect(env.deliverer.deliver(offId)).resolves.toBe('delivered');
+    expect(env.store.get(offId)?.delivery).toMatchObject({ state: 'delivered', attempts: 2 });
+  });
 });
 
 describe('sending a thread\'s answers together (§6.6)', () => {

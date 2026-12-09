@@ -124,7 +124,7 @@ describe('the recorded reason of a failed delivery', () => {
     expect(inboxDeliveryErrorCode('runtime refused')).toBeNull();
   });
 
-  it('leaves only an unreadable failure for a person', () => {
+  it('leaves an unreadable failure for a person, and sends the others again', () => {
     const failed = (lastError: string): InboxItem => item({
       status: 'answered',
       answer: { optionId: 'a', answeredAt: 2 },
@@ -134,6 +134,25 @@ describe('the recorded reason of a failed delivery', () => {
     expect(inboxDeliveryWaitsForPerson(failed('unreadable'))).toBe(true);
     expect(inboxDeliveryWaitsForPerson(failed('closed'))).toBe(false);
     expect(inboxDeliveryWaitsForPerson(failed('runtime refused'))).toBe(false);
+  });
+
+  it('by the shared retry rules, also leaves a provider turned off and a fifth failed attempt for a person', () => {
+    const failed = (lastError: string, attempts: number): InboxItem => item({
+      status: 'answered',
+      answer: { optionId: 'a', answeredAt: 2 },
+      delivery: { state: 'failed', attempts, lastAttemptAt: 2, lastError, deliveredAt: 0 },
+    });
+
+    expect(inboxDeliveryWaitsForPerson(failed('provider-off', 1))).toBe(true);
+    expect(inboxDeliveryWaitsForPerson(failed('Claude is turned off in settings.', 1))).toBe(true);
+    expect(inboxDeliveryWaitsForPerson(failed('closed', 4))).toBe(false);
+    expect(inboxDeliveryWaitsForPerson(failed('closed', 5))).toBe(true);
+    expect(inboxDeliveryWaitsForPerson(item())).toBe(false);
+  });
+
+  it('reads only its own codes, not names an object happens to have', () => {
+    expect(inboxDeliveryErrorCode('constructor')).toBeNull();
+    expect(inboxDeliveryErrorCode('toString')).toBeNull();
   });
 
   describe('asking back (B2, §6.7)', () => {
