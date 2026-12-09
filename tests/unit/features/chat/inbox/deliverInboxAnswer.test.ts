@@ -76,7 +76,7 @@ function fakeTab(conversations: Conversations, conversationId: string, options: 
 }
 
 function fakeManager(conversations: Conversations, tabs: FakeTab[] = []) {
-  const manager: InboxDeliveryTabManager & { tabs: FakeTab[]; openForInbox: jest.Mock } = {
+  const manager: InboxDeliveryTabManager & { tabs: FakeTab[]; openForInbox: jest.Mock; whenOpeningEnds?: jest.Mock } = {
     tabs,
     getAllTabs: () => manager.tabs,
     openForInbox: jest.fn(async (conversationId: string) => {
@@ -341,6 +341,157 @@ describe('delivering an answer (docs/inbox-design.md §6.2)', () => {
     await env.deliverer.deliver(id);
     await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
     expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+});
+
+describe('one more try once the opening it waited for ends (T-109)', () => {
+  type Env = Awaited<ReturnType<typeof setup>>;
+
+  /** `openForInbox` gave up at its limit; the opening it waited for ends when `end` is called. */
+  function stalledOpening(env: Env) {
+    let end: (opened: boolean) => void = () => undefined;
+    const ended = new Promise<boolean>(resolve => { end = resolve; });
+    env.manager.openForInbox.mockResolvedValueOnce(null);
+    const whenOpeningEnds = jest.fn(() => ended);
+    env.manager.whenOpeningEnds = whenOpeningEnds;
+    return {
+      whenOpeningEnds,
+      /** The opening ends, with the conversation's tab in the view when it gave one. */
+      end: (opened: boolean) => {
+        if (opened) env.manager.tabs.push(fakeTab(env.conversations, 'conv-dev'));
+        end(opened);
+      },
+    };
+  }
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+  it('delivers on its own, once, when the tab it gave up waiting for is mounted', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+
+    await expect(env.deliverer.deliver(id)).resolves.toBe('failed');
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'no-tab' });
+
+    opening.end(true);
+    await settle();
+
+    expect(env.store.get(id)?.delivery?.state).toBe('delivered');
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+    expect(env.manager.tabs[0].controllers.inputController.sendMessage).toHaveBeenCalledTimes(1);
+    expect(opening.whenOpeningEnds).toHaveBeenCalledTimes(1);
+    expect(opening.whenOpeningEnds).toHaveBeenCalledWith('conv-dev');
+  });
+
+  it('sends once when a person presses Retry as it tries again', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+
+    // The opening ends and the person presses Retry in the same moment.
+    opening.end(true);
+    const retry = env.deliverer.deliver(id);
+    await expect(retry).resolves.toBe('delivered');
+    await settle();
+
+    expect(env.store.get(id)?.delivery?.state).toBe('delivered');
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+    expect(env.manager.tabs[0].controllers.inputController.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends once when a person presses Retry just before it tries again', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+
+    const retry = env.deliverer.deliver(id);
+    opening.end(true);
+    await retry;
+    await settle();
+
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+    expect(env.manager.tabs[0].controllers.inputController.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends once when the start-up pass delivers it as it tries again', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+
+    opening.end(true);
+    await env.deliverer.deliverWaiting();
+    await settle();
+
+    expect(env.store.get(id)?.delivery?.state).toBe('delivered');
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+
+  it('leaves it failed for a person when the mounting gave no tab', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+    const tries = env.manager.openForInbox.mock.calls.length;
+
+    opening.end(false);
+    await settle();
+
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'no-tab' });
+    expect(env.manager.openForInbox).toHaveBeenCalledTimes(tries);
+    expect(opening.whenOpeningEnds).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again once only: a second no-tab is left for a person', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+    // The tab the opening gave is closed before the one more try looks for it,
+    // and that try gives up as the first did.
+    env.manager.openForInbox.mockResolvedValueOnce(null);
+    opening.end(true);
+    env.manager.tabs.length = 0;
+    await settle();
+
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'no-tab' });
+    expect(env.manager.openForInbox).toHaveBeenCalledTimes(2);
+    expect(opening.whenOpeningEnds).toHaveBeenCalledTimes(1);
+
+    // A person's Retry still delivers it.
+    await expect(env.deliverer.deliver(id)).resolves.toBe('delivered');
+  });
+
+  it('does not try again for an item a person delivered meanwhile', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+    // Delivered by a person's Retry meanwhile.
+    env.manager.tabs.push(fakeTab(env.conversations, 'conv-dev'));
+    await env.deliverer.deliver(id);
+
+    opening.end(true);
+    await settle();
+
+    expect(markerCount(env.conversations.get('conv-dev')!.messages, id)).toBe(1);
+  });
+
+  it('does not try again once disposed', async () => {
+    const env = await setup();
+    const opening = stalledOpening(env);
+    const id = await answered(env.store);
+    await env.deliverer.deliver(id);
+
+    env.deliverer.dispose();
+    opening.end(true);
+    await settle();
+
+    expect(env.store.get(id)?.delivery).toMatchObject({ state: 'failed', lastError: 'no-tab' });
+    expect(env.manager.tabs[0].controllers.inputController.sendMessage).not.toHaveBeenCalled();
   });
 });
 

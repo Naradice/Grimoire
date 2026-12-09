@@ -1609,6 +1609,28 @@ export class TabManager implements TabManagerInterface {
     }
   }
 
+  /**
+   * Resolves once no opening of the conversation is under way and no view is
+   * mounting it, however long that takes, with whether a tab in any view holds
+   * it then. Nothing is opened or shown. An inbox delivery that gave up at the
+   * opening's limit (`openForInbox`) tries once more when this says a tab is
+   * there (T-109).
+   */
+  async whenOpeningEnds(conversationId: string): Promise<boolean> {
+    for (;;) {
+      const before = openingsOf(this.plugin).get(conversationId);
+      if (before) {
+        await before.done;
+        continue;
+      }
+      const holders = this.holdersOf(conversationId);
+      const mounts = holders.flatMap(holder => holder.manager.whenMounted(conversationId) ?? []);
+      if (mounts.length === 0) return holders.some(holder => holder.manager.findTabHolding(conversationId) !== null);
+      // Every mounting that was under way has ended: whatever began since is looked at again.
+      await Promise.all(mounts);
+    }
+  }
+
   /** The managers holding the conversation, this one first. */
   private holdersOf(conversationId: string): TabHolder[] {
     const holders: TabHolder[] = [
