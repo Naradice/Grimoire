@@ -154,6 +154,13 @@ export class ClaudeContentPresenter {
       return [];
     }
     if (typeof payload === 'object' && payload !== null
+      && 'type' in payload && payload.type === 'grimoire_notice') {
+      const content = 'content' in payload && typeof payload.content === 'string'
+        ? payload.content
+        : '';
+      return content ? [{ type: 'notice', level: 'trace', content }] : [];
+    }
+    if (typeof payload === 'object' && payload !== null
       && 'type' in payload && payload.type === 'grimoire_dispatch_error') {
       if ('refusal' in payload && typeof payload.refusal === 'string') {
         this.failure = payload.refusal;

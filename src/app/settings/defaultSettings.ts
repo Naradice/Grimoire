@@ -14,6 +14,7 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   userName: '',
 
   permissionMode: 'normal',
+  autoApprovePermissions: false,
 
   // The default provider's own answer, not a constant this file imports from
   // inside it. Read off the catalog instance for the reason

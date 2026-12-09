@@ -920,6 +920,7 @@
     "display": "Display",
     "conversations": "Conversations",
     "content": "Content",
+    "permissions": "Permissions",
     "input": "Input",
     "diagnostics": "Diagnostics",
     "setup": "Setup",
@@ -1166,6 +1167,12 @@
     "humanInboxNotice": {
       "name": "Notify on new inbox items",
       "desc": "Show a notice when a thread asks you something while the Inbox view is not in sight. Off by default: many threads make many notices."
+    },
+    "autoApprovePermissions": {
+      "name": "Auto-approve every permission prompt",
+      "desc": "Off by default. When on, and only in the Auto-approve mode, Grimoire allows the permission prompts Claude Code and Gemini CLI still raise instead of showing them. Deletions, commands and requests to outside services then run with nobody looking, including those Claude Code's own safety check stops. Safe and Plan still ask, and questions for you are never answered for you. Each prompt allowed this way leaves a line in the chat.",
+      "confirm": "Allow every permission prompt in Auto-approve mode? Claude Code and Gemini CLI will then delete files, run commands and send data to outside services without asking you, including what Claude Code's own safety check would stop. Turn this on only where you can afford a mistake.",
+      "confirmButton": "Turn on"
     },
     "inboxBackend": {
       "name": "Inbox storage backend",

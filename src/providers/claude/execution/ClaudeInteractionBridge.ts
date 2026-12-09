@@ -4,6 +4,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 
 import { getActionDescription } from '../../../core/security/ApprovalManager';
+import { describeAutoApproval } from '../../../core/security/autoApproval';
 import { isTrustedReadOnlyMcpTool } from '../../../core/tools/mcpTrust';
 import {
   TOOL_ASK_USER_QUESTION,
@@ -69,6 +70,11 @@ export interface ClaudeInteractionBridgePorts {
   readonly resolveSdkPermissionMode: (mode: PermissionMode) => SDKPermissionMode;
   /** Tells the surface the mode a plan approval just put the session in. */
   readonly syncPermissionMode?: (mode: PermissionMode, sdkMode: SDKPermissionMode) => void;
+  /**
+   * Whether a permission request is allowed without being shown: the mode is
+   * Auto-approve and the person turned the opt-in on. Absent means never.
+   */
+  readonly autoApprovePermissions?: () => boolean;
 }
 
 /** What a question was answered with, or the feedback a plan was refused with. */
@@ -127,6 +133,19 @@ export class ClaudeInteractionBridge implements ClaudeInteractionBridgeContract 
     }
     if (input.toolName === TOOL_ASK_USER_QUESTION) {
       return this.prepareQuestion(input.toolName, input.toolInput);
+    }
+    if (this.ports.autoApprovePermissions?.() === true) {
+      // Checked after the question and the plan, which are the person's to
+      // answer whatever the setting says. Allowed for this call only: no rule is
+      // written, so turning the setting off is the whole of undoing it.
+      return {
+        kind: 'resolved',
+        result: { behavior: 'allow', updatedInput: { ...input.toolInput } },
+        notice: describeAutoApproval(
+          input.toolName,
+          getActionDescription(input.toolName, { ...input.toolInput }),
+        ),
+      };
     }
     if (this.ports.permissionMode() === 'normal' && isTrustedReadOnlyMcpTool(input.toolName)) {
       // Read-only and trusted: the legacy runtime allowed these without asking,

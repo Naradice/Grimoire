@@ -101,4 +101,14 @@ export type AcpContentPayload =
     readonly modeId: string;
     /** What the agent said about why, where it said anything. */
     readonly detail?: string;
+  }
+  /**
+   * A permission request Grimoire allowed without showing it, because the
+   * person opted in to that for Auto-approve. Kept on the turn so it can be
+   * found afterwards.
+   */
+  | {
+    readonly kind: 'permission-auto-approved';
+    readonly toolName: string;
+    readonly detail?: string;
   };

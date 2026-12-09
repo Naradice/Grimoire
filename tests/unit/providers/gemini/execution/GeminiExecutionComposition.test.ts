@@ -760,6 +760,76 @@ describe('Gemini execution composition', () => {
     await host.dispose();
   });
 
+  describe('the opt-in that lets Auto-approve allow every permission prompt (T-145)', () => {
+    function pluginIn(mode: 'normal' | 'full_access' | 'plan', optedIn: boolean): any {
+      const plugin = createPlugin();
+      plugin.settings.permissionMode = mode;
+      plugin.settings.autoApprovePermissions = optedIn;
+      updateGeminiProviderSettings(plugin.settings, { selectedMode: mode });
+      return plugin;
+    }
+
+    async function runAsking(plugin: any, extra: { refusesMode?: boolean } = {}): Promise<{
+      asked: string[];
+      chunks: Array<{ type: string; content?: string; level?: string }>;
+      answer: AcpRequestPermissionResponse;
+    }> {
+      const { execution, host, permissions } = await createHarness({
+        asksPermission: true,
+        plugin,
+        ...extra,
+      });
+      const runtime = execution.createRuntime();
+      const asked: string[] = [];
+      runtime.installInteractions({ approval: async (toolName: string) => {
+        asked.push(toolName);
+        return 'allow';
+      } });
+      const chunks = await drain(runtime.query(runtime.prepareTurn({ text: 'write it' }))) as Array<{
+        type: string; content?: string; level?: string;
+      }>;
+      const answer = await permissions[0];
+      execution.dispose();
+      await host.dispose();
+      return { asked, chunks, answer };
+    }
+
+    it('allows the request without showing it, once, and leaves a line in the chat', async () => {
+      const { asked, chunks, answer } = await runAsking(pluginIn('full_access', true));
+
+      expect(asked).toEqual([]);
+      // Gemini's own "allow once", never an "always" that writes a rule.
+      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } });
+      expect(chunks.filter(chunk => chunk.type === 'notice')).toEqual([{
+        type: 'notice',
+        level: 'trace',
+        content: 'Auto-approved `edit`: `WriteFile`',
+      }]);
+    });
+
+    it('still asks with the setting off', async () => {
+      const { asked, answer } = await runAsking(pluginIn('full_access', false));
+
+      expect(asked).toEqual(['WriteFile']);
+      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'once' } });
+    });
+
+    it('still asks in Safe with the setting on', async () => {
+      const { asked } = await runAsking(pluginIn('normal', true));
+
+      expect(asked).toEqual(['WriteFile']);
+    });
+
+    it('still asks where Gemini refused Auto-approve for the session', async () => {
+      // Gemini refuses Auto-approve in a folder it does not trust; allowing
+      // every request there would override that from outside.
+      const { asked, chunks } = await runAsking(pluginIn('full_access', true), { refusesMode: true });
+
+      expect(asked).toEqual(['WriteFile']);
+      expect(chunks.some(chunk => chunk.type === 'notice' && chunk.level === 'trace')).toBe(false);
+    });
+  });
+
   it('refuses a write on a session no open tab answers for', async () => {
     const plugin = createPlugin();
     // Not full access: that mode allows every write before anyone is asked, so
@@ -942,8 +1012,14 @@ describe('Gemini execution composition', () => {
       type: 'notice',
       level: 'warning',
       content: 'Gemini did not switch to Auto-approve: Cannot enable privileged approval modes '
-        + 'in an untrusted folder. This turn ran in the mode the session was already in.',
+        + 'in an untrusted folder. This turn ran in Safe, and the toolbar now shows it: Gemini '
+        + 'asks before each action. To use Auto-approve, trust this folder in Gemini CLI, '
+        + 'restart Obsidian so Gemini starts again, and pick Auto-approve again.',
     }]);
+    // And the toolbar follows the session rather than the request (T-145): a
+    // toolbar that still said Auto-approve while Gemini asked before every
+    // action is what made Auto look broken.
+    expect(getGeminiProviderSettings(plugin.settings).selectedMode).toBe('normal');
 
     // Once per session, not once per turn: the folder is what the agent is
     // refusing over, and it does not change between turns — a notice on every

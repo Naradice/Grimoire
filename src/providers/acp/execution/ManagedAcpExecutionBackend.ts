@@ -139,8 +139,24 @@ export interface ManagedAcpPreparedInteraction {
   cancel(): Promise<AcpRequestPermissionResponse>;
 }
 
+/**
+ * A permission request answered without asking anyone.
+ *
+ * No interaction is opened, so nothing is shown, settled or cancelled. `content`
+ * is what the turn keeps instead — a payload on the provider's own content
+ * channel, so the line saying it happened is drawn by the provider that knows
+ * what it allowed.
+ */
+export interface ManagedAcpResolvedPermission {
+  readonly kind: 'resolved';
+  readonly response: AcpRequestPermissionResponse;
+  readonly content?: unknown;
+}
+
 export interface ManagedAcpInteractionBridge {
-  prepare(request: AcpRequestPermissionRequest): Promise<ManagedAcpPreparedInteraction>;
+  prepare(
+    request: AcpRequestPermissionRequest,
+  ): Promise<ManagedAcpPreparedInteraction | ManagedAcpResolvedPermission>;
 }
 
 export interface ManagedAcpExecutionResultSink {
@@ -483,9 +499,22 @@ implements ExecutionBackend, InteractionPort, ExecutionRecoveryPort {
     );
     if (!prepared) {
       void preparation
-        .then(latePrepared => this.discardPreparedInteraction(latePrepared), () => undefined)
+        .then(latePrepared => (
+          latePrepared.kind === 'resolved'
+            ? undefined
+            : this.discardPreparedInteraction(latePrepared)
+        ), () => undefined)
         .catch(() => undefined);
       return { outcome: { outcome: 'cancelled' } };
+    }
+    if (prepared.kind === 'resolved') {
+      if (run.isTerminal) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      if (prepared.content !== undefined) {
+        run.presentProviderContent(prepared.content);
+      }
+      return prepared.response;
     }
     validatePreparedInteraction(prepared);
     if (run.isTerminal) {

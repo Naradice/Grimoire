@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { Notice } from 'obsidian';
+
 import { NodeManagedAcpProcessLauncher } from '@/app/execution/acp/NodeManagedAcpProcessLauncher';
 import { delayThroughWindow } from '@/app/execution/hostTimers';
 import { ProviderWorkspaceHolder } from '@/app/execution/ProviderWorkspaceHolder';
@@ -32,6 +34,7 @@ import type {
   ChatTurnRequest,
   PreparedChatTurn,
 } from '@/core/runtime/types';
+import { autoApprovesPermissions } from '@/core/security/autoApproval';
 import type { ThreadCloser } from '@/core/threads/threadClose';
 import type { ThreadSpawner } from '@/core/threads/threadSpawn';
 import type { ChatMessage } from '@/core/types';
@@ -58,6 +61,7 @@ import {
   type GeminiInvocationEnvironment,
 } from '@/providers/gemini/execution/GeminiExecutionRequests';
 import {
+  GeminiAutoApprovingBridge,
   GeminiInteractionBridge,
   GeminiInteractionPresenter,
 } from '@/providers/gemini/execution/GeminiInteractionBridge';
@@ -68,6 +72,7 @@ import {
 import { GeminiProjectionResultSink } from '@/providers/gemini/execution/GeminiProjectionResultSink';
 import { GeminiSessionConfigState } from '@/providers/gemini/execution/GeminiSessionConfigState';
 import { geminiProviderModule } from '@/providers/gemini/GeminiProviderModule';
+import { mapGeminiModeToGrimoire } from '@/providers/gemini/modes';
 import {
   buildGeminiPromptBlocks,
   buildGeminiPromptText,
@@ -148,6 +153,9 @@ export class GeminiExecution {
 
   private readonly presenters = new Set<GeminiInteractionPresenter>();
 
+  /** The ACP sessions whose last mode set Gemini refused. */
+  private readonly refusedModeSessions = new Set<string>();
+
   private backend: GeminiExecutionBackend | undefined;
 
   /**
@@ -204,18 +212,27 @@ export class GeminiExecution {
       dynamicApplier: new GeminiAcpDynamicConfigApplier(
         { resolve: dynamicRef => this.requests.resolveDynamic(dynamicRef) },
         // A mode the agent would not take leaves the turn running under a
-        // different permission than the toolbar shows. Recorded rather than
-        // shown, because a turn that dies is worse and there is no surface for
-        // this yet — see the live-smoke entry for what a real refusal says.
-        ({ modeId, error }) => this.plugin.recordDebugLog({
-          error,
-          event: 'execution.setMode.refused',
-          level: 'warn',
-          scope: 'gemini',
-          data: { modeId },
-        }),
+        // different permission than the toolbar shows. Logged here; the tab is
+        // told on its content channel and moves its toolbar from there.
+        ({ modeId, error, sessionId }) => {
+          this.refusedModeSessions.add(sessionId);
+          this.plugin.recordDebugLog({
+            error,
+            event: 'execution.setMode.refused',
+            level: 'warn',
+            scope: 'gemini',
+            data: { modeId },
+          });
+        },
+        ({ sessionId }) => { this.refusedModeSessions.delete(sessionId); },
       ),
-      interactionBridge: this.interactions,
+      // In front of the shared bridge: allows a request without showing it only
+      // where the person opted in, the mode is Auto-approve, and Gemini itself
+      // took that mode for the session.
+      interactionBridge: new GeminiAutoApprovingBridge(
+        this.interactions,
+        sessionId => this.autoApprovesPermissions(sessionId),
+      ),
       resultSink: new GeminiProjectionResultSink(),
       reconciler: {
         // A turn that answered the cancel it was sent is a turn known to have
@@ -329,6 +346,30 @@ export class GeminiExecution {
         if (typeof sync === 'function') {
           (sync as (mode: string) => void)(permissionMode);
         }
+      },
+      onModeRefused: requestedModeId => {
+        // The toolbar follows the session, not the request: a toolbar that
+        // still says Auto-approve while Gemini asks before every action is
+        // the confusion this exists to end. The session is in the mode it was
+        // in before the refused set — Gemini's own default where nothing else
+        // was ever applied.
+        const sessionModeId = sessionConfig.sessionModeId;
+        const actualModeId = sessionModeId && sessionModeId !== requestedModeId
+          ? sessionModeId
+          : 'default';
+        const permissionMode = sessionConfig.adoptCurrentMode(actualModeId);
+        this.settle(this.plugin.saveSettings());
+        const sync = adapter?.interactionCallbacks().permissionModeSync;
+        if (typeof sync === 'function') {
+          (sync as (mode: string) => void)(permissionMode);
+        }
+        if (mapGeminiModeToGrimoire(requestedModeId) === 'full_access') {
+          new Notice(
+            'Gemini did not switch to Auto-approve, so this chat is back in Safe. '
+            + 'The chat says why.',
+          );
+        }
+        return permissionMode;
       },
       onConfigOptions: configOptions => this.syncDiscovery(
         sessionConfig,
@@ -713,6 +754,24 @@ export class GeminiExecution {
         resolve: startupRef => this.requests.resolveLaunch(startupRef),
       }),
     });
+  }
+
+  /**
+   * Whether a permission request on this session is allowed without being
+   * shown.
+   *
+   * Not on a session that refused Auto-approve: Gemini refuses it in a folder
+   * it has not been told to trust, and allowing every request there would
+   * override that decision from outside. The toolbar has already moved to the
+   * mode the session is really in, so this is the turn in flight only.
+   */
+  private autoApprovesPermissions(sessionId: string): boolean {
+    return autoApprovesPermissions(
+      this.plugin.settings,
+      ProviderSettingsCoordinator
+        .getProviderSettingsSnapshot(this.plugin.settings, 'gemini')
+        .permissionMode,
+    ) && !this.refusedModeSessions.has(sessionId);
   }
 
   private fullAccess(): boolean {

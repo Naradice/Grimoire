@@ -26,6 +26,7 @@ import {
   type ExecutionChatRuntimeHostPorts,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
+import { autoApprovesPermissions } from '@/core/security/autoApproval';
 import type { PermissionMode } from '@/core/types/settings';
 import { resolveRunAbsoluteTimeoutMs, resolveRunInactivityTimeoutMs } from '@/core/types/settings';
 import type GrimoirePlugin from '@/main';
@@ -126,6 +127,12 @@ export class ClaudeExecution {
       .permissionMode,
     resolveSdkPermissionMode: (mode: PermissionMode) => (
       QueryOptionsBuilder.resolveClaudeSdkPermissionMode(mode)
+    ),
+    autoApprovePermissions: () => autoApprovesPermissions(
+      this.plugin.settings,
+      ProviderSettingsCoordinator
+        .getProviderSettingsSnapshot(this.plugin.settings, 'claude')
+        .permissionMode,
     ),
   });
 

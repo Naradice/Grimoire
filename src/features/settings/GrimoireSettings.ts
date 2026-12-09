@@ -48,7 +48,7 @@ import type {
   ProviderSettingsTabRendererContext,
   ProviderWorkspaceServices,
 } from '../../providers/shared/providerHostContracts';
-import { confirmDelete } from '../../shared/modals/ConfirmModal';
+import { confirm, confirmDelete } from '../../shared/modals/ConfirmModal';
 import { showWhatsNewModal } from '../../shared/modals/WhatsNewModal';
 import { formatContextLimit, parseContextLimit, parseEnvironmentVariables } from '../../utils/env';
 import { buildNavMappingText, parseNavMappings } from './keyboardNavigation';
@@ -396,6 +396,8 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.autoTitle.name',
   'settings.humanInbox.name',
   'settings.humanInboxNotice.name',
+  'settings.permissions',
+  'settings.autoApprovePermissions.name',
   'settings.inboxBackend.name',
   'settings.wordstationUrl.name',
   'settings.wordstationToken.name',
@@ -2126,6 +2128,36 @@ export class GrimoireSettingTab extends PluginSettingTab {
             });
         });
     }
+
+    // --- Permissions ---
+
+    new Setting(container).setName(t('settings.permissions')).setHeading();
+
+    // Off by default, and confirmed on the way on: in Auto-approve mode this
+    // lets through what Claude Code's own safety check stops and every prompt
+    // Gemini CLI raises. Turning it off is never asked about.
+    new Setting(container)
+      .setName(t('settings.autoApprovePermissions.name'))
+      .setDesc(t('settings.autoApprovePermissions.desc'))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.autoApprovePermissions === true)
+          .onChange(async (value) => {
+            if (value && this.plugin.settings.autoApprovePermissions !== true) {
+              const confirmed = await confirm(
+                this.app,
+                t('settings.autoApprovePermissions.confirm'),
+                t('settings.autoApprovePermissions.confirmButton'),
+              );
+              if (!confirmed) {
+                toggle.setValue(false);
+                return;
+              }
+            }
+            this.plugin.settings.autoApprovePermissions = value;
+            await this.plugin.saveSettings();
+          })
+      );
 
     // --- Content ---
 
