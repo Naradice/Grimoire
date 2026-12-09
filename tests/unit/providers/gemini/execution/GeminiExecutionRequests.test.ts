@@ -317,5 +317,35 @@ describe('GeminiExecutionRequests', () => {
       expect(server.hasSession('geminitab-1')).toBe(false);
       expect(server.hasSession('conv-9')).toBe(false);
     });
+
+    it('registers nothing for a tab that closed while its turn was being prepared (T-122)', async () => {
+      const realStart = server.start.bind(server);
+      let closeTab: () => void = () => undefined;
+      const { store } = createStore({ grimoireMcpServer: server });
+      jest.spyOn(server, 'start').mockImplementation(async () => {
+        await realStart();
+        // The tab closes while `start()` is still being awaited.
+        closeTab();
+      });
+      closeTab = () => store.releaseOwner('tab-1');
+
+      const invocation = await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      expect(server.hasSession('conv-1')).toBe(false);
+      expect(server.sessionCount).toBe(0);
+      expect(invocation.mcpServers).toEqual([]);
+
+      // Another tab is unaffected, and the conversation opened again gets its tools.
+      closeTab = () => undefined;
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-2' }));
+      expect(server.hasSession('conv-1')).toBe(true);
+    });
+
+    it('registers nothing for a tab that closed before its turn was resolved (T-122)', async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      const ref = store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' });
+      store.releaseOwner('tab-1');
+      await store.resolve(ref);
+      expect(server.sessionCount).toBe(0);
+    });
   });
 });

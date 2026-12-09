@@ -488,4 +488,137 @@ describe('GrimoireMcpServer', () => {
       }
     });
   });
+
+  describe('third review fixes (T-122)', () => {
+    /**
+     * Runs the relay against a stand-in server and gives back what it wrote,
+     * one parsed line each, once `expected` lines are out. The stand-in answers
+     * by the line it was sent, so one run covers several cases.
+     */
+    async function relay(
+      answer: (line: string, res: http.ServerResponse) => void,
+      lines: readonly string[],
+      expected: number,
+    ): Promise<unknown[]> {
+      await server.start();
+      const scriptPath = server.getMcpServerConfig('s').args[0];
+      const stand = http.createServer((req, res) => {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => answer(body, res));
+      });
+      await new Promise<void>(resolve => stand.listen(0, '127.0.0.1', () => resolve()));
+      const port = (stand.address() as { port: number }).port;
+      const child = spawn(process.execPath, [scriptPath, `http://127.0.0.1:${port}/mcp`], { stdio: ['pipe', 'pipe', 'ignore'] });
+      try {
+        return await new Promise<unknown[]>((resolve, reject) => {
+          let out = '';
+          const timer = setTimeout(() => reject(new Error(`no answer: ${out}`)), 5000);
+          child.stdout.setEncoding('utf8');
+          child.stdout.on('data', chunk => {
+            out += chunk;
+            const done = out.split('\n').filter(Boolean);
+            if (done.length >= expected) {
+              clearTimeout(timer);
+              resolve(done.map(line => JSON.parse(line)));
+            }
+          });
+          // One after another, so the order of the answers is the order sent.
+          lines.forEach((line, index) => {
+            setTimeout(() => child.stdin.write(`${line}\n`), index * 150);
+          });
+        });
+      } finally {
+        child.kill();
+        await new Promise(resolve => stand.close(resolve));
+      }
+    }
+
+    it('answers a request whose reply has no body, refused or not, under its own id', async () => {
+      const out = await relay((line, res) => {
+        const id = (JSON.parse(line) as { id?: number }).id;
+        if (id === 1) { res.writeHead(401); res.end(); return; }
+        if (id === 2) { res.writeHead(200); res.end(); return; }
+        if (id === undefined) { res.writeHead(204); res.end(); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
+      }, [
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
+        JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
+      ], 3);
+      expect(out).toEqual([
+        expect.objectContaining({ jsonrpc: '2.0', id: 1, error: expect.objectContaining({ code: -32603 }) }),
+        expect.objectContaining({ jsonrpc: '2.0', id: 2, error: expect.objectContaining({ code: -32603 }) }),
+        { jsonrpc: '2.0', id: 3, result: {} },
+      ]);
+    });
+
+    it('says nothing for a notification whose reply has no body, even a refusal', async () => {
+      const out = await relay((line, res) => {
+        const id = (JSON.parse(line) as { id?: number }).id;
+        if (id === undefined) { res.writeHead(401); res.end(); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
+      }, [
+        JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }),
+      ], 1);
+      expect(out).toEqual([{ jsonrpc: '2.0', id: 4, result: {} }]);
+    });
+
+    it('answers each request in a failed batch under its own id, and none of its notifications', async () => {
+      const out = await relay((_line, res) => {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }));
+      }, [
+        JSON.stringify([
+          { jsonrpc: '2.0', id: 5, method: 'ping' },
+          { jsonrpc: '2.0', method: 'notifications/initialized' },
+          { jsonrpc: '2.0', id: 'six', method: 'tools/list' },
+        ]),
+      ], 1);
+      expect(out).toEqual([[
+        expect.objectContaining({ jsonrpc: '2.0', id: 5, error: expect.objectContaining({ code: -32603 }) }),
+        expect.objectContaining({ jsonrpc: '2.0', id: 'six', error: expect.objectContaining({ code: -32603 }) }),
+      ]]);
+    });
+
+    it('answers the real server\'s refusal of a batch under each id it carried', async () => {
+      await server.start();
+      const config = server.getMcpServerConfig('s');
+      const child = spawn(process.execPath, [...config.args], { stdio: ['pipe', 'pipe', 'ignore'] });
+      try {
+        const line = await new Promise<string>((resolve, reject) => {
+          let out = '';
+          const timer = setTimeout(() => reject(new Error(`no answer: ${out}`)), 5000);
+          child.stdout.setEncoding('utf8');
+          child.stdout.on('data', chunk => {
+            out += chunk;
+            if (out.includes('\n')) { clearTimeout(timer); resolve(out.split('\n')[0]); }
+          });
+          child.stdin.write(`${JSON.stringify([{ jsonrpc: '2.0', id: 8, method: 'ping' }])}\n`);
+        });
+        expect(JSON.parse(line)).toEqual([
+          expect.objectContaining({ id: 8, error: expect.objectContaining({ code: -32603 }) }),
+        ]);
+      } finally {
+        child.kill();
+      }
+    });
+
+    it('answers notifications/initialized sent with an id, instead of an empty 204', async () => {
+      await server.start();
+      const url = server.getMcpServerConfig('s').args[1];
+      const withId = await rawPost(url, {}, JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'notifications/initialized' }));
+      expect(withId.status).toBe(200);
+      expect(JSON.parse(withId.text)).toMatchObject({ jsonrpc: '2.0', id: 9 });
+
+      const withoutId = await rawPost(url, {}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+      expect(withoutId.status).toBe(204);
+      expect(withoutId.text).toBe('');
+    });
+  });
 });

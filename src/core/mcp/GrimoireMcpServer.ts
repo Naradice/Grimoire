@@ -65,32 +65,42 @@ rl.on('line', (line) => {
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => {
         const text = body.trim();
-        if (!text) return;
         let answer;
         try { answer = JSON.parse(text); } catch (_) {}
         const ok = res.statusCode >= 200 && res.statusCode < 300;
-        if (ok && answer && typeof answer === 'object' && 'id' in answer) {
+        const isAnswer = answer && typeof answer === 'object'
+          && (Array.isArray(answer) ? answer.length > 0 : 'id' in answer);
+        if (ok && isAnswer) {
           process.stdout.write(text + '\\n');
           return;
         }
-        // Not a JSON-RPC answer (a refusal such as 401, 403 or 413): the CLI
-        // would wait for its id forever, so it is answered under that id.
-        const detail = answer && typeof answer.error === 'string' ? answer.error : text.slice(0, 200);
+        // Not a JSON-RPC answer (a refusal such as 401, 403 or 413, or no body
+        // at all): the CLI would wait for its id forever, so it is answered
+        // under that id. A notification (no id) is still never answered.
+        const detail = answer && typeof answer.error === 'string'
+          ? answer.error
+          : (text ? text.slice(0, 200) : 'no answer body');
         fail('HTTP ' + res.statusCode + ': ' + detail);
       });
     },
   );
+  function errorFor(id, message) {
+    return { jsonrpc: '2.0', id, error: { code: -32603, message } };
+  }
   function fail(message) {
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === 'object' && 'id' in parsed) {
-        process.stdout.write(JSON.stringify({
-          jsonrpc: '2.0',
-          id: parsed.id,
-          error: { code: -32603, message },
-        }) + '\\n');
-      }
-    } catch (_) {}
+    let parsed;
+    try { parsed = JSON.parse(line); } catch (_) { return; }
+    if (Array.isArray(parsed)) {
+      // A batch: one error for each request in it that carried an id.
+      const errors = parsed
+        .filter((item) => item && typeof item === 'object' && 'id' in item)
+        .map((item) => errorFor(item.id, message));
+      if (errors.length > 0) process.stdout.write(JSON.stringify(errors) + '\\n');
+      return;
+    }
+    if (parsed && typeof parsed === 'object' && 'id' in parsed) {
+      process.stdout.write(JSON.stringify(errorFor(parsed.id, message)) + '\\n');
+    }
   }
   req.on('error', (err) => { fail(err.message); });
   req.write(line);
@@ -498,9 +508,6 @@ export class GrimoireMcpServer {
           },
         };
 
-      case 'notifications/initialized':
-        return undefined;
-
       case 'ping':
         return {
           jsonrpc: '2.0',
@@ -534,7 +541,9 @@ export class GrimoireMcpServer {
       }
 
       default:
-        // A notification (no id) is never answered, whatever its method.
+        // A notification (no id) is never answered, whatever its method,
+        // `notifications/initialized` included. Sent with an id it is a
+        // request, and a request is always answered (here, as unknown).
         if (rpc.id === undefined && rpc.method.startsWith('notifications/')) return undefined;
         return {
           jsonrpc: '2.0',

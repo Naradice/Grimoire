@@ -64,6 +64,8 @@ export interface GeminiInvocationEnvironment {
 }
 
 const DEFAULT_LIMIT = 64;
+/** How many closed tabs are remembered; far more than are ever being prepared at once. */
+const CLOSED_OWNER_LIMIT = 256;
 
 /**
  * The store behind Gemini's request, startup and dynamic references.
@@ -89,6 +91,12 @@ export class GeminiExecutionRequests {
     readonly owner: string | undefined;
     readonly release: (options?: { readonly now?: boolean }) => void;
   }>();
+  /**
+   * Tabs that have closed. A turn still being prepared when its tab closed
+   * (waiting on the server to start) must not register afterwards: nothing
+   * would release it before unload. Tab ids are never reused; bounded anyway.
+   */
+  private readonly closedOwners = new Set<string>();
 
   constructor(
     private readonly nextReference: () => string,
@@ -148,6 +156,11 @@ export class GeminiExecutionRequests {
         // relay script) leaves this turn without them rather than failing it.
         try {
           await environment.grimoireMcpServer.start();
+          if (request.scopeOwner !== undefined && this.closedOwners.has(request.scopeOwner)) {
+            // The tab closed while this turn was being prepared: no tools,
+            // and nothing left registered for a tab that is gone.
+            throw new Error('The tab closed before its tools were registered.');
+          }
           const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
           // One registration per conversation: a later turn replaces it, so
           // what is held does not grow with every turn.
@@ -241,6 +254,9 @@ export class GeminiExecutionRequests {
    * tab has replaced the entry, and a late close of the old tab leaves it.
    */
   releaseOwner(owner: string): void {
+    this.closedOwners.delete(owner);
+    evict(this.closedOwners, CLOSED_OWNER_LIMIT);
+    this.closedOwners.add(owner);
     for (const [sessionKey, entry] of [...this.cleanups]) {
       if (entry.owner !== owner) continue;
       this.cleanups.delete(sessionKey);
@@ -257,6 +273,7 @@ export class GeminiExecutionRequests {
     this.pending.clear();
     this.startups.clear();
     this.dynamics.clear();
+    this.closedOwners.clear();
   }
 
   private take(requestRef: string): GeminiExecutionRequest {
@@ -283,7 +300,7 @@ function fingerprint(launchKey: string): string {
   return createHash('sha256').update(launchKey).digest('hex');
 }
 
-function evict(store: Map<string, unknown>, limit: number): void {
+function evict(store: Map<string, unknown> | Set<string>, limit: number): void {
   while (store.size >= limit) {
     const oldest = store.keys().next();
     if (oldest.done) {
