@@ -78,17 +78,18 @@ describe('readGeminiFolderTrust', () => {
       expect(readGeminiFolderTrust('C:\\vault', sources(off))).toBe('trusted');
     });
 
-    it('lets the system file override the user file', () => {
+    it('reads the system file above the user file, and does not guess when it changes the answer', () => {
       const files = {
         [`${userDir}\\settings.json`]: trustOff,
         [`${systemDir}\\settings.json`]: trustOn,
       };
-      expect(readGeminiFolderTrust('C:\\vault', sources(files))).toBe('untrusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources(files))).toBe('unknown');
     });
 
     it('reads system-defaults.json beside the system settings, below the user file', () => {
+      // Found, and it changes the answer, which the CLI may skip it from (T-131).
       const defaultsOff = { [`${systemDir}\\system-defaults.json`]: trustOff };
-      expect(readGeminiFolderTrust('C:\\vault', sources(defaultsOff))).toBe('trusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources(defaultsOff))).toBe('unknown');
       const userOn = { ...defaultsOff, [`${userDir}\\settings.json`]: trustOn };
       expect(readGeminiFolderTrust('C:\\vault', sources(userOn))).toBe('untrusted');
     });
@@ -97,11 +98,11 @@ describe('readGeminiFolderTrust', () => {
       const files = { 'D:\\admin\\defaults.json': trustOff };
       expect(readGeminiFolderTrust('C:\\vault', sources(files, {
         GEMINI_CLI_SYSTEM_DEFAULTS_PATH: 'D:\\admin\\defaults.json',
-      }))).toBe('trusted');
+      }))).toBe('unknown');
       // Without its own variable, beside a moved system settings file.
       expect(readGeminiFolderTrust('C:\\vault', sources({ 'D:\\admin\\system-defaults.json': trustOff }, {
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: 'D:\\admin\\settings.json',
-      }))).toBe('trusted');
+      }))).toBe('unknown');
     });
 
     it('uses the other systems\' folders', () => {
@@ -112,7 +113,7 @@ describe('readGeminiFolderTrust', () => {
         readFile: (filePath: string) => (filePath === '/etc/gemini-cli/system-defaults.json' ? trustOff : undefined),
         realPath: (filePath: string) => filePath,
       };
-      expect(readGeminiFolderTrust('/vault', linux)).toBe('trusted');
+      expect(readGeminiFolderTrust('/vault', linux)).toBe('unknown');
       const mac = {
         ...linux,
         homeDir: '/Users/person',
@@ -121,7 +122,7 @@ describe('readGeminiFolderTrust', () => {
           filePath === '/Library/Application Support/GeminiCli/system-defaults.json' ? trustOff : undefined
         ),
       };
-      expect(readGeminiFolderTrust('/vault', mac)).toBe('trusted');
+      expect(readGeminiFolderTrust('/vault', mac)).toBe('unknown');
     });
 
     it('does not guess at a setting that is not a boolean or a file that does not parse', () => {
@@ -131,6 +132,50 @@ describe('readGeminiFolderTrust', () => {
       expect(readGeminiFolderTrust('C:\\vault', sources({
         [`${systemDir}\\system-defaults.json`]: '{ "security": ',
       }))).toBe('unknown');
+    });
+  });
+
+  describe('a system file the CLI may skip as unsafe (T-131)', () => {
+    // The CLI reads the system and system-defaults files only when their owner
+    // and write access are safe, which Windows' default C:\ProgramData never is.
+    // Grimoire does not check, so a system file that changes the answer is unknown.
+    const trusted = { [rulesFile]: '{ "C:\\\\vault": "TRUST_FOLDER" }' };
+
+    it('is unknown when only system-defaults turns folder trust off', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${systemDir}\\system-defaults.json`]: trustOff,
+      }))).toBe('unknown');
+    });
+
+    it('is unknown when the system file turns on what the user file turned off', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${userDir}\\settings.json`]: trustOff,
+        [`${systemDir}\\settings.json`]: trustOn,
+      }))).toBe('unknown');
+    });
+
+    it('reads as before when the system files do not change the answer', () => {
+      // The same as the schema default: the rules decide.
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${systemDir}\\settings.json`]: trustOn,
+        [`${systemDir}\\system-defaults.json`]: trustOn,
+      }))).toBe('untrusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, [`${systemDir}\\settings.json`]: trustOn,
+      }))).toBe('trusted');
+      // The user file decides either way.
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${systemDir}\\system-defaults.json`]: trustOff,
+        [`${userDir}\\settings.json`]: trustOn,
+      }))).toBe('untrusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${systemDir}\\settings.json`]: trustOff,
+        [`${userDir}\\settings.json`]: trustOff,
+      }))).toBe('trusted');
+      // A system file that says nothing about folder trust.
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, [`${systemDir}\\settings.json`]: '{ "ui": { "theme": "Default" } }',
+      }))).toBe('trusted');
     });
   });
 

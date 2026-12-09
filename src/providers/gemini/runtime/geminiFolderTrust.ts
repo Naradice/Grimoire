@@ -19,7 +19,10 @@ import * as path from 'node:path';
  * - `GEMINI_RESTRICTED_MODE=true` or `GEMINI_CLI_TRUST_WORKSPACE=false` distrust;
  *   `GEMINI_CLI_TRUST_WORKSPACE=true` (also what `--skip-trust` sets) trusts.
  * - `security.folderTrust.enabled` defaults to on; off trusts every folder. The
- *   settings are merged schema default < system defaults < user < system.
+ *   settings are merged schema default < system defaults < user < system. The
+ *   CLI skips a system or system-defaults file whose owner or write access it
+ *   finds unsafe, which on Windows' default `C:\ProgramData` is always; where
+ *   such a file changes the answer, the answer is `unknown`.
  * - Otherwise `trustedFolders.json` decides by its longest matching rule, the
  *   rule's path compared after the CLI normalises it; `TRUST_PARENT` covers the
  *   rule's parent folder. No matching rule is untrusted. The file sits in the
@@ -81,14 +84,30 @@ function readTrust(folder: string, sources: GeminiFolderTrustSources): boolean {
   const systemPath = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || systemSettingsPath(platform);
   const systemDefaultsPath = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH
     || paths.join(paths.dirname(systemPath), 'system-defaults.json');
+  const systemDefaults = readSettings(readFile, systemDefaultsPath);
+  const user = readSettings(readFile, paths.join(geminiDir, 'settings.json'));
+  const system = readSettings(readFile, systemPath);
   // Lowest first, as the CLI merges them for its trust check.
-  const settings = [
-    readSettings(readFile, systemDefaultsPath),
-    readSettings(readFile, paths.join(geminiDir, 'settings.json')),
-    readSettings(readFile, systemPath),
-  ];
+  const settings = [systemDefaults, user, system];
 
-  if (!folderTrustEnabled(settings)) {
+  const enabled = folderTrustEnabled(settings);
+  // The CLI reads a system file only when it and every folder above it are
+  // owned by an administrator and not writable by others
+  // (`isFileAndDirectorySecureSync`), and treats it as empty otherwise. Windows'
+  // own `C:\ProgramData` lets Users write, so there it skips them by default.
+  // Checking the ACLs would mean a PowerShell per turn; where a system file
+  // changes the answer, the answer is not guessed (T-131).
+  if (systemDefaults !== undefined || system !== undefined) {
+    const withoutSystemFiles = [
+      [undefined, user, system],
+      [systemDefaults, user, undefined],
+      [undefined, user, undefined],
+    ];
+    if (withoutSystemFiles.some(layers => folderTrustEnabled(layers) !== enabled)) {
+      throw new Unknown();
+    }
+  }
+  if (!enabled) {
     return true;
   }
   if (!env.SANDBOX && mayStartSandbox(env, [
