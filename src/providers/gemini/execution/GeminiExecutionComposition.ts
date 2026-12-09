@@ -72,7 +72,7 @@ import {
   buildGeminiPromptBlocks,
   buildGeminiPromptText,
 } from '@/providers/gemini/runtime/buildGeminiPrompt';
-import { isGeminiFolderTrusted } from '@/providers/gemini/runtime/geminiFolderTrust';
+import { readGeminiFolderTrust } from '@/providers/gemini/runtime/geminiFolderTrust';
 import { buildGeminiRuntimeEnv } from '@/providers/gemini/runtime/GeminiRuntimeEnvironment';
 import { getGeminiState } from '@/providers/gemini/types';
 import { externalDirectories } from '@/providers/shared/externalDirectories';
@@ -815,7 +815,7 @@ export class GeminiExecution {
       mcpServers,
       grimoireMcpServer: this.plugin.grimoireMcpServer,
       // Read at dispatch: the person may trust the folder between turns.
-      stdioMcpTrusted: isGeminiFolderTrusted(cwd, { env: runtimeEnv }),
+      stdioMcpTrust: readGeminiFolderTrust(cwd, { env: runtimeEnv }),
     };
   }
 }

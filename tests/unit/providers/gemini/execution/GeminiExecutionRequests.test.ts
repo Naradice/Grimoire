@@ -271,7 +271,7 @@ describe('GeminiExecutionRequests', () => {
       const server = relay();
       const { store } = createStore({
         grimoireMcpServer: server as unknown as GrimoireMcpServer,
-        stdioMcpTrusted: false,
+        stdioMcpTrust: 'untrusted',
       });
 
       const invocation = await store.resolve(store.reference({ prompt, capabilities }));
@@ -288,16 +288,58 @@ describe('GeminiExecutionRequests', () => {
     it('restarts the process once the folder becomes trusted', async () => {
       const untrusted = createStore({
         grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
-        stdioMcpTrusted: false,
+        stdioMcpTrust: 'untrusted',
       }).store;
       const trusted = createStore({
         grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
-        stdioMcpTrusted: true,
+        stdioMcpTrust: 'trusted',
       }).store;
       const before = await untrusted.resolve(untrusted.reference({ prompt, capabilities }));
       const after = await trusted.resolve(trusted.reference({ prompt, capabilities }));
       expect(after.restartFingerprint).not.toBe(before.restartFingerprint);
       expect(after.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire' })]);
+    });
+
+    it('offers the relay when the trust is unknown, and says what to tell the person if the tools are missing (T-129)', async () => {
+      const server = relay();
+      const { store } = createStore({
+        grimoireMcpServer: server as unknown as GrimoireMcpServer,
+        stdioMcpTrust: 'unknown',
+      });
+
+      const invocation = await store.resolve(store.reference({ prompt, capabilities }));
+
+      expect(invocation.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire' })]);
+      const text = JSON.stringify(invocation.prompt);
+      expect(text).toContain('Grimoire In-Vault MCP Tools');
+      expect(text).not.toContain('Grimoire tools unavailable');
+      expect(text).toContain('not in your own list of functions');
+      expect(text).toContain('does not trust this folder');
+    });
+
+    it('keeps the plain tool text where the folder is trusted (T-129)', async () => {
+      const { store } = createStore({
+        grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
+        stdioMcpTrust: 'trusted',
+      });
+      const invocation = await store.resolve(store.reference({ prompt, capabilities }));
+      expect(JSON.stringify(invocation.prompt)).not.toContain('not in your own list of functions');
+    });
+
+    it('restarts the process when an unknown trust becomes known (T-129)', async () => {
+      const fingerprint = async (stdioMcpTrust?: 'trusted' | 'untrusted' | 'unknown') => {
+        const { store } = createStore({
+          grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
+          ...(stdioMcpTrust ? { stdioMcpTrust } : {}),
+        });
+        return (await store.resolve(store.reference({ prompt, capabilities }))).restartFingerprint;
+      };
+      const unknown = await fingerprint('unknown');
+      expect(unknown).toBe(await fingerprint('unknown'));
+      expect(unknown).not.toBe(await fingerprint('trusted'));
+      expect(unknown).not.toBe(await fingerprint('untrusted'));
+      // A trusted folder keeps the fingerprint it had before trust was read.
+      expect(await fingerprint('trusted')).toBe(await fingerprint());
     });
   });
 

@@ -12,31 +12,59 @@ import * as path from 'node:path';
  * tool relay is a stdio server, so in an untrusted vault the model is told about
  * tools it was never given (T-127).
  *
- * Read from the installed CLI's source (0.73.0, `packages/core/src/utils/trust.ts`
- * and `packages/cli/src/config/trustedFolders.ts`), **not measured against a
- * running CLI**:
+ * Read from the installed CLI's source (0.73.0, `packages/core/src/utils/trust.ts`,
+ * `packages/core/src/config/storage.ts`, `packages/cli/src/config/settings.ts`
+ * and `sandboxConfig.ts`), **not measured against a running CLI**:
  *
  * - `GEMINI_RESTRICTED_MODE=true` or `GEMINI_CLI_TRUST_WORKSPACE=false` distrust;
  *   `GEMINI_CLI_TRUST_WORKSPACE=true` (also what `--skip-trust` sets) trusts.
  * - `security.folderTrust.enabled` defaults to on; off trusts every folder. The
- *   system settings file overrides the user's.
- * - Otherwise `trustedFolders.json` decides by its longest matching rule;
- *   `TRUST_PARENT` covers the rule's parent folder. No matching rule is untrusted.
+ *   settings are merged schema default < system defaults < user < system.
+ * - Otherwise `trustedFolders.json` decides by its longest matching rule, the
+ *   rule's path compared after the CLI normalises it; `TRUST_PARENT` covers the
+ *   rule's parent folder. No matching rule is untrusted. The file sits in the
+ *   CLI's global runtime folder, `~/.cache/.gemini` under `SANDBOX=sandbox-exec`.
+ *
+ * Where Grimoire's reading could differ from the CLI's, the answer is
+ * `unknown` rather than a guess: a file the CLI would stop on (a broken or
+ * unreadable `trustedFolders.json`, a trust level it does not know), a broken
+ * settings file, a setting that is not a boolean, and a sandbox the CLI would
+ * start and relaunch itself in, whose trust file and paths Grimoire cannot see.
  *
  * An IDE companion can also answer for trust; Grimoire launches the CLI without
  * one, so that source is not read.
  */
+export type GeminiFolderTrust = 'trusted' | 'untrusted' | 'unknown';
+
 export interface GeminiFolderTrustSources {
-  /** The environment the CLI is launched with. */
+  /** The environment the CLI is launched with (`buildGeminiRuntimeEnv()`). */
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** The home folder when the environment names none. */
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-  /** The text of a file, or undefined when it cannot be read. */
+  /**
+   * The text of a file, or undefined when there is no such file. Throws when
+   * the file is there and cannot be read.
+   */
   readonly readFile?: (filePath: string) => string | undefined;
   readonly realPath?: (filePath: string) => string;
 }
 
-export function isGeminiFolderTrusted(folder: string, sources: GeminiFolderTrustSources): boolean {
+type Env = Readonly<Record<string, string | undefined>>;
+type ReadFile = (filePath: string) => string | undefined;
+
+class Unknown extends Error {}
+
+export function readGeminiFolderTrust(folder: string, sources: GeminiFolderTrustSources): GeminiFolderTrust {
+  try {
+    return readTrust(folder, sources) ? 'trusted' : 'untrusted';
+  } catch (error) {
+    if (error instanceof Unknown) return 'unknown';
+    throw error;
+  }
+}
+
+function readTrust(folder: string, sources: GeminiFolderTrustSources): boolean {
   const { env } = sources;
   if (env.GEMINI_RESTRICTED_MODE === 'true' || env.GEMINI_CLI_TRUST_WORKSPACE === 'false') {
     return false;
@@ -45,26 +73,43 @@ export function isGeminiFolderTrusted(folder: string, sources: GeminiFolderTrust
     return true;
   }
   const platform = sources.platform ?? process.platform;
+  const paths = pathFor(platform);
   const readFile = sources.readFile ?? readTextFile;
-  const geminiDir = path.join(env.GEMINI_CLI_HOME || sources.homeDir || homedir(), '.gemini');
+  const home = cliHomeDir(env, platform, sources.homeDir);
+  const geminiDir = paths.join(home, '.gemini');
 
-  if (!folderTrustEnabled(platform, env, geminiDir, readFile)) {
+  const systemPath = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || systemSettingsPath(platform);
+  const systemDefaultsPath = env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH
+    || paths.join(paths.dirname(systemPath), 'system-defaults.json');
+  // Lowest first, as the CLI merges them for its trust check.
+  const settings = [
+    readSettings(readFile, systemDefaultsPath),
+    readSettings(readFile, paths.join(geminiDir, 'settings.json')),
+    readSettings(readFile, systemPath),
+  ];
+
+  if (!folderTrustEnabled(settings)) {
     return true;
   }
+  if (!env.SANDBOX && mayStartSandbox(env, [
+    ...settings,
+    // Merged only in a trusted folder; read anyway, as it could start one.
+    readSettings(readFile, paths.join(folder, '.gemini', 'settings.json')),
+  ])) {
+    // The CLI would relaunch itself in a sandbox and decide there.
+    throw new Unknown();
+  }
 
-  const rulesPath = env.GEMINI_CLI_TRUSTED_FOLDERS_PATH || path.join(geminiDir, 'trustedFolders.json');
-  const rules = parseJsonObject(readFile(rulesPath));
-  if (!rules) return false;
+  const runtimeDir = env.SANDBOX === 'sandbox-exec' ? paths.join(home, '.cache', '.gemini') : geminiDir;
+  const rulesPath = env.GEMINI_CLI_TRUSTED_FOLDERS_PATH || paths.join(runtimeDir, 'trustedFolders.json');
+  const rules = readRules(readFile, rulesPath, platform);
 
   const realPath = sources.realPath ?? safeRealPath;
   const location = normalize(realPath(folder), platform);
   let longest = -1;
   let level: string | undefined;
-  for (const [rulePath, trustLevel] of Object.entries(rules)) {
-    if (trustLevel !== 'TRUST_FOLDER' && trustLevel !== 'TRUST_PARENT' && trustLevel !== 'DO_NOT_TRUST') {
-      continue;
-    }
-    const effective = trustLevel === 'TRUST_PARENT' ? pathFor(platform).dirname(rulePath) : rulePath;
+  for (const [rulePath, trustLevel] of rules) {
+    const effective = trustLevel === 'TRUST_PARENT' ? paths.dirname(rulePath) : rulePath;
     if (isSubpath(normalize(realPath(effective), platform), location) && rulePath.length > longest) {
       longest = rulePath.length;
       level = trustLevel;
@@ -73,26 +118,84 @@ export function isGeminiFolderTrusted(folder: string, sources: GeminiFolderTrust
   return level === 'TRUST_FOLDER' || level === 'TRUST_PARENT';
 }
 
-function folderTrustEnabled(
-  platform: NodeJS.Platform,
-  env: Readonly<Record<string, string | undefined>>,
-  geminiDir: string,
-  readFile: (filePath: string) => string | undefined,
-): boolean {
-  const systemPath = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || systemSettingsPath(platform);
-  for (const file of [systemPath, path.join(geminiDir, 'settings.json')]) {
-    const enabled = readFolderTrustSetting(parseJsonObject(readFile(file)));
-    if (enabled !== undefined) return enabled;
-  }
-  return true;
+/** The CLI's `homedir()`: `GEMINI_CLI_HOME`, else what `os.homedir()` reads in its process. */
+function cliHomeDir(env: Env, platform: NodeJS.Platform, fallback: string | undefined): string {
+  if (env.GEMINI_CLI_HOME) return env.GEMINI_CLI_HOME;
+  const fromEnv = platform === 'win32' ? env.USERPROFILE : env.HOME;
+  return fromEnv || fallback || homedir();
 }
 
-function readFolderTrustSetting(settings: Record<string, unknown> | undefined): boolean | undefined {
-  const security = settings?.security;
-  if (!isRecord(security)) return undefined;
-  const folderTrust = security.folderTrust;
-  if (!isRecord(folderTrust)) return undefined;
-  return typeof folderTrust.enabled === 'boolean' ? folderTrust.enabled : undefined;
+function folderTrustEnabled(settings: ReadonlyArray<Record<string, unknown> | undefined>): boolean {
+  let enabled: unknown = true;
+  for (const layer of settings) {
+    const value = valueAt(layer, ['security', 'folderTrust', 'enabled']);
+    if (value !== undefined) enabled = value;
+  }
+  if (typeof enabled !== 'boolean') throw new Unknown();
+  return enabled;
+}
+
+/** Whether `loadSandboxConfig()` could choose a sandbox: the flag Grimoire never passes aside. */
+function mayStartSandbox(env: Env, settings: ReadonlyArray<Record<string, unknown> | undefined>): boolean {
+  const fromEnv = env.GEMINI_SANDBOX?.toLowerCase().trim() ?? '';
+  if (fromEnv.length > 0) return fromEnv !== '0' && fromEnv !== 'false';
+  return settings.some(layer => {
+    const option = valueAt(layer, ['tools', 'sandbox']) ?? valueAt(layer, ['sandbox']);
+    if (option === undefined || option === null || option === false || option === '' || option === 0) return false;
+    if (option === '0' || option === 'false') return false;
+    if (isRecord(option)) return option.enabled !== undefined && option.enabled !== false;
+    return true;
+  });
+}
+
+/** A settings file: undefined when there is none; one the CLI could not read is not guessed at. */
+function readSettings(readFile: ReadFile, filePath: string): Record<string, unknown> | undefined {
+  const text = readOrUnknown(readFile, filePath);
+  if (text === undefined || !text.trim()) return undefined;
+  const parsed = parseJson(text);
+  if (!isRecord(parsed)) throw new Unknown();
+  return parsed;
+}
+
+/** The rules keyed by the CLI's normalised path; anything the CLI stops on is unknown. */
+function readRules(readFile: ReadFile, filePath: string, platform: NodeJS.Platform): Map<string, string> {
+  const rules = new Map<string, string>();
+  const text = readOrUnknown(readFile, filePath);
+  if (text === undefined) return rules;
+  const parsed = parseJson(text);
+  if (!isRecord(parsed)) throw new Unknown();
+  for (const [rawPath, trustLevel] of Object.entries(parsed)) {
+    if (trustLevel !== 'TRUST_FOLDER' && trustLevel !== 'TRUST_PARENT' && trustLevel !== 'DO_NOT_TRUST') {
+      throw new Unknown();
+    }
+    rules.set(cliNormalizePath(rawPath, platform), trustLevel);
+  }
+  return rules;
+}
+
+function readOrUnknown(readFile: ReadFile, filePath: string): string | undefined {
+  try {
+    return readFile(filePath);
+  } catch {
+    throw new Unknown();
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(stripJsonComments(text));
+  } catch {
+    throw new Unknown();
+  }
+}
+
+function valueAt(settings: Record<string, unknown> | undefined, keys: readonly string[]): unknown {
+  let value: unknown = settings;
+  for (const key of keys) {
+    if (!isRecord(value)) return undefined;
+    value = value[key];
+  }
+  return value;
 }
 
 function systemSettingsPath(platform: NodeJS.Platform): string {
@@ -103,6 +206,12 @@ function systemSettingsPath(platform: NodeJS.Platform): string {
 
 function pathFor(platform: NodeJS.Platform): typeof path.posix {
   return platform === 'win32' ? path.win32 : path.posix;
+}
+
+/** The CLI's `normalizePath()`, which it applies to every rule as it loads them. */
+function cliNormalizePath(location: string, platform: NodeJS.Platform): string {
+  const absolute = pathFor(platform).resolve(location).replace(/\\/g, '/');
+  return platform === 'win32' || platform === 'darwin' ? absolute.toLowerCase() : absolute;
 }
 
 function normalize(location: string, platform: NodeJS.Platform): string {
@@ -118,16 +227,6 @@ function isSubpath(parent: string, child: string): boolean {
 }
 
 /** Comments are allowed in the CLI's settings files; line and block comments are stripped. */
-function parseJsonObject(text: string | undefined): Record<string, unknown> | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(stripJsonComments(text));
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function stripJsonComments(text: string): string {
   let out = '';
   let inString = false;
@@ -164,11 +263,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** No file is undefined; a file that is there and cannot be read throws. */
 function readTextFile(filePath: string): string | undefined {
   try {
     return readFileSync(filePath, 'utf8');
-  } catch {
-    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw error;
   }
 }
 

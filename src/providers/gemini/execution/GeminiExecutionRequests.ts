@@ -9,6 +9,7 @@ import {
 import type { ManagedMcpServer } from '@/core/types';
 import { toAcpMcpServers } from '@/providers/acp/mcp/toAcpMcpServers';
 import type { AcpContentBlock } from '@/providers/acp/types';
+import type { GeminiFolderTrust } from '@/providers/gemini/runtime/geminiFolderTrust';
 import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 
 import type { GeminiAcpDynamicConfig } from './GeminiAcpDynamicConfig';
@@ -62,11 +63,13 @@ export interface GeminiInvocationEnvironment {
   /** Grimoire's local MCP server for providing in-vault tools to external agents. */
   readonly grimoireMcpServer?: GrimoireMcpServer;
   /**
-   * Whether the CLI will start a stdio MCP server in `cwd`. Gemini CLI starts
-   * none in a folder it does not trust, silently (T-127), so the Grimoire relay
-   * is not offered there. Absent means not known to be refused.
+   * Whether Gemini CLI trusts `cwd`, so starts stdio MCP servers there. It
+   * starts none in a folder it does not trust, silently (T-127), so the Grimoire
+   * relay is not offered there. `unknown` (Grimoire's reading could differ from
+   * the CLI's) still offers the relay and tells the model what to say if the
+   * tools are missing. Absent is treated as trusted.
    */
-  readonly stdioMcpTrusted?: boolean;
+  readonly stdioMcpTrust?: GeminiFolderTrust;
 }
 
 const DEFAULT_LIMIT = 64;
@@ -156,7 +159,8 @@ export class GeminiExecutionRequests {
     const sessionKey = request.scopeKey ?? requestRef;
     let toolsOffered = false;
     let toolsWithheld: 'untrusted' | 'unavailable' | undefined;
-    const untrusted = environment.stdioMcpTrusted === false;
+    const untrusted = environment.stdioMcpTrust === 'untrusted';
+    const trustUnknown = environment.stdioMcpTrust === 'unknown';
     if (request.capabilities && environment.grimoireMcpServer) {
       const tools = getGrimoireToolDefinitions(request.capabilities);
       if (tools.length > 0 && untrusted) {
@@ -199,13 +203,14 @@ export class GeminiExecutionRequests {
       Boolean(request.capabilities.threadCloser),
       Boolean(request.capabilities.humanAsker),
       Boolean(request.capabilities.childInboxReader),
-      // Only when refused, so a trusted folder keeps the fingerprint it had;
-      // trusting the folder then restarts the process, and its session is
-      // opened again with the relay.
+      // Only when not known to be trusted, so a trusted folder keeps the
+      // fingerprint it had; trusting the folder then restarts the process (the
+      // CLI reads its trust once), and its session is opened again with the relay.
       ...(untrusted ? ['untrusted'] : []),
+      ...(trustUnknown ? ['trust-unknown'] : []),
     ] : [];
     const toolBlocks = toolsOffered && request.capabilities
-      ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities) }]
+      ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities, trustUnknown) }]
       : toolsWithheld && request.capabilities
         ? [{ type: 'text' as const, text: grimoireToolsUnavailablePrompt(request.capabilities, toolsWithheld) }]
         : [];
@@ -352,7 +357,7 @@ function grimoireToolsUnavailablePrompt(
   ].join('\n');
 }
 
-function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
+function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities, trustUnknown = false): string {
   const parts: string[] = [
     '[Grimoire In-Vault MCP Tools]',
     'You have access to the following Grimoire MCP tools in this session:',
@@ -384,5 +389,15 @@ function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
     );
   }
   parts.push('When asked to ask a human or manage threads, invoke the corresponding MCP tool above.');
+  if (trustUnknown) {
+    // Grimoire cannot tell whether the CLI trusts this folder; it starts no
+    // MCP server in one it does not, and says nothing.
+    parts.push(
+      'If one of these tools is not in your own list of functions, it is not available in this session: '
+        + 'do not pretend to call it or write code that imitates it; tell the person it is unavailable, '
+        + 'most likely because Gemini CLI does not trust this folder '
+        + '(`/permissions trust` in an interactive session started in this folder).',
+    );
+  }
   return parts.join('\n');
 }

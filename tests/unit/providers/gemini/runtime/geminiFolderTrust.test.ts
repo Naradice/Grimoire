@@ -1,12 +1,15 @@
-import { isGeminiFolderTrusted } from '@/providers/gemini/runtime/geminiFolderTrust';
+import { readGeminiFolderTrust } from '@/providers/gemini/runtime/geminiFolderTrust';
 
 /**
  * Gemini CLI starts no stdio MCP server in a folder it does not trust (T-127).
- * These are the CLI's rules as read from its 0.73.0 source.
+ * These are the CLI's rules as read from its 0.73.0 source; where Grimoire's
+ * reading could differ from the CLI's, the answer is `unknown` (T-129).
  */
-describe('isGeminiFolderTrusted', () => {
+describe('readGeminiFolderTrust', () => {
   const home = 'C:\\Users\\person';
   const userDir = 'C:\\Users\\person\\.gemini';
+  const rulesFile = `${userDir}\\trustedFolders.json`;
+  const systemDir = 'C:\\ProgramData\\gemini-cli';
 
   function sources(files: Record<string, string>, env: Record<string, string> = {}) {
     return {
@@ -18,50 +21,217 @@ describe('isGeminiFolderTrusted', () => {
     };
   }
 
+  const trustOff = '{ "security": { "folderTrust": { "enabled": false } } }';
+  const trustOn = '{ "security": { "folderTrust": { "enabled": true } } }';
+
   it('does not trust a folder no rule names, which is where the vault was', () => {
-    const files = { [`${userDir}\\trustedFolders.json`]: '{ "c:/users/person/other-work": "TRUST_FOLDER" }' };
-    expect(isGeminiFolderTrusted('C:\\Users\\person\\Dropbox\\notebooks', sources(files))).toBe(false);
+    const files = { [rulesFile]: '{ "c:/users/person/other-work": "TRUST_FOLDER" }' };
+    expect(readGeminiFolderTrust('C:\\Users\\person\\Dropbox\\notebooks', sources(files))).toBe('untrusted');
   });
 
   it('does not trust anything when there is no trusted folders file', () => {
-    expect(isGeminiFolderTrusted('C:\\vault', sources({}))).toBe(false);
+    expect(readGeminiFolderTrust('C:\\vault', sources({}))).toBe('untrusted');
   });
 
   it('trusts a folder under a trusted one, ignoring case and slashes', () => {
-    const files = { [`${userDir}\\trustedFolders.json`]: '{ "c:/users/person/dropbox/notebooks": "TRUST_FOLDER" }' };
-    expect(isGeminiFolderTrusted('C:\\Users\\person\\Dropbox\\notebooks', sources(files))).toBe(true);
-    expect(isGeminiFolderTrusted('C:\\Users\\person\\Dropbox\\notebooks\\Development\\x', sources(files))).toBe(true);
-    expect(isGeminiFolderTrusted('C:\\Users\\person\\Dropbox\\notebooks2', sources(files))).toBe(false);
+    const files = { [rulesFile]: '{ "c:/users/person/dropbox/notebooks": "TRUST_FOLDER" }' };
+    expect(readGeminiFolderTrust('C:\\Users\\person\\Dropbox\\notebooks', sources(files))).toBe('trusted');
+    expect(readGeminiFolderTrust('C:\\Users\\person\\Dropbox\\notebooks\\Development\\x', sources(files))).toBe('trusted');
+    expect(readGeminiFolderTrust('C:\\Users\\person\\Dropbox\\notebooks2', sources(files))).toBe('untrusted');
   });
 
   it('lets TRUST_PARENT cover the parent and the longest rule win', () => {
     const files = {
-      [`${userDir}\\trustedFolders.json`]: JSON.stringify({
+      [rulesFile]: JSON.stringify({
         'C:\\work\\repo': 'TRUST_PARENT',
         'C:\\work\\secret': 'DO_NOT_TRUST',
       }),
     };
-    expect(isGeminiFolderTrusted('C:\\work\\other', sources(files))).toBe(true);
-    expect(isGeminiFolderTrusted('C:\\work\\secret\\inner', sources(files))).toBe(false);
+    expect(readGeminiFolderTrust('C:\\work\\other', sources(files))).toBe('trusted');
+    expect(readGeminiFolderTrust('C:\\work\\secret\\inner', sources(files))).toBe('untrusted');
   });
 
-  it('trusts every folder when folder trust is turned off, the system file over the user file', () => {
-    const off = { [`${userDir}\\settings.json`]: '{ // comment\n "security": { "folderTrust": { "enabled": false } } }' };
-    expect(isGeminiFolderTrusted('C:\\vault', sources(off))).toBe(true);
-    const systemOn = {
-      ...off,
-      'C:\\ProgramData\\gemini-cli\\settings.json': '{ "security": { "folderTrust": { "enabled": true } } }',
+  it('compares rules by their length after the CLI normalises them', () => {
+    // Raw, the first key is the longer; normalised ("c:/work/a"), the second is.
+    const files = {
+      [rulesFile]: JSON.stringify({
+        'C:\\work\\a\\b\\..\\.\\': 'TRUST_FOLDER',
+        'C:\\work\\a\\c\\..': 'DO_NOT_TRUST',
+        'C:\\work': 'TRUST_FOLDER',
+      }),
     };
-    expect(isGeminiFolderTrusted('C:\\vault', sources(systemOn))).toBe(false);
+    // Both normalise to c:/work/a; the later one replaces the earlier, as in the CLI.
+    expect(readGeminiFolderTrust('C:\\work\\a', sources(files))).toBe('untrusted');
+    const lengths = {
+      [rulesFile]: JSON.stringify({
+        'C:\\work\\x\\..\\..\\work': 'DO_NOT_TRUST',
+        'C:\\work\\a': 'TRUST_FOLDER',
+      }),
+    };
+    // Raw, the DO_NOT_TRUST key ("C:\work\x\..\..\work") is longer; normalised it is "c:/work".
+    expect(readGeminiFolderTrust('C:\\work\\a', sources(lengths))).toBe('trusted');
+  });
+
+  describe('security.folderTrust.enabled, merged as the CLI merges it', () => {
+    it('trusts every folder when the user turns it off', () => {
+      const off = { [`${userDir}\\settings.json`]: `{ // comment\n ${trustOff.slice(1)}` };
+      expect(readGeminiFolderTrust('C:\\vault', sources(off))).toBe('trusted');
+    });
+
+    it('lets the system file override the user file', () => {
+      const files = {
+        [`${userDir}\\settings.json`]: trustOff,
+        [`${systemDir}\\settings.json`]: trustOn,
+      };
+      expect(readGeminiFolderTrust('C:\\vault', sources(files))).toBe('untrusted');
+    });
+
+    it('reads system-defaults.json beside the system settings, below the user file', () => {
+      const defaultsOff = { [`${systemDir}\\system-defaults.json`]: trustOff };
+      expect(readGeminiFolderTrust('C:\\vault', sources(defaultsOff))).toBe('trusted');
+      const userOn = { ...defaultsOff, [`${userDir}\\settings.json`]: trustOn };
+      expect(readGeminiFolderTrust('C:\\vault', sources(userOn))).toBe('untrusted');
+    });
+
+    it('finds system-defaults.json where the environment says', () => {
+      const files = { 'D:\\admin\\defaults.json': trustOff };
+      expect(readGeminiFolderTrust('C:\\vault', sources(files, {
+        GEMINI_CLI_SYSTEM_DEFAULTS_PATH: 'D:\\admin\\defaults.json',
+      }))).toBe('trusted');
+      // Without its own variable, beside a moved system settings file.
+      expect(readGeminiFolderTrust('C:\\vault', sources({ 'D:\\admin\\system-defaults.json': trustOff }, {
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: 'D:\\admin\\settings.json',
+      }))).toBe('trusted');
+    });
+
+    it('uses the other systems\' folders', () => {
+      const linux = {
+        env: {},
+        homeDir: '/home/person',
+        platform: 'linux' as const,
+        readFile: (filePath: string) => (filePath === '/etc/gemini-cli/system-defaults.json' ? trustOff : undefined),
+        realPath: (filePath: string) => filePath,
+      };
+      expect(readGeminiFolderTrust('/vault', linux)).toBe('trusted');
+      const mac = {
+        ...linux,
+        homeDir: '/Users/person',
+        platform: 'darwin' as const,
+        readFile: (filePath: string) => (
+          filePath === '/Library/Application Support/GeminiCli/system-defaults.json' ? trustOff : undefined
+        ),
+      };
+      expect(readGeminiFolderTrust('/vault', mac)).toBe('trusted');
+    });
+
+    it('does not guess at a setting that is not a boolean or a file that does not parse', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${userDir}\\settings.json`]: '{ "security": { "folderTrust": { "enabled": "$TRUST" } } }',
+      }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        [`${systemDir}\\system-defaults.json`]: '{ "security": ',
+      }))).toBe('unknown');
+    });
+  });
+
+  describe('a trusted folders file the CLI would stop on', () => {
+    it('is unknown when it does not parse or is not an object', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources({ [rulesFile]: '{ "C:\\\\vault": ' }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources({ [rulesFile]: '[]' }))).toBe('unknown');
+    });
+
+    it('is unknown with a trust level the CLI does not know, even beside a rule that would decide', () => {
+      const files = { [rulesFile]: JSON.stringify({ 'C:\\': 'TRUST_FOLDER', 'D:\\x': 'TRUST' }) };
+      expect(readGeminiFolderTrust('C:\\vault', sources(files))).toBe('unknown');
+    });
+
+    it('is unknown when it is there and cannot be read', () => {
+      const unreadable = {
+        ...sources({}),
+        readFile: (filePath: string) => {
+          if (filePath === rulesFile) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+          return undefined;
+        },
+      };
+      expect(readGeminiFolderTrust('C:\\vault', unreadable)).toBe('unknown');
+    });
+  });
+
+  describe('where the trusted folders file is (Storage.getTrustedFoldersPath)', () => {
+    const mac = (files: Record<string, string>, env: Record<string, string>) => ({
+      env,
+      homeDir: '/Users/person',
+      platform: 'darwin' as const,
+      readFile: (filePath: string) => files[filePath],
+      realPath: (filePath: string) => filePath,
+    });
+
+    it('reads ~/.cache/.gemini under SANDBOX=sandbox-exec, ~/.gemini otherwise', () => {
+      const files = {
+        '/Users/person/.gemini/trustedFolders.json': '{ "/vault": "DO_NOT_TRUST" }',
+        '/Users/person/.cache/.gemini/trustedFolders.json': '{ "/vault": "TRUST_FOLDER" }',
+      };
+      expect(readGeminiFolderTrust('/vault', mac(files, { SANDBOX: 'sandbox-exec' }))).toBe('trusted');
+      expect(readGeminiFolderTrust('/vault', mac(files, {}))).toBe('untrusted');
+      // A container sandbox keeps the usual folder.
+      expect(readGeminiFolderTrust('/vault', mac(files, { SANDBOX: 'gemini-sandbox' }))).toBe('untrusted');
+    });
+
+    it('takes the home folder from the environment the CLI is given', () => {
+      const files = { '/elsewhere/.cache/.gemini/trustedFolders.json': '{ "/vault": "TRUST_FOLDER" }' };
+      expect(readGeminiFolderTrust('/vault', mac(files, { SANDBOX: 'sandbox-exec', HOME: '/elsewhere' }))).toBe('trusted');
+      expect(readGeminiFolderTrust('/vault', mac(files, {
+        SANDBOX: 'sandbox-exec', GEMINI_CLI_HOME: '/elsewhere', HOME: '/Users/person',
+      }))).toBe('trusted');
+    });
+
+    it('keeps GEMINI_CLI_TRUSTED_FOLDERS_PATH as an explicit override, sandbox or not', () => {
+      const files = { '/admin/trusted.json': '{ "/vault": "TRUST_FOLDER" }' };
+      const env = { GEMINI_CLI_TRUSTED_FOLDERS_PATH: '/admin/trusted.json' };
+      expect(readGeminiFolderTrust('/vault', mac(files, env))).toBe('trusted');
+      expect(readGeminiFolderTrust('/vault', mac(files, { ...env, SANDBOX: 'sandbox-exec' }))).toBe('trusted');
+    });
+  });
+
+  describe('a sandbox the CLI would start and relaunch itself in', () => {
+    const trusted = { [rulesFile]: '{ "C:\\\\vault": "TRUST_FOLDER" }' };
+
+    it('is unknown when the environment or a settings file turns one on', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources(trusted, { GEMINI_SANDBOX: 'true' }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources(trusted, { GEMINI_SANDBOX: 'docker' }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, [`${userDir}\\settings.json`]: '{ "tools": { "sandbox": true } }',
+      }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, [`${systemDir}\\settings.json`]: '{ "tools": { "sandbox": { "enabled": true } } }',
+      }))).toBe('unknown');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, 'C:\\vault\\.gemini\\settings.json': '{ "tools": { "sandbox": "docker" } }',
+      }))).toBe('unknown');
+    });
+
+    it('reads as usual when the sandbox is off, or the CLI is already in one', () => {
+      expect(readGeminiFolderTrust('C:\\vault', sources(trusted, { GEMINI_SANDBOX: 'false' }))).toBe('trusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources({
+        ...trusted, [`${userDir}\\settings.json`]: '{ "tools": { "sandbox": { "enabled": false } } }',
+      }))).toBe('trusted');
+      expect(readGeminiFolderTrust('C:\\vault', sources(trusted, {
+        GEMINI_SANDBOX: 'true', SANDBOX: 'gemini-sandbox',
+      }))).toBe('trusted');
+    });
   });
 
   it('follows the environment the CLI is launched with', () => {
-    const trusted = { [`${userDir}\\trustedFolders.json`]: '{ "C:\\\\vault": "TRUST_FOLDER" }' };
-    expect(isGeminiFolderTrusted('C:\\vault', sources({}, { GEMINI_CLI_TRUST_WORKSPACE: 'true' }))).toBe(true);
-    expect(isGeminiFolderTrusted('C:\\vault', sources(trusted))).toBe(true);
-    expect(isGeminiFolderTrusted('C:\\vault', sources(trusted, { GEMINI_RESTRICTED_MODE: 'true' }))).toBe(false);
-    expect(isGeminiFolderTrusted('C:\\vault', sources({
+    const trusted = { [rulesFile]: '{ "C:\\\\vault": "TRUST_FOLDER" }' };
+    expect(readGeminiFolderTrust('C:\\vault', sources({}, { GEMINI_CLI_TRUST_WORKSPACE: 'true' }))).toBe('trusted');
+    expect(readGeminiFolderTrust('C:\\vault', sources(trusted))).toBe('trusted');
+    expect(readGeminiFolderTrust('C:\\vault', sources(trusted, { GEMINI_RESTRICTED_MODE: 'true' }))).toBe('untrusted');
+    expect(readGeminiFolderTrust('C:\\vault', sources({
       'D:\\elsewhere\\trusted.json': '{ "C:\\\\vault": "TRUST_FOLDER" }',
-    }, { GEMINI_CLI_TRUSTED_FOLDERS_PATH: 'D:\\elsewhere\\trusted.json' }))).toBe(true);
+    }, { GEMINI_CLI_TRUSTED_FOLDERS_PATH: 'D:\\elsewhere\\trusted.json' }))).toBe('trusted');
+    // USERPROFILE is where the CLI's os.homedir() looks on Windows.
+    expect(readGeminiFolderTrust('C:\\vault', sources({
+      'E:\\profile\\.gemini\\trustedFolders.json': '{ "C:\\\\vault": "TRUST_FOLDER" }',
+    }, { USERPROFILE: 'E:\\profile' }))).toBe('trusted');
   });
 });

@@ -2,7 +2,7 @@ import '@/providers';
 
 // The person's own Gemini CLI trust settings are not this suite's input (T-127).
 jest.mock('@/providers/gemini/runtime/geminiFolderTrust', () => ({
-  isGeminiFolderTrusted: jest.fn(() => true),
+  readGeminiFolderTrust: jest.fn(() => 'trusted'),
 }));
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
