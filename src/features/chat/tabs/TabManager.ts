@@ -1540,32 +1540,72 @@ export class TabManager implements TabManagerInterface {
    * beside it.
    */
   private async showTabHeldElsewhere(conversationId: string, deadline: number): Promise<boolean> {
+    const held = await this.findTabHeldElsewhere(conversationId, deadline);
+    if (held === TIMED_OUT) {
+      sayStillOpening(this.plugin, conversationId);
+      return true;
+    }
+    if (!held) return false;
+    await this.showHeldTab(held.holder, held.tab);
+    return true;
+  }
+
+  /**
+   * The tab that holds the conversation, in this view or another, waiting for
+   * one being mounted; `null` when none does, or every mounting gave no tab or
+   * failed (looked at again while another holds it), and `TIMED_OUT` when a
+   * mounting has not given its tab by `deadline`.
+   */
+  private async findTabHeldElsewhere(
+    conversationId: string,
+    deadline: number,
+  ): Promise<{ holder: TabHolder; tab: TabData } | null | typeof TIMED_OUT> {
     for (;;) {
       const holders = this.holdersOf(conversationId);
-      if (holders.length === 0) return false;
+      if (holders.length === 0) return null;
       for (const holder of holders) {
         const tab = holder.manager.findTabHolding(conversationId);
-        if (tab) {
-          await this.showHeldTab(holder, tab);
-          return true;
-        }
+        if (tab) return { holder, tab };
       }
       const mounts = holders.flatMap(holder => {
         const mounted = holder.manager.whenMounted(conversationId);
         return mounted ? [mounted.then(tab => (tab ? { holder, tab } : null))] : [];
       });
-      if (mounts.length === 0) return false;
+      if (mounts.length === 0) return null;
       const waited = await within(firstOf(mounts), Math.max(0, deadline - Date.now()));
-      if (waited === TIMED_OUT) {
-        sayStillOpening(this.plugin, conversationId);
-        return true;
-      }
-      if (waited && waited.holder.manager.getTab(waited.tab.id)) {
-        await this.showHeldTab(waited.holder, waited.tab);
-        return true;
-      }
+      if (waited === TIMED_OUT) return TIMED_OUT;
+      if (waited && waited.holder.manager.getTab(waited.tab.id)) return waited;
       // Each mounting looked at gave no tab and has ended: those that hold it
       // now, a mounting begun meanwhile among them, are looked at again.
+    }
+  }
+
+  /**
+   * The conversation's tab for an inbox answer (`docs/inbox-design.md` §6.2),
+   * opened here when no view has it, without showing it. It is an opening of
+   * the conversation like `openConversation`'s, sharing its mark (§2): it
+   * waits for an opening under way and for a tab being mounted in any view,
+   * and an opening or restore begun meanwhile waits for it. `null` when no tab
+   * could be opened, or an opening or mounting of it has not ended within the
+   * limit (`OPEN_WAIT_MS`): a second tab is not opened beside it.
+   */
+  async openForInbox(conversationId: string): Promise<TabData | null> {
+    const underWay = openingsOf(this.plugin);
+    const deadline = Date.now() + OPEN_WAIT_MS;
+    for (let before = underWay.get(conversationId); before; before = underWay.get(conversationId)) {
+      if (await within(before.done, Math.max(0, deadline - Date.now())) === TIMED_OUT) return null;
+    }
+    let ended: () => void = () => undefined;
+    const opening = { done: new Promise<void>(resolve => { ended = resolve; }) };
+    underWay.set(conversationId, opening);
+    try {
+      const held = await this.findTabHeldElsewhere(conversationId, deadline);
+      if (held === TIMED_OUT) return null;
+      if (held) return held.tab;
+      return await this.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true });
+    } finally {
+      if (underWay.get(conversationId) === opening) underWay.delete(conversationId);
+      ended();
     }
   }
 

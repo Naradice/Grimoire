@@ -2,6 +2,7 @@ import { createMockEl } from '@test/helpers/mockElement';
 import { Notice } from 'obsidian';
 
 import { ConversationController } from '@/features/chat/controllers/ConversationController';
+import { InboxDeliverer } from '@/features/chat/inbox/deliverInboxAnswer';
 import { bindTabToConversation } from '@/features/chat/tabs/bindTabToConversation';
 import { TabManager } from '@/features/chat/tabs/TabManager';
 import {
@@ -1944,6 +1945,127 @@ describe('TabManager - restoring in two views', () => {
 
         expect(waited).toBe(true);
         expect(Notice).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe('an inbox answer finding its conversation (T-105)', () => {
+    function deliverer(views: any[]): any {
+      return new InboxDeliverer({
+        inbox: null,
+        getAllViews: () => views,
+        findConversationAcrossViews: () => null,
+        getConversationById: async (id: string) => ({ messages: [], id }),
+        getHistoryHydration: () => undefined,
+        activateView: async () => undefined,
+        whenChatViewsReady: async () => undefined,
+        loadChatViews: async () => undefined,
+        isProviderEnabled: () => true,
+      });
+    }
+
+    function setup() {
+      const made = twoViews();
+      const views = (made.first as any).plugin.getAllViews();
+      return { ...made, inbox: deliverer(views) };
+    }
+
+    it('opens one tab when it comes while an opening of it is under way (P10)', async () => {
+      const { first, second, inbox } = setup();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      // The opening stops before its createTab, showing the project.
+      let release: () => void = () => undefined;
+      jest.spyOn(first as any, 'showProjectOfConversation')
+        .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true });
+      await Promise.resolve();
+      const located = inbox.locateTab('conv-a');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      release();
+      await opening;
+      const tab = await located;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(tab?.conversationId).toBe('conv-a');
+    });
+
+    it('takes the tab another view is mounting, and opens no other', async () => {
+      const { first, second, inbox } = setup();
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      const plugin = (first as any).plugin;
+      let release: () => void = () => undefined;
+      plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+        release = () => resolve({ id, messages: [] });
+      }));
+
+      const mounting = first.createTab('conv-a', 'tab-a', { activate: false });
+      const located = inbox.locateTab('conv-a');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      release();
+      await mounting;
+      const tab = await located;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(tab?.id).toBe('tab-a');
+    });
+
+    it('does not show or switch to the tab it opens', async () => {
+      const { first, second, inbox } = setup();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      const active = first.getActiveTabId();
+
+      const tab = await inbox.locateTab('conv-a');
+
+      expect(tab?.conversationId).toBe('conv-a');
+      expect(first.getActiveTabId()).toBe(active);
+      expect(holding([first, second], 'conv-a')).toBe(1);
+    });
+
+    it('lets a click that comes while the answer opens it show that tab', async () => {
+      const { first, second, inbox } = setup();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      const plugin = (first as any).plugin;
+      let release: () => void = () => undefined;
+      plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+        release = () => resolve({ id, messages: [] });
+      }));
+
+      const located = inbox.locateTab('conv-a');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const opening = second.openConversation('conv-a', { preferNewTab: true });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      release();
+      const tab = await located;
+      await opening;
+
+      expect(holding([first, second], 'conv-a')).toBe(1);
+      expect(tab?.conversationId).toBe('conv-a');
+    });
+
+    describe('when the opening under way does not end', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      it('gives up after the limit, opening no second tab', async () => {
+        const { first, second, inbox } = setup();
+        await second.restoreState({ openTabs: [], activeTabId: null });
+        const plugin = (first as any).plugin;
+        plugin.getConversationById.mockImplementationOnce(() => new Promise(() => undefined));
+        const created = mockCreateTab.mock.calls.length;
+
+        void first.createTab('conv-a', 'tab-a', { activate: false });
+        let located: unknown = 'waiting';
+        void inbox.locateTab('conv-a').then((tab: unknown) => { located = tab; });
+        await jest.advanceTimersByTimeAsync(59_000);
+        expect(located).toBe('waiting');
+        await jest.advanceTimersByTimeAsync(1_000);
+
+        expect(located).toBeNull();
+        expect(mockCreateTab).toHaveBeenCalledTimes(created);
       });
     });
   });
