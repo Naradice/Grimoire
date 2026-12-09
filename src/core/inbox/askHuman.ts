@@ -63,7 +63,8 @@ export interface InboxStatusOutcome {
    * Opaque to the caller: pass it back as it is. `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`,
    * the newest change shown, what was already shown at that millisecond
    * (T-090), and how much talk of each item was shown, with a short hash of
-   * all the talk shown (T-094, T-098, T-101, T-102). A bare number or a
+   * all the talk shown (T-094, T-098, T-101, T-102) — kept only for items
+   * not yet finished, so it grows with those alone (T-104). A bare number or a
    * cursor without the last part from an older build is still read; talk
    * with no count that still matches (none, no hash, T-098's mark) is all
    * shown again, never picked by time (T-102).
