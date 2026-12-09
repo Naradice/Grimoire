@@ -63,6 +63,7 @@ const LEGACY_STRIPPED_SETTING_FIELDS = [
   'loadUserClaudeSettings',
   'openInMainTab',
   'appearanceTheme',
+  'wordstationToken',
 ] as const;
 
 const TRANSIENT_PROVIDER_CONFIG_FIELDS: Record<string, string[]> = {
@@ -463,6 +464,7 @@ export class GrimoireSettingsStorage {
       || 'blockedCommands' in stored
       || shouldPersistChatViewPlacementMigration(stored, chatViewPlacement)
       || 'appearanceTheme' in stored
+      || 'wordstationToken' in stored
       || shouldPersistTabLayoutNormalization(stored, maxTabs, tabBarPosition)
       || (
         'usageIndicatorsEnabled' in stored

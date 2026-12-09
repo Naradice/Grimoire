@@ -51,7 +51,10 @@ import { ConversationAlreadyExistsError } from './core/conversations/Conversatio
 import { isSessionClaimed } from './core/conversations/sessionClaims';
 import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogService';
 import type { LocalShellInvocation } from './core/execution/local/LocalShellBackend';
+import type { InboxBackend } from './core/inbox/InboxBackend';
 import { InboxStore } from './core/inbox/InboxStore';
+import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
+import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -160,7 +163,7 @@ export default class GrimoirePlugin extends Plugin {
    * a store that failed to read stays not ready and its tools refuse as
    * unavailable rather than guessing.
    */
-  inbox: InboxStore | null = null;
+  inbox: InboxBackend | null = null;
   /**
    * Inbox files set aside or left unread at load, told to the person once in
    * the Inbox view and then forgotten (docs/inbox-design.md §7.1).
@@ -530,6 +533,7 @@ export default class GrimoirePlugin extends Plugin {
     this.unloading = true;
     this.keepTabsWhileUnloading();
     this.inboxDelivery?.dispose();
+    this.inbox?.dispose?.();
     this.recordDebugLog({
       event: 'unload',
       level: 'info',
@@ -994,7 +998,7 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   private inboxDeliveryHost(): InboxDeliveryHost {
-    const inbox = (): InboxStore | null => this.inbox;
+    const inbox = (): InboxBackend | null => this.inbox;
     return {
       get inbox() { return inbox(); },
       getAllViews: () => this.getAllViews(),
@@ -1626,13 +1630,64 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   /**
-   * Reads the human inbox once, after setting aside files that hold nothing and
-   * removing items that ended more than 30 days ago (docs/inbox-design.md §3.4,
-   * §3.6). Reported, never thrown: the plugin works without it.
+   * Resolves the wordstation adapter token from Obsidian SecretStorage (with
+   * `WORDSTATION_ADAPTER_TOKEN` env fallback). Never stored in vault settings.
+   */
+  getWordstationToken(): string {
+    return this.createWordstationTokenStore().getToken();
+  }
+
+  /** Reads only the token stored in Obsidian SecretStorage (for the settings input). */
+  getStoredWordstationToken(): string {
+    return this.createWordstationTokenStore().readStoredSecret();
+  }
+
+  /** Saves or rotates the wordstation adapter token in Obsidian SecretStorage. */
+  setWordstationToken(token: string): boolean {
+    return this.createWordstationTokenStore().setToken(token);
+  }
+
+  /** Clears the wordstation adapter token from Obsidian SecretStorage. */
+  clearWordstationToken(): boolean {
+    return this.createWordstationTokenStore().clearToken();
+  }
+
+  private createWordstationTokenStore(): WordstationTokenStore {
+    return new WordstationTokenStore({
+      secretStorage: this.app.secretStorage ?? null,
+    });
+  }
+
+  /**
+   * Reloads the human inbox backend after settings change (e.g. switching
+   * between `'local'` and `'wordstation'`, or updating server URL/token).
+   */
+  async reloadHumanInbox(): Promise<void> {
+    this.inboxDelivery?.dispose();
+    this.inboxDelivery = null;
+    this.inbox?.dispose?.();
+    this.inbox = null;
+    this.inboxProblems = [];
+    await this.startHumanInbox();
+    this.refreshInboxViews();
+  }
+
+  /**
+   * Starts the configured human inbox backend (`'local'` vault files or
+   * `'wordstation'` remote server). Reported, never thrown: the plugin works
+   * without it.
    */
   private async startHumanInbox(): Promise<void> {
     const adapter = this.storage.getAdapter();
-    const store = new InboxStore(new VaultDurableStorage(adapter));
+    const durableStorage = new VaultDurableStorage(adapter);
+    const useWordstation = this.settings.inboxBackend === 'wordstation';
+    const store: InboxBackend = useWordstation
+      ? new WordstationInboxStore(durableStorage, {
+        baseUrl: this.settings.wordstationUrl || 'http://127.0.0.1:3840',
+        token: this.getWordstationToken(),
+        vaultName: this.app.vault.getName(),
+      })
+      : new InboxStore(durableStorage);
     this.inbox = store;
     store.onChange(() => this.refreshInboxViews());
     store.onRegistered(item => noticeNewInboxItem({
@@ -1641,16 +1696,23 @@ export default class GrimoirePlugin extends Plugin {
       notify: text => { new Notice(text); },
     }, item));
     this.inboxDelivery = new InboxDeliverer(this.inboxDeliveryHost());
+    store.onDeliveryReady?.(itemId => {
+      void this.deliverInboxItem(itemId);
+    });
     try {
-      const quarantined = await quarantineEmptyInboxRecords(adapter);
-      this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));
-      if (quarantined.length > 0) {
-        this.recordDebugLog({
-          data: { count: quarantined.length },
-          event: 'inbox.quarantined',
-          level: 'warn',
-          scope: 'plugin',
-        });
+      if (!useWordstation) {
+        const quarantined = await quarantineEmptyInboxRecords(adapter);
+        this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));
+        if (quarantined.length > 0) {
+          this.recordDebugLog({
+            data: { count: quarantined.length },
+            event: 'inbox.quarantined',
+            level: 'warn',
+            scope: 'plugin',
+          });
+        }
+      } else {
+        this.inboxProblems = [];
       }
       await store.load();
       const removed = await store.sweep();

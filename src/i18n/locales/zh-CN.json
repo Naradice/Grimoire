@@ -900,7 +900,11 @@
           "notOpen": "此项已不再开放。",
           "invalid": "请写一个不超过 2000 字的问题。",
           "gone": "对话已不存在。"
-        }
+        },
+        "failedRegistrationsTitle": "{count} 条排队中的收件箱条目无法注册",
+        "discard": "丢弃",
+        "failedRegistrationRetryLabel": "重试注册 {question}",
+        "failedRegistrationDiscardLabel": "丢弃失败的注册 {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "磁盘空间不足。请释放空间后重试。",
         "configCorrupted": "配置文件已损坏。请检查 .claude/mcp.json。"
       }
+    },
+    "inboxBackend": {
+      "name": "收件箱存储后端",
+      "desc": "选择将人工收件箱条目保存在本地库文件（.grimoire/inbox/）中，还是与 wordstation 服务器同步。",
+      "local": "本地库文件",
+      "wordstation": "Wordstation 服务器"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation 服务器 URL",
+      "desc": "wordstation 服务器的基础 URL（例如 http://127.0.0.1:3840）。"
+    },
+    "wordstationToken": {
+      "name": "Wordstation 适配器令牌",
+      "desc": "为 Grimoire 适配器签发的 Bearer 令牌。保存在插件设置中，绝不会写入日志。"
     }
   },
   "plugin": {

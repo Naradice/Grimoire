@@ -900,7 +900,11 @@
           "notOpen": "Der Eintrag ist nicht mehr offen.",
           "invalid": "Schreibe eine Frage mit höchstens 2000 Zeichen.",
           "gone": "Die Unterhaltung gibt es nicht mehr."
-        }
+        },
+        "failedRegistrationsTitle": "{count} vorgemerkte Posteingangseinträge konnten nicht registriert werden",
+        "discard": "Verwerfen",
+        "failedRegistrationRetryLabel": "Registrierung für {question} erneut versuchen",
+        "failedRegistrationDiscardLabel": "Fehlgeschlagene Registrierung {question} verwerfen"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "Datenträger voll. Gib Speicherplatz frei und versuche es erneut.",
         "configCorrupted": "Konfigurationsdatei ist beschädigt. Prüfe .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Posteingang-Speicherbackend",
+      "desc": "Wähle, ob Einträge des menschlichen Posteingangs lokal im Vault (.grimoire/inbox/) gespeichert oder mit einem wordstation-Server synchronisiert werden.",
+      "local": "Lokale Vault-Dateien",
+      "wordstation": "Wordstation-Server"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation-Server-URL",
+      "desc": "Basis-URL deines wordstation-Servers (z. B. http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Wordstation-Adapter-Token",
+      "desc": "Bearer-Token für den Grimoire-Adapter. Wird in den Plugin-Einstellungen gespeichert und niemals protokolliert."
     }
   },
   "plugin": {

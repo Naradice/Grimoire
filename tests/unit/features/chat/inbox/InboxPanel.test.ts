@@ -799,6 +799,46 @@ describe('InboxPanel', () => {
     expect(broken.rootEl.querySelector('.grimoire-inbox-note')?.textContent).toContain('could not be read');
   });
 
+  it('shows permanently failed registrations separately from open items and wires Retry and Discard buttons', async () => {
+    const retryFailedRegistration = jest.fn(async () => ({ ok: true as const }));
+    const discardFailedRegistration = jest.fn(async () => ({ ok: true as const }));
+    const { rootEl } = setup([], {
+      getFailedRegistrations: () => [{
+        id: 'pending_4xx_1',
+        question: 'Approve production deploy?',
+        threadTitle: 'Developer · T-005',
+        errorCode: 'VALIDATION_ERROR',
+        errorMessage: 'Invalid item payload',
+        failedAt: 1700000005555,
+      }],
+      retryFailedRegistration,
+      discardFailedRegistration,
+    });
+
+    // Not rendered as a normal open row
+    expect(rootEl.querySelector('[data-item-id="pending_4xx_1"]')).toBeNull();
+    expect(rootEl.querySelector('.grimoire-inbox-note')).toBeNull();
+
+    const block = rootEl.querySelector('.grimoire-inbox-failed-registrations')!;
+    expect(block).not.toBeNull();
+    expect(block.getAttribute('role')).toBe('status');
+    expect(block.textContent).toContain('Approve production deploy?');
+    expect(block.textContent).toContain('VALIDATION_ERROR: Invalid item payload');
+
+    const retryBtn = block.querySelector<HTMLButtonElement>('button.grimoire-inbox-failed-reg-retry')!;
+    const discardBtn = block.querySelector<HTMLButtonElement>('button.grimoire-inbox-failed-reg-discard')!;
+    expect(retryBtn.getAttribute('aria-label')).toContain('Approve production deploy?');
+    expect(discardBtn.getAttribute('aria-label')).toContain('Approve production deploy?');
+
+    retryBtn.click();
+    await flush();
+    expect(retryFailedRegistration).toHaveBeenCalledWith('pending_4xx_1');
+
+    discardBtn.click();
+    await flush();
+    expect(discardFailedRegistration).toHaveBeenCalledWith('pending_4xx_1');
+  });
+
   describe('an explanation makes the row unread (docs/inbox-design.md §6.7, T-078)', () => {
     const asked = item('one', { clarifications: [{ by: 'person', text: 'What is fail fast?', at: 900 }] });
     const explained = {

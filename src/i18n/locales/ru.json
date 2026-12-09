@@ -900,7 +900,11 @@
           "notOpen": "Пункт больше не открыт.",
           "invalid": "Напишите вопрос не длиннее 2000 символов.",
           "gone": "Беседы больше нет."
-        }
+        },
+        "failedRegistrationsTitle": "Не удалось зарегистрировать {count} отложенных элементов",
+        "discard": "Удалить",
+        "failedRegistrationRetryLabel": "Повторить регистрацию {question}",
+        "failedRegistrationDiscardLabel": "Удалить неудачную регистрацию {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "Диск заполнен. Освободите место и повторите попытку.",
         "configCorrupted": "Файл конфигурации повреждён. Проверьте .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Хранилище входящих",
+      "desc": "Выберите, сохранять ли элементы входящих в локальные файлы хранилища (.grimoire/inbox/) или синхронизировать с сервером wordstation.",
+      "local": "Локальные файлы хранилища",
+      "wordstation": "Сервер Wordstation"
+    },
+    "wordstationUrl": {
+      "name": "URL сервера Wordstation",
+      "desc": "Базовый URL вашего сервера wordstation (например, http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Токен адаптера Wordstation",
+      "desc": "Bearer-токен для адаптера Grimoire. Хранится в настройках плагина и никогда не записывается в логи."
     }
   },
   "plugin": {

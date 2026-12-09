@@ -900,7 +900,11 @@
           "notOpen": "The item is no longer open.",
           "invalid": "Write a question of at most 2000 characters.",
           "gone": "The conversation is gone."
-        }
+        },
+        "failedRegistrationsTitle": "{count} queued inbox item(s) could not be registered",
+        "discard": "Discard",
+        "failedRegistrationRetryLabel": "Retry registering {question}",
+        "failedRegistrationDiscardLabel": "Discard failed registration {question}"
       }
     }
   },
@@ -1162,6 +1166,20 @@
     "humanInboxNotice": {
       "name": "Notify on new inbox items",
       "desc": "Show a notice when a thread asks you something while the Inbox view is not in sight. Off by default: many threads make many notices."
+    },
+    "inboxBackend": {
+      "name": "Inbox storage backend",
+      "desc": "Choose whether human inbox items are stored in local vault files (.grimoire/inbox/) or synced with a wordstation server.",
+      "local": "Local vault files",
+      "wordstation": "Wordstation server"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation server URL",
+      "desc": "Base URL of your wordstation server (for example http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Wordstation adapter token",
+      "desc": "Bearer token issued for the Grimoire adapter. Stored in Obsidian SecretStorage (outside the vault) with WORDSTATION_ADAPTER_TOKEN env fallback, and never written to vault settings or logs."
     },
     "tabBarPosition": {
       "name": "Tab bar position",

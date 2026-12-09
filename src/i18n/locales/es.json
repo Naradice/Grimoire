@@ -900,7 +900,11 @@
           "notOpen": "El elemento ya no está abierto.",
           "invalid": "Escribe una pregunta de 2000 caracteres como máximo.",
           "gone": "La conversación ya no existe."
-        }
+        },
+        "failedRegistrationsTitle": "No se pudieron registrar {count} elementos en cola",
+        "discard": "Descartar",
+        "failedRegistrationRetryLabel": "Reintentar registro de {question}",
+        "failedRegistrationDiscardLabel": "Descartar registro fallido de {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "Disco lleno. Libera espacio e inténtalo de nuevo.",
         "configCorrupted": "El archivo de configuración está dañado. Revisa .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Almacenamiento de la bandeja de entrada",
+      "desc": "Elige si los elementos de la bandeja de entrada humana se guardan en archivos locales del vault (.grimoire/inbox/) o se sincronizan con un servidor wordstation.",
+      "local": "Archivos locales del vault",
+      "wordstation": "Servidor Wordstation"
+    },
+    "wordstationUrl": {
+      "name": "URL del servidor Wordstation",
+      "desc": "URL base de tu servidor wordstation (por ejemplo, http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Token de adaptador Wordstation",
+      "desc": "Token Bearer emitido para el adaptador de Grimoire. Se guarda en los ajustes del plugin y nunca se escribe en los registros."
     }
   },
   "plugin": {
