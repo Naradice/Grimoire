@@ -33,6 +33,11 @@ export interface GeminiExecutionRequest {
   readonly capabilities?: GrimoireToolCapabilities;
   /** Stable identifier for the calling tab or conversation, preventing cross-tab tool crosstalk */
   readonly scopeKey?: string;
+  /**
+   * Who registered the tools: the tab. Its close releases what it registered,
+   * and nothing a later tab registered under the same key.
+   */
+  readonly scopeOwner?: string;
 }
 
 /**
@@ -79,8 +84,11 @@ export class GeminiExecutionRequests {
   private readonly pending = new Map<string, GeminiExecutionRequest>();
   private readonly startups = new Map<string, ManagedAcpLaunchInvocation>();
   private readonly dynamics = new Map<string, GeminiAcpDynamicConfig>();
-  /** The Grimoire tool session release of each conversation, keyed as registered. */
-  private readonly cleanups = new Map<string, () => void>();
+  /** The Grimoire tool session release of each conversation, keyed as registered, and the tab that registered it. */
+  private readonly cleanups = new Map<string, {
+    readonly owner: string | undefined;
+    readonly release: (options?: { readonly now?: boolean }) => void;
+  }>();
 
   constructor(
     private readonly nextReference: () => string,
@@ -143,7 +151,10 @@ export class GeminiExecutionRequests {
           const config = environment.grimoireMcpServer.getMcpServerConfig(sessionKey);
           // One registration per conversation: a later turn replaces it, so
           // what is held does not grow with every turn.
-          this.cleanups.set(sessionKey, environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities));
+          this.cleanups.set(sessionKey, {
+            owner: request.scopeOwner,
+            release: environment.grimoireMcpServer.registerSession(sessionKey, request.capabilities),
+          });
           mcpServers.push({
             type: 'stdio',
             name: config.name,
@@ -223,16 +234,24 @@ export class GeminiExecutionRequests {
     return dynamic;
   }
 
-  /** Releases the Grimoire tool session of a conversation (or of a request without one). */
-  release(sessionKey: string): void {
-    this.cleanups.get(sessionKey)?.();
-    this.cleanups.delete(sessionKey);
+  /**
+   * Releases, at once, the Grimoire tool sessions a closed tab registered.
+   *
+   * Only those it still owns: the same conversation opened again in another
+   * tab has replaced the entry, and a late close of the old tab leaves it.
+   */
+  releaseOwner(owner: string): void {
+    for (const [sessionKey, entry] of [...this.cleanups]) {
+      if (entry.owner !== owner) continue;
+      this.cleanups.delete(sessionKey);
+      entry.release({ now: true });
+    }
   }
 
   /** Drops everything held for turns that will never dispatch. */
   dispose(): void {
     for (const cleanup of this.cleanups.values()) {
-      cleanup();
+      cleanup.release();
     }
     this.cleanups.clear();
     this.pending.clear();

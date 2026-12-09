@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -64,24 +64,35 @@ rl.on('line', (line) => {
       res.setEncoding('utf8');
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => {
-        if (body.trim()) {
-          process.stdout.write(body.trim() + '\\n');
+        const text = body.trim();
+        if (!text) return;
+        let answer;
+        try { answer = JSON.parse(text); } catch (_) {}
+        const ok = res.statusCode >= 200 && res.statusCode < 300;
+        if (ok && answer && typeof answer === 'object' && 'id' in answer) {
+          process.stdout.write(text + '\\n');
+          return;
         }
+        // Not a JSON-RPC answer (a refusal such as 401, 403 or 413): the CLI
+        // would wait for its id forever, so it is answered under that id.
+        const detail = answer && typeof answer.error === 'string' ? answer.error : text.slice(0, 200);
+        fail('HTTP ' + res.statusCode + ': ' + detail);
       });
     },
   );
-  req.on('error', (err) => {
+  function fail(message) {
     try {
       const parsed = JSON.parse(line);
       if (parsed && typeof parsed === 'object' && 'id' in parsed) {
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
           id: parsed.id,
-          error: { code: -32603, message: err.message },
+          error: { code: -32603, message },
         }) + '\\n');
       }
     } catch (_) {}
-  });
+  }
+  req.on('error', (err) => { fail(err.message); });
   req.write(line);
   req.end();
 });
@@ -108,16 +119,40 @@ interface JsonRpcRequest {
 export class GrimoireMcpServer {
   private server: http.Server | null = null;
   private port = 0;
-  private readonly authToken = randomBytes(16).toString('hex');
+  /** Never handed out: each session gets a token derived from it (`sessionToken`). */
+  private readonly secret = randomBytes(32);
   private readonly sessions = new Map<string, GrimoireToolCapabilities>();
   private readonly cleanupTimers = new Set<number>();
   private startPromise: Promise<void> | null = null;
+  /** Set once by `dispose`; a disposed server never listens again. */
+  private disposed = false;
   private proxyScriptPath: string | null = null;
   private proxyScriptDirs: string[] = [];
 
   /** Whether the server is currently listening. */
   get isRunning(): boolean {
     return this.server !== null && this.port > 0;
+  }
+
+  /** Whether tools are registered for a session. */
+  hasSession(sessionId: string): boolean {
+    return this.sessions.has(sessionId);
+  }
+
+  /** How many sessions have tools registered. */
+  get sessionCount(): number {
+    return this.sessions.size;
+  }
+
+  /**
+   * The token that lets a caller act as one session, and only that one.
+   *
+   * Derived from a secret no caller sees, so holding one conversation's token
+   * (it is on that conversation's relay command line) says nothing about
+   * another's, and a session id that can be guessed is not enough.
+   */
+  private sessionToken(sessionId: string): string {
+    return createHmac('sha256', this.secret).update(`session:${sessionId}`).digest('hex');
   }
 
   /** The port the server is listening on, or 0 when not running. */
@@ -130,11 +165,22 @@ export class GrimoireMcpServer {
    *
    * @param sessionId The session identifier to associate capabilities with
    * @param capabilities The capabilities (spawner, asker, reader) offered by this session
-   * @returns Cleanup function that unregisters the session
+   * @returns Cleanup function that unregisters the session. By default it
+   *   waits a little; `{ now: true }` (the tab closed) drops it at once. Either
+   *   way only this registration: a newer one for the same session stays.
    */
-  registerSession(sessionId: string, capabilities: GrimoireToolCapabilities): () => void {
+  registerSession(
+    sessionId: string,
+    capabilities: GrimoireToolCapabilities,
+  ): (options?: { readonly now?: boolean }) => void {
     this.sessions.set(sessionId, capabilities);
-    return () => {
+    return (options) => {
+      if (options?.now) {
+        if (this.sessions.get(sessionId) === capabilities) {
+          this.sessions.delete(sessionId);
+        }
+        return;
+      }
       // Delay deletion slightly so lingering or multi-turn tool calls on the same
       // retained CLI process can still resolve capabilities.
       const timer = window.setTimeout(() => {
@@ -190,11 +236,11 @@ export class GrimoireMcpServer {
 
   /** Gets the stdio MCP server configuration object for a specific session. */
   getMcpServerConfig(sessionId: string): GrimoireMcpStdioServerConfig {
-    if (!this.isRunning) {
+    if (this.disposed || !this.isRunning) {
       throw new Error('GrimoireMcpServer must be started before creating server config.');
     }
     const scriptPath = this.ensureProxyScript();
-    const url = `http://127.0.0.1:${this.port}/mcp?session=${encodeURIComponent(sessionId)}&token=${this.authToken}`;
+    const url = `http://127.0.0.1:${this.port}/mcp?session=${encodeURIComponent(sessionId)}&token=${this.sessionToken(sessionId)}`;
     return {
       type: 'stdio',
       name: GRIMOIRE_TOOL_SERVER_NAME,
@@ -206,6 +252,7 @@ export class GrimoireMcpServer {
 
   /** Starts the local HTTP MCP server on a random loopback port. */
   async start(): Promise<void> {
+    if (this.disposed) throw new Error('GrimoireMcpServer has been disposed.');
     if (this.isRunning) return;
     if (this.startPromise) return this.startPromise;
 
@@ -219,6 +266,13 @@ export class GrimoireMcpServer {
 
       // Bind to 127.0.0.1 loopback interface only for security
       server.listen(0, '127.0.0.1', () => {
+        if (this.disposed) {
+          // Disposed while this was binding: nothing may stay listening.
+          server.close();
+          server.closeAllConnections?.();
+          reject(new Error('GrimoireMcpServer was disposed while starting.'));
+          return;
+        }
         this.server = server;
         const address = server.address() as AddressInfo;
         this.port = address.port;
@@ -232,6 +286,8 @@ export class GrimoireMcpServer {
 
   /** Stops the local HTTP MCP server. */
   async dispose(): Promise<void> {
+    this.disposed = true;
+    const starting = this.startPromise;
     for (const timer of this.cleanupTimers) {
       window.clearTimeout(timer);
     }
@@ -243,6 +299,9 @@ export class GrimoireMcpServer {
     this.startPromise = null;
     this.removeProxyScripts();
 
+    // A start still binding closes its own server once it sees `disposed`;
+    // waiting for it is what makes "disposed" mean "nothing listens".
+    if (starting) await starting.catch(() => undefined);
     if (!server) return;
 
     return new Promise<void>((resolve) => {
@@ -277,7 +336,11 @@ export class GrimoireMcpServer {
     const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length)
       : null;
-    const isAuthorized = sameSecret(bearer, this.authToken) || sameSecret(tokenQuery, this.authToken);
+    const sessionId = url.searchParams.get('session')
+      || (typeof req.headers['x-grimoire-session'] === 'string' ? req.headers['x-grimoire-session'] : '');
+    // The token answers for one session: another conversation's is refused.
+    const expected = this.sessionToken(sessionId);
+    const isAuthorized = sameSecret(bearer, expected) || sameSecret(tokenQuery, expected);
 
     if (!isAuthorized) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -286,11 +349,6 @@ export class GrimoireMcpServer {
     }
 
     if (req.method === 'GET') {
-      const sessionId =
-        url.searchParams.get('session') ||
-        (typeof req.headers['x-grimoire-session'] === 'string'
-          ? req.headers['x-grimoire-session']
-          : '');
       const isSse = req.headers.accept?.includes('text/event-stream') || url.pathname.includes('/sse');
       if (isSse) {
         res.writeHead(200, {
@@ -298,7 +356,7 @@ export class GrimoireMcpServer {
           'Cache-Control': 'no-cache',
           'Connection': 'keep-alive',
         });
-        const postUrl = `/mcp?session=${encodeURIComponent(sessionId)}&token=${this.authToken}`;
+        const postUrl = `/mcp?session=${encodeURIComponent(sessionId)}&token=${expected}`;
         res.write(`event: endpoint\ndata: ${postUrl}\n\n`);
         req.on('close', () => {
           res.end();
@@ -315,12 +373,6 @@ export class GrimoireMcpServer {
       res.end(JSON.stringify({ error: 'Method Not Allowed' }));
       return;
     }
-
-    const sessionId =
-      url.searchParams.get('session') ||
-      (typeof req.headers['x-grimoire-session'] === 'string'
-        ? req.headers['x-grimoire-session']
-        : '');
 
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {

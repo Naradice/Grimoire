@@ -417,6 +417,7 @@ export class GeminiExecution {
           ...(dynamic ? { dynamic } : {}),
           ...(capabilities ? { capabilities } : {}),
           scopeKey: conversation?.id ?? geminiTab,
+          scopeOwner: geminiTab,
         });
       },
       /**
@@ -564,6 +565,8 @@ export class GeminiExecution {
         // when a write on its sessions has nobody left to ask.
         presenter.dismissAll();
         releaseSettled();
+        // Its Grimoire tools: a closed conversation's callbacks hold the tab.
+        this.requests.releaseOwner(geminiTab);
         this.presenters.delete(presenter);
         for (const sessionId of ownedSessions) {
           this.writeApprovers.delete(sessionId);

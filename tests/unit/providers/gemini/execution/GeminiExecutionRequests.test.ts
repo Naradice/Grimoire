@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
+import { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 import type { ManagedMcpServer } from '@/core/types';
 import type { AcpContentBlock } from '@/providers/acp/types';
 import {
@@ -274,5 +274,48 @@ describe('GeminiExecutionRequests', () => {
     store.dispose();
     // Only the live registration is released at dispose; the earlier ones were replaced.
     expect(releases.map(release => release.mock.calls.length)).toEqual([0, 0, 1]);
+  });
+
+  describe("releasing a closed tab's tools (T-118)", () => {
+    let server: GrimoireMcpServer;
+    beforeEach(() => { server = new GrimoireMcpServer(); });
+    afterEach(async () => { await server.dispose(); });
+
+    const asker = () => ({ humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } });
+
+    it('drops the session of a tab that closed', async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      expect(server.hasSession('conv-1')).toBe(true);
+
+      store.releaseOwner('tab-1');
+      expect(server.hasSession('conv-1')).toBe(false);
+    });
+
+    it("keeps a reopened conversation and other conversations when a closed tab's release comes late", async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-1' }));
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-2', scopeOwner: 'tab-2' }));
+      // The same conversation opened again in a new tab before the old one's cleanup ran.
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-1', scopeOwner: 'tab-3' }));
+
+      store.releaseOwner('tab-1');
+      expect(server.hasSession('conv-1')).toBe(true);
+      expect(server.hasSession('conv-2')).toBe(true);
+
+      store.releaseOwner('tab-3');
+      expect(server.hasSession('conv-1')).toBe(false);
+      expect(server.hasSession('conv-2')).toBe(true);
+    });
+
+    it("releases every key a tab registered under, its first turn's and its conversation's", async () => {
+      const { store } = createStore({ grimoireMcpServer: server });
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'geminitab-1', scopeOwner: 'geminitab-1' }));
+      await store.resolve(store.reference({ prompt, capabilities: asker(), scopeKey: 'conv-9', scopeOwner: 'geminitab-1' }));
+
+      store.releaseOwner('geminitab-1');
+      expect(server.hasSession('geminitab-1')).toBe(false);
+      expect(server.hasSession('conv-9')).toBe(false);
+    });
   });
 });

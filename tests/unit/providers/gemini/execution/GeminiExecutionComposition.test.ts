@@ -1191,4 +1191,30 @@ describe('Gemini execution composition', () => {
     execution.dispose();
     await host.dispose();
   });
+
+  it("releases a closed tab's Grimoire tools and keeps another tab's (T-118)", async () => {
+    const { execution, host, plugin } = await createHarness();
+    const server = plugin.grimoireMcpServer as GrimoireMcpServer;
+    const open = () => {
+      const runtime = execution.createRuntime();
+      runtime.installInteractions({
+        humanAsker: () => ({ ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() }),
+      });
+      return runtime;
+    };
+    const first = open();
+    const second = open();
+    await drain(first.query(first.prepareTurn({ text: 'one' })));
+    await drain(second.query(second.prepareTurn({ text: 'two' })));
+    expect(server.sessionCount).toBe(2);
+
+    await first.cleanup();
+    expect(server.sessionCount).toBe(1);
+
+    await second.cleanup();
+    expect(server.sessionCount).toBe(0);
+
+    execution.dispose();
+    await host.dispose();
+  });
 });

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -235,8 +236,21 @@ describe('GrimoireMcpServer', () => {
     expect(spawnerB).toHaveBeenCalledTimes(1);
     expect(spawnerA).toHaveBeenCalledTimes(1);
 
+    // Another session's token is refused outright (T-118).
+    const borrowedUrl = configA.args[1].replace(sessionA, 'unknown-session');
+    const resBorrowed = await postJsonRpc(borrowedUrl, {}, {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'start_thread',
+        arguments: { role: 'Roles/Dev.md', message: 'Do work' },
+      },
+    }).catch(() => ({ status: 401, body: {} }));
+    expect(resBorrowed.status).toBe(401);
+
     // Unknown session cannot access other sessions' tools
-    const unknownUrl = configA.args[1].replace(sessionA, 'unknown-session');
+    const unknownUrl = server.getMcpServerConfig('unknown-session').args[1];
     const resUnknown = await postJsonRpc(unknownUrl, {}, {
       jsonrpc: '2.0',
       id: 12,
@@ -358,6 +372,120 @@ describe('GrimoireMcpServer', () => {
       const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { x: 'あ'.repeat(400_000) } });
       const res = await rawPost(url, {}, big).catch(() => ({ status: 413, text: '' }));
       expect(res.status).toBe(413);
+    });
+  });
+
+  describe('second review fixes (T-118)', () => {
+    it('leaves nothing listening when dispose comes while the server is still starting', async () => {
+      const created: http.Server[] = [];
+      const originalListen = http.Server.prototype.listen;
+      const spy = jest.spyOn(http.Server.prototype, 'listen').mockImplementation(function (this: http.Server, ...args: unknown[]) {
+        created.push(this);
+        return (originalListen as (...a: unknown[]) => http.Server).apply(this, args);
+      });
+      try {
+        const starting = server.start();
+        const disposing = server.dispose();
+        await Promise.allSettled([starting, disposing]);
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(server.isRunning).toBe(false);
+        expect(created.length).toBeGreaterThan(0);
+        expect(created.every(made => !made.listening)).toBe(true);
+        // What the Gemini side does after start(): no relay folder is made again.
+        expect(() => server.getMcpServerConfig('s')).toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('refuses to start again once disposed', async () => {
+      await server.start();
+      await server.dispose();
+      await expect(server.start()).rejects.toThrow();
+      expect(server.isRunning).toBe(false);
+    });
+
+    it('refuses one conversation\'s token for another conversation\'s session', async () => {
+      await server.start();
+      const askA = jest.fn().mockResolvedValue({ ok: true, itemId: 'a' });
+      const askB = jest.fn().mockResolvedValue({ ok: true, itemId: 'b' });
+      server.registerSession('conv-a', { humanAsker: { ask: askA, withdraw: jest.fn(), clarify: jest.fn() } });
+      server.registerSession('conv-b', { humanAsker: { ask: askB, withdraw: jest.fn(), clarify: jest.fn() } });
+      const urlA = new URL(server.getMcpServerConfig('conv-a').args[1]);
+      const call = JSON.stringify({
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'ask_human', arguments: { kind: 'decision', question: 'q?' } },
+      });
+
+      const asB = new URL(urlA.toString());
+      asB.searchParams.set('session', 'conv-b');
+      const refused = await rawPost(asB.toString(), {}, call);
+      expect(refused.status).toBe(401);
+      expect(askB).not.toHaveBeenCalled();
+
+      const byHeader = new URL(urlA.toString());
+      byHeader.searchParams.delete('session');
+      const refusedByHeader = await rawPost(byHeader.toString(), { 'X-Grimoire-Session': 'conv-b' }, call);
+      expect(refusedByHeader.status).toBe(401);
+      expect(askB).not.toHaveBeenCalled();
+
+      const own = await rawPost(urlA.toString(), {}, call);
+      expect(own.status).toBe(200);
+      expect(askA).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives a different token to each session', async () => {
+      await server.start();
+      const tokenA = new URL(server.getMcpServerConfig('conv-a').args[1]).searchParams.get('token');
+      const tokenB = new URL(server.getMcpServerConfig('conv-b').args[1]).searchParams.get('token');
+      expect(tokenA).toBeTruthy();
+      expect(tokenA).not.toBe(tokenB);
+    });
+
+    it('drops a session at once when released now, and keeps a newer registration', async () => {
+      await server.start();
+      const first = server.registerSession('conv-a', { threadSpawner: jest.fn() });
+      first({ now: true });
+      expect(server.hasSession('conv-a')).toBe(false);
+
+      const old = server.registerSession('conv-a', { threadSpawner: jest.fn() });
+      const newer = server.registerSession('conv-a', { threadSpawner: jest.fn() });
+      old({ now: true });
+      expect(server.hasSession('conv-a')).toBe(true);
+      newer({ now: true });
+      expect(server.hasSession('conv-a')).toBe(false);
+    });
+
+    it('answers the CLI with an error under its own id when the server does not answer in JSON-RPC', async () => {
+      await server.start();
+      const scriptPath = server.getMcpServerConfig('s').args[0];
+      const refusing = http.createServer((_req, res) => {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+      });
+      await new Promise<void>(resolve => refusing.listen(0, '127.0.0.1', () => resolve()));
+      const port = (refusing.address() as { port: number }).port;
+      try {
+        const child = spawn(process.execPath, [scriptPath, `http://127.0.0.1:${port}/mcp`], { stdio: ['pipe', 'pipe', 'ignore'] });
+        const line = await new Promise<string>((resolve, reject) => {
+          let out = '';
+          const timer = setTimeout(() => { child.kill(); reject(new Error(`no answer: ${out}`)); }, 5000);
+          child.stdout.setEncoding('utf8');
+          child.stdout.on('data', chunk => {
+            out += chunk;
+            if (out.includes('\n')) {
+              clearTimeout(timer);
+              resolve(out.split('\n')[0]);
+            }
+          });
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' })}\n`);
+        });
+        child.kill();
+        expect(JSON.parse(line)).toMatchObject({ jsonrpc: '2.0', id: 7, error: { code: -32603 } });
+      } finally {
+        await new Promise(resolve => refusing.close(resolve));
+      }
     });
   });
 });
