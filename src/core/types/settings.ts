@@ -309,8 +309,6 @@ export interface GrimoireSettings {
   inboxBackend?: InboxBackendMode;
   /** Base URL of the wordstation server when `inboxBackend === 'wordstation'`. */
   wordstationUrl?: string;
-  /** Bearer adapter token for the wordstation server. Never logged or included in errors. */
-  wordstationToken?: string;
   deferMathRenderingDuringStreaming: boolean;
   chatViewPlacement: ChatViewPlacement;
 

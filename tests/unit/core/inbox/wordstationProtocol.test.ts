@@ -1,6 +1,10 @@
 import type { InboxOrigin } from '@/core/inbox/types';
 import { validateAskHumanArgs } from '@/core/inbox/validation';
 import {
+  validateWordstationBaseUrl,
+  WordstationHttpClient,
+} from '@/core/inbox/wordstationClient';
+import {
   buildWordstationCreateItemPayload,
   deriveSourceKey,
   formatWordstationChildStatus,
@@ -228,6 +232,27 @@ describe('wordstationProtocol', () => {
     expect(populated).toEqual({
       text: 'itm_1 · Choose DB · answered · delivery delivered',
       cursor: 12,
+    });
+  });
+
+  it('rejects non-loopback plaintext http URLs and permits loopback http or remote https', async () => {
+    expect(validateWordstationBaseUrl('http://example.com')).toMatchObject({ ok: false, code: 'INSECURE_URL' });
+    expect(validateWordstationBaseUrl('http://100.64.0.1:3840')).toMatchObject({ ok: false, code: 'INSECURE_URL' });
+
+    expect(validateWordstationBaseUrl('http://127.0.0.1:3840')).toMatchObject({ ok: true });
+    expect(validateWordstationBaseUrl('http://localhost:3840')).toMatchObject({ ok: true });
+    expect(validateWordstationBaseUrl('http://[::1]:3840')).toMatchObject({ ok: true });
+    expect(validateWordstationBaseUrl('https://wordstation.tailnet.ts.net')).toMatchObject({ ok: true });
+
+    const client = new WordstationHttpClient({
+      baseUrl: 'http://100.64.0.1:3840',
+      token: 'ws_adp_secret',
+    });
+    const result = await client.request('GET', '/api/v1/items');
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'INSECURE_URL',
+      retryable: false,
     });
   });
 });

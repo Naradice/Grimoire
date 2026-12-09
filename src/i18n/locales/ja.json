@@ -1174,7 +1174,7 @@
     },
     "wordstationToken": {
       "name": "Wordstation アダプタートークン",
-      "desc": "Grimoire アダプター用の Bearer トークン。ログやエラーには出力されません。"
+      "desc": "Grimoire アダプター用の Bearer トークン。Vault 外の Obsidian SecretStorage（または環境変数 WORDSTATION_ADAPTER_TOKEN）に保管され、Vault 設定ファイルやログには保存されません。"
     },
     "tabBarPosition": {
       "name": "タブバーの位置",

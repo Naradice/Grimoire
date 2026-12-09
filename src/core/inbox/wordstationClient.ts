@@ -34,6 +34,56 @@ export interface WordstationRequestOptions {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
+export type WordstationUrlValidation =
+  | { readonly ok: true; readonly url: URL }
+  | { readonly ok: false; readonly code: 'INVALID_URL' | 'INSECURE_URL'; readonly message: string };
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized === 'localhost'
+    || normalized === '127.0.0.1'
+    || normalized === '::1'
+    || normalized === '[::1]';
+}
+
+/**
+ * Validates a wordstation base URL (fail-closed).
+ *
+ * Plaintext `http:` is permitted ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`).
+ * Any non-loopback host (including Tailscale or LAN addresses) MUST use `https:`.
+ */
+export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValidation {
+  let url: URL;
+  try {
+    url = new URL(rawUrl.trim());
+  } catch {
+    return {
+      ok: false,
+      code: 'INVALID_URL',
+      message: 'Invalid wordstation server URL.',
+    };
+  }
+
+  if (url.protocol === 'https:') {
+    return { ok: true, url };
+  }
+  if (url.protocol === 'http:') {
+    if (isLoopbackHostname(url.hostname)) {
+      return { ok: true, url };
+    }
+    return {
+      ok: false,
+      code: 'INSECURE_URL',
+      message: 'Plaintext HTTP is only allowed for loopback hosts (localhost, 127.0.0.1, [::1]). Use HTTPS for remote hosts.',
+    };
+  }
+  return {
+    ok: false,
+    code: 'INVALID_URL',
+    message: 'Wordstation server URL must use https:// (or http:// for loopback only).',
+  };
+}
+
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
@@ -78,18 +128,17 @@ export class WordstationHttpClient {
     path: string,
     options: WordstationRequestOptions = {},
   ): Promise<WordstationHttpResult<T>> {
-    let url: URL;
-    try {
-      url = new URL(`${this.baseUrl}${path}`);
-    } catch {
+    const validated = validateWordstationBaseUrl(`${this.baseUrl}${path}`);
+    if (!validated.ok) {
       return {
         ok: false,
         status: 0,
-        code: 'INVALID_URL',
-        message: 'Invalid wordstation server URL.',
+        code: validated.code,
+        message: validated.message,
         retryable: false,
       };
     }
+    const url = validated.url;
 
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string> = {
@@ -283,16 +332,15 @@ export class WordstationSseClient {
     if (this.disposed) return;
     this.teardownActive();
 
-    let url: URL;
-    try {
-      const params = new URLSearchParams({ adapter: this.adapter });
-      if (this.lastInstanceId) {
-        params.set('lastInstanceId', this.lastInstanceId);
-      }
-      url = new URL(`${this.baseUrl}/api/v1/events?${params.toString()}`);
-    } catch {
+    const params = new URLSearchParams({ adapter: this.adapter });
+    if (this.lastInstanceId) {
+      params.set('lastInstanceId', this.lastInstanceId);
+    }
+    const validated = validateWordstationBaseUrl(`${this.baseUrl}/api/v1/events?${params.toString()}`);
+    if (!validated.ok) {
       return;
     }
+    const url = validated.url;
 
     const headers: Record<string, string> = {
       Accept: 'text/event-stream',

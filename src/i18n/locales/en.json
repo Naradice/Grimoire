@@ -1174,7 +1174,7 @@
     },
     "wordstationToken": {
       "name": "Wordstation adapter token",
-      "desc": "Bearer token issued for the Grimoire adapter. Stored in plugin settings and never written to logs."
+      "desc": "Bearer token issued for the Grimoire adapter. Stored in Obsidian SecretStorage (outside the vault) with WORDSTATION_ADAPTER_TOKEN env fallback, and never written to vault settings or logs."
     },
     "tabBarPosition": {
       "name": "Tab bar position",

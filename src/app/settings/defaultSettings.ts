@@ -82,7 +82,6 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   humanInboxNotice: false,
   inboxBackend: 'local',
   wordstationUrl: 'http://127.0.0.1:3840',
-  wordstationToken: '',
   deferMathRenderingDuringStreaming: true,
   chatViewPlacement: 'right-sidebar',
 

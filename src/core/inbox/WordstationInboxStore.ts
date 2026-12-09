@@ -141,7 +141,7 @@ export class WordstationInboxStore implements InboxBackend {
       token: options.token,
       ...(options.requestTimeoutMs !== undefined ? { timeoutMs: options.requestTimeoutMs } : {}),
     });
-    this.outbox = new WordstationOutbox(storage);
+    this.outbox = new WordstationOutbox(storage, this.now);
     this.sse = options.autoConnectSse === false
       ? null
       : new WordstationSseClient({
@@ -188,7 +188,27 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   unreadable(): UnreadableInboxRecord[] {
-    return [];
+    return this.outbox.unreadable();
+  }
+
+  /** Outbox registrations that failed permanently (4xx) and await explicit retry or discard. */
+  failedOutboxEntries(): readonly WordstationOutboxEntry[] {
+    return this.outbox.failedEntries();
+  }
+
+  /** Explicitly retries a permanently failed outbox entry. */
+  async retryOutboxEntry(localId: string): Promise<boolean> {
+    const reset = await this.outbox.retryFailed(localId);
+    if (!reset) return false;
+    this.notify();
+    await this.flushOutbox();
+    return true;
+  }
+
+  /** Explicitly discards an outbox entry (e.g. a permanently failed registration). */
+  async discardOutboxEntry(localId: string): Promise<void> {
+    await this.outbox.remove(localId);
+    this.notify();
   }
 
   get(id: string): InboxItem | undefined {
@@ -351,8 +371,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   async skipDelivery(id: string): Promise<InboxChangeResult> {
-    const result = await this.reportDeliveryOutcome(id, 'skipped', 'target_missing');
-    // Also mark the item orphaned on wordstation when the origin conversation is gone.
+    const deliveryResult = await this.reportDeliveryOutcome(id, 'skipped', 'target_missing');
     const orphanRes = await this.http.request<{ item: WordstationItem }>(
       'POST',
       `/api/v1/items/${encodeURIComponent(id)}/orphan`,
@@ -361,9 +380,12 @@ export class WordstationInboxStore implements InboxBackend {
         body: { reason: 'target_missing' },
       },
     );
+
     if (orphanRes.ok) {
+      // Reflect server's `orphaned` item state without forging `delivery.state`
+      // if `reportDeliveryOutcome` did not succeed.
       const existing = this.cache.get(id);
-      const updated = mapWordstationItemToInboxItem(
+      const updatedBase = mapWordstationItemToInboxItem(
         orphanRes.data.item,
         existing?.item.answer
           ? {
@@ -376,8 +398,8 @@ export class WordstationInboxStore implements InboxBackend {
         null,
       );
       const merged: InboxItem = {
-        ...updated,
-        ...(existing?.item.delivery ? { delivery: { ...existing.item.delivery, state: 'skipped' } } : {}),
+        ...updatedBase,
+        ...(existing?.item.delivery ? { delivery: existing.item.delivery } : {}),
       };
       this.cache.set(id, {
         item: merged,
@@ -385,9 +407,27 @@ export class WordstationInboxStore implements InboxBackend {
         revision: orphanRes.data.item.revision,
       });
       this.notify();
+
+      if (!deliveryResult.ok) {
+        return deliveryResult;
+      }
       return { ok: true, item: merged };
     }
-    return result;
+
+    if (!deliveryResult.ok) {
+      return deliveryResult;
+    }
+
+    const reason = orphanRes.status === 404
+      ? 'not-found'
+      : orphanRes.status === 409
+        ? 'not-open'
+        : 'unavailable';
+    return {
+      ok: false,
+      reason,
+      message: orphanRes.message,
+    };
   }
 
   async orphanConversation(conversationId: string): Promise<void> {
@@ -562,7 +602,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private async flushOutboxNow(): Promise<void> {
-    const queued = this.outbox.entries();
+    const queued = this.outbox.pendingEntries();
     if (queued.length === 0) return;
 
     let changed = false;
@@ -581,12 +621,20 @@ export class WordstationInboxStore implements InboxBackend {
         this.storeServerItem(res.data.item, null, null);
         changed = true;
       } else if (!res.retryable && res.status !== 401 && res.status !== 403) {
-        // Permanent 4xx payload error: drop so it does not block subsequent outbox entries.
-        await this.outbox.remove(entry.localId);
+        // Permanent 4xx payload error: preserve entry as failed so the user can inspect,
+        // retry, or explicitly discard it — never silently delete it.
+        await this.outbox.update({
+          ...entry,
+          attempts: entry.attempts + 1,
+          state: 'failed',
+          lastErrorCode: res.code,
+          lastErrorMessage: res.message,
+          failedAt: this.now(),
+        });
         changed = true;
       } else {
-        await this.outbox.update({ ...entry, attempts: entry.attempts + 1 });
-        // Server still unreachable: stop flushing for this cycle.
+        await this.outbox.update({ ...entry, attempts: entry.attempts + 1, state: 'pending' });
+        // Server still unreachable or auth needs fixing: stop flushing for this cycle.
         break;
       }
     }
@@ -599,7 +647,7 @@ export class WordstationInboxStore implements InboxBackend {
 
   private scheduleOutboxRetryIfNeeded(): void {
     if (this.disposed || this.outboxRetryTimer !== null) return;
-    if (this.outbox.entries().length === 0) return;
+    if (this.outbox.pendingEntries().length === 0) return;
     this.outboxRetryTimer = window.setTimeout(() => {
       this.outboxRetryTimer = null;
       void this.flushOutbox();

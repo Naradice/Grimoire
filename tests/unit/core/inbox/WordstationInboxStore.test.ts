@@ -8,7 +8,10 @@ import { inboxMarker } from '@/core/inbox/delivery';
 import { INBOX_PATH, InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxOrigin } from '@/core/inbox/types';
 import { WordstationInboxStore } from '@/core/inbox/WordstationInboxStore';
-import { INBOX_REMOTE_OUTBOX_PATH } from '@/core/inbox/wordstationOutbox';
+import {
+  INBOX_REMOTE_OUTBOX_PATH,
+  INBOX_REMOTE_OUTBOX_QUARANTINE_DIR,
+} from '@/core/inbox/wordstationOutbox';
 import type {
   WordstationAnswerSummary,
   WordstationCreateItemRequest,
@@ -61,6 +64,9 @@ class MockWordstationServer {
   public instanceId = 'inst-1';
   public forceResyncOnNextHello = false;
   public failNextPostsWith500 = 0;
+  public failNextPostsWith400 = 0;
+  public failNextDeliveryResultWith500 = 0;
+  public failNextOrphanWith500 = 0;
   public requests: RecordedRequest[] = [];
   public baseUrl = '';
 
@@ -261,6 +267,12 @@ class MockWordstationServer {
         res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'Temporary outage' } }));
         return;
       }
+      if (this.failNextPostsWith400 > 0) {
+        this.failNextPostsWith400 -= 1;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'Invalid item payload' } }));
+        return;
+      }
       if (!idemKey) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'Missing Idempotency-Key' } }));
@@ -375,6 +387,12 @@ class MockWordstationServer {
 
     const orphanMatch = /^\/api\/v1\/items\/([^/]+)\/orphan$/.exec(url.pathname);
     if (method === 'POST' && orphanMatch) {
+      if (this.failNextOrphanWith500 > 0) {
+        this.failNextOrphanWith500 -= 1;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'Orphan failed' } }));
+        return;
+      }
       const rec = this.records.get(decodeURIComponent(orphanMatch[1]));
       if (!rec) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -431,6 +449,12 @@ class MockWordstationServer {
 
     const resultMatch = /^\/api\/v1\/deliveries\/([^/]+)\/result$/.exec(url.pathname);
     if (method === 'POST' && resultMatch) {
+      if (this.failNextDeliveryResultWith500 > 0) {
+        this.failNextDeliveryResultWith500 -= 1;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'Result report failed' } }));
+        return;
+      }
       const entry = this.deliveries.get(decodeURIComponent(resultMatch[1]));
       if (!entry) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -892,5 +916,206 @@ describe('WordstationInboxStore', () => {
     expect(localReg.ok).toBe(true);
     expect([...adapter.files.keys()].filter(k => k.startsWith(`${INBOX_PATH}/`)).length).toBe(1);
     expect(server.requests.length).toBe(reqCountBeforeLocal);
+  });
+
+  it('quarantines corrupt outbox JSON and reports it via unreadable()', async () => {
+    const rawCorrupt = '{not valid json!!!';
+    const adapter = createDurableInMemoryVaultAdapter({
+      [INBOX_REMOTE_OUTBOX_PATH]: rawCorrupt,
+    });
+    const storage = new VaultDurableStorage(adapter);
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+      now: () => 1700000000000,
+    });
+    try {
+      await store.load();
+      const unreadable = store.unreadable();
+      expect(unreadable).toHaveLength(1);
+      expect(unreadable[0]).toEqual({
+        id: 'remote-outbox',
+        reason: 'corrupt',
+        path: `${INBOX_REMOTE_OUTBOX_QUARANTINE_DIR}/remote-outbox-corrupt-1700000000000.json`,
+      });
+      expect(adapter.files.get(unreadable[0].path)).toBe(rawCorrupt);
+      expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(false);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('recovers valid outbox entries while quarantining partial invalid entries into unreadable()', async () => {
+    const validEntry = {
+      localId: 'pending_valid_1',
+      idempotencyKey: 'grimoire-reg-valid-1',
+      payload: {
+        type: 'task',
+        title: 'Valid task',
+        question: 'Valid task question',
+        allowFreeform: true,
+        source: {
+          system: 'grimoire',
+          key: 'grimoire:conv-dev-1:abc',
+          displayName: 'Dev',
+          ref: { conversationId: 'conv-dev-1', providerId: 'claude' },
+        },
+        deliverTo: {
+          mode: 'adapter',
+          adapter: 'grimoire',
+          target: { conversationId: 'conv-dev-1', providerId: 'claude' },
+          idempotencyGuarantee: 'guaranteed',
+        },
+        dangerLevel: 'normal',
+      },
+      origin: ORIGIN,
+      createdAt: 1700000000000,
+      attempts: 1,
+    };
+    const rawPartial = JSON.stringify({
+      version: 1,
+      entries: [validEntry, { broken: true }],
+    });
+    const adapter = createDurableInMemoryVaultAdapter({
+      [INBOX_REMOTE_OUTBOX_PATH]: rawPartial,
+    });
+    const storage = new VaultDurableStorage(adapter);
+    // Keep server failing so validEntry stays in outbox and we can inspect recovery
+    server.failNextPostsWith500 = 1;
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+      now: () => 1700000001234,
+    });
+    try {
+      await store.load();
+      expect(store.get('pending_valid_1')).toBeDefined();
+      const unreadable = store.unreadable();
+      expect(unreadable).toHaveLength(1);
+      expect(unreadable[0]).toEqual({
+        id: 'remote-outbox-partial',
+        reason: 'corrupt',
+        path: `${INBOX_REMOTE_OUTBOX_QUARANTINE_DIR}/remote-outbox-partial-1700000001234.json`,
+      });
+      expect(adapter.files.get(unreadable[0].path)).toBe(rawPartial);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('retains permanent 4xx outbox entries as failed instead of deleting them and supports explicit retry/discard', async () => {
+    const adapter = createDurableInMemoryVaultAdapter();
+    const storage = new VaultDurableStorage(adapter);
+    // Initial register hits 500 -> queued to outbox
+    server.failNextPostsWith500 = 1;
+
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+      outboxRetryMs: 60_000,
+      now: () => 1700000005555,
+    });
+    try {
+      await store.load();
+      const reg = await store.register({ kind: 'task', question: 'Permanent 4xx test' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+
+      // Flush receives 400 VALIDATION_ERROR -> must NOT be deleted
+      server.failNextPostsWith400 = 1;
+      await store.flushOutbox();
+
+      expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(true);
+      const failed = store.failedOutboxEntries();
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toMatchObject({
+        localId: reg.id,
+        state: 'failed',
+        lastErrorCode: 'VALIDATION_ERROR',
+        lastErrorMessage: 'Invalid item payload',
+        failedAt: 1700000005555,
+      });
+      // Still visible in entries()
+      expect(store.get(reg.id)).toBeDefined();
+
+      // Automatic flushOutbox skips permanently failed entries
+      const postCountBefore = server.requests.filter(r => r.method === 'POST' && r.url === '/api/v1/items').length;
+      await store.flushOutbox();
+      expect(server.requests.filter(r => r.method === 'POST' && r.url === '/api/v1/items').length).toBe(postCountBefore);
+
+      // Explicit retry resets to pending and succeeds when server accepts it
+      const retried = await store.retryOutboxEntry(reg.id);
+      expect(retried).toBe(true);
+      expect(store.failedOutboxEntries()).toHaveLength(0);
+      expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(false);
+      expect(server.itemCount()).toBe(1);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('decouples skipDelivery delivery-result failure from orphan success (never forges skipped)', async () => {
+    const adapter = createDurableInMemoryVaultAdapter();
+    const storage = new VaultDurableStorage(adapter);
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+    });
+    try {
+      await store.load();
+      const reg = await store.register({ kind: 'task', question: 'Partial skip A' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+
+      const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, false);
+      await store.resync();
+
+      // (a) /deliveries/:id/result fails with 500, /items/:id/orphan succeeds with 200
+      server.failNextDeliveryResultWith500 = 1;
+      const result = await store.skipDelivery(reg.id);
+      expect(result.ok).toBe(false);
+      expect(server.getRecord(reg.id)?.item.status).toBe('orphaned');
+      expect(server.getDelivery(deliveryId)?.state).toBe('delivering');
+      // Local cache reflects orphaned item, but NEVER forged delivery.state === 'skipped'
+      expect(store.get(reg.id)?.status).toBe('orphaned');
+      expect(store.get(reg.id)?.delivery?.state).not.toBe('skipped');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('decouples skipDelivery delivery-result success from orphan failure (never forges orphaned)', async () => {
+    const adapter = createDurableInMemoryVaultAdapter();
+    const storage = new VaultDurableStorage(adapter);
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+    });
+    try {
+      await store.load();
+      const reg = await store.register({ kind: 'task', question: 'Partial skip B' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+
+      const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, false);
+      await store.resync();
+
+      // (b) /deliveries/:id/result succeeds with 200, /items/:id/orphan fails with 500
+      server.failNextOrphanWith500 = 1;
+      const result = await store.skipDelivery(reg.id);
+      expect(result.ok).toBe(false);
+      expect(server.getDelivery(deliveryId)?.state).toBe('skipped');
+      expect(server.getRecord(reg.id)?.item.status).toBe('answered');
+      // Local cache reflects skipped delivery, but NEVER forged item.status === 'orphaned'
+      expect(store.get(reg.id)?.delivery?.state).toBe('skipped');
+      expect(store.get(reg.id)?.status).toBe('answered');
+    } finally {
+      store.dispose();
+    }
   });
 });

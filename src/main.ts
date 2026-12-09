@@ -54,6 +54,7 @@ import type { LocalShellInvocation } from './core/execution/local/LocalShellBack
 import type { InboxBackend } from './core/inbox/InboxBackend';
 import { InboxStore } from './core/inbox/InboxStore';
 import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
+import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -1627,6 +1628,35 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   /**
+   * Resolves the wordstation adapter token from Obsidian SecretStorage (with
+   * `WORDSTATION_ADAPTER_TOKEN` env fallback). Never stored in vault settings.
+   */
+  getWordstationToken(): string {
+    return this.createWordstationTokenStore().getToken();
+  }
+
+  /** Reads only the token stored in Obsidian SecretStorage (for the settings input). */
+  getStoredWordstationToken(): string {
+    return this.createWordstationTokenStore().readStoredSecret();
+  }
+
+  /** Saves or rotates the wordstation adapter token in Obsidian SecretStorage. */
+  setWordstationToken(token: string): boolean {
+    return this.createWordstationTokenStore().setToken(token);
+  }
+
+  /** Clears the wordstation adapter token from Obsidian SecretStorage. */
+  clearWordstationToken(): boolean {
+    return this.createWordstationTokenStore().clearToken();
+  }
+
+  private createWordstationTokenStore(): WordstationTokenStore {
+    return new WordstationTokenStore({
+      secretStorage: this.app.secretStorage ?? null,
+    });
+  }
+
+  /**
    * Reloads the human inbox backend after settings change (e.g. switching
    * between `'local'` and `'wordstation'`, or updating server URL/token).
    */
@@ -1652,7 +1682,7 @@ export default class GrimoirePlugin extends Plugin {
     const store: InboxBackend = useWordstation
       ? new WordstationInboxStore(durableStorage, {
         baseUrl: this.settings.wordstationUrl || 'http://127.0.0.1:3840',
-        token: this.settings.wordstationToken || '',
+        token: this.getWordstationToken(),
         vaultName: this.app.vault.getName(),
       })
       : new InboxStore(durableStorage);

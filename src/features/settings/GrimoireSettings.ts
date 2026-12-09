@@ -2107,14 +2107,23 @@ export class GrimoireSettingTab extends PluginSettingTab {
           text.inputEl.autocomplete = 'off';
           text
             .setPlaceholder('ws_adp_...')
-            .setValue(this.plugin.settings.wordstationToken ?? '')
-            .onChange(async (value) => {
-              this.plugin.settings.wordstationToken = value.trim();
-              await this.plugin.saveSettings();
+            .setValue(this.plugin.getStoredWordstationToken?.() ?? '')
+            .onChange((value) => {
+              this.plugin.setWordstationToken?.(value.trim());
             });
           text.inputEl.addEventListener('blur', () => {
             void this.plugin.reloadHumanInbox?.();
           });
+        })
+        .addExtraButton((button) => {
+          button
+            .setIcon('x')
+            .setTooltip(t('common.clear'))
+            .onClick(async () => {
+              this.plugin.clearWordstationToken?.();
+              await this.plugin.reloadHumanInbox?.();
+              this.update();
+            });
         });
     }
 
