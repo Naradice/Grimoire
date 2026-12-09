@@ -900,7 +900,11 @@
           "notOpen": "O item não está mais aberto.",
           "invalid": "Escreva uma pergunta com no máximo 2000 caracteres.",
           "gone": "A conversa não existe mais."
-        }
+        },
+        "failedRegistrationsTitle": "{count} item(ns) na fila não puderam ser registrados",
+        "discard": "Descartar",
+        "failedRegistrationRetryLabel": "Tentar registrar novamente {question}",
+        "failedRegistrationDiscardLabel": "Descartar registro falho de {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "Disco cheio. Libere espaço e tente novamente.",
         "configCorrupted": "O arquivo de configuração está corrompido. Verifique .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Backend de armazenamento da caixa de entrada",
+      "desc": "Escolha se os itens da caixa de entrada humana são armazenados em arquivos locais do cofre (.grimoire/inbox/) ou sincronizados com um servidor wordstation.",
+      "local": "Arquivos locais do cofre",
+      "wordstation": "Servidor Wordstation"
+    },
+    "wordstationUrl": {
+      "name": "URL do servidor Wordstation",
+      "desc": "URL base do seu servidor wordstation (por exemplo, http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Token do adaptador Wordstation",
+      "desc": "Token Bearer emitido para o adaptador do Grimoire. Salvo nas configurações do plugin e nunca gravado nos logs."
     }
   },
   "plugin": {

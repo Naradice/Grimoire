@@ -1,5 +1,6 @@
 import { Platform, setIcon } from 'obsidian';
 
+import type { FailedInboxRegistration } from '../../../core/inbox/InboxBackend';
 import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
 import { t } from '../../../i18n/i18n';
 import { markDecorative } from '../../../shared/components/activatable';
@@ -41,6 +42,10 @@ export interface InboxPanelDeps {
   readonly getProblems: () => readonly InboxProblem[];
   /** The person has read the report; it is not shown again. */
   readonly dismissProblems: () => void;
+  /** Permanently failed outbound registrations awaiting explicit retry or discard. */
+  readonly getFailedRegistrations?: () => readonly FailedInboxRegistration[];
+  readonly retryFailedRegistration?: (id: string) => Promise<InboxActionResult>;
+  readonly discardFailedRegistration?: (id: string) => Promise<InboxActionResult>;
   readonly isReady: () => boolean;
   /** The Human inbox setting. Off, threads cannot add items; the ones here can still be answered. */
   readonly isEnabled: () => boolean;
@@ -187,6 +192,8 @@ export class InboxPanel {
     const body = this.bodyEl;
     body.empty();
     this.renderProblems();
+    const failedRegistrations = this.deps.getFailedRegistrations?.() ?? [];
+    this.renderFailedRegistrations(failedRegistrations);
     if (!this.deps.isReady()) {
       this.note(t('chat.ui.inbox.notReady'));
       return;
@@ -199,7 +206,9 @@ export class InboxPanel {
       projectLabel: this.deps.projectLabel,
       vaultLabel: this.deps.vaultLabel(),
     });
-    if (lanes.length === 0 && this.deps.isEnabled()) this.note(t('chat.ui.inbox.empty'));
+    if (lanes.length === 0 && failedRegistrations.length === 0 && this.deps.isEnabled()) {
+      this.note(t('chat.ui.inbox.empty'));
+    }
     for (const lane of lanes) this.renderLane(lane);
 
     const collapsed = countCollapsed(items);
@@ -248,6 +257,72 @@ export class InboxPanel {
       this.update();
       this.headingEl.focus();
     });
+  }
+
+  private renderFailedRegistrations(failed: readonly FailedInboxRegistration[]): void {
+    if (failed.length === 0) return;
+    const section = this.bodyEl.createDiv({
+      cls: 'grimoire-inbox-failed-registrations',
+      attr: { role: 'status' },
+    });
+    section.createDiv({
+      cls: 'grimoire-inbox-failed-reg-title',
+      text: t('chat.ui.inbox.failedRegistrationsTitle', { count: failed.length }),
+    });
+    for (const entry of failed) {
+      const row = section.createDiv({
+        cls: 'grimoire-inbox-failed-reg-item',
+        attr: { 'data-failed-registration-id': entry.id },
+      });
+      row.createDiv({
+        cls: 'grimoire-inbox-failed-reg-question',
+        text: entry.threadTitle ? `${entry.threadTitle} · ${entry.question}` : entry.question,
+      });
+      const reasonParts = [entry.errorCode, entry.errorMessage].filter((part): part is string => !!part);
+      if (reasonParts.length > 0) {
+        row.createDiv({
+          cls: 'grimoire-inbox-failed-reg-error',
+          text: reasonParts.join(': '),
+        });
+      }
+      const actions = row.createDiv({ cls: 'grimoire-inbox-failed-reg-actions' });
+      const retryBtn = actions.createEl('button', {
+        cls: 'grimoire-inbox-failed-reg-retry',
+        text: t('chat.ui.inbox.retry'),
+        attr: {
+          type: 'button',
+          'aria-label': t('chat.ui.inbox.failedRegistrationRetryLabel', { question: entry.question }),
+        },
+      });
+      const discardBtn = actions.createEl('button', {
+        cls: 'grimoire-inbox-failed-reg-discard',
+        text: t('chat.ui.inbox.discard'),
+        attr: {
+          type: 'button',
+          'aria-label': t('chat.ui.inbox.failedRegistrationDiscardLabel', { question: entry.question }),
+        },
+      });
+      retryBtn.addEventListener('click', () => {
+        if (!this.deps.retryFailedRegistration) return;
+        retryBtn.disabled = true;
+        discardBtn.disabled = true;
+        void this.deps.retryFailedRegistration(entry.id).finally(() => {
+          retryBtn.disabled = false;
+          discardBtn.disabled = false;
+          this.update();
+        });
+      });
+      discardBtn.addEventListener('click', () => {
+        if (!this.deps.discardFailedRegistration) return;
+        retryBtn.disabled = true;
+        discardBtn.disabled = true;
+        void this.deps.discardFailedRegistration(entry.id).finally(() => {
+          retryBtn.disabled = false;
+          discardBtn.disabled = false;
+          this.update();
+        });
+      });
+    }
   }
 
   private renderLane(lane: InboxLane): void {

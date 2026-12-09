@@ -396,6 +396,9 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.autoTitle.name',
   'settings.humanInbox.name',
   'settings.humanInboxNotice.name',
+  'settings.inboxBackend.name',
+  'settings.wordstationUrl.name',
+  'settings.wordstationToken.name',
   'settings.content',
   'settings.userName.name',
   'settings.deferMathRenderingDuringStreaming.name',
@@ -2062,6 +2065,67 @@ export class GrimoireSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           })
       );
+
+    new Setting(container)
+      .setName(t('settings.inboxBackend.name'))
+      .setDesc(t('settings.inboxBackend.desc'))
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption('local', t('settings.inboxBackend.local'))
+          .addOption('wordstation', t('settings.inboxBackend.wordstation'))
+          .setValue(this.plugin.settings.inboxBackend === 'wordstation' ? 'wordstation' : 'local')
+          .onChange(async (value) => {
+            this.plugin.settings.inboxBackend = value === 'wordstation' ? 'wordstation' : 'local';
+            await this.plugin.saveSettings();
+            await this.plugin.reloadHumanInbox?.();
+            this.update();
+          })
+      );
+
+    if (this.plugin.settings.inboxBackend === 'wordstation') {
+      new Setting(container)
+        .setName(t('settings.wordstationUrl.name'))
+        .setDesc(t('settings.wordstationUrl.desc'))
+        .addText((text) => {
+          text
+            .setPlaceholder('http://127.0.0.1:3840')
+            .setValue(this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840')
+            .onChange(async (value) => {
+              this.plugin.settings.wordstationUrl = value.trim();
+              await this.plugin.saveSettings();
+            });
+          text.inputEl.addEventListener('blur', () => {
+            void this.plugin.reloadHumanInbox?.();
+          });
+        });
+
+      new Setting(container)
+        .setName(t('settings.wordstationToken.name'))
+        .setDesc(t('settings.wordstationToken.desc'))
+        .addText((text) => {
+          text.inputEl.type = 'password';
+          text.inputEl.autocomplete = 'off';
+          text
+            .setPlaceholder('ws_adp_...')
+            .setValue(this.plugin.getStoredWordstationToken?.() ?? '')
+            .onChange((value) => {
+              this.plugin.setWordstationToken?.(value.trim());
+            });
+          text.inputEl.addEventListener('blur', () => {
+            void this.plugin.reloadHumanInbox?.();
+          });
+        })
+        .addExtraButton((button) => {
+          button
+            .setIcon('x')
+            .setTooltip(t('common.clear'))
+            .onClick(async () => {
+              this.plugin.clearWordstationToken?.();
+              await this.plugin.reloadHumanInbox?.();
+              this.update();
+            });
+        });
+    }
 
     // --- Content ---
 

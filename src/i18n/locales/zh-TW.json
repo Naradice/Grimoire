@@ -900,7 +900,11 @@
           "notOpen": "此項已不再開放。",
           "invalid": "請寫一個不超過 2000 字的問題。",
           "gone": "對話已不存在。"
-        }
+        },
+        "failedRegistrationsTitle": "{count} 筆排隊中的收件匣項目無法註冊",
+        "discard": "捨棄",
+        "failedRegistrationRetryLabel": "重試註冊 {question}",
+        "failedRegistrationDiscardLabel": "捨棄失敗的註冊 {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "磁碟已滿。請釋放空間後再試。",
         "configCorrupted": "設定檔已毀損。請檢查 .claude/mcp.json。"
       }
+    },
+    "inboxBackend": {
+      "name": "收件匣儲存後端",
+      "desc": "選擇將人工收件匣項目儲存在本機儲存庫檔案（.grimoire/inbox/）中，或是與 wordstation 伺服器同步。",
+      "local": "本機儲存庫檔案",
+      "wordstation": "Wordstation 伺服器"
+    },
+    "wordstationUrl": {
+      "name": "Wordstation 伺服器 URL",
+      "desc": "wordstation 伺服器的基礎 URL（例如 http://127.0.0.1:3840）。"
+    },
+    "wordstationToken": {
+      "name": "Wordstation 配接器權杖",
+      "desc": "為 Grimoire 配接器核發的 Bearer 權杖。儲存在外掛設定中，絕不會寫入日誌。"
     }
   },
   "plugin": {

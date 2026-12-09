@@ -6,7 +6,7 @@ import type {
   HumanAsker,
   WithdrawHumanRequestOutcome,
 } from '../../../core/inbox/askHuman';
-import type { InboxStore } from '../../../core/inbox/InboxStore';
+import type { InboxBackend } from '../../../core/inbox/InboxBackend';
 import type { InboxOrigin } from '../../../core/inbox/types';
 import type GrimoirePlugin from '../../../main';
 import type { TabData } from '../tabs/types';
@@ -18,7 +18,7 @@ import type { TabData } from '../tabs/types';
  */
 
 type InboxHostPlugin = Pick<GrimoirePlugin, 'settings' | 'getConversationSync'> & {
-  readonly inbox?: InboxStore | null;
+  readonly inbox?: InboxBackend | null;
   /** Sends what is held for the thread when nothing of it is open any more (§6.6). */
   sendHeldInboxAnswersIfAllAnswered?(conversationId: string): Promise<void>;
 };

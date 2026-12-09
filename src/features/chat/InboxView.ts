@@ -46,6 +46,15 @@ export class InboxView extends ItemView {
       getEntries: () => plugin.inbox?.entries() ?? [],
       getProblems: () => plugin.inboxProblems,
       dismissProblems: () => plugin.dismissInboxProblems(),
+      getFailedRegistrations: () => plugin.inbox?.failedRegistrations?.() ?? [],
+      retryFailedRegistration: async id => {
+        await plugin.inbox?.retryFailedRegistration?.(id);
+        return { ok: true as const };
+      },
+      discardFailedRegistration: async id => {
+        await plugin.inbox?.discardFailedRegistration?.(id);
+        return { ok: true as const };
+      },
       isReady: () => plugin.inbox?.isReady() ?? false,
       isEnabled: () => plugin.settings.humanInboxEnabled !== false,
       today: () => localDateString(),

@@ -900,7 +900,11 @@
           "notOpen": "L’élément n’est plus ouvert.",
           "invalid": "Écrivez une question de 2000 caractères au plus.",
           "gone": "La conversation n’existe plus."
-        }
+        },
+        "failedRegistrationsTitle": "{count} élément(s) en file d’attente n’ont pas pu être enregistrés",
+        "discard": "Supprimer",
+        "failedRegistrationRetryLabel": "Réessayer l’enregistrement de {question}",
+        "failedRegistrationDiscardLabel": "Supprimer l’enregistrement échoué de {question}"
       }
     }
   },
@@ -1813,6 +1817,20 @@
         "diskFull": "Disque plein. Libérez de l’espace et réessayez.",
         "configCorrupted": "Le fichier de configuration est corrompu. Vérifiez .claude/mcp.json."
       }
+    },
+    "inboxBackend": {
+      "name": "Backend de stockage de la boîte de réception",
+      "desc": "Choisissez si les éléments de la boîte de réception humaine sont enregistrés dans les fichiers locaux du coffre (.grimoire/inbox/) ou synchronisés avec un serveur wordstation.",
+      "local": "Fichiers locaux du coffre",
+      "wordstation": "Serveur Wordstation"
+    },
+    "wordstationUrl": {
+      "name": "URL du serveur Wordstation",
+      "desc": "URL de base de votre serveur wordstation (par exemple http://127.0.0.1:3840)."
+    },
+    "wordstationToken": {
+      "name": "Jeton d’adaptateur Wordstation",
+      "desc": "Jeton Bearer délivré pour l’adaptateur Grimoire. Enregistré dans les paramètres du plugin et jamais écrit dans les journaux."
     }
   },
   "plugin": {
