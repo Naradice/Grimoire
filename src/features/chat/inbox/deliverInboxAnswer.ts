@@ -51,11 +51,13 @@ export interface InboxDeliveryTab {
 
 export interface InboxDeliveryTabManager {
   getAllTabs(): readonly InboxDeliveryTab[];
-  createTab(
-    conversationId: string,
-    tabId: undefined,
-    options: { activate: false; bypassTabLimit: true },
-  ): Promise<InboxDeliveryTab | null>;
+  /**
+   * The conversation's tab, opened without showing it when no view has it, as
+   * an opening of it (`TabManager.openForInbox`): it waits for an opening or a
+   * mounting of it under way in any view rather than mounting it beside that
+   * (§2). `null` when none could be opened within the opening's limit.
+   */
+  openForInbox(conversationId: string): Promise<InboxDeliveryTab | null>;
 }
 
 export interface InboxDeliveryView {
@@ -429,7 +431,9 @@ export class InboxDeliverer {
       .map(view => view.getTabManager())
       .find((candidate): candidate is InboxDeliveryTabManager => candidate !== null);
     if (!manager) return null;
-    return manager.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true });
+    // An opening of it under way, or a view mounting it, gives its tab; one
+    // that has not within the limit ends this delivery `no-tab`, kept for Retry.
+    return manager.openForInbox(conversationId);
   }
 
   private findMountedTab(conversationId: string): InboxDeliveryTab | null {
