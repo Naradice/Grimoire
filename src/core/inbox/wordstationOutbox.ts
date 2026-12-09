@@ -39,10 +39,6 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === 'string';
 }
 
-function isOptionalNullableString(value: unknown): boolean {
-  return value === undefined || value === null || typeof value === 'string';
-}
-
 function isValidOrigin(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return isNonEmptyString(value.conversationId)
@@ -97,12 +93,12 @@ function isValidDeliverTo(value: unknown): boolean {
 function isValidPayload(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (value.type === 'decision' || value.type === 'task')
+    && isNonEmptyString(value.title)
     && isNonEmptyString(value.question)
     && typeof value.allowFreeform === 'boolean'
-    && isOptionalString(value.title)
-    && isOptionalNullableString(value.detail)
-    && isOptionalNullableString(value.dueAt)
-    && (value.dangerLevel === undefined || value.dangerLevel === 'normal' || value.dangerLevel === 'high')
+    && isOptionalString(value.detail)
+    && isOptionalString(value.dueAt)
+    && (value.dangerLevel === 'normal' || value.dangerLevel === 'high')
     && (value.options === undefined || (Array.isArray(value.options) && value.options.every(isValidOption)))
     && (value.links === undefined || (Array.isArray(value.links) && value.links.every(isValidLink)))
     && isValidSource(value.source)

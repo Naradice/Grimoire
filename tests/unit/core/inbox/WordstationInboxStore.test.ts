@@ -1052,6 +1052,72 @@ describe('WordstationInboxStore', () => {
     }
   });
 
+  it('rejects and quarantines outbox entries with missing title, missing dangerLevel, or null detail/dueAt', async () => {
+    const basePayload = {
+      type: 'task',
+      title: 'Valid title',
+      question: 'Valid question',
+      allowFreeform: true,
+      source: {
+        system: 'grimoire',
+        key: 'grimoire:conv-dev-1:abc',
+        displayName: 'Dev',
+        ref: { conversationId: 'conv-dev-1', providerId: 'claude' },
+      },
+      deliverTo: {
+        mode: 'adapter',
+        adapter: 'grimoire',
+        target: { conversationId: 'conv-dev-1', providerId: 'claude' },
+        idempotencyGuarantee: 'guaranteed',
+      },
+      dangerLevel: 'normal',
+    };
+    const makeEntry = (id: string, payload: Record<string, unknown>) => ({
+      localId: id,
+      idempotencyKey: `grimoire-reg-${id}`,
+      createdAt: 1700000000000,
+      attempts: 1,
+      origin: ORIGIN,
+      payload,
+    });
+    const { title: _noTitle, ...withoutTitle } = basePayload;
+    const { dangerLevel: _noDanger, ...withoutDangerLevel } = basePayload;
+    const rawInvalid = JSON.stringify({
+      version: 1,
+      entries: [
+        makeEntry('missing-title', withoutTitle),
+        makeEntry('missing-danger', withoutDangerLevel),
+        makeEntry('null-detail', { ...basePayload, detail: null }),
+        makeEntry('null-dueAt', { ...basePayload, dueAt: null }),
+      ],
+    });
+    const adapter = createDurableInMemoryVaultAdapter({
+      [INBOX_REMOTE_OUTBOX_PATH]: rawInvalid,
+    });
+    const storage = new VaultDurableStorage(adapter);
+    const store = new WordstationInboxStore(storage, {
+      baseUrl: server.baseUrl,
+      token: ADAPTER_TOKEN,
+      autoConnectSse: false,
+      now: () => 1700000003333,
+    });
+    try {
+      await store.load();
+      expect(store.entries()).toHaveLength(0);
+      const unreadable = store.unreadable();
+      expect(unreadable).toHaveLength(1);
+      expect(unreadable[0]).toEqual({
+        id: 'remote-outbox-partial',
+        reason: 'corrupt',
+        path: `${INBOX_REMOTE_OUTBOX_QUARANTINE_DIR}/remote-outbox-partial-1700000003333.json`,
+      });
+      expect(adapter.files.get(unreadable[0].path)).toBe(rawInvalid);
+      expect(adapter.files.has(INBOX_REMOTE_OUTBOX_PATH)).toBe(false);
+    } finally {
+      store.dispose();
+    }
+  });
+
   it('retains permanent 4xx outbox entries as failed instead of deleting them and supports explicit retry/discard', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
