@@ -85,6 +85,22 @@ type CreateTabOptions = {
   deferProjection?: boolean;
 };
 
+/** How a saved tab is mounted again: not shown, and kept whatever the tab limit now is. */
+function restoredTabOptions(tabState: PersistedTabState, deferProjection: boolean): CreateTabOptions {
+  return {
+    activate: false,
+    ...(deferProjection ? { deferProjection: true } : {}),
+    // These tabs were all open, so a limit lowered since must not drop any.
+    bypassTabLimit: true,
+    ...(typeof tabState.draftModel === 'string' ? { draftModel: tabState.draftModel } : {}),
+    ...(tabState.draftSettings ? { draftSettings: tabState.draftSettings } : {}),
+    ...(tabState.titleOverride ? { titleOverride: tabState.titleOverride } : {}),
+    ...(tabState.orchestratorMode === true ? { orchestratorMode: true } : {}),
+    ...(tabState.role ? { role: tabState.role } : {}),
+    projectId: tabState.projectId ?? null,
+  };
+}
+
 function cloneValue<T>(value: T): T {
   if (typeof structuredClone === 'function') return structuredClone(value);
   return JSON.parse(JSON.stringify(value)) as T;
@@ -209,6 +225,8 @@ function sayStillOpening(plugin: object, conversationId: string): void {
 }
 
 const TIMED_OUT = Symbol('timedOut');
+/** A tab here or in another view holds the conversation, or is mounting it. */
+const HELD = Symbol('held');
 
 /** The value, or `TIMED_OUT` when it has not come within `waitMs`. */
 async function within<T>(value: Promise<T>, waitMs: number): Promise<T | typeof TIMED_OUT> {
@@ -288,6 +306,9 @@ export class TabManager implements TabManagerInterface {
 
   /** Guard to prevent concurrent tab switches. */
   private isSwitchingTab = false;
+
+  /** Set when the view closes: nothing is restored into it after that. */
+  private destroyed = false;
 
   private recordRestoreEvent(
     event: string,
@@ -426,6 +447,12 @@ export class TabManager implements TabManagerInterface {
       ? (deferProjection ? this.plugin.getConversationSync(conversationId) : null)
         ?? await this.plugin.getConversationById(conversationId)
       : undefined;
+    // The view closed while the conversation was read: `destroy` tore down the
+    // tabs it had then, and a tab mounted now would stay in the closed view,
+    // unseen, holding its conversation. Checked before anything is built, and
+    // nothing is awaited from here until the tab is in `tabs`, so a `destroy`
+    // begun later finds it there. Every path that mounts a tab comes here.
+    if (this.destroyed) return null;
     const projectId = conversation
       ? conversation.projectId ?? null
       : options.projectId !== undefined ? options.projectId : this.getSelectedScope();
@@ -708,55 +735,115 @@ export class TabManager implements TabManagerInterface {
 
   async restoreClosedTabs(snapshots: ClosedTabSnapshot[]): Promise<TabData[]> {
     const restored: TabData[] = [];
+    const heldElsewhere: ClosedTabSnapshot[] = [];
     const ordered = [...snapshots].sort((a, b) => a.index - b.index);
 
     for (const snapshot of ordered) {
-      const ended = snapshot.conversationId ? await this.beginBringingBack(snapshot.conversationId) : null;
-      if (snapshot.conversationId && !ended) continue;
-      let tab: TabData | null;
-      try {
-        tab = await this.createTab(snapshot.conversationId, snapshot.tabId, {
-          activate: false,
-          bypassTabLimit: true,
-          draftModel: snapshot.draftModel ?? undefined,
-          draftSettings: snapshot.draftSettings ?? undefined,
-          orchestratorMode: snapshot.orchestratorMode,
-          role: snapshot.role,
-          projectId: snapshot.projectId,
-          titleOverride: snapshot.titleOverride,
-        });
-      } finally {
-        ended?.();
-      }
-      if (!tab) continue;
-
-      tab.dom.inputEl.value = snapshot.inputValue;
-      this.moveTabToIndex(tab.id, snapshot.index);
-      restored.push(tab);
+      if (this.destroyed) return [];
+      const tab = await this.bringBackClosedTab(snapshot);
+      if (tab === HELD) heldElsewhere.push(snapshot);
+      else if (tab) restored.push(tab);
     }
+    if (this.destroyed) return [];
 
     const previouslyActive = ordered.find(snapshot => snapshot.wasActive);
     if (previouslyActive && this.tabs.has(previouslyActive.tabId)) {
       await this.switchToTab(previouslyActive.tabId);
     }
     this.callbacks.onTabOrderChanged?.();
-    return restored;
+    // What another view holds is shown there, as a click on it would (§2).
+    for (const snapshot of heldElsewhere) {
+      if (this.destroyed) return [];
+      const tab = await this.showTabInAnotherView(snapshot);
+      if (tab) restored.push(tab);
+    }
+    return restored.filter(tab => this.tabs.has(tab.id));
+  }
+
+  /**
+   * Mounts a closed tab again, as an opening of its conversation; `HELD` when a
+   * tab here or in another view holds it or is mounting it, and `null` when no
+   * tab was mounted (said so when an opening under way did not end in time).
+   */
+  private async bringBackClosedTab(snapshot: ClosedTabSnapshot): Promise<TabData | null | typeof HELD> {
+    let ended: (() => void) | null = null;
+    if (snapshot.conversationId) {
+      const begun = await this.beginBringingBack(snapshot.conversationId);
+      if (begun === TIMED_OUT) {
+        // The opening under way will give its tab; this one is not mounted beside it.
+        sayStillOpening(this.plugin, snapshot.conversationId);
+        return null;
+      }
+      if (begun === HELD) return HELD;
+      ended = begun;
+    }
+    let tab: TabData | null;
+    try {
+      tab = await this.createTab(snapshot.conversationId, snapshot.tabId, {
+        activate: false,
+        bypassTabLimit: true,
+        draftModel: snapshot.draftModel ?? undefined,
+        draftSettings: snapshot.draftSettings ?? undefined,
+        orchestratorMode: snapshot.orchestratorMode,
+        role: snapshot.role,
+        projectId: snapshot.projectId,
+        titleOverride: snapshot.titleOverride,
+      });
+    } finally {
+      ended?.();
+    }
+    if (!tab) return null;
+
+    tab.dom.inputEl.value = snapshot.inputValue;
+    this.moveTabToIndex(tab.id, snapshot.index);
+    return tab;
+  }
+
+  /**
+   * Shows the closed tab's conversation where another view holds it, waiting
+   * for one being mounted there up to the opening's limit (`OPEN_WAIT_MS`);
+   * says it is still opening when that has not given its tab by then. A tab in
+   * this view is left as it is. When nothing holds it any more — that view
+   * closed, or its mounting failed — it is brought back here, rather than left
+   * in no view; the tab brought back is returned.
+   */
+  private async showTabInAnotherView(snapshot: ClosedTabSnapshot): Promise<TabData | null> {
+    const conversationId = snapshot.conversationId as string;
+    const held = await this.findTabHeldElsewhere(conversationId, Date.now() + OPEN_WAIT_MS);
+    if (held === TIMED_OUT) {
+      sayStillOpening(this.plugin, conversationId);
+      return null;
+    }
+    if (held) {
+      if (held.holder.view) await this.showHeldTab(held.holder, held.tab);
+      return null;
+    }
+    if (this.destroyed) return null;
+    // Held again by now means another view opened it meanwhile: that tab stays
+    // the one, and it is not looked for a second time.
+    const tab = await this.bringBackClosedTab(snapshot);
+    if (tab === HELD || !tab) return null;
+    if (snapshot.wasActive) await this.switchToTab(tab.id);
+    this.callbacks.onTabOrderChanged?.();
+    return tab;
   }
 
   /**
    * Begins bringing back a closed tab's conversation, as an opening of it: the
    * returned function ends that, and an opening begun meanwhile waits for it
-   * and shows its tab. `null` when it is not to be mounted again here: an
-   * opening of it under way did not end within its limit, or a tab here or in
-   * another view holds it or is mounting it (§2).
+   * and shows its tab. It is not to be mounted again here (§2) when an opening
+   * of it under way did not end within its limit (`TIMED_OUT`), or a tab here
+   * or in another view holds it or is mounting it (`HELD`).
    */
-  private async beginBringingBack(conversationId: string): Promise<(() => void) | null> {
+  private async beginBringingBack(
+    conversationId: string,
+  ): Promise<(() => void) | typeof TIMED_OUT | typeof HELD> {
     const underWay = openingsOf(this.plugin);
     const deadline = Date.now() + OPEN_WAIT_MS;
     for (let before = underWay.get(conversationId); before; before = underWay.get(conversationId)) {
-      if (await within(before.done, Math.max(0, deadline - Date.now())) === TIMED_OUT) return null;
+      if (await within(before.done, Math.max(0, deadline - Date.now())) === TIMED_OUT) return TIMED_OUT;
     }
-    if (this.holdersOf(conversationId).length > 0) return null;
+    if (this.holdersOf(conversationId).length > 0) return HELD;
     let ended: () => void = () => undefined;
     const opening = { done: new Promise<void>(resolve => { ended = resolve; }) };
     underWay.set(conversationId, opening);
@@ -1681,6 +1768,8 @@ export class TabManager implements TabManagerInterface {
     let restoredTabCount = 0;
     let skippedTabCount = 0;
     let deferredTabCount = 0;
+    // Left out for an opening under way: looked at again when that has ended.
+    const leftForOpening: { tabIndex: number; tabState: PersistedTabState }[] = [];
     // Only the tab that will be shown is loaded now; the rest keep their heading
     // and load when they are bound. If it is left out (another view holds it),
     // the tab shown instead loads when it is switched to.
@@ -1692,40 +1781,36 @@ export class TabManager implements TabManagerInterface {
     try {
       // Create tabs from persisted state with error handling.
       for (const [tabIndex, tabState] of state.openTabs.entries()) {
+        if (this.destroyed) break;
         // Every view restores from the one saved state. A conversation another
         // view already holds, or is opening now, stays there (§2); so does one
-        // an opening under way is about to mount, here or there.
-        if (tabState.conversationId && (
-          this.isHeldByAnotherView(tabState.conversationId)
-          || openingsOf(this.plugin).has(tabState.conversationId)
-        )) {
-          this.recordRestoreEvent('tab.skipped', {
-            hasConversation: true,
-            reason: 'open_in_another_view',
-            tabIndex,
-          });
-          continue;
+        // an opening under way is about to mount, here or there — until that
+        // opening ends, as it may end with no tab.
+        if (tabState.conversationId) {
+          const heldElsewhere = this.isHeldByAnotherView(tabState.conversationId);
+          if (heldElsewhere || openingsOf(this.plugin).has(tabState.conversationId)) {
+            if (!heldElsewhere) leftForOpening.push({ tabIndex, tabState });
+            this.recordRestoreEvent('tab.skipped', {
+              hasConversation: true,
+              reason: heldElsewhere ? 'open_in_another_view' : 'opening_under_way',
+              tabIndex,
+            });
+            continue;
+          }
         }
         const deferProjection = !!tabState.conversationId
           && tabState.tabId !== visibleTabId
           && this.canDeferProjection(tabState.conversationId);
         try {
-          const tab = await this.createTab(tabState.conversationId, tabState.tabId, {
-            activate: false,
-            ...(deferProjection ? { deferProjection: true } : {}),
-            // These tabs were all open, so a limit lowered since must not drop any.
-            bypassTabLimit: true,
-            ...(typeof tabState.draftModel === 'string' ? { draftModel: tabState.draftModel } : {}),
-            ...(tabState.draftSettings ? { draftSettings: tabState.draftSettings } : {}),
-            ...(tabState.titleOverride ? { titleOverride: tabState.titleOverride } : {}),
-            ...(tabState.orchestratorMode === true ? { orchestratorMode: true } : {}),
-            ...(tabState.role ? { role: tabState.role } : {}),
-            projectId: tabState.projectId ?? null,
-          });
+          const tab = await this.createTab(
+            tabState.conversationId,
+            tabState.tabId,
+            restoredTabOptions(tabState, deferProjection),
+          );
           if (tab) {
             restoredTabCount++;
             if (tab.projectionDeferred) deferredTabCount++;
-          } else {
+          } else if (!this.destroyed) {
             skippedTabCount++;
             this.recordRestoreEvent('tab.skipped', {
               hasConversation: !!tabState.conversationId,
@@ -1745,6 +1830,13 @@ export class TabManager implements TabManagerInterface {
       }
     } finally {
       this.isRestoringState = false;
+    }
+
+    // Closed while restoring: `destroy` tore down what was restored, and no
+    // tab — the blank one either — is to be opened in it now.
+    if (this.destroyed) {
+      this.recordRestoreEvent('restore.view_closed', { restoredTabCount, skippedTabCount });
+      return;
     }
 
     const fallbackTabId = state.openTabs.find((tabState) => this.tabs.has(tabState.tabId))?.tabId
@@ -1799,6 +1891,64 @@ export class TabManager implements TabManagerInterface {
       skippedTabCount,
       tabCount: this.tabs.size,
     }, skippedTabCount > 0 ? 'warn' : 'debug');
+
+    if (leftForOpening.length > 0) void this.restoreAfterOpenings(state, leftForOpening);
+  }
+
+  /**
+   * Restores here, without showing them, the tabs left out for an opening under
+   * way once that has ended, when it gave no tab and nothing else holds the
+   * conversation (§2): an opening that fails, or finds no tab to open it in,
+   * would otherwise leave it in no view. Brought back as a closed tab is, so an
+   * opening begun meanwhile waits for it.
+   */
+  private async restoreAfterOpenings(
+    state: PersistedTabManagerState,
+    left: readonly { tabIndex: number; tabState: PersistedTabState }[],
+  ): Promise<void> {
+    await Promise.all(left.map(async ({ tabIndex, tabState }) => {
+      const conversationId = tabState.conversationId as string;
+      let ended: (() => void) | null = null;
+      try {
+        const begun = await this.beginBringingBack(conversationId);
+        if (begun === TIMED_OUT || begun === HELD) {
+          this.recordRestoreEvent('tab.skipped', {
+            hasConversation: true,
+            reason: begun === HELD ? 'opened_elsewhere' : 'opening_timed_out',
+            tabIndex,
+          });
+          return;
+        }
+        ended = begun;
+        if (this.destroyed) return;
+        const tab = await this.createTab(
+          conversationId,
+          this.tabs.has(tabState.tabId) ? undefined : tabState.tabId,
+          restoredTabOptions(tabState, this.canDeferProjection(conversationId)),
+        );
+        if (!tab) {
+          if (this.destroyed) return;
+          this.recordRestoreEvent('tab.skipped', {
+            hasConversation: true,
+            reason: 'create_returned_null',
+            tabIndex,
+          }, 'warn');
+          return;
+        }
+        // Where it was among the tabs this view restored.
+        const before = state.openTabs.slice(0, tabIndex).filter(saved => this.tabs.has(saved.tabId)).length;
+        this.moveTabToIndex(tab.id, before);
+        this.recordRestoreEvent('tab.restored_after_opening', { tabIndex });
+      } catch (error) {
+        this.recordRestoreEvent('tab.failed', {
+          hasConversation: true,
+          reason: 'create_failed',
+          tabIndex,
+        }, 'warn', error);
+      } finally {
+        ended?.();
+      }
+    }));
   }
 
   // ============================================
@@ -2214,6 +2364,7 @@ export class TabManager implements TabManagerInterface {
 
   /** Destroys all tabs and cleans up resources. */
   async destroy(): Promise<void> {
+    this.destroyed = true;
     // Save all conversations in parallel (independent per-tab)
     await Promise.all(
       Array.from(this.tabs.values()).map(
