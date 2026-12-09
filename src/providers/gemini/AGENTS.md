@@ -40,6 +40,14 @@ Read from the CLI's source (0.72.0), **not measured against a running CLI**.
 - Sessions are saved per directory. `providerState.sessionFolder` records where one was opened and a resumed chat returns there; one without it stays at the vault root.
 - Workspace settings, skills, commands and agents come from the folder only. A vault-root `.gemini/settings.json` that restricts tools, MCP servers, security or policies, or a `.geminiignore` with rules, refuses the turn rather than being dropped silently.
 
+## Folder trust and MCP servers (T-127)
+
+Read from the CLI's source (0.73.0), **not measured against a running CLI**.
+
+- Gemini CLI starts no stdio MCP server in a folder it does not trust (`McpClientManager` returns early), and says nothing over ACP. Servers passed to `session/new` / `session/load` are dropped the same way, which is what kept the Grimoire tool relay from the model in an untrusted vault.
+- `runtime/geminiFolderTrust.ts` reads the trust the way the CLI does (environment, `security.folderTrust.enabled`, `trustedFolders.json`). In an untrusted folder the relay is not offered and the prompt says the tools are unavailable instead of describing them. Trusting the folder changes the restart fingerprint, so the next turn's process gets the relay.
+- Grimoire does not trust a folder on the person's behalf (no `--skip-trust`, no `GEMINI_CLI_TRUST_WORKSPACE`); trusting also turns on workspace settings, hooks and other modes the CLI guards with it.
+
 ## Session resume
 
 - On `session/load` failure, decide with `isAcpSessionGone` rather than treating any failure as proof the session is gone. Gemini CLI reports a missing session as `-32603 Internal error` with `data.details` naming the reason, which the shared message patterns recognise; it exposes no session listing, so anything unrecognised - transport, authentication, configuration - propagates with the binding intact.

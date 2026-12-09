@@ -251,6 +251,71 @@ describe('GeminiExecutionRequests', () => {
     expect(mockMcpServer.registerSession).not.toHaveBeenCalled();
   });
 
+  describe('a folder Gemini CLI does not trust (T-127)', () => {
+    function relay() {
+      return {
+        start: jest.fn().mockResolvedValue(undefined),
+        registerSession: jest.fn().mockReturnValue(jest.fn()),
+        getMcpServerConfig: jest.fn().mockReturnValue({
+          type: 'stdio' as const,
+          name: 'grimoire',
+          command: 'node',
+          args: ['proxy.cjs', 'http://127.0.0.1:12345/mcp'],
+          env: [],
+        }),
+      };
+    }
+    const capabilities = { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } };
+
+    it('offers no relay and does not describe tools the CLI will not start', async () => {
+      const server = relay();
+      const { store } = createStore({
+        grimoireMcpServer: server as unknown as GrimoireMcpServer,
+        stdioMcpTrusted: false,
+      });
+
+      const invocation = await store.resolve(store.reference({ prompt, capabilities }));
+
+      expect(invocation.mcpServers).toEqual([]);
+      expect(server.start).not.toHaveBeenCalled();
+      expect(server.registerSession).not.toHaveBeenCalled();
+      const text = JSON.stringify(invocation.prompt);
+      expect(text).not.toContain('Grimoire In-Vault MCP Tools');
+      expect(text).toContain('Grimoire tools unavailable');
+      expect(text).toContain('ask_human');
+    });
+
+    it('restarts the process once the folder becomes trusted', async () => {
+      const untrusted = createStore({
+        grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
+        stdioMcpTrusted: false,
+      }).store;
+      const trusted = createStore({
+        grimoireMcpServer: relay() as unknown as GrimoireMcpServer,
+        stdioMcpTrusted: true,
+      }).store;
+      const before = await untrusted.resolve(untrusted.reference({ prompt, capabilities }));
+      const after = await trusted.resolve(trusted.reference({ prompt, capabilities }));
+      expect(after.restartFingerprint).not.toBe(before.restartFingerprint);
+      expect(after.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire' })]);
+    });
+  });
+
+  it('tells the model the tools are unavailable when the local server cannot start (T-127)', async () => {
+    const { store } = createStore({
+      grimoireMcpServer: {
+        start: jest.fn().mockRejectedValue(new Error('EACCES')),
+        registerSession: jest.fn(),
+        getMcpServerConfig: jest.fn(),
+      } as unknown as GrimoireMcpServer,
+    });
+    const invocation = await store.resolve(store.reference({
+      prompt,
+      capabilities: { humanAsker: { ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() } },
+    }));
+    expect(JSON.stringify(invocation.prompt)).toContain('Grimoire tools unavailable');
+  });
+
   it('keeps one session release per conversation, not one per turn (T-115)', async () => {
     const releases: jest.Mock[] = [];
     const mockMcpServer = {

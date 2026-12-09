@@ -61,6 +61,12 @@ export interface GeminiInvocationEnvironment {
   readonly project?: GeminiPlacement;
   /** Grimoire's local MCP server for providing in-vault tools to external agents. */
   readonly grimoireMcpServer?: GrimoireMcpServer;
+  /**
+   * Whether the CLI will start a stdio MCP server in `cwd`. Gemini CLI starts
+   * none in a folder it does not trust, silently (T-127), so the Grimoire relay
+   * is not offered there. Absent means not known to be refused.
+   */
+  readonly stdioMcpTrusted?: boolean;
 }
 
 const DEFAULT_LIMIT = 64;
@@ -149,9 +155,15 @@ export class GeminiExecutionRequests {
     const mcpServers = toAcpMcpServers([...environment.mcpServers]);
     const sessionKey = request.scopeKey ?? requestRef;
     let toolsOffered = false;
+    let toolsWithheld: 'untrusted' | 'unavailable' | undefined;
+    const untrusted = environment.stdioMcpTrusted === false;
     if (request.capabilities && environment.grimoireMcpServer) {
       const tools = getGrimoireToolDefinitions(request.capabilities);
-      if (tools.length > 0) {
+      if (tools.length > 0 && untrusted) {
+        // The CLI would drop the relay without a word; describing its tools
+        // would have the model believe in tools it does not have.
+        toolsWithheld = 'untrusted';
+      } else if (tools.length > 0) {
         // The tools are an extra: a server that cannot start (a port, the
         // relay script) leaves this turn without them rather than failing it.
         try {
@@ -178,6 +190,7 @@ export class GeminiExecutionRequests {
           toolsOffered = true;
         } catch {
           toolsOffered = false;
+          toolsWithheld = 'unavailable';
         }
       }
     }
@@ -186,10 +199,16 @@ export class GeminiExecutionRequests {
       Boolean(request.capabilities.threadCloser),
       Boolean(request.capabilities.humanAsker),
       Boolean(request.capabilities.childInboxReader),
+      // Only when refused, so a trusted folder keeps the fingerprint it had;
+      // trusting the folder then restarts the process, and its session is
+      // opened again with the relay.
+      ...(untrusted ? ['untrusted'] : []),
     ] : [];
     const toolBlocks = toolsOffered && request.capabilities
       ? [{ type: 'text' as const, text: grimoireToolsPrompt(request.capabilities) }]
-      : [];
+      : toolsWithheld && request.capabilities
+        ? [{ type: 'text' as const, text: grimoireToolsUnavailablePrompt(request.capabilities, toolsWithheld) }]
+        : [];
     const extraBlocks = [
       ...(project ? [{ type: 'text' as const, text: projectNote(project) }] : []),
       ...toolBlocks,
@@ -314,6 +333,23 @@ function projectNote(project: GeminiPlacement): string {
   return `[The current working directory is the project folder \`${project.folder}\` `
     + `inside the user's vault, whose root is \`${project.vaultPath}\`. Paths given for notes and `
     + 'context files are relative to the vault root.]';
+}
+
+function grimoireToolsUnavailablePrompt(
+  capabilities: GrimoireToolCapabilities,
+  reason: 'untrusted' | 'unavailable',
+): string {
+  const names = getGrimoireToolDefinitions(capabilities).map(tool => `\`${tool.name}\``);
+  const why = reason === 'untrusted'
+    ? 'Gemini CLI does not trust this folder, so it starts no MCP servers here. '
+      + 'The person can trust it in Gemini CLI (`/permissions trust` in an interactive session started in this folder).'
+    : 'Grimoire could not start its local tool server for this turn.';
+  return [
+    '[Grimoire tools unavailable]',
+    `The Grimoire MCP tools (${names.join(', ')}) are NOT available in this session. ${why}`,
+    'If asked to ask a human or to manage threads, say that these tools are unavailable and why; '
+      + 'do not pretend to call them or write code that imitates them.',
+  ].join('\n');
 }
 
 function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
