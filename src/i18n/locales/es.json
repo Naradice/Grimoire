@@ -813,6 +813,7 @@
       "inbox": {
         "heading": "Bandeja de entrada",
         "count": "{count} sin responder",
+        "countUnread": "{count} sin responder · {unread} nuevos",
         "laneCount": "{count} abiertos",
         "empty": "Nada te está esperando.",
         "notReady": "No se pudo leer la bandeja de entrada. Los elementos aparecerán aquí cuando se pueda.",

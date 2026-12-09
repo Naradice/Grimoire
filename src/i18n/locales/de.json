@@ -813,6 +813,7 @@
       "inbox": {
         "heading": "Posteingang",
         "count": "{count} unbeantwortet",
+        "countUnread": "{count} unbeantwortet · {unread} neu",
         "laneCount": "{count} offen",
         "empty": "Nichts wartet auf Sie.",
         "notReady": "Der Posteingang konnte nicht gelesen werden. Einträge erscheinen hier, sobald das gelingt.",

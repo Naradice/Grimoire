@@ -7,6 +7,7 @@ import {
   buildInboxLanes,
   countCollapsed,
   countUnanswered,
+  countUnread,
   INBOX_ROW_STATE_LABELS,
   inboxDeliveryErrorReason,
   type InboxHeldThread,
@@ -14,6 +15,7 @@ import {
   inboxRowState,
   isInboxItemAwaitingDelivery,
   isInboxItemOverdue,
+  isInboxItemUnread,
 } from './inboxList';
 
 /**
@@ -72,8 +74,18 @@ export interface InboxPanelDeps {
   readonly openLink: (link: string) => void;
   readonly linkExists: (link: string) => boolean;
   readonly renderMarkdown: (markdown: string, el: HTMLElement) => void;
-  /** Ids the person has opened. In memory only, like a tab's unread state. */
-  readonly seen: Set<string>;
+  /**
+   * When the person last opened each item. In memory only, like a tab's unread
+   * state. An explanation from the thread after that makes the row new again (§6.7).
+   */
+  readonly seen: Map<string, number>;
+  /** The clock read when a row is opened. Absent, `Date.now`. */
+  now?: () => number;
+  /**
+   * When the plugin started. The heading's "new" counts only what came after
+   * it: an item made, or an item explained (T-083).
+   */
+  readonly startedAt: number;
 }
 
 const PROBLEM_LABELS = {
@@ -128,6 +140,8 @@ export class InboxPanel {
   private readonly askErrors = new Map<string, string>();
   private sendingId: string | null = null;
   private askingId: string | null = null;
+  /** Focus put back after a redraw is not the person reading. */
+  private restoringFocus = false;
 
   constructor(private readonly deps: InboxPanelDeps) {
     const root = deps.rootEl;
@@ -153,13 +167,19 @@ export class InboxPanel {
   update(): void {
     const focus = this.captureFocus();
     this.render();
-    if (focus) this.restoreFocus(focus);
+    if (!focus) return;
+    this.restoringFocus = true;
+    try {
+      this.restoreFocus(focus);
+    } finally {
+      this.restoringFocus = false;
+    }
   }
 
   private render(): void {
     const entries = this.deps.getEntries();
     const items = entries.map(entry => entry.item);
-    this.countEl.setText(t('chat.ui.inbox.count', { count: countUnanswered(items) }));
+    this.setCount(items);
     if (this.expandedId && !items.some(item => item.id === this.expandedId && item.status === 'open')) {
       this.expandedId = null;
     }
@@ -194,6 +214,15 @@ export class InboxPanel {
         this.update();
       });
     }
+  }
+
+  /** Unanswered items, and how many of them are new to the person. */
+  private setCount(items: readonly InboxItem[]): void {
+    const count = countUnanswered(items);
+    const unread = countUnread(items, this.deps.seen, this.deps.startedAt);
+    this.countEl.setText(unread > 0
+      ? t('chat.ui.inbox.countUnread', { count, unread })
+      : t('chat.ui.inbox.count', { count }));
   }
 
   private note(text: string): void {
@@ -273,7 +302,7 @@ export class InboxPanel {
     const today = this.deps.today();
     const state = inboxRowState(item, today, this.deps.waitsInPausedQueue);
     const open = item.status === 'open';
-    const unread = open && !this.deps.seen.has(item.id);
+    const unread = isInboxItemUnread(item, this.deps.seen);
     const row = parent.createDiv({
       cls: 'grimoire-inbox-row',
       attr: { 'data-item-id': item.id, 'data-state': state, 'data-kind': item.kind },
@@ -377,15 +406,37 @@ export class InboxPanel {
       return;
     }
     this.expandedId = id;
-    this.deps.seen.add(id);
+    this.deps.seen.set(id, this.readTime());
     this.update();
     this.focusFirstControl(id);
   }
 
+  /** The person closed the card they had open: what was in it is read. */
   private collapse(id: string): void {
+    this.deps.seen.set(id, this.readTime());
     this.expandedId = null;
     this.update();
     this.rowHeader(id)?.focus();
+  }
+
+  private readTime(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  /**
+   * The person works in a card that was open when the thread explained it:
+   * that is reading it. Marked read in place, without a redraw, so the click
+   * or key that moved focus here lands on the control it was aimed at.
+   */
+  private markReadInPlace(item: InboxItem): void {
+    if (this.restoringFocus || !isInboxItemUnread(item, this.deps.seen)) return;
+    this.deps.seen.set(item.id, this.readTime());
+    this.rowEl(item.id)?.toggleClass('is-unread', false);
+    this.rowHeader(item.id)?.setAttribute('aria-label', t('chat.ui.inbox.openItem', {
+      kind: this.kindWord(item),
+      question: item.question,
+    }));
+    this.setCount(this.deps.getEntries().map(entry => entry.item));
   }
 
   private rowEl(id: string): HTMLElement | null {
@@ -422,6 +473,7 @@ export class InboxPanel {
       cls: 'grimoire-inbox-card',
       attr: { role: 'group', 'aria-labelledby': questionId },
     });
+    card.addEventListener('focusin', () => this.markReadInPlace(item));
 
     const head = card.createDiv({ cls: 'grimoire-inbox-card-head' });
     const glyph = head.createSpan({ cls: 'grimoire-inbox-glyph' });

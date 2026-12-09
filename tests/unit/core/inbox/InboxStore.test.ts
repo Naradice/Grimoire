@@ -454,6 +454,66 @@ describe('InboxStore', () => {
       await expect(store.clarify('item-0', 'conv-dev', 'late')).resolves.toMatchObject({ ok: false, reason: 'not-open' });
     });
 
+    it('does not let another item\'s write fall between an explanation and its save (T-083)', async () => {
+      // Every clock read is a later millisecond. Without one line of writes,
+      // the other item's save could land after the explanation's time and
+      // before its own write; a parent whose cursor was that save would then
+      // never be shown the explanation.
+      const adapter = createDurableInMemoryVaultAdapter({});
+      const storage = new VaultDurableStorage(adapter);
+      let clock = T0;
+      let ids = 0;
+      const store = new InboxStore(storage, { now: () => (clock += 1), newId: () => `item-${ids++}` });
+      await store.load();
+      await store.register({ kind: 'decision', question: 'A?', options: [{ label: 'A' }, { label: 'B' }] }, origin, TODAY);
+      await store.register({ kind: 'decision', question: 'B?', options: [{ label: 'A' }, { label: 'B' }] }, origin, TODAY);
+
+      await Promise.all([
+        store.answer('item-1', { optionId: 'a' }),
+        store.clarify('item-0', 'conv-dev', 'B skips the retry.'),
+      ]);
+
+      const entries = store.entries();
+      const other = entries.find(entry => entry.item.id === 'item-1')!;
+      const explained = entries.find(entry => entry.item.id === 'item-0')!;
+      expect(explained.updatedAt).toBeGreaterThan(other.updatedAt);
+      expect(store.childStatus('conv-pm', other.updatedAt).text).toContain('B skips the retry.');
+    });
+
+    it('shows an explanation saved in the same millisecond as the cursor it follows (T-090)', async () => {
+      // The clock does not move: the parent's cursor and the explanation's
+      // save share one millisecond. The next call must still return the talk.
+      const { store } = await asked();
+      const first = store.childStatus('conv-pm', undefined);
+
+      await store.clarify('item-0', 'conv-dev', 'B skips the retry.');
+      const second = store.childStatus('conv-pm', first.cursor);
+
+      expect(second.text).toContain('B skips the retry.');
+      // And nothing new after that: the same millisecond is not shown again.
+      expect(store.childStatus('conv-pm', second.cursor).text).toMatch(/^No change since/);
+    });
+
+    it('does not repeat talk already shown when the item changes after the cursor (T-094)', async () => {
+      const { store, advance } = await asked();
+      await store.clarify('item-0', 'conv-dev', 'A: B skips the retry.');
+      const first = store.childStatus('conv-pm', `${T0 - 1};`);
+      expect(first.text).toContain('A: B skips the retry.');
+
+      advance(1);
+      await store.clarify('item-0', 'conv-dev', 'B: it fails at once.');
+      const second = store.childStatus('conv-pm', first.cursor);
+      expect(second.text).toContain('B: it fails at once.');
+      expect(second.text).not.toContain('A: B skips the retry.');
+
+      advance(1);
+      await store.answer('item-0', { optionId: 'b' });
+      const third = store.childStatus('conv-pm', second.cursor);
+      expect(third.text).toMatch(/answered/);
+      expect(third.text).not.toContain('skips the retry');
+      expect(third.text).not.toContain('fails at once');
+    });
+
     it('reads the clarifications back at the next start', async () => {
       const env = await asked();
       await env.store.recordAskBack('item-0', 'What is B?');
@@ -480,7 +540,7 @@ describe('InboxStore', () => {
 
       expect(status.text).toContain('From my child');
       expect(status.text).not.toContain('From a stranger');
-      expect(status.cursor).toBe(T0);
+      expect(status.cursor).toBe(`${T0};item-0@1`);
     });
   });
 

@@ -813,6 +813,7 @@
       "inbox": {
         "heading": "收件匣",
         "count": "{count} 則未回答",
+        "countUnread": "{count} 則未回答 · {unread} 則新內容",
         "laneCount": "{count} 則待處理",
         "empty": "沒有等待你處理的事項。",
         "notReady": "無法讀取收件匣。可以讀取後，事項會顯示在這裡。",

@@ -11,6 +11,7 @@ import type {
   AskHumanArgs,
   AskHumanOutcome,
   ClarifyHumanRequestOutcome,
+  InboxStatusCursorInput,
   InboxStatusOutcome,
   WithdrawHumanRequestOutcome,
 } from './askHuman';
@@ -74,8 +75,13 @@ export class InboxStore {
   private loaded = false;
   private readonly listeners = new Set<() => void>();
   private readonly registrationListeners = new Set<(item: InboxItem) => void>();
-  /** Registrations one at a time, so two together count each other against the limits. */
-  private registrationQueue: Promise<unknown> = Promise.resolve();
+  /**
+   * This store's writes, one at a time. Registrations so that two together
+   * count each other against the limits; changes so that no other write lands
+   * between a change's time (an explanation's `at`) and its own `updatedAt`,
+   * which `inbox_status` compares against a cursor (T-083).
+   */
+  private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(storage: DurableStorage, options: InboxStoreOptions = {}) {
     this.repository = new VersionedRepository<InboxItem>({
@@ -113,7 +119,11 @@ export class InboxStore {
   }
 
   entries(): InboxEntry[] {
-    return [...this.cache.values()].map(entry => ({ item: entry.item, updatedAt: entry.updatedAt }));
+    return [...this.cache.values()].map(entry => ({
+      item: entry.item,
+      updatedAt: entry.updatedAt,
+      revision: entry.revision,
+    }));
   }
 
   unreadable(): UnreadableInboxRecord[] {
@@ -139,8 +149,12 @@ export class InboxStore {
 
   /** The host half of `ask_human`: validation, limits, the duplicate rule, then one new file. */
   register(args: AskHumanArgs, origin: InboxOrigin, today: string): Promise<AskHumanOutcome> {
-    const run = this.registrationQueue.then(() => this.registerNow(args, origin, today));
-    this.registrationQueue = run.catch(() => undefined);
+    return this.inTurn(() => this.registerNow(args, origin, today));
+  }
+
+  private inTurn<T>(write: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(write);
+    this.writeQueue = run.catch(() => undefined);
     return run;
   }
 
@@ -251,7 +265,7 @@ export class InboxStore {
   }
 
   /** What `inbox_status` reports to the parent `parentConversationId`. */
-  childStatus(parentConversationId: string, since: number | undefined): InboxStatusOutcome {
+  childStatus(parentConversationId: string, since: InboxStatusCursorInput): InboxStatusOutcome {
     return summarizeChildInbox(this.entries(), parentConversationId, since, this.now());
   }
 
@@ -329,7 +343,11 @@ export class InboxStore {
    * refuse, which is the point — a withdraw that lost to an answer must not
    * overwrite it.
    */
-  private async change(id: string, transition: (item: InboxItem) => InboxTransition): Promise<ChangeResult> {
+  private change(id: string, transition: (item: InboxItem) => InboxTransition): Promise<ChangeResult> {
+    return this.inTurn(() => this.changeNow(id, transition));
+  }
+
+  private async changeNow(id: string, transition: (item: InboxItem) => InboxTransition): Promise<ChangeResult> {
     if (!this.loaded) return { ok: false, reason: 'unavailable', message: 'The inbox is not ready yet.' };
     for (let attempt = 0; attempt < CONFLICT_ATTEMPTS; attempt += 1) {
       const current = await this.repository.read(id);

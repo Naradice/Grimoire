@@ -126,7 +126,7 @@ export function childInboxReaderFor(plugin: InboxHostPlugin, tab: InboxHostTab):
     const store = plugin.inbox;
     const conversationId = conversationIdOf(tab);
     if (!store?.isReady() || !conversationId) {
-      return { text: 'The inbox is not available yet.', cursor: since ?? 0 };
+      return { text: 'The inbox is not available yet.', cursor: since === undefined ? '0' : String(since) };
     }
     return store.childStatus(conversationId, since);
   };

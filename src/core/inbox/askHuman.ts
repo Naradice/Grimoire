@@ -59,11 +59,23 @@ export interface HumanAsker {
 /** What `inbox_status` returns: compact lines, and the cursor for the next call (§4.5b). */
 export interface InboxStatusOutcome {
   readonly text: string;
-  readonly cursor: number;
+  /**
+   * Opaque to the caller: pass it back as it is. `<ms>;<id>@<revision>,…[;<id>=<n>@<mark>,…]`,
+   * the newest change shown, what was already shown at that millisecond
+   * (T-090), and how much talk of each item was shown, with a short hash of
+   * all the talk shown (T-094, T-098, T-101, T-102). A bare number or a
+   * cursor without the last part from an older build is still read; talk
+   * with no count that still matches (none, no hash, T-098's mark) is all
+   * shown again, never picked by time (T-102).
+   */
+  readonly cursor: string;
 }
+
+/** A cursor as a caller may pass it back: this build's string, an older build's number, or none. */
+export type InboxStatusCursorInput = string | number | undefined;
 
 /**
  * Reads what the calling thread's direct children asked and were answered,
  * changed after `since`. Has no effect on any item.
  */
-export type ChildInboxReader = (since: number | undefined) => Promise<InboxStatusOutcome>;
+export type ChildInboxReader = (since: InboxStatusCursorInput) => Promise<InboxStatusOutcome>;

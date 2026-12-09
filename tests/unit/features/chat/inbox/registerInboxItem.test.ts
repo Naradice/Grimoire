@@ -102,6 +102,22 @@ describe('the host half of ask_human', () => {
     expect(sendHeld).not.toHaveBeenCalled();
   });
 
+  it('keeps what is held for the thread held when it explains another item (§6.6, T-078)', async () => {
+    const { plugin, tab, inbox } = await setup();
+    const sendHeld = jest.fn(async () => undefined);
+    const asker = humanAskerFor({ ...plugin, sendHeldInboxAnswersIfAllAnswered: sendHeld } as never, tab as never)!;
+    const first = await asker.ask({ kind: 'task', question: 'Log in to the dashboard' });
+    const second = await asker.ask({ kind: 'decision', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] });
+    const heldId = first.ok ? first.id : '';
+    const openId = second.ok ? second.id : '';
+    await inbox.answer(heldId, { text: 'done' });
+
+    await asker.clarify(openId, 'B skips the retry.');
+
+    expect(inbox.get(heldId)?.delivery).toMatchObject({ state: 'pending', held: true });
+    expect(sendHeld).not.toHaveBeenCalled();
+  });
+
   it('refuses as unavailable while the store has not loaded', async () => {
     const { plugin, tab } = await setup({ loaded: false });
 

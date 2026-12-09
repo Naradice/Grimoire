@@ -168,8 +168,10 @@ export default class GrimoirePlugin extends Plugin {
   inboxProblems: InboxProblem[] = [];
   /** Puts answers into the threads that asked (docs/inbox-design.md §6). Null until the inbox is read. */
   inboxDelivery: InboxDeliverer | null = null;
-  /** Inbox items the person has opened. In memory only, like a tab's unread state. */
-  readonly inboxSeen = new Set<string>();
+  /** When the person last opened each inbox item. In memory only, like a tab's unread state. */
+  readonly inboxSeen = new Map<string, number>();
+  /** When this plugin started: the Inbox heading's "new" counts only what came after it (T-083). */
+  readonly inboxStartedAt = Date.now();
   private conversations: Conversation[] = [];
   private unloadedConversations = new Map<string, ConversationMeta>();
   private readonly conversationLoads = new Map<string, Promise<Conversation | null>>();
