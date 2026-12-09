@@ -196,6 +196,35 @@ function openingsOf(plugin: object): Map<string, { readonly done: Promise<void> 
   return byConversation;
 }
 
+/**
+ * The restores that may still bring a conversation's tab back, per plugin, so
+ * `whenOpeningEnds` waits for them: one that has yet to reach the conversation
+ * among the saved tabs (T-120), and one that left it out for an opening under
+ * way and will look at it again when that ends (T-116). Each is taken away once
+ * the restore has looked at it (brought it back, left it, kept it out, or
+ * failed), or has thrown or its view closed. `done` never rejects.
+ */
+const bringingBackAfterOpening = new WeakMap<object, Map<string, Set<Promise<void>>>>();
+
+/** Records a restore that will look at the conversation again; the returned function says it has. */
+function markBringingBackAfterOpening(plugin: object, conversationId: string): () => void {
+  let byConversation = bringingBackAfterOpening.get(plugin);
+  if (!byConversation) {
+    byConversation = new Map();
+    bringingBackAfterOpening.set(plugin, byConversation);
+  }
+  let ended: () => void = () => undefined;
+  const done = new Promise<void>(resolve => { ended = resolve; });
+  const pending = byConversation.get(conversationId) ?? new Set<Promise<void>>();
+  pending.add(done);
+  byConversation.set(conversationId, pending);
+  return () => {
+    pending.delete(done);
+    if (pending.size === 0 && byConversation.get(conversationId) === pending) byConversation.delete(conversationId);
+    ended();
+  };
+}
+
 /** When each conversation was last said to be still opening, per plugin. */
 const stillOpeningSaid = new WeakMap<object, Map<string, number>>();
 
@@ -266,6 +295,13 @@ function firstOf<T>(values: readonly Promise<T | null>[]): Promise<T | null> {
       });
     }
   });
+}
+
+/** A tab a restore left out for an opening under way; `lookedAt` once it has been looked at again. */
+interface LeftForOpening {
+  tabIndex: number;
+  tabState: PersistedTabState;
+  lookedAt: () => void;
 }
 
 /** A manager holding a conversation, and its view when that is another view. */
@@ -1701,13 +1737,23 @@ export class TabManager implements TabManagerInterface {
    * mounting it, however long that takes, with whether a tab in any view holds
    * it then. Nothing is opened or shown. An inbox delivery that gave up at the
    * opening's limit (`openForInbox`) tries once more when this says a tab is
-   * there (T-109).
+   * there (T-109). A restore that may bring the conversation's tab back is
+   * waited for too: one that left it out for that opening (T-116), and one that
+   * has not reached it yet among the saved tabs (T-120). That restore's reading
+   * of the tabs before it has no limit of its own, so neither has this wait.
    */
   async whenOpeningEnds(conversationId: string): Promise<boolean> {
     for (;;) {
       const before = openingsOf(this.plugin).get(conversationId);
       if (before) {
         await before.done;
+        continue;
+      }
+      // A restore that left it out for that opening, or has not reached it yet,
+      // may bring its tab back (T-116, T-120).
+      const restoring = bringingBackAfterOpening.get(this.plugin)?.get(conversationId);
+      if (restoring && restoring.size > 0) {
+        await Promise.all(restoring);
         continue;
       }
       const holders = this.holdersOf(conversationId);
@@ -1765,11 +1811,48 @@ export class TabManager implements TabManagerInterface {
       tabCount: state.openTabs.length,
     });
 
+    // Left out for an opening under way: looked at again when that has ended.
+    // Each is marked until it has been looked at again, for `whenOpeningEnds` (T-116).
+    const leftForOpening: LeftForOpening[] = [];
+    // Every conversation it is to bring back is marked from the start, until the
+    // restore has reached it: one whose opening ends while a tab saved before it
+    // is still being read may yet be brought back (T-120).
+    const toReach = state.openTabs.map(tabState => (
+      tabState.conversationId ? markBringingBackAfterOpening(this.plugin, tabState.conversationId) : null
+    ));
+    try {
+      await this.restoreTabs(state, leftForOpening, toReach);
+    } catch (error) {
+      for (const left of leftForOpening) left.lookedAt();
+      throw error;
+    } finally {
+      for (const reached of toReach) reached?.();
+    }
+    if (leftForOpening.length === 0) return;
+    // Closed while restoring: none is brought back into it.
+    if (this.destroyed) {
+      for (const left of leftForOpening) left.lookedAt();
+      return;
+    }
+    void this.restoreAfterOpenings(state, leftForOpening);
+  }
+
+  /**
+   * `toReach` holds, by index in `state.openTabs`, the mark of each conversation
+   * not reached yet; each is taken away once its tab has been looked at.
+   */
+  private async restoreTabs(
+    state: PersistedTabManagerState,
+    leftForOpening: LeftForOpening[],
+    toReach: Array<(() => void) | null>,
+  ): Promise<void> {
+    const reached = (tabIndex: number): void => {
+      toReach[tabIndex]?.();
+      toReach[tabIndex] = null;
+    };
     let restoredTabCount = 0;
     let skippedTabCount = 0;
     let deferredTabCount = 0;
-    // Left out for an opening under way: looked at again when that has ended.
-    const leftForOpening: { tabIndex: number; tabState: PersistedTabState }[] = [];
     // Only the tab that will be shown is loaded now; the rest keep their heading
     // and load when they are bound. If it is left out (another view holds it),
     // the tab shown instead loads when it is switched to.
@@ -1789,7 +1872,14 @@ export class TabManager implements TabManagerInterface {
         if (tabState.conversationId) {
           const heldElsewhere = this.isHeldByAnotherView(tabState.conversationId);
           if (heldElsewhere || openingsOf(this.plugin).has(tabState.conversationId)) {
-            if (!heldElsewhere) leftForOpening.push({ tabIndex, tabState });
+            if (!heldElsewhere) {
+              leftForOpening.push({
+                tabIndex,
+                tabState,
+                lookedAt: markBringingBackAfterOpening(this.plugin, tabState.conversationId),
+              });
+            }
+            reached(tabIndex);
             this.recordRestoreEvent('tab.skipped', {
               hasConversation: true,
               reason: heldElsewhere ? 'open_in_another_view' : 'opening_under_way',
@@ -1826,6 +1916,8 @@ export class TabManager implements TabManagerInterface {
             tabIndex,
           }, 'warn', error);
           // Continue restoring other tabs
+        } finally {
+          reached(tabIndex);
         }
       }
     } finally {
@@ -1891,8 +1983,6 @@ export class TabManager implements TabManagerInterface {
       skippedTabCount,
       tabCount: this.tabs.size,
     }, skippedTabCount > 0 ? 'warn' : 'debug');
-
-    if (leftForOpening.length > 0) void this.restoreAfterOpenings(state, leftForOpening);
   }
 
   /**
@@ -1904,9 +1994,9 @@ export class TabManager implements TabManagerInterface {
    */
   private async restoreAfterOpenings(
     state: PersistedTabManagerState,
-    left: readonly { tabIndex: number; tabState: PersistedTabState }[],
+    left: readonly LeftForOpening[],
   ): Promise<void> {
-    await Promise.all(left.map(async ({ tabIndex, tabState }) => {
+    await Promise.all(left.map(async ({ tabIndex, tabState, lookedAt }) => {
       const conversationId = tabState.conversationId as string;
       let ended: (() => void) | null = null;
       try {
@@ -1947,6 +2037,7 @@ export class TabManager implements TabManagerInterface {
         }, 'warn', error);
       } finally {
         ended?.();
+        lookedAt();
       }
     }));
   }
