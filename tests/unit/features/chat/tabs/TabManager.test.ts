@@ -2067,6 +2067,77 @@ describe('TabManager - restoring in two views', () => {
         expect(located).toBeNull();
         expect(mockCreateTab).toHaveBeenCalledTimes(created);
       });
+
+      it('says when the mounting it gave up on has given its tab (T-109)', async () => {
+        const { first, second, inbox } = setup();
+        await second.restoreState({ openTabs: [], activeTabId: null });
+        const plugin = (first as any).plugin;
+        let release: () => void = () => undefined;
+        plugin.getConversationById.mockImplementationOnce((id: string) => new Promise(resolve => {
+          release = () => resolve({ id, messages: [] });
+        }));
+
+        const mounting = first.createTab('conv-a', 'tab-a', { activate: false });
+        const located = inbox.locateTab('conv-a');
+        await jest.advanceTimersByTimeAsync(60_000);
+        await expect(located).resolves.toBeNull();
+
+        let ended: unknown = 'waiting';
+        void second.whenOpeningEnds('conv-a').then((opened: boolean) => { ended = opened; });
+        await jest.advanceTimersByTimeAsync(120_000);
+        expect(ended).toBe('waiting');
+        release();
+        await mounting;
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(ended).toBe(true);
+        expect(holding([first, second], 'conv-a')).toBe(1);
+      });
+
+      it('says no tab when the mounting it gave up on failed (T-109)', async () => {
+        const { first, second, inbox } = setup();
+        await second.restoreState({ openTabs: [], activeTabId: null });
+        const plugin = (first as any).plugin;
+        let fail: () => void = () => undefined;
+        plugin.getConversationById.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          fail = () => reject(new Error('unreadable'));
+        }));
+
+        const mounting = first.createTab('conv-a', 'tab-a', { activate: false }).catch(() => null);
+        const located = inbox.locateTab('conv-a');
+        await jest.advanceTimersByTimeAsync(60_000);
+        await expect(located).resolves.toBeNull();
+
+        const ended = second.whenOpeningEnds('conv-a');
+        fail();
+        await mounting;
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(holding([first, second], 'conv-a')).toBe(0);
+        await expect(ended).resolves.toBe(false);
+      });
+    });
+
+    it('waits for an opening under way, and says whether it gave a tab (T-109)', async () => {
+      const { first, second } = setup();
+      await first.restoreState({ openTabs: [], activeTabId: null });
+      await second.restoreState({ openTabs: [], activeTabId: null });
+      let release: () => void = () => undefined;
+      jest.spyOn(first as any, 'showProjectOfConversation')
+        .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+
+      const opening = first.openConversation('conv-a', { preferNewTab: true });
+      await Promise.resolve();
+      let ended: unknown = 'waiting';
+      const watching = second.whenOpeningEnds('conv-a').then((opened: boolean) => { ended = opened; });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(ended).toBe('waiting');
+      release();
+      await opening;
+      await watching;
+
+      expect(ended).toBe(true);
+      await expect(second.whenOpeningEnds('conv-b')).resolves.toBe(false);
     });
   });
 });
