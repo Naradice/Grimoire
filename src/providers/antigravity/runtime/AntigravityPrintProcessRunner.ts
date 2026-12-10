@@ -99,6 +99,9 @@ export class AntigravityPrintProcessRunner implements AntigravityProcessRunner {
       ...(invocation.addDirPath ? { addDirPath: invocation.addDirPath } : {}),
       ...(invocation.externalDirPaths ? { externalDirPaths: invocation.externalDirPaths } : {}),
       ...(invocation.cliCapabilities ? { capabilities: invocation.cliCapabilities } : {}),
+      ...(invocation.absoluteTimeoutMs !== undefined
+        ? { absoluteTimeoutMs: invocation.absoluteTimeoutMs }
+        : {}),
       logFilePath,
       model: invocation.model,
       permissionMode: invocation.permissionMode,

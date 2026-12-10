@@ -12,6 +12,8 @@ export interface AntigravityPrintArgsSpec {
   readonly model: string | null;
   readonly permissionMode: string;
   readonly prompt: string;
+  /** Absolute run ceiling in ms (`0` = no limit); omitted keeps the default 29m. */
+  readonly absoluteTimeoutMs?: number;
 }
 
 /**
@@ -23,6 +25,33 @@ export interface AntigravityPrintArgsSpec {
  * only sent when `--print-timeout` is advertised (#70).
  */
 export const ANTIGRAVITY_PRINT_TIMEOUT_FLAG_VALUE = '29m';
+
+/**
+ * Formats the `--print-timeout` argument from the configured absolute ceiling.
+ *
+ * `0` (or negative) passes `0s` so `agy` waits without a CLI-side ceiling.
+ * Positive ceilings leave a small margin under Grimoire's own timer so `agy`
+ * can self-terminate with a structured result frame first (#70).
+ */
+export function formatAntigravityPrintTimeout(absoluteTimeoutMs?: number): string {
+  if (absoluteTimeoutMs === undefined) {
+    return ANTIGRAVITY_PRINT_TIMEOUT_FLAG_VALUE;
+  }
+  if (!Number.isFinite(absoluteTimeoutMs) || absoluteTimeoutMs <= 0) {
+    return '0s';
+  }
+  const totalSeconds = Math.floor(absoluteTimeoutMs / 1_000);
+  if (totalSeconds >= 120 && totalSeconds % 60 === 0) {
+    return `${totalSeconds / 60 - 1}m`;
+  }
+  if (totalSeconds > 60) {
+    return `${totalSeconds - 60}s`;
+  }
+  if (totalSeconds > 5) {
+    return `${totalSeconds - 5}s`;
+  }
+  return '1s';
+}
 
 /**
  * Whether this launch speaks NDJSON on both pipes.
@@ -62,7 +91,7 @@ export function buildAntigravityPrintArgs(spec: AntigravityPrintArgsSpec): strin
   // Told to stop just under Grimoire's own ceiling, so the CLI ends itself with
   // a structured result frame rather than being killed from outside (#70).
   if (spec.capabilities?.printTimeout) {
-    args.push('--print-timeout', ANTIGRAVITY_PRINT_TIMEOUT_FLAG_VALUE);
+    args.push('--print-timeout', formatAntigravityPrintTimeout(spec.absoluteTimeoutMs));
   }
   if (usesAntigravityStreamJson(spec)) {
     // No `--print`: the prompt is a line on stdin, and passing both is what

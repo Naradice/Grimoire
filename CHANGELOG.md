@@ -26,6 +26,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- Antigravity now honours the "Maximum turn duration" setting in both ACP and print fallback modes (including `0` for no limit, forwarded to `--print-timeout` as `0s`) instead of stopping after a fixed 30 minutes.
 - A Claude thread stopped with Stop Response no longer stays listed as working in the Threads view. A sub agent the stopped reply was waiting on, or the last words of that reply, kept counting as work in the background; a command left running in the background is still listed until it ends. That sub agent also no longer keeps Claude from restarting for changed settings or from closing an idle process.
 - The notice about a project folder's own allow rules is shorter, naming two rules cut to a line each, and appears once per folder instead of each time the rules change.
 - A new chat now keeps its provider session once its first reply is saved, rather than only after a restart. Without it a Claude chat could not see that its sub agents had finished, refused to end its turns until the CLI gave up with "The provider ended the turn without producing a result", and listed no sub agents.

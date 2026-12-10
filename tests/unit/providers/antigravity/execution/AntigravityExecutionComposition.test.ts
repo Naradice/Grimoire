@@ -603,6 +603,24 @@ describe('Antigravity execution composition', () => {
 
     expect(buildAntigravityRequest(plugin, 'tab-1', turn('go')).model).toBe('Gemini 3.5 Flash (Medium)');
   });
+
+  it('forwards runAbsoluteTimeoutMinutes to print invocations (default, custom, and 0)', async () => {
+    const plugin = createPlugin();
+    const { execution, runtime, runner } = await createTurnHarness(plugin);
+
+    await drain(runtime.query(turn('first')));
+    expect(runner.invocations[0]?.absoluteTimeoutMs).toBe(30 * 60_000);
+
+    plugin.settings.runAbsoluteTimeoutMinutes = 60;
+    await drain(runtime.query(turn('second')));
+    expect(runner.invocations[1]?.absoluteTimeoutMs).toBe(60 * 60_000);
+
+    plugin.settings.runAbsoluteTimeoutMinutes = 0;
+    await drain(runtime.query(turn('third')));
+    expect(runner.invocations[2]?.absoluteTimeoutMs).toBe(0);
+
+    await execution.dispose();
+  });
 });
 
 /**
