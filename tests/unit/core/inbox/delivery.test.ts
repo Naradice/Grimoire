@@ -153,6 +153,9 @@ describe('the recorded reason of a failed delivery', () => {
   it('reads only its own codes, not names an object happens to have', () => {
     expect(inboxDeliveryErrorCode('constructor')).toBeNull();
     expect(inboxDeliveryErrorCode('toString')).toBeNull();
+    expect(inboxDeliveryErrorCode('valueOf')).toBeNull();
+    expect(inboxDeliveryErrorCode('hasOwnProperty')).toBeNull();
+    expect(inboxDeliveryErrorCode('__proto__')).toBeNull();
   });
 
   describe('asking back (B2, §6.7)', () => {
