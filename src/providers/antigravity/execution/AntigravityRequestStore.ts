@@ -1,3 +1,4 @@
+import type { GrimoireToolCapabilities } from '../../../core/mcp/grimoireToolDefinitions';
 import type { ImageAttachment } from '../../../core/types';
 
 /**
@@ -35,6 +36,15 @@ export interface AntigravityRequest {
    * tab's `agy` is still reading, which no sequential test can see.
    */
   readonly owner: string;
+  /** Grimoire tool capabilities (ask_human, start_thread, etc.) for this turn. */
+  readonly capabilities?: GrimoireToolCapabilities;
+  /** Stable identifier for the calling tab or conversation, preventing cross-tab tool crosstalk. */
+  readonly scopeKey?: string;
+  /**
+   * Who registered the tools: the tab. Its close releases what it registered,
+   * and nothing a later tab registered under the same key.
+   */
+  readonly scopeOwner?: string;
 }
 
 /** How many un-dispatched turns may accumulate before the oldest is dropped. */
