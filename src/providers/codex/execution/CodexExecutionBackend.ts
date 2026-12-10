@@ -28,6 +28,8 @@ import {
   type ResultCommitOutcome,
   settleResultCommit,
 } from '@/core/execution/ResultCommit';
+import type { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
+import type { GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
 
 import type {
   AgentMessageDeltaNotification,
@@ -52,6 +54,7 @@ import type {
   CodexExecutionServerRequestHandler,
 } from '../runtime/CodexExecutionConnection';
 import { CodexRpcResponseError } from '../runtime/CodexRpcTransport';
+import { registerCodexGrimoireTools } from './CodexGrimoireTools';
 
 export interface CodexExecutionConnectionFactory {
   create(): CodexExecutionConnection;
@@ -76,6 +79,7 @@ export type CodexThreadIntent =
 
 export interface CodexExecutionInvocation {
   readonly thread: CodexThreadIntent;
+  readonly toolCapabilities?: GrimoireToolCapabilities;
   readonly turn:
     | { readonly kind: 'start'; readonly params: Omit<TurnStartParams, 'threadId'> }
     | { readonly kind: 'compact' };
@@ -168,6 +172,7 @@ export interface CodexAuxiliaryPort {
 
 export interface CodexExecutionBackendContext {
   readonly connectionFactory: CodexExecutionConnectionFactory;
+  readonly grimoireMcpServer?: GrimoireMcpServer;
   readonly requestResolver: CodexExecutionRequestResolver;
   readonly resultSink: CodexExecutionResultSink;
   readonly interactionBridge: CodexInteractionBridge;
@@ -241,8 +246,9 @@ export class CodexThreadOwnershipError extends Error {
  */
 interface CodexThreadRegistry {
   bind(threadId: string, session: CodexExecutionSession): void;
-  markLoaded(threadId: string): void;
+  markLoaded(threadId: string, toolKey?: string): void;
   isLoaded(threadId: string): boolean;
+  toolKey(threadId: string): string | undefined;
 }
 
 interface CodexExecutionServices {
@@ -265,7 +271,7 @@ ExecutionRecoveryPort {
    * Emptied whenever the connection behind them goes: a new daemon holds no
    * thread, so every reference has to be resumed again.
    */
-  private readonly loadedThreads = new Set<string>();
+  private readonly loadedThreads = new Map<string, string | undefined>();
   private readonly interactions = new Map<InteractionId, PendingInteraction>();
   private readonly interactionsByNativeRequest = new Map<string, PendingInteraction>();
   private servicesTask: Promise<CodexExecutionServices> | undefined;
@@ -362,14 +368,19 @@ ExecutionRecoveryPort {
     try {
       const services = await this.ensureServices();
       if (!this.loadedThreads.has(query.nativeSessionRef)) {
-        await services.connection.request<ThreadResumeResult>('thread/resume', {
+        // Recovery does not own callbacks, but a later chat run can adopt this
+        // thread and register its tools without resuming the live thread again.
+        const tools = await registerCodexGrimoireTools(this.context.grimoireMcpServer, {}, false);
+        const params = {
           ...this.context.defaultResumeParams,
           threadId: query.nativeSessionRef,
-        });
-        // Recorded on the backend rather than on a session: recovery runs for
-        // threads no live session owns, and the load it performs is what a
-        // later run would otherwise repeat into an active-writer conflict.
-        this.loadedThreads.add(query.nativeSessionRef);
+        };
+        try {
+          await services.connection.request<ThreadResumeResult>('thread/resume', tools?.configure(params) ?? params);
+          this.loadedThreads.set(query.nativeSessionRef, tools?.key);
+        } finally {
+          tools?.release();
+        }
       }
       const evidence = await services.turnReconciler.reconcile({
         threadId: query.nativeSessionRef,
@@ -657,8 +668,9 @@ ExecutionRecoveryPort {
 
   private readonly threadRegistry: CodexThreadRegistry = {
     bind: (threadId, session) => this.bindThread(threadId, session),
-    markLoaded: threadId => this.loadedThreads.add(threadId),
+    markLoaded: (threadId, toolKey) => this.loadedThreads.set(threadId, toolKey),
     isLoaded: threadId => this.loadedThreads.has(threadId),
+    toolKey: threadId => this.loadedThreads.get(threadId),
   };
 
   /**
@@ -809,13 +821,15 @@ class CodexExecutionSession implements ExecutionSession {
     this.activeRun?.handleConnectionLost();
   }
 
-  getThreadState(): { readonly threadId?: string; readonly loaded: boolean } {
+  getThreadState() {
+    const threadId = this.nativeThreadId;
     return {
-      threadId: this.nativeThreadId,
+      threadId,
       // Asked of the daemon's registry, not remembered here: another session
       // may have loaded this same thread, and resuming it again is the
       // active-writer conflict.
-      loaded: this.nativeThreadId ? this.threads.isLoaded(this.nativeThreadId) : false,
+      loaded: threadId ? this.threads.isLoaded(threadId) : false,
+      toolKey: threadId ? this.threads.toolKey(threadId) : undefined,
     };
   }
 
@@ -858,11 +872,11 @@ class CodexExecutionSession implements ExecutionSession {
     return this.lastNativeTurnId;
   }
 
-  bindThread(threadId: string): void {
+  bindThread(threadId: string, toolKey?: string): void {
     requireNativeId(threadId, 'Codex thread id');
     this.threads.bind(threadId, this);
     this.nativeThreadId = threadId;
-    this.threads.markLoaded(threadId);
+    this.threads.markLoaded(threadId, toolKey);
   }
 
   restoreThreadRef(threadId: string): void {
@@ -879,9 +893,9 @@ class CodexExecutionSession implements ExecutionSession {
    * between the two would otherwise leave a thread this daemon holds open with
    * nothing remembering it — which the next run resumes into a writer conflict.
    */
-  markLoaded(threadId: string | undefined = this.nativeThreadId): void {
+  markLoaded(threadId: string | undefined, toolKey?: string): void {
     if (threadId) {
-      this.threads.markLoaded(threadId);
+      this.threads.markLoaded(threadId, toolKey);
     }
   }
 
@@ -911,6 +925,7 @@ class CodexExecutionRun implements ExecutionRun {
   private readonly completedItemIds = new Set<string>();
   private readonly turnWaiters = new Set<(turnId: string | undefined) => void>();
   private terminal = false;
+  private releaseTools?: () => void;
   private cancellation: CancellationReason | undefined;
   private nativePreparationStarted = false;
   private turnDispatchStarted = false;
@@ -1123,8 +1138,9 @@ class CodexExecutionRun implements ExecutionRun {
       }
       this.connection = services.connection;
       this.turnReconciler = services.turnReconciler;
-      const threadId = await this.ensureThread(invocation.thread);
-      if (this.cancellation) {
+      const threadId = await this.ensureThread(invocation.thread, invocation.toolCapabilities);
+      if (this.terminal) return;
+      if (!threadId || this.cancellation) {
         this.finish(
           'cancelled',
           'cancellation-confirmed',
@@ -1204,43 +1220,56 @@ class CodexExecutionRun implements ExecutionRun {
     this.finish('invalidated', 'pre-dispatch-rejected', true);
   }
 
-  private async ensureThread(intent: CodexThreadIntent): Promise<string> {
-    const state = this.session.getThreadState();
+  private async ensureThread(
+    intent: CodexThreadIntent,
+    capabilities?: GrimoireToolCapabilities,
+  ): Promise<string | undefined> {
+    let state = this.session.getThreadState();
+    // Claim a retained thread before changing its tool registration. A second
+    // session cannot replace the callbacks while the owning run is active.
+    if (!state.threadId && intent.kind === 'resume' && this.session.adoptLoadedThread(intent.threadId)) {
+      state = this.session.getThreadState();
+    }
+    const tools = await registerCodexGrimoireTools(
+      this.context.grimoireMcpServer, capabilities, state.loaded, state.toolKey,
+    );
+    if (this.terminal || this.cancellation) {
+      tools?.release();
+      return undefined;
+    }
+    this.releaseTools = tools?.release;
+    const withTools = <T extends { config?: Record<string, unknown> }>(params: T): T =>
+      tools?.configure(params) ?? params;
     if (state.threadId) {
       if (!state.loaded) {
         await this.requestNativePreparation<ThreadResumeResult>('thread/resume', {
-          ...resumeParams(intent),
+          ...withTools(resumeParams(intent)),
           threadId: state.threadId,
         });
-        this.session.markLoaded();
+        this.session.markLoaded(state.threadId, tools?.key);
       }
       return state.threadId;
     }
     if (intent.kind === 'new') {
       const result = await this.requestNativePreparation<ThreadStartResult>(
         'thread/start',
-        intent.params,
+        withTools(intent.params),
       );
-      this.session.bindThread(result.thread.id);
+      this.session.bindThread(result.thread.id, tools?.key);
       return result.thread.id;
     }
     if (intent.kind === 'resume') {
-      // The thread may already be open in this daemon — loaded by the session
-      // this one replaces, or by startup recovery. Resuming it a second time is
-      // what the app-server answers with an active-writer conflict, so the
-      // binding moves and the existing load stands.
-      if (this.session.adoptLoadedThread(intent.threadId)) {
-        return intent.threadId;
-      }
       const result = await this.requestNativePreparation<ThreadResumeResult>('thread/resume', {
-        ...intent.params,
+        ...withTools(intent.params),
         threadId: intent.threadId,
       });
-      this.session.bindThread(result.thread.id);
+      this.session.bindThread(result.thread.id, tools?.key);
       return result.thread.id;
     }
+    const forkParams = withTools(intent.resumeParams);
     const fork = await this.requestNativePreparation<ThreadForkResult>('thread/fork', {
       threadId: intent.sourceThreadId,
+      ...(tools ? { cwd: forkParams.cwd, config: forkParams.config } : {}),
     });
     const checkpoint = fork.thread.turns.findIndex(turn => turn.id === intent.resumeAtTurnId);
     if (checkpoint < 0) {
@@ -1248,15 +1277,15 @@ class CodexExecutionRun implements ExecutionRun {
     }
     const threadId = fork.thread.id;
     await this.requestNativePreparation<ThreadResumeResult>('thread/resume', {
-      ...intent.resumeParams,
+      ...forkParams,
       threadId,
     });
-    this.session.markLoaded(threadId);
+    this.session.markLoaded(threadId, tools?.key);
     const rollback = fork.thread.turns.length - checkpoint - 1;
     if (rollback > 0) {
       await this.requestNativePreparation('thread/rollback', { threadId, numTurns: rollback });
     }
-    this.session.bindThread(threadId);
+    this.session.bindThread(threadId, tools?.key);
     return threadId;
   }
 
@@ -1848,6 +1877,8 @@ class CodexExecutionRun implements ExecutionRun {
       return;
     }
     this.terminal = true;
+    this.releaseTools?.();
+    this.releaseTools = undefined;
     if (this.runTimeoutHandle !== undefined) {
       this.context.scheduler.clearTimeout(this.runTimeoutHandle);
       this.runTimeoutHandle = undefined;

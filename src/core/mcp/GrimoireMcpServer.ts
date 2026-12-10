@@ -260,6 +260,17 @@ export class GrimoireMcpServer {
     };
   }
 
+  /** Gets a session-scoped endpoint for native Streamable HTTP clients. */
+  getStreamableHttpConfig(sessionId: string): { url: string; token: string } {
+    if (this.disposed || !this.isRunning) {
+      throw new Error('GrimoireMcpServer must be started before creating server config.');
+    }
+    return {
+      url: `http://127.0.0.1:${this.port}/mcp/stream?session=${encodeURIComponent(sessionId)}`,
+      token: this.sessionToken(sessionId),
+    };
+  }
+
   /** Starts the local HTTP MCP server on a random loopback port. */
   async start(): Promise<void> {
     if (this.disposed) throw new Error('GrimoireMcpServer has been disposed.');
@@ -359,6 +370,11 @@ export class GrimoireMcpServer {
     }
 
     if (req.method === 'GET') {
+      if (url.pathname === '/mcp/stream') {
+        res.writeHead(405, { Allow: 'POST' });
+        res.end();
+        return;
+      }
       const isSse = req.headers.accept?.includes('text/event-stream') || url.pathname.includes('/sse');
       if (isSse) {
         res.writeHead(200, {

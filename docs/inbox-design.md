@@ -901,6 +901,12 @@ Other providers later: a provider that can host an in-process or MCP tool adds i
 already provider-neutral: it sends a user message to a conversation, whatever its provider. The
 Claude-first scope costs nothing in `core/`.
 
+Codex chat threads now use the shared Grimoire MCP server over loopback Streamable HTTP. The
+adapter configures the server on thread start, resume, and fork. The address and bearer token
+belong to the loaded Codex thread. Each turn registers that conversation's current capabilities
+until the run finishes. This uses in-memory app-server overrides and requires the Codex process
+to be able to reach the Obsidian host over loopback.
+
 `AGENTS.md` gains one line in Architecture Rules only if the implementation sets a rule beyond
 "provider-neutral contract in `core/`, tool in the provider"; today it does not.
 

@@ -27,6 +27,7 @@ import {
   type BoundConversation,
   ExecutionChatRuntimeAdapter,
   type ExecutionChatRuntimeHostPorts,
+  type ExecutionInteractionCallbacks,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type {
   ChatRuntimeQueryOptions,
@@ -197,6 +198,7 @@ export class CodexExecution {
         },
       },
       requestResolver: this.requests,
+      grimoireMcpServer: this.plugin.grimoireMcpServer,
       auxiliaryQueries: this.auxiliaryQueries,
       resultSink: new CodexProjectionResultSink(),
       interactionBridge: this.interactions,
@@ -336,6 +338,15 @@ export class CodexExecution {
           ...turnRequest(turn, options),
           ...(projectId ? { projectId } : {}),
           conversation: boundConversation,
+          toolCapabilities: () => {
+            const callbacks: ExecutionInteractionCallbacks = adapter?.interactionCallbacks() ?? {};
+            return {
+              threadSpawner: callbacks.threadSpawner?.() ?? undefined,
+              threadCloser: callbacks.threadCloser?.() ?? undefined,
+              humanAsker: callbacks.humanAsker?.() ?? undefined,
+              childInboxReader: callbacks.childInboxReader?.() ?? undefined,
+            };
+          },
           scope,
           ...(history ? { history } : {}),
         });

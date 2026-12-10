@@ -7,6 +7,7 @@ import path from 'node:path';
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
+import { executeGrimoireTool, type GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
 import type { StreamChunk } from '@/core/types';
 import { codexPlanUsageStore } from '@/providers/codex/app/CodexPlanUsageStore';
 import type { CodexExecutionConnectionFactory } from '@/providers/codex/execution/CodexExecutionBackend';
@@ -277,7 +278,7 @@ describe('Codex execution composition', () => {
     return collected;
   }
 
-  async function createTurnHarness(): Promise<{
+  async function createTurnHarness(plugin = createPlugin()): Promise<{
     runtime: any;
     connection: FakeConnection;
     execution: CodexExecution;
@@ -286,7 +287,7 @@ describe('Codex execution composition', () => {
       storage: new TestDurableStorage(),
       scheduler: { setTimeout: () => undefined, clearTimeout: () => undefined },
     });
-    const execution = new CodexExecution(createPlugin(), host.registry);
+    const execution = new CodexExecution(plugin, host.registry);
     const connection = new FakeConnection();
     host.registerBackend(execution.createBackendRegistration({
       create: () => connection as never,
@@ -373,6 +374,44 @@ describe('Codex execution composition', () => {
     expect(connection.calls.find(call => call.method === 'thread/resume')?.params)
       .toMatchObject({ threadId: 'thread-existing' });
     expect(runtime.getSessionId()).toBe('thread-existing');
+    execution.dispose();
+  });
+
+  it.each(['thread/start', 'thread/resume'])('attaches the Inbox bridge on %s and reuses it for the next turn', async method => {
+    const release = jest.fn();
+    const registerSession = jest.fn((_key: string, _tools: GrimoireToolCapabilities) => release);
+    const plugin = {
+      ...createPlugin(),
+      grimoireMcpServer: {
+        start: jest.fn(async () => undefined),
+        getStreamableHttpConfig: () => ({ url: 'http://127.0.0.1:12345/mcp', token: 'session-token' }),
+        registerSession,
+      },
+    };
+    const { runtime, connection, execution } = await createTurnHarness(plugin);
+    if (method === 'thread/resume') runtime.syncConversationState({ sessionId: 'thread-existing' });
+    const ask = jest.fn(async () => ({
+      ok: true, id: 'inbox-item-1', title: 'Proceed?', duplicate: false, options: [],
+    } as const));
+    runtime.installInteractions({ humanAsker: () => ({ ask, withdraw: jest.fn(), clarify: jest.fn() }) });
+
+    await drain(runtime.query(runtime.prepareTurn({ text: 'Ask me through the Inbox' })));
+    await drain(runtime.query(runtime.prepareTurn({ text: 'Use the Inbox again' })));
+
+    const open = connection.calls.filter(call => call.method === method);
+    expect(open).toHaveLength(1);
+    expect(open[0].params.config.mcp_servers.grimoire).toEqual({
+      url: 'http://127.0.0.1:12345/mcp',
+      http_headers: { Authorization: 'Bearer session-token' },
+    });
+    expect(registerSession).toHaveBeenCalledTimes(2);
+    expect(registerSession.mock.calls[0][0]).toBe(registerSession.mock.calls[1][0]);
+    expect(await executeGrimoireTool(registerSession.mock.calls[1][1], 'ask_human', {
+      kind: 'decision', question: 'Proceed?',
+    })).toMatchObject({ content: [{ text: expect.stringContaining('Registered inbox item inbox-item-1') }] });
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ question: 'Proceed?' }));
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenLastCalledWith({ now: true });
     execution.dispose();
   });
 

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import type { GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
+
 import type { BoundConversation } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatMessage } from '../../../core/types';
 import { buildContextFromHistory } from '../../../utils/session';
@@ -69,6 +71,7 @@ export interface CodexExecutionRequest {
    * between the send and the dispatch by the turn before it.
    */
   readonly conversation?: () => BoundConversation | null;
+  readonly toolCapabilities?: () => GrimoireToolCapabilities;
   /**
    * The tab this turn belongs to.
    *
@@ -315,7 +318,7 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
       if (request.text.trim() !== '/compact') {
         throw this.refuse(requestRef, '/compact does not accept arguments');
       }
-      return { thread, turn: { kind: 'compact' } };
+      return { thread, toolCapabilities: request.toolCapabilities?.(), turn: { kind: 'compact' } };
     }
 
     const bundle = buildCodexTurnInput({
@@ -344,6 +347,7 @@ export class CodexExecutionRequests implements CodexExecutionRequestResolver {
     const sandboxPolicy = sandboxPolicyFor(request, environment, permission.sandbox, cwd);
     return {
       thread,
+      toolCapabilities: request.toolCapabilities?.(),
       turn: {
         kind: 'start',
         params: {
