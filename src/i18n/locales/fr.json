@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} élément(s) en file d’attente n’ont pas pu être enregistrés",
         "discard": "Supprimer",
         "failedRegistrationRetryLabel": "Réessayer l’enregistrement de {question}",
-        "failedRegistrationDiscardLabel": "Supprimer l’enregistrement échoué de {question}"
+        "failedRegistrationDiscardLabel": "Supprimer l’enregistrement échoué de {question}",
+        "disconnectedTitle": "Boîte de réception wordstation déconnectée",
+        "disconnectedUrl": "Serveur : {url}",
+        "disconnectedReason": "Raison : {reason}",
+        "disconnectedPending": "{count} élément(s) non envoyé(s) en attente",
+        "switchToLocalNote": "Revenir à la boîte intégrée ne synchronise pas automatiquement les éléments avec wordstation.",
+        "reconnect": "Reconnecter",
+        "reconnecting": "Reconnexion…",
+        "reconnectFailed": "Impossible de se connecter à wordstation.",
+        "switchToLocal": "Revenir à la boîte intégrée",
+        "switchedToLocalNotice": "Retour à la boîte de réception intégrée (.grimoire/inbox/). Les éléments ne sont pas synchronisés automatiquement avec wordstation."
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "Backend de stockage de la boîte de réception",
-      "desc": "Choisissez si les éléments de la boîte de réception humaine sont enregistrés dans les fichiers locaux du coffre (.grimoire/inbox/) ou synchronisés avec un serveur wordstation.",
+      "desc": "Choisissez si les éléments de la boîte humaine sont stockés dans les fichiers locaux du coffre (.grimoire/inbox/) ou sur un serveur wordstation. Le changement est manuel : les éléments ne sont pas synchronisés automatiquement entre la boîte intégrée et wordstation.",
       "local": "Fichiers locaux du coffre",
       "wordstation": "Serveur Wordstation"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Jeton d’adaptateur Wordstation",
       "desc": "Jeton Bearer délivré pour l’adaptateur Grimoire. Enregistré dans les paramètres du plugin et jamais écrit dans les journaux."
+    },
+    "wordstationConnectionTest": {
+      "name": "Tester la connexion wordstation",
+      "desc": "Vérifie si Grimoire peut joindre le serveur wordstation configuré et s’authentifier avec le jeton enregistré.",
+      "button": "Tester la connexion",
+      "testing": "Test de connexion…",
+      "success": "Connecté à {url}.",
+      "failed": "Impossible de se connecter à {url} : {reason}"
     }
   },
   "plugin": {

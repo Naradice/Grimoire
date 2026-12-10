@@ -7,6 +7,7 @@ import { VaultDurableStorage } from '@/app/storage/VaultDurableStorage';
 import { inboxMarker } from '@/core/inbox/delivery';
 import { INBOX_PATH, InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxOrigin } from '@/core/inbox/types';
+import { testWordstationConnection } from '@/core/inbox/wordstationClient';
 import { WordstationInboxStore } from '@/core/inbox/WordstationInboxStore';
 import {
   INBOX_REMOTE_OUTBOX_PATH,
@@ -67,6 +68,8 @@ class MockWordstationServer {
   public failNextPostsWith400 = 0;
   public failNextDeliveryResultWith500 = 0;
   public failNextOrphanWith500 = 0;
+  public failNextListWith500 = 0;
+  public echoAuthInError = false;
   public requests: RecordedRequest[] = [];
   public baseUrl = '';
 
@@ -230,7 +233,8 @@ class MockWordstationServer {
 
     if (auth !== `Bearer ${ADAPTER_TOKEN}`) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Bad token' } }));
+      const message = this.echoAuthInError ? `Bad token ${auth ?? ''}` : 'Bad token';
+      res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message } }));
       return;
     }
 
@@ -318,6 +322,12 @@ class MockWordstationServer {
     }
 
     if (method === 'GET' && url.pathname === '/api/v1/items') {
+      if (this.failNextListWith500 > 0) {
+        this.failNextListWith500 -= 1;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'List unavailable' } }));
+        return;
+      }
       const items = [...this.records.values()].map(rec => ({
         item: rec.item,
         answerSummary: rec.answers.length > 0 ? rec.answers[rec.answers.length - 1] : null,
@@ -1240,5 +1250,225 @@ describe('WordstationInboxStore', () => {
     } finally {
       store.dispose();
     }
+  });
+
+  describe('connection status transitions and testWordstationConnection', () => {
+    it('tracks initial resync failure -> disconnected and reconnect() -> connected with onChange notifications', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      server.failNextListWith500 = 1;
+
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+      const states: string[] = [];
+      store.onChange(() => {
+        states.push(store.connectionStatus().state);
+      });
+
+      try {
+        expect(store.connectionStatus().state).toBe('connecting');
+        await store.load();
+
+        const afterLoad = store.connectionStatus();
+        expect(afterLoad.backend).toBe('wordstation');
+        expect(afterLoad.state).toBe('disconnected');
+        expect(afterLoad.targetUrl).toBe(server.baseUrl);
+        expect(afterLoad.errorCode).toBe('INTERNAL_ERROR');
+        expect(afterLoad.reason).toContain('List unavailable');
+        expect(states).toContain('disconnected');
+
+        const afterReconnect = await store.reconnect();
+        expect(afterReconnect.state).toBe('connected');
+        expect(afterReconnect.reason).toBeUndefined();
+        expect(afterReconnect.errorCode).toBeUndefined();
+        expect(states[states.length - 1]).toBe('connected');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('transitions to disconnected on SSE disconnect and back to connected after SSE reconnects', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        autoConnectSse: true,
+        sseInitialReconnectMs: 40,
+        sseMaxReconnectMs: 80,
+      });
+      const observedStates: string[] = [];
+      store.onChange(() => {
+        observedStates.push(store.connectionStatus().state);
+      });
+
+      try {
+        await store.load();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(store.connectionStatus().state).toBe('connected');
+
+        server.disconnectAllSse();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(observedStates).toContain('disconnected');
+
+        // Wait for automatic SSE reconnect + hello resync.
+        await new Promise(resolve => setTimeout(resolve, 160));
+        expect(store.connectionStatus().state).toBe('connected');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('marks disconnected on auth error without leaking the adapter token in status reason', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const wrongSecret = 'ws_adp_wrong_super_secret_token_999';
+      server.echoAuthInError = true;
+
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: wrongSecret,
+        autoConnectSse: false,
+      });
+      try {
+        await store.load();
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.errorCode).toBe('UNAUTHORIZED');
+        expect(status.reason).toBeDefined();
+        expect(status.reason).not.toContain(wrongSecret);
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('reports pending outbox count in connectionStatus while server is unreachable', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+        outboxRetryMs: 60_000,
+      });
+      try {
+        await store.load();
+        expect(store.connectionStatus().state).toBe('connected');
+        expect(store.connectionStatus().pendingOutboxCount).toBe(0);
+
+        server.failNextPostsWith500 = 1;
+        const reg = await store.register({ kind: 'task', question: 'Queued while offline' }, ORIGIN, TODAY);
+        expect(reg.ok).toBe(true);
+
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.pendingOutboxCount).toBe(1);
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('testWordstationConnection verifies success, auth failure (without leaking token), and invalid URL', async () => {
+      const ok = await testWordstationConnection({
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+      });
+      expect(ok).toEqual({ ok: true, targetUrl: server.baseUrl });
+
+      const wrongSecret = 'ws_adp_secret_must_not_leak_123';
+      server.echoAuthInError = true;
+      const badAuth = await testWordstationConnection({
+        baseUrl: server.baseUrl,
+        token: wrongSecret,
+      });
+      expect(badAuth).toMatchObject({ ok: false, code: 'UNAUTHORIZED' });
+      expect((badAuth as { message?: string }).message).not.toContain(wrongSecret);
+
+      const insecure = await testWordstationConnection({
+        baseUrl: 'http://example.com:3840',
+        token: ADAPTER_TOKEN,
+      });
+      expect(insecure).toMatchObject({ ok: false, code: 'INSECURE_URL' });
+    });
+
+    it('rejects embedded URL credentials and omits them from connectionStatus targetUrl and reason', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: 'https://alice:supersecret@wordstation.example.com/',
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+      try {
+        expect(store.connectionStatus().targetUrl).toBe('https://wordstation.example.com');
+        expect(store.connectionStatus().targetUrl).not.toContain('alice');
+        expect(store.connectionStatus().targetUrl).not.toContain('supersecret');
+
+        await store.load();
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.errorCode).toBe('INVALID_URL');
+        expect(status.targetUrl).toBe('https://wordstation.example.com');
+        expect(status.reason).toBeDefined();
+        expect(status.reason).not.toContain('alice');
+        expect(status.reason).not.toContain('supersecret');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('rejects URL query parameters and fragments and strips them from connectionStatus targetUrl', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: 'http://127.0.0.1:3840/?api_key=secret_query_param#secret_fragment',
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+      try {
+        expect(store.connectionStatus().targetUrl).toBe('http://127.0.0.1:3840');
+        expect(store.connectionStatus().targetUrl).not.toContain('secret_query_param');
+        expect(store.connectionStatus().targetUrl).not.toContain('secret_fragment');
+
+        await store.load();
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.errorCode).toBe('INVALID_URL');
+        expect(status.targetUrl).toBe('http://127.0.0.1:3840');
+        expect(status.reason).toBeDefined();
+        expect(status.reason).not.toContain('secret_query_param');
+        expect(status.reason).not.toContain('secret_fragment');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('suppresses notifications after dispose() even when async load/resync finishes later', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+
+      const onChange = jest.fn();
+      const onRegistered = jest.fn();
+      const onDeliveryReady = jest.fn();
+      store.onChange(onChange);
+      store.onRegistered(onRegistered);
+      store.onDeliveryReady(onDeliveryReady);
+
+      const loadPromise = store.load();
+      store.dispose();
+      await loadPromise;
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onRegistered).not.toHaveBeenCalled();
+      expect(onDeliveryReady).not.toHaveBeenCalled();
+    });
   });
 });

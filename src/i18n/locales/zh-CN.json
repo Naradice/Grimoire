@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} 条排队中的收件箱条目无法注册",
         "discard": "丢弃",
         "failedRegistrationRetryLabel": "重试注册 {question}",
-        "failedRegistrationDiscardLabel": "丢弃失败的注册 {question}"
+        "failedRegistrationDiscardLabel": "丢弃失败的注册 {question}",
+        "disconnectedTitle": "wordstation 收件箱未连接",
+        "disconnectedUrl": "服务器：{url}",
+        "disconnectedReason": "原因：{reason}",
+        "disconnectedPending": "队列中有 {count} 项尚未发送",
+        "switchToLocalNote": "切回内置收件箱不会自动在内置与 wordstation 之间同步项目。",
+        "reconnect": "重新连接",
+        "reconnecting": "正在重新连接…",
+        "reconnectFailed": "无法连接到 wordstation。",
+        "switchToLocal": "切回内置收件箱",
+        "switchedToLocalNotice": "已切回内置收件箱（.grimoire/inbox/）。项目不会自动与 wordstation 同步。"
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "收件箱存储后端",
-      "desc": "选择将人工收件箱条目保存在本地库文件（.grimoire/inbox/）中，还是与 wordstation 服务器同步。",
+      "desc": "选择将收件箱项目保存在本地库文件（.grimoire/inbox/）还是 wordstation 服务器。切换需手动进行：内置收件箱与 wordstation 之间不会自动同步项目。",
       "local": "本地库文件",
       "wordstation": "Wordstation 服务器"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Wordstation 适配器令牌",
       "desc": "为 Grimoire 适配器签发的 Bearer 令牌。保存在插件设置中，绝不会写入日志。"
+    },
+    "wordstationConnectionTest": {
+      "name": "测试 wordstation 连接",
+      "desc": "检查 Grimoire 是否能连接到配置的 wordstation 服务器并使用已保存的令牌通过认证。",
+      "button": "测试连接",
+      "testing": "正在测试连接…",
+      "success": "已连接到 {url}。",
+      "failed": "无法连接到 {url}：{reason}"
     }
   },
   "plugin": {

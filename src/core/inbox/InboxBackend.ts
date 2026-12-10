@@ -18,6 +18,20 @@ export type InboxChangeResult =
   | { readonly ok: true; readonly item: InboxItem }
   | { readonly ok: false; readonly reason: 'not-found' | 'not-open' | 'invalid' | 'unavailable'; readonly message: string };
 
+/** Connection state for remote inbox backends (e.g. wordstation). */
+export type InboxConnectionState = 'connected' | 'connecting' | 'disconnected';
+
+/** Snapshot of a remote inbox backend's current connection state. */
+export interface InboxConnectionStatus {
+  readonly backend: 'local' | 'wordstation';
+  readonly state: InboxConnectionState;
+  readonly targetUrl?: string;
+  readonly reason?: string;
+  readonly errorCode?: string;
+  readonly pendingOutboxCount?: number;
+  readonly updatedAt?: number;
+}
+
 /** An outbound registration that failed permanently (e.g. 4xx) and needs explicit retry or discard. */
 export interface FailedInboxRegistration {
   readonly id: string;
@@ -73,6 +87,11 @@ export interface InboxBackend {
   retryFailedRegistration?(id: string): Promise<boolean>;
   /** Explicitly discards a permanently failed outbound registration. */
   discardFailedRegistration?(id: string): Promise<void>;
+
+  /** Optional connection status for remote inbox backends. */
+  connectionStatus?(): InboxConnectionStatus;
+  /** Optional manual reconnect/resync trigger for remote inbox backends. */
+  reconnect?(): Promise<InboxConnectionStatus>;
 
   /** Releases timers and network connections on plugin unload or backend switch. */
   dispose?(): void;

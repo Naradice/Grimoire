@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "Не удалось зарегистрировать {count} отложенных элементов",
         "discard": "Удалить",
         "failedRegistrationRetryLabel": "Повторить регистрацию {question}",
-        "failedRegistrationDiscardLabel": "Удалить неудачную регистрацию {question}"
+        "failedRegistrationDiscardLabel": "Удалить неудачную регистрацию {question}",
+        "disconnectedTitle": "Входящие wordstation отключены",
+        "disconnectedUrl": "Сервер: {url}",
+        "disconnectedReason": "Причина: {reason}",
+        "disconnectedPending": "В очереди ожидает отправки: {count}",
+        "switchToLocalNote": "Возврат к встроенным входящим не синхронизирует элементы с wordstation автоматически.",
+        "reconnect": "Переподключить",
+        "reconnecting": "Переподключение…",
+        "reconnectFailed": "Не удалось подключиться к wordstation.",
+        "switchToLocal": "Вернуться к встроенным",
+        "switchedToLocalNotice": "Вы переключились обратно на встроенные входящие (.grimoire/inbox/). Элементы не синхронизируются с wordstation автоматически."
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "Хранилище входящих",
-      "desc": "Выберите, сохранять ли элементы входящих в локальные файлы хранилища (.grimoire/inbox/) или синхронизировать с сервером wordstation.",
+      "desc": "Выберите, хранить ли элементы входящих в локальных файлах хранилища (.grimoire/inbox/) или на сервере wordstation. Переключение выполняется вручную: элементы не синхронизируются автоматически между встроенными входящими и wordstation.",
       "local": "Локальные файлы хранилища",
       "wordstation": "Сервер Wordstation"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Токен адаптера Wordstation",
       "desc": "Bearer-токен для адаптера Grimoire. Хранится в настройках плагина и никогда не записывается в логи."
+    },
+    "wordstationConnectionTest": {
+      "name": "Проверить подключение к wordstation",
+      "desc": "Проверяет, может ли Grimoire связаться с указанным сервером wordstation и пройти аутентификацию с сохранённым токеном.",
+      "button": "Проверить подключение",
+      "testing": "Проверка подключения…",
+      "success": "Подключено к {url}.",
+      "failed": "Не удалось подключиться к {url}: {reason}"
     }
   },
   "plugin": {
