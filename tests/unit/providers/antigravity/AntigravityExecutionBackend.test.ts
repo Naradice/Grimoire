@@ -534,6 +534,7 @@ describe('AntigravityExecutionBackend', () => {
 
 interface FixtureOptions {
   readonly runInactivityTimeoutMs?: () => number;
+  readonly runAbsoluteTimeoutMs?: () => number;
   readonly invocation?: AntigravityInvocation;
   readonly resolve?: (requestRef: string) => Promise<AntigravityInvocation>;
 }
@@ -555,6 +556,9 @@ function createFixture(options: FixtureOptions = {}) {
     inactivityTimeoutMs: 100,
     ...(options.runInactivityTimeoutMs
       ? { runInactivityTimeoutMs: options.runInactivityTimeoutMs }
+      : {}),
+    ...(options.runAbsoluteTimeoutMs
+      ? { runAbsoluteTimeoutMs: options.runAbsoluteTimeoutMs }
       : {}),
     gracefulTerminationMs: 10,
     forcedTerminationMs: 10,
@@ -586,6 +590,37 @@ describe('Antigravity silence window setting', () => {
 
     expect(fixture.scheduler.pending()).toBe(2);
     expect(fixture.scheduler.lastDelayMs).toBe(90_000);
+  });
+});
+
+describe('Antigravity absolute ceiling setting', () => {
+  it('asks for the absolute ceiling per run, and arms none when it is zero', async () => {
+    let ceilingMs = 0;
+    const fixture = createFixture({
+      runInactivityTimeoutMs: () => 0,
+      runAbsoluteTimeoutMs: () => ceilingMs,
+    });
+    const first = fixture.runner.enqueue();
+    const session = await createSession(fixture.backend);
+    const firstEvents = collectEvents(session.createRun(request(RUN_ID)));
+    await waitFor(() => fixture.runner.hooks !== undefined);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // Both silence and absolute timers are disabled.
+    expect(fixture.scheduler.pending()).toBe(0);
+
+    first.complete({ exitCode: 0, stdout: 'done', stderr: '' });
+    await firstEvents;
+
+    ceilingMs = 60 * 60_000;
+    fixture.runner.enqueue();
+    void collectEvents(session.createRun(request(RUN_ID_2)));
+    await waitFor(() => fixture.runner.invocations.length === 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(fixture.scheduler.pending()).toBe(1);
+    expect(fixture.scheduler.lastDelayMs).toBe(60 * 60_000);
+    await fixture.backend.dispose();
   });
 });
 

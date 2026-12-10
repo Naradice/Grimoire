@@ -19,7 +19,10 @@ import type {
   PreparedChatTurn,
 } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
-import { resolveRunInactivityTimeoutMs } from '@/core/types/settings';
+import {
+  resolveRunAbsoluteTimeoutMs,
+  resolveRunInactivityTimeoutMs,
+} from '@/core/types/settings';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { AcpApprovalPresenter } from '@/providers/acp/execution/AcpApprovalPresenter';
@@ -238,6 +241,7 @@ export class AntigravityExecution {
       },
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       runInactivityTimeoutMs: () => resolveRunInactivityTimeoutMs(this.plugin.settings),
+      runAbsoluteTimeoutMs: () => resolveRunAbsoluteTimeoutMs(this.plugin.settings),
       // Recorded at `info`, not `debug`: a turn that ends without a terminal
       // frame is the report we could not explain, and the log is the only place
       // that outlives it. The payload is names, counts, and timings.
@@ -327,7 +331,7 @@ export class AntigravityExecution {
       resultCommitTimeoutMs: 2_000,
       recoveryTimeoutMs: 2_000,
       runInactivityTimeoutMs: () => resolveRunInactivityTimeoutMs(this.plugin.settings),
-      runAbsoluteTimeoutMs: () => 30 * 60_000,
+      runAbsoluteTimeoutMs: () => resolveRunAbsoluteTimeoutMs(this.plugin.settings),
       maxResultBytes: OUTPUT_BYTE_LIMIT,
       acceptEmptyResultAfterPermissionDenied: response => response.stopReason === 'end_turn',
     });
@@ -606,6 +610,7 @@ export class AntigravityExecution {
     });
     this.liveAttachments.set(request.owner, attached);
     return {
+      absoluteTimeoutMs: resolveRunAbsoluteTimeoutMs(plugin.settings),
       command,
       cliCapabilities,
       cwd: project?.cwd ?? vaultPath ?? process.cwd(),
