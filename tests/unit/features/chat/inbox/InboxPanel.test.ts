@@ -919,4 +919,187 @@ describe('InboxPanel', () => {
       expect(deps.sendNow).not.toHaveBeenCalled();
     });
   });
+
+  describe('wordstation connection banner and manual switch to built-in (D3)', () => {
+    beforeEach(() => setLocale('en'));
+
+    it('renders the disconnected banner with URL, reason, pending count, and both actions', () => {
+      const switchToLocalBackend = jest.fn(async () => ({ ok: true as const }));
+      const reconnectBackend = jest.fn(async () => ({ ok: true as const }));
+      const { rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state: 'disconnected',
+          targetUrl: 'http://127.0.0.1:3840',
+          reason: 'connect ECONNREFUSED 127.0.0.1:3840',
+          pendingOutboxCount: 2,
+        }),
+        reconnectBackend,
+        switchToLocalBackend,
+      });
+
+      const banner = rootEl.querySelector('.grimoire-inbox-connection-banner');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Wordstation inbox disconnected');
+      expect(banner?.textContent).toContain('http://127.0.0.1:3840');
+      expect(banner?.textContent).toContain('connect ECONNREFUSED 127.0.0.1:3840');
+      expect(banner?.textContent).toContain('2 unsent item(s) waiting in queue');
+      expect(banner?.textContent).toContain('does not automatically sync');
+      expect(rootEl.querySelector('button.grimoire-inbox-connection-reconnect')).not.toBeNull();
+      expect(rootEl.querySelector('button.grimoire-inbox-connection-switch-local')).not.toBeNull();
+      // Never switches automatically when disconnected.
+      expect(switchToLocalBackend).not.toHaveBeenCalled();
+      expect(reconnectBackend).not.toHaveBeenCalled();
+    });
+
+    it('hides the banner when connected, connecting, or using the built-in local backend', () => {
+      const connected = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state: 'connected',
+          targetUrl: 'http://127.0.0.1:3840',
+        }),
+      });
+      expect(connected.rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+
+      const local = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'local',
+          state: 'connected',
+        }),
+      });
+      expect(local.rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+
+      const absent = setup([]);
+      expect(absent.rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+    });
+
+    it('prevents double-click on Reconnect and displays failure reason without switching backend', async () => {
+      let resolveReconnect!: (res: { ok: true } | { ok: false; message: string }) => void;
+      const reconnectBackend = jest.fn(
+        () => new Promise<{ ok: true } | { ok: false; message: string }>(resolve => {
+          resolveReconnect = resolve;
+        }),
+      );
+      const switchToLocalBackend = jest.fn(async () => ({ ok: true as const }));
+      const { rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state: 'disconnected',
+          targetUrl: 'http://127.0.0.1:3840',
+          reason: 'Server down',
+        }),
+        reconnectBackend,
+        switchToLocalBackend,
+      });
+
+      const btn = rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-reconnect')!;
+      btn.click();
+      // Second click while in flight is ignored and both buttons are disabled.
+      const btnAfterFirstClick = rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-reconnect')!;
+      const switchBtnWhileBusy = rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-switch-local')!;
+      expect(btnAfterFirstClick.disabled).toBe(true);
+      expect(switchBtnWhileBusy.disabled).toBe(true);
+      btnAfterFirstClick.click();
+      expect(reconnectBackend).toHaveBeenCalledTimes(1);
+
+      resolveReconnect({ ok: false, message: 'Still unreachable' });
+      await flush();
+
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')?.textContent)
+        .toBe('Still unreachable');
+      expect(switchToLocalBackend).not.toHaveBeenCalled();
+    });
+
+    it('calls switchToLocalBackend on explicit click, prevents double-click, and shows switched notice', async () => {
+      let backend: 'wordstation' | 'local' = 'wordstation';
+      let resolveSwitch!: () => void;
+      const switchToLocalBackend = jest.fn(async () => {
+        await new Promise<void>(resolve => { resolveSwitch = resolve; });
+        backend = 'local';
+        return { ok: true as const };
+      });
+      const { rootEl } = setup([], {
+        getConnectionStatus: () => (backend === 'wordstation'
+          ? {
+            backend: 'wordstation',
+            state: 'disconnected',
+            targetUrl: 'http://127.0.0.1:3840',
+            reason: 'Server down',
+          }
+          : null),
+        reconnectBackend: jest.fn(async () => ({ ok: true as const })),
+        switchToLocalBackend,
+      });
+
+      const switchBtn = rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-switch-local')!;
+      switchBtn.click();
+      const switchBtnBusy = rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-switch-local')!;
+      expect(switchBtnBusy.disabled).toBe(true);
+      switchBtnBusy.click();
+      expect(switchToLocalBackend).toHaveBeenCalledTimes(1);
+
+      resolveSwitch();
+      await flush();
+
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+      const notice = rootEl.querySelector('.grimoire-inbox-switched-notice');
+      expect(notice?.textContent).toContain('Switched back to the built-in inbox');
+      expect(notice?.textContent).toContain('not synced automatically');
+
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-switched-dismiss')!.click();
+      expect(rootEl.querySelector('.grimoire-inbox-switched-notice')).toBeNull();
+    });
+
+    it('clears stale manual reconnect error once the connection recovers', async () => {
+      let state: 'disconnected' | 'connected' = 'disconnected';
+      const { panel, rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state,
+          targetUrl: 'http://127.0.0.1:3840',
+          ...(state === 'disconnected' ? { reason: 'Server down' } : {}),
+        }),
+        reconnectBackend: jest.fn(async () => ({ ok: false as const, message: 'Still unreachable' })),
+        switchToLocalBackend: jest.fn(async () => ({ ok: true as const })),
+      });
+
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-reconnect')!.click();
+      await flush();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')?.textContent)
+        .toBe('Still unreachable');
+
+      // Connection recovers (e.g. via automatic SSE reconnect).
+      state = 'connected';
+      panel.update();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+
+      // Disconnects again later: the previous manual reconnect error must not reappear.
+      state = 'disconnected';
+      panel.update();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).not.toBeNull();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')).toBeNull();
+    });
+
+    it('sanitizes query parameters and fragments from the disconnected banner targetUrl', () => {
+      const { rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state: 'disconnected',
+          targetUrl: 'http://127.0.0.1:3840/?api_key=secret_query_val#secret_hash_val',
+          reason: 'Wordstation server URL must not contain query parameters or fragments.',
+        }),
+      });
+
+      const urlEl = rootEl.querySelector('.grimoire-inbox-connection-url');
+      expect(urlEl).not.toBeNull();
+      const text = urlEl?.textContent ?? '';
+      expect(text).toContain('http://127.0.0.1:3840');
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('api_key');
+      expect(text).not.toContain('?');
+      expect(text).not.toContain('#');
+    });
+  });
 });

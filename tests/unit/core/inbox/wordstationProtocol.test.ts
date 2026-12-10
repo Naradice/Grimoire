@@ -1,6 +1,8 @@
 import type { InboxOrigin } from '@/core/inbox/types';
 import { validateAskHumanArgs } from '@/core/inbox/validation';
 import {
+  sanitizeWordstationDisplayUrl,
+  testWordstationConnection,
   validateWordstationBaseUrl,
   WordstationHttpClient,
 } from '@/core/inbox/wordstationClient';
@@ -209,6 +211,17 @@ describe('wordstationProtocol', () => {
     const secret = 'ws_adp_super_secret_token_12345';
     expect(redactWordstationSecret(`Failed with Bearer ${secret} and raw ${secret}`, secret))
       .toBe('Failed with Bearer [REDACTED] and raw [REDACTED]');
+
+    expect(redactWordstationSecret(
+      'connect ECONNREFUSED https://alice:superpass@wordstation.example.com/api and http://bob:pw@127.0.0.1:3840',
+      secret,
+    )).toBe(
+      'connect ECONNREFUSED https://[REDACTED]@wordstation.example.com/api and http://[REDACTED]@127.0.0.1:3840',
+    );
+    expect(redactWordstationSecret(
+      'GET https://wordstation.example.com/users/a@b.com?email=c@d.com failed',
+      secret,
+    )).toBe('GET https://wordstation.example.com/users/a@b.com?email=c@d.com failed');
   });
 
   it('formats child-status responses with seq cursor', () => {
@@ -254,5 +267,94 @@ describe('wordstationProtocol', () => {
       code: 'INSECURE_URL',
       retryable: false,
     });
+  });
+
+  it('rejects URLs with embedded credentials and strips credentials from display URLs', async () => {
+    const remoteWithCreds = 'https://alice:topsecret@wordstation.example.com';
+    const localWithCreds = 'http://bob:localpass@127.0.0.1:3840';
+
+    for (const raw of [
+      remoteWithCreds,
+      localWithCreds,
+      'https://onlyuser@wordstation.example.com',
+      'https://:onlypass@wordstation.example.com',
+    ]) {
+      const validated = validateWordstationBaseUrl(raw);
+      expect(validated).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      const message = validated.ok ? '' : validated.message;
+      expect(message).not.toContain('alice');
+      expect(message).not.toContain('topsecret');
+      expect(message).not.toContain('bob');
+      expect(message).not.toContain('localpass');
+      expect(message).not.toContain('onlyuser');
+      expect(message).not.toContain('onlypass');
+    }
+
+    expect(sanitizeWordstationDisplayUrl(`${remoteWithCreds}/`)).toBe('https://wordstation.example.com');
+    expect(sanitizeWordstationDisplayUrl(localWithCreds)).toBe('http://127.0.0.1:3840');
+    expect(sanitizeWordstationDisplayUrl('http://alice:topsecret@bad host:99999/'))
+      .toBe('http://[REDACTED]@bad host:99999');
+
+    for (const raw of [remoteWithCreds, localWithCreds]) {
+      const res = await testWordstationConnection({ baseUrl: raw, token: 'ws_adp_token' });
+      expect(res).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      expect(res.targetUrl).not.toContain('alice');
+      expect(res.targetUrl).not.toContain('topsecret');
+      expect(res.targetUrl).not.toContain('bob');
+      expect(res.targetUrl).not.toContain('localpass');
+      const message = res.ok ? '' : res.message;
+      expect(message).not.toContain('alice');
+      expect(message).not.toContain('topsecret');
+      expect(message).not.toContain('bob');
+      expect(message).not.toContain('localpass');
+    }
+  });
+
+  it('rejects URLs with query strings or fragments and strips them from display URLs', async () => {
+    const queryRemote = 'https://wordstation.example.com?token=secret_query_val';
+    const queryLocal = 'http://127.0.0.1:3840/?api_key=secret_key_val';
+    const hashLocal = 'http://127.0.0.1:3840/#secret_hash_val';
+    const bothRemote = 'https://wordstation.example.com/sub?token=secret_query_val#secret_hash_val';
+
+    for (const raw of [
+      queryRemote,
+      queryLocal,
+      hashLocal,
+      bothRemote,
+      'https://wordstation.example.com?',
+      'http://127.0.0.1:3840/#',
+    ]) {
+      const validated = validateWordstationBaseUrl(raw);
+      expect(validated).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      const message = validated.ok ? '' : validated.message;
+      expect(message).not.toContain('secret_query_val');
+      expect(message).not.toContain('secret_key_val');
+      expect(message).not.toContain('secret_hash_val');
+    }
+
+    expect(sanitizeWordstationDisplayUrl(queryRemote)).toBe('https://wordstation.example.com');
+    expect(sanitizeWordstationDisplayUrl(queryLocal)).toBe('http://127.0.0.1:3840');
+    expect(sanitizeWordstationDisplayUrl(hashLocal)).toBe('http://127.0.0.1:3840');
+    expect(sanitizeWordstationDisplayUrl(bothRemote)).toBe('https://wordstation.example.com/sub');
+    expect(sanitizeWordstationDisplayUrl('https://alice:topsecret@wordstation.example.com/sub/?token=secret_query_val#secret_hash_val'))
+      .toBe('https://wordstation.example.com/sub');
+    expect(sanitizeWordstationDisplayUrl('http://alice:topsecret@bad host:99999/?api_key=secret_key_val#secret_hash_val'))
+      .toBe('http://[REDACTED]@bad host:99999');
+    expect(sanitizeWordstationDisplayUrl('http://bad host:99999#secret_hash_val'))
+      .toBe('http://bad host:99999');
+
+    for (const raw of [queryRemote, queryLocal, hashLocal]) {
+      const res = await testWordstationConnection({ baseUrl: raw, token: 'ws_adp_token' });
+      expect(res).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      expect(res.targetUrl).not.toContain('secret_query_val');
+      expect(res.targetUrl).not.toContain('secret_key_val');
+      expect(res.targetUrl).not.toContain('secret_hash_val');
+      expect(res.targetUrl).not.toContain('?');
+      expect(res.targetUrl).not.toContain('#');
+      const message = res.ok ? '' : res.message;
+      expect(message).not.toContain('secret_query_val');
+      expect(message).not.toContain('secret_key_val');
+      expect(message).not.toContain('secret_hash_val');
+    }
   });
 });

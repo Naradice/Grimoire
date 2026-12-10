@@ -1004,6 +1004,211 @@ describe('GrimoireSettingTab settings hub', () => {
     expect(reveal).toHaveBeenCalled();
     expect(preventDefault).toHaveBeenCalled();
   });
+
+  describe('inbox backend switching and wordstation connection test', () => {
+    it('explains that backend switching is manual and does not auto-sync', () => {
+      const plugin = createSettingsPlugin({ inboxBackend: 'local' });
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const text = collectText(container);
+      expect(text).toContain('Switching is manual: items are not synced automatically between the built-in inbox and wordstation.');
+      expect(container.querySelector('.grimoire-wordstation-test-btn')).toBeNull();
+    });
+
+    it('renders Test connection when wordstation is selected, reports success/failure, and never switches backend automatically', async () => {
+      const testWordstationConnection = jest.fn()
+        .mockResolvedValueOnce({ ok: true, targetUrl: 'http://127.0.0.1:3840' })
+        .mockResolvedValueOnce({
+          ok: false,
+          targetUrl: 'http://127.0.0.1:3840',
+          code: 'UNAUTHORIZED',
+          message: 'Bad token',
+        });
+      const reloadHumanInbox = jest.fn().mockResolvedValue(undefined);
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'http://127.0.0.1:3840',
+      });
+      plugin.testWordstationConnection = testWordstationConnection;
+      plugin.reloadHumanInbox = reloadHumanInbox;
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_secret_token');
+      plugin.setWordstationToken = jest.fn();
+      plugin.clearWordstationToken = jest.fn();
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Connected to http://127.0.0.1:3840.'));
+      expect(testWordstationConnection).toHaveBeenCalledTimes(1);
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Could not connect to http://127.0.0.1:3840: Bad token'));
+      expect(testWordstationConnection).toHaveBeenCalledTimes(2);
+      // Failure must never automatically switch inboxBackend back to 'local'.
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+      expect(collectText(container)).not.toContain('ws_adp_secret_token');
+    });
+
+    it('switches inboxBackend manually via dropdown and reloads human inbox', async () => {
+      const reloadHumanInbox = jest.fn().mockResolvedValue(undefined);
+      const plugin = createSettingsPlugin({ inboxBackend: 'local' });
+      plugin.reloadHumanInbox = reloadHumanInbox;
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+      const updateSpy = jest.spyOn(tab as any, 'update').mockImplementation(() => {});
+
+      (tab as any).renderGeneralTab(container);
+
+      const row = container.querySelectorAll('.setting-item')
+        .find((item: any) => collectText(item).includes('Inbox storage backend'));
+      expect(row).toBeDefined();
+      const findSelect = (el: any): any => (String(el.tagName).toUpperCase() === 'SELECT'
+        ? el
+        : (el.children ?? []).map(findSelect).find(Boolean));
+      const backendSelect = findSelect(row);
+      expect(backendSelect).toBeDefined();
+
+      backendSelect.value = 'wordstation';
+      backendSelect.dispatchEvent('change');
+      await waitFor(() => reloadHumanInbox.mock.calls.length === 1);
+
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+      expect(plugin.saveSettings).toHaveBeenCalled();
+      expect(reloadHumanInbox).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalled();
+    });
+
+    it('redacts tokens and URL-embedded credentials when testWordstationConnection throws', async () => {
+      const secretToken = 'ws_adp_catch_secret_98765';
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'https://alice:topsecret@wordstation.example.com/',
+      });
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue(secretToken);
+      plugin.testWordstationConnection = jest.fn().mockRejectedValue(
+        new Error(`Request to https://alice:topsecret@wordstation.example.com failed with Bearer ${secretToken} (${secretToken})`),
+      );
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+      testBtn.dispatchEvent('click');
+
+      await waitFor(() => collectText(container).includes('Could not connect to https://wordstation.example.com:'));
+      const text = collectText(container);
+      expect(text).not.toContain('alice');
+      expect(text).not.toContain('topsecret');
+      expect(text).not.toContain(secretToken);
+      expect(text).toContain('[REDACTED]');
+    });
+
+    it('strips query parameters and fragments from displayed targetUrl in connection test results', async () => {
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'https://wordstation.example.com/?token=secret_query_val#secret_hash_val',
+      });
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
+      plugin.testWordstationConnection = jest.fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          targetUrl: 'https://wordstation.example.com/?token=secret_query_val#secret_hash_val',
+          code: 'INVALID_URL',
+          message: 'Wordstation server URL must not contain query parameters or fragments.',
+        })
+        .mockRejectedValueOnce(new Error('Connection refused'));
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Could not connect to https://wordstation.example.com:'));
+      let text = collectText(container);
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('token=');
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Connection refused'));
+      text = collectText(container);
+      expect(text).toContain('https://wordstation.example.com');
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('token=');
+    });
+
+    it('discards stale connection test results when URL changes while a test is in flight', async () => {
+      let resolveFirstTest!: (res: { ok: true; targetUrl: string }) => void;
+      const testWordstationConnection = jest.fn(
+        () => new Promise<{ ok: true; targetUrl: string }>((resolve) => {
+          resolveFirstTest = resolve;
+        }),
+      );
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'http://127.0.0.1:3840',
+      });
+      plugin.testWordstationConnection = testWordstationConnection;
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
+      plugin.setWordstationToken = jest.fn();
+      plugin.clearWordstationToken = jest.fn();
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Testing connection…'));
+
+      // Edit the wordstation URL while the first test is still in flight.
+      const urlRow = container.querySelectorAll('.setting-item')
+        .find((item: any) => collectText(item).includes('Wordstation server URL'));
+      expect(urlRow).toBeDefined();
+      const findInput = (el: any): any => (String(el.tagName).toUpperCase() === 'INPUT'
+        ? el
+        : (el.children ?? []).map(findInput).find(Boolean));
+      const urlInput = findInput(urlRow);
+      expect(urlInput).toBeDefined();
+      urlInput.value = 'https://wordstation.example.com';
+      urlInput.dispatchEvent('change');
+
+      // Now the stale in-flight test resolves; its result must be ignored.
+      resolveFirstTest({ ok: true, targetUrl: 'http://127.0.0.1:3840' });
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      const text = collectText(container);
+      expect(text).not.toContain('Connected to http://127.0.0.1:3840.');
+      expect(text).toContain('Check whether Grimoire can reach the configured wordstation server and authenticate with the saved token.');
+    });
+  });
 });
 
 /** Waits for a condition the surface reaches on its own schedule. */

@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} 筆排隊中的收件匣項目無法註冊",
         "discard": "捨棄",
         "failedRegistrationRetryLabel": "重試註冊 {question}",
-        "failedRegistrationDiscardLabel": "捨棄失敗的註冊 {question}"
+        "failedRegistrationDiscardLabel": "捨棄失敗的註冊 {question}",
+        "disconnectedTitle": "wordstation 收件匣未連線",
+        "disconnectedUrl": "伺服器：{url}",
+        "disconnectedReason": "原因：{reason}",
+        "disconnectedPending": "佇列中有 {count} 項尚未傳送",
+        "switchToLocalNote": "切回內建收件匣不會自動在內建與 wordstation 之間同步項目。",
+        "reconnect": "重新連線",
+        "reconnecting": "正在重新連線…",
+        "reconnectFailed": "無法連線到 wordstation。",
+        "switchToLocal": "切回內建收件匣",
+        "switchedToLocalNotice": "已切回內建收件匣（.grimoire/inbox/）。項目不會自動與 wordstation 同步。"
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "收件匣儲存後端",
-      "desc": "選擇將人工收件匣項目儲存在本機儲存庫檔案（.grimoire/inbox/）中，或是與 wordstation 伺服器同步。",
+      "desc": "選擇將收件匣項目儲存在本機儲存庫檔案（.grimoire/inbox/）還是 wordstation 伺服器。切換須手動進行：內建收件匣與 wordstation 之間不會自動同步項目。",
       "local": "本機儲存庫檔案",
       "wordstation": "Wordstation 伺服器"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Wordstation 配接器權杖",
       "desc": "為 Grimoire 配接器核發的 Bearer 權杖。儲存在外掛設定中，絕不會寫入日誌。"
+    },
+    "wordstationConnectionTest": {
+      "name": "測試 wordstation 連線",
+      "desc": "檢查 Grimoire 是否能連線到設定的 wordstation 伺服器並使用已儲存的權杖通過驗證。",
+      "button": "測試連線",
+      "testing": "正在測試連線…",
+      "success": "已連線到 {url}。",
+      "failed": "無法連線到 {url}：{reason}"
     }
   },
   "plugin": {

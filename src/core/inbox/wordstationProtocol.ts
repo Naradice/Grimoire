@@ -415,9 +415,11 @@ export function formatWordstationChildStatus(
   };
 }
 
-/** Strips any occurrence of the adapter token or Bearer header from an error string. */
+/** Strips adapter tokens, Bearer headers, and URL-embedded credentials from an error string. */
 export function redactWordstationSecret(text: string, token: string): string {
-  let sanitized = text.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
+  let sanitized = text
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/(:\/\/)([^/\s?#@]+)@/g, '$1[REDACTED]@');
   if (token.length > 0) {
     sanitized = sanitized.split(token).join('[REDACTED]');
   }

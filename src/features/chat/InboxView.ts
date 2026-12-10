@@ -55,6 +55,18 @@ export class InboxView extends ItemView {
         await plugin.inbox?.discardFailedRegistration?.(id);
         return { ok: true as const };
       },
+      getConnectionStatus: () => plugin.inbox?.connectionStatus?.() ?? null,
+      reconnectBackend: async () => {
+        if (!plugin.inbox?.reconnect) return { ok: true as const };
+        const status = await plugin.inbox.reconnect();
+        return status.state === 'disconnected'
+          ? { ok: false as const, message: status.reason ?? t('chat.ui.inbox.reconnectFailed') }
+          : { ok: true as const };
+      },
+      switchToLocalBackend: async () => {
+        await plugin.switchInboxBackendToLocal();
+        return { ok: true as const };
+      },
       isReady: () => plugin.inbox?.isReady() ?? false,
       isEnabled: () => plugin.settings.humanInboxEnabled !== false,
       today: () => localDateString(),

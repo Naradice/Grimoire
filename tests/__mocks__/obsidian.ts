@@ -197,6 +197,12 @@ export class Setting {
     return this;
   });
 
+  addExtraButton = jest.fn((callback?: (button: ExtraButtonComponent) => void) => {
+    const button = new ExtraButtonComponent(this.controlEl);
+    callback?.(button);
+    return this;
+  });
+
   addTextArea = jest.fn((callback?: (text: TextAreaComponent) => void) => {
     const text = new TextAreaComponent(this.controlEl);
     callback?.(text);
@@ -230,6 +236,36 @@ export class ButtonComponent {
 
   onClick(handler: () => void | Promise<void>): this {
     this.buttonEl?.addEventListener?.('click', handler);
+    return this;
+  }
+}
+
+export class ExtraButtonComponent {
+  extraSettingsEl: any;
+
+  constructor(containerEl?: any) {
+    this.extraSettingsEl = containerEl?.createEl?.('button', { cls: 'clickable-icon extra-setting-button' }) ?? {};
+  }
+
+  setIcon(icon: string): this {
+    this.extraSettingsEl?.setAttribute?.('data-icon', icon);
+    return this;
+  }
+
+  setTooltip(tooltip: string): this {
+    this.extraSettingsEl?.setAttribute?.('aria-label', tooltip);
+    return this;
+  }
+
+  setDisabled(disabled: boolean): this {
+    if (this.extraSettingsEl) {
+      this.extraSettingsEl.disabled = disabled;
+    }
+    return this;
+  }
+
+  onClick(handler: () => void | Promise<void>): this {
+    this.extraSettingsEl?.addEventListener?.('click', handler);
     return this;
   }
 }

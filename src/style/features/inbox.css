@@ -33,6 +33,101 @@
 }
 
 /*
+ * Remote inbox (wordstation) disconnected banner: shown at the top of the
+ * Inbox view whenever the wordstation backend cannot reach the server.
+ * Never switches backends automatically; offers explicit Reconnect and
+ * Switch back to built-in actions.
+ */
+.grimoire-inbox-connection-banner {
+  display: grid;
+  gap: var(--grimoire-space-6);
+  padding: var(--grimoire-space-10) var(--grimoire-space-12);
+  border: 1px solid var(--grimoire-error-line);
+  border-radius: var(--grimoire-radius-2);
+  background: var(--grimoire-error-wash);
+  color: var(--grimoire-ink);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-connection-title {
+  font-weight: var(--grimoire-weight-semibold);
+}
+
+.grimoire-inbox-connection-url,
+.grimoire-inbox-connection-reason {
+  color: var(--grimoire-ink-muted);
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.grimoire-inbox-connection-pending,
+.grimoire-inbox-connection-note {
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-xs);
+  line-height: 1.4;
+}
+
+.grimoire-inbox-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--grimoire-space-6);
+  padding-top: var(--grimoire-space-2);
+}
+
+button.grimoire-inbox-connection-reconnect,
+button.grimoire-inbox-connection-switch-local,
+button.grimoire-inbox-switched-dismiss {
+  height: var(--grimoire-hit-m);
+  padding: 0 var(--grimoire-space-10);
+  border: 1px solid var(--grimoire-line-2);
+  border-radius: var(--grimoire-radius-1);
+  background: var(--grimoire-ground);
+  color: var(--grimoire-ink);
+  box-shadow: none;
+  font-size: var(--grimoire-text-s);
+  cursor: pointer;
+}
+
+button.grimoire-inbox-connection-reconnect:hover:not(:disabled),
+button.grimoire-inbox-connection-switch-local:hover:not(:disabled),
+button.grimoire-inbox-switched-dismiss:hover:not(:disabled) {
+  background: var(--grimoire-hover);
+}
+
+button.grimoire-inbox-connection-reconnect:focus-visible,
+button.grimoire-inbox-connection-switch-local:focus-visible,
+button.grimoire-inbox-switched-dismiss:focus-visible {
+  box-shadow: var(--grimoire-focus-ring);
+}
+
+button.grimoire-inbox-connection-reconnect:disabled,
+button.grimoire-inbox-connection-switch-local:disabled,
+button.grimoire-inbox-switched-dismiss:disabled {
+  cursor: not-allowed;
+}
+
+.grimoire-inbox-switched-notice {
+  display: grid;
+  gap: var(--grimoire-space-6);
+  padding: var(--grimoire-space-10) var(--grimoire-space-12);
+  border: 1px solid var(--grimoire-line-2);
+  border-radius: var(--grimoire-radius-2);
+  background: var(--grimoire-ground);
+  color: var(--grimoire-ink);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-inbox-switched-text {
+  color: var(--grimoire-ink-muted);
+  line-height: 1.4;
+}
+
+button.grimoire-inbox-switched-dismiss {
+  justify-self: start;
+}
+
+/*
  * Files the store set aside or could not read, told once. A hairline and a
  * word, not an alarm: nothing was lost, and the paths say where to look.
  */

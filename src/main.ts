@@ -53,6 +53,10 @@ import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogServic
 import type { LocalShellInvocation } from './core/execution/local/LocalShellBackend';
 import type { InboxBackend } from './core/inbox/InboxBackend';
 import { InboxStore } from './core/inbox/InboxStore';
+import {
+  testWordstationConnection,
+  type WordstationConnectionTestResult,
+} from './core/inbox/wordstationClient';
 import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
@@ -176,6 +180,7 @@ export default class GrimoirePlugin extends Plugin {
   readonly inboxSeen = new Map<string, number>();
   /** When this plugin started: the Inbox heading's "new" counts only what came after it (T-083). */
   readonly inboxStartedAt = Date.now();
+  private inboxReloadGeneration = 0;
   private conversations: Conversation[] = [];
   private unloadedConversations = new Map<string, ConversationMeta>();
   private readonly conversationLoads = new Map<string, Promise<Conversation | null>>();
@@ -1666,17 +1671,45 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   /**
+   * Tests connectivity and authentication against the configured wordstation server.
+   * Does not modify settings or switch backends.
+   */
+  async testWordstationConnection(overrides?: {
+    readonly baseUrl?: string;
+    readonly token?: string;
+  }): Promise<WordstationConnectionTestResult> {
+    const baseUrl = (overrides?.baseUrl ?? this.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
+      || 'http://127.0.0.1:3840';
+    const token = overrides?.token ?? this.getWordstationToken();
+    return testWordstationConnection({ baseUrl, token });
+  }
+
+  /**
+   * Explicitly switches the human inbox backend back to the built-in local store.
+   * Only called from user-initiated actions; never triggered automatically on disconnect.
+   */
+  async switchInboxBackendToLocal(): Promise<void> {
+    this.settings.inboxBackend = 'local';
+    await this.saveSettings();
+    await this.reloadHumanInbox();
+  }
+
+  /**
    * Reloads the human inbox backend after settings change (e.g. switching
    * between `'local'` and `'wordstation'`, or updating server URL/token).
    */
   async reloadHumanInbox(): Promise<void> {
+    this.inboxReloadGeneration += 1;
+    const generation = this.inboxReloadGeneration;
     this.inboxDelivery?.dispose();
     this.inboxDelivery = null;
     this.inbox?.dispose?.();
     this.inbox = null;
     this.inboxProblems = [];
-    await this.startHumanInbox();
-    this.refreshInboxViews();
+    await this.startHumanInbox(generation);
+    if (generation === this.inboxReloadGeneration) {
+      this.refreshInboxViews();
+    }
   }
 
   /**
@@ -1684,7 +1717,7 @@ export default class GrimoirePlugin extends Plugin {
    * `'wordstation'` remote server). Reported, never thrown: the plugin works
    * without it.
    */
-  private async startHumanInbox(): Promise<void> {
+  private async startHumanInbox(generation = this.inboxReloadGeneration): Promise<void> {
     const adapter = this.storage.getAdapter();
     const durableStorage = new VaultDurableStorage(adapter);
     const useWordstation = this.settings.inboxBackend === 'wordstation';
@@ -1695,20 +1728,35 @@ export default class GrimoirePlugin extends Plugin {
         vaultName: this.app.vault.getName(),
       })
       : new InboxStore(durableStorage);
+    if (generation !== this.inboxReloadGeneration) {
+      store.dispose?.();
+      return;
+    }
     this.inbox = store;
-    store.onChange(() => this.refreshInboxViews());
-    store.onRegistered(item => noticeNewInboxItem({
-      settings: this.settings,
-      isInboxViewVisible: () => this.isInboxViewVisible(),
-      notify: text => { new Notice(text); },
-    }, item));
+    store.onChange(() => {
+      if (this.inbox === store) this.refreshInboxViews();
+    });
+    store.onRegistered(item => {
+      if (this.inbox !== store) return;
+      noticeNewInboxItem({
+        settings: this.settings,
+        isInboxViewVisible: () => this.isInboxViewVisible(),
+        notify: text => { new Notice(text); },
+      }, item);
+    });
     this.inboxDelivery = new InboxDeliverer(this.inboxDeliveryHost());
     store.onDeliveryReady?.(itemId => {
-      void this.deliverInboxItem(itemId);
+      if (this.inbox === store) {
+        void this.deliverInboxItem(itemId);
+      }
     });
     try {
       if (!useWordstation) {
         const quarantined = await quarantineEmptyInboxRecords(adapter);
+        if (generation !== this.inboxReloadGeneration) {
+          store.dispose?.();
+          return;
+        }
         this.inboxProblems = quarantined.map(path => ({ path, reason: 'quarantined' as const }));
         if (quarantined.length > 0) {
           this.recordDebugLog({
@@ -1722,7 +1770,15 @@ export default class GrimoirePlugin extends Plugin {
         this.inboxProblems = [];
       }
       await store.load();
+      if (generation !== this.inboxReloadGeneration) {
+        store.dispose?.();
+        return;
+      }
       const removed = await store.sweep();
+      if (generation !== this.inboxReloadGeneration) {
+        store.dispose?.();
+        return;
+      }
       const unreadable = store.unreadable();
       this.inboxProblems = [
         ...this.inboxProblems,

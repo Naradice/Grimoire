@@ -51,16 +51,35 @@ function isLoopbackHostname(hostname: string): boolean {
  *
  * Plaintext `http:` is permitted ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`).
  * Any non-loopback host (including Tailscale or LAN addresses) MUST use `https:`.
+ * Embedded credentials (`user:pass@`), query strings (`?...`), and fragments (`#...`)
+ * are rejected.
  */
 export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValidation {
+  const trimmed = rawUrl.trim();
   let url: URL;
   try {
-    url = new URL(rawUrl.trim());
+    url = new URL(trimmed);
   } catch {
     return {
       ok: false,
       code: 'INVALID_URL',
       message: 'Invalid wordstation server URL.',
+    };
+  }
+
+  if (url.username || url.password) {
+    return {
+      ok: false,
+      code: 'INVALID_URL',
+      message: 'Wordstation server URL must not contain embedded credentials.',
+    };
+  }
+
+  if (url.search || url.hash || trimmed.includes('?') || trimmed.includes('#')) {
+    return {
+      ok: false,
+      code: 'INVALID_URL',
+      message: 'Wordstation server URL must not contain query parameters or fragments.',
     };
   }
 
@@ -86,6 +105,29 @@ export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValida
 
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Strips any embedded URL credentials (`user:pass@`), query strings (`?...`),
+ * and fragments (`#...`) so a base URL is safe to display in UI banners,
+ * settings descriptions, and error statuses.
+ */
+export function sanitizeWordstationDisplayUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed
+      .replace(/[?#][\s\S]*$/, '')
+      .replace(/(:\/\/)([^/\s?#@]+)@/g, '$1[REDACTED]@')
+      .replace(/\/+$/, '');
+  }
 }
 
 function parseApiError(rawBody: string, status: number, token: string): { code: string; message: string } {
@@ -128,17 +170,28 @@ export class WordstationHttpClient {
     path: string,
     options: WordstationRequestOptions = {},
   ): Promise<WordstationHttpResult<T>> {
-    const validated = validateWordstationBaseUrl(`${this.baseUrl}${path}`);
-    if (!validated.ok) {
+    const validatedBase = validateWordstationBaseUrl(this.baseUrl);
+    if (!validatedBase.ok) {
       return {
         ok: false,
         status: 0,
-        code: validated.code,
-        message: validated.message,
+        code: validatedBase.code,
+        message: validatedBase.message,
         retryable: false,
       };
     }
-    const url = validated.url;
+    let url: URL;
+    try {
+      url = new URL(`${this.baseUrl}${path}`);
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        code: 'INVALID_URL',
+        message: 'Invalid wordstation server URL.',
+        retryable: false,
+      };
+    }
 
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string> = {
@@ -245,6 +298,11 @@ export interface WordstationSseMessage {
   readonly data: string;
 }
 
+export interface WordstationSseDisconnectReason {
+  readonly code?: string;
+  readonly message?: string;
+}
+
 export interface WordstationSseClientOptions {
   readonly baseUrl: string;
   readonly token: string;
@@ -252,7 +310,7 @@ export interface WordstationSseClientOptions {
   readonly initialReconnectMs?: number;
   readonly maxReconnectMs?: number;
   readonly onEvent: (message: WordstationSseMessage) => void;
-  readonly onDisconnect?: () => void;
+  readonly onDisconnect?: (reason?: WordstationSseDisconnectReason) => void;
 }
 
 const DEFAULT_INITIAL_RECONNECT_MS = 1_000;
@@ -272,7 +330,7 @@ export class WordstationSseClient {
   private readonly initialReconnectMs: number;
   private readonly maxReconnectMs: number;
   private readonly onEvent: (message: WordstationSseMessage) => void;
-  private readonly onDisconnect?: () => void;
+  private readonly onDisconnect?: (reason?: WordstationSseDisconnectReason) => void;
 
   private activeReq: http.ClientRequest | null = null;
   private activeRes: http.IncomingMessage | null = null;
@@ -295,6 +353,18 @@ export class WordstationSseClient {
 
   start(): void {
     if (this.disposed) return;
+    this.connect();
+  }
+
+  /** Cancels any pending backoff timer and reconnects immediately if not currently connected. */
+  reconnectNow(): void {
+    if (this.disposed) return;
+    if (this.activeRes) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectDelayMs = this.initialReconnectMs;
     this.connect();
   }
 
@@ -332,15 +402,20 @@ export class WordstationSseClient {
     if (this.disposed) return;
     this.teardownActive();
 
+    const validatedBase = validateWordstationBaseUrl(this.baseUrl);
+    if (!validatedBase.ok) {
+      return;
+    }
     const params = new URLSearchParams({ adapter: this.adapter });
     if (this.lastInstanceId) {
       params.set('lastInstanceId', this.lastInstanceId);
     }
-    const validated = validateWordstationBaseUrl(`${this.baseUrl}/api/v1/events?${params.toString()}`);
-    if (!validated.ok) {
+    let url: URL;
+    try {
+      url = new URL(`${this.baseUrl}/api/v1/events?${params.toString()}`);
+    } catch {
       return;
     }
-    const url = validated.url;
 
     const headers: Record<string, string> = {
       Accept: 'text/event-stream',
@@ -362,7 +437,10 @@ export class WordstationSseClient {
       const status = res.statusCode ?? 0;
       if (status !== 200) {
         res.resume();
-        this.handleDisconnect();
+        const message = status === 401 || status === 403
+          ? `Authentication failed (HTTP ${status})`
+          : `Event stream failed (HTTP ${status})`;
+        this.handleDisconnect({ code: `HTTP_${status}`, message });
         return;
       }
 
@@ -434,26 +512,32 @@ export class WordstationSseClient {
       });
 
       res.on('end', () => {
-        this.handleDisconnect();
+        this.handleDisconnect({ code: 'SSE_CLOSED', message: 'Event stream disconnected.' });
       });
 
-      res.on('error', () => {
-        this.handleDisconnect();
+      res.on('error', error => {
+        this.handleDisconnect({
+          code: 'SSE_ERROR',
+          message: redactWordstationSecret(error instanceof Error ? error.message : String(error), this.token),
+        });
       });
     });
 
     this.activeReq = req;
-    req.on('error', () => {
-      this.handleDisconnect();
+    req.on('error', error => {
+      this.handleDisconnect({
+        code: 'NETWORK_ERROR',
+        message: redactWordstationSecret(error instanceof Error ? error.message : String(error), this.token),
+      });
     });
     req.end();
   }
 
-  private handleDisconnect(): void {
+  private handleDisconnect(reason?: WordstationSseDisconnectReason): void {
     if (this.disposed) return;
     this.teardownActive();
     try {
-      this.onDisconnect?.();
+      this.onDisconnect?.(reason);
     } catch {
       // ignore
     }
@@ -465,4 +549,31 @@ export class WordstationSseClient {
       this.connect();
     }, delay);
   }
+}
+
+export type WordstationConnectionTestResult =
+  | { readonly ok: true; readonly targetUrl: string }
+  | { readonly ok: false; readonly targetUrl: string; readonly code: string; readonly message: string };
+
+/**
+ * Verifies connectivity and adapter token authentication against a wordstation server.
+ *
+ * Uses `GET /api/v1/items?sourceSystem=grimoire&limit=1` so both reachability and
+ * Bearer authentication are checked. Never leaks the token in the returned message.
+ */
+export async function testWordstationConnection(
+  options: WordstationHttpClientOptions,
+): Promise<WordstationConnectionTestResult> {
+  const targetUrl = sanitizeWordstationDisplayUrl(options.baseUrl);
+  const client = new WordstationHttpClient(options);
+  const res = await client.request<unknown>('GET', '/api/v1/items?sourceSystem=grimoire&limit=1');
+  if (res.ok) {
+    return { ok: true, targetUrl };
+  }
+  return {
+    ok: false,
+    targetUrl,
+    code: res.code,
+    message: redactWordstationSecret(res.message, options.token),
+  };
 }

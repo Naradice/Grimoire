@@ -13,6 +13,8 @@ import type {
   FailedInboxRegistration,
   InboxBackend,
   InboxChangeResult,
+  InboxConnectionState,
+  InboxConnectionStatus,
 } from './InboxBackend';
 import { summarizeChildInbox } from './inboxStatus';
 import type {
@@ -24,8 +26,12 @@ import type {
 } from './types';
 import { INBOX_LIMITS, normalizeQuestion, validateAskHumanArgs } from './validation';
 import {
+  sanitizeWordstationDisplayUrl,
   WordstationHttpClient,
+  type WordstationHttpResult,
+  type WordstationRequestOptions,
   WordstationSseClient,
+  type WordstationSseDisconnectReason,
   type WordstationSseMessage,
 } from './wordstationClient';
 import { WordstationOutbox, type WordstationOutboxEntry } from './wordstationOutbox';
@@ -36,6 +42,7 @@ import {
   mapGrimoireErrorCodeToWordstation,
   mapWordstationErrorCodeToGrimoire,
   mapWordstationItemToInboxItem,
+  redactWordstationSecret,
   type WordstationChildStatusResponse,
   type WordstationDeliveryEvent,
   type WordstationDeliverySummary,
@@ -114,6 +121,8 @@ export class WordstationInboxStore implements InboxBackend {
   private readonly http: WordstationHttpClient;
   private readonly outbox: WordstationOutbox;
   private readonly sse: WordstationSseClient | null;
+  private readonly baseUrl: string;
+  private readonly token: string;
   private readonly vaultName?: string;
   private readonly leaseOwner: string;
   private readonly now: () => number;
@@ -129,6 +138,10 @@ export class WordstationInboxStore implements InboxBackend {
   private loaded = false;
   private disposed = false;
   private needsReconnectResync = false;
+  private connectionState: InboxConnectionState = 'connecting';
+  private connectionReason: string | undefined;
+  private connectionErrorCode: string | undefined;
+  private connectionUpdatedAt: number;
   private registrationQueue: Promise<unknown> = Promise.resolve();
   private outboxFlushPromise: Promise<void> | null = null;
   private resyncPromise: Promise<void> | null = null;
@@ -137,9 +150,12 @@ export class WordstationInboxStore implements InboxBackend {
   constructor(storage: DurableStorage, options: WordstationInboxStoreOptions) {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
+    this.baseUrl = sanitizeWordstationDisplayUrl(options.baseUrl);
+    this.token = options.token;
     this.vaultName = options.vaultName;
     this.leaseOwner = options.leaseOwner ?? `grimoire-${this.newId().slice(0, 8)}`;
     this.outboxRetryMs = options.outboxRetryMs ?? DEFAULT_OUTBOX_RETRY_MS;
+    this.connectionUpdatedAt = this.now();
 
     this.http = new WordstationHttpClient({
       baseUrl: options.baseUrl,
@@ -158,14 +174,21 @@ export class WordstationInboxStore implements InboxBackend {
         onEvent: message => {
           void this.handleSseEvent(message);
         },
-        onDisconnect: () => {
+        onDisconnect: (reason?: WordstationSseDisconnectReason) => {
           this.needsReconnectResync = true;
+          if (!this.disposed) {
+            this.setConnectionState('disconnected', reason ?? {
+              code: 'SSE_DISCONNECTED',
+              message: 'Disconnected from wordstation event stream.',
+            });
+          }
         },
       });
   }
 
   async load(): Promise<void> {
     await this.outbox.load();
+    if (this.disposed) return;
     this.loaded = true;
     await this.resync();
     if (!this.disposed) {
@@ -176,6 +199,31 @@ export class WordstationInboxStore implements InboxBackend {
 
   isReady(): boolean {
     return this.loaded;
+  }
+
+  connectionStatus(): InboxConnectionStatus {
+    return {
+      backend: 'wordstation',
+      state: this.connectionState,
+      targetUrl: this.baseUrl,
+      ...(this.connectionReason ? { reason: this.connectionReason } : {}),
+      ...(this.connectionErrorCode ? { errorCode: this.connectionErrorCode } : {}),
+      pendingOutboxCount: this.outbox.pendingEntries().length,
+      updatedAt: this.connectionUpdatedAt,
+    };
+  }
+
+  /** Manually attempts to reconnect and resynchronize without changing backend settings. */
+  async reconnect(): Promise<InboxConnectionStatus> {
+    if (this.disposed) {
+      return this.connectionStatus();
+    }
+    this.setConnectionState('connecting');
+    await this.resync();
+    if (!this.disposed && this.connectionState === 'connected') {
+      this.sse?.reconnectNow();
+    }
+    return this.connectionStatus();
   }
 
   entries(): InboxEntry[] {
@@ -302,7 +350,7 @@ export class WordstationInboxStore implements InboxBackend {
       };
     }
 
-    const res = await this.http.request<{ item: WordstationItem }>(
+    const res = await this.request<{ item: WordstationItem }>(
       'POST',
       `/api/v1/items/${encodeURIComponent(id)}/withdraw`,
       {
@@ -363,7 +411,7 @@ export class WordstationInboxStore implements InboxBackend {
       return { ok: false, reason: 'not-found', message: `No pending delivery found for inbox item ${id}.` };
     }
 
-    const res = await this.http.request<{ delivery: WordstationDeliverySummary }>(
+    const res = await this.request<{ delivery: WordstationDeliverySummary }>(
       'POST',
       `/api/v1/deliveries/${encodeURIComponent(deliveryId)}/begin`,
       {
@@ -398,7 +446,7 @@ export class WordstationInboxStore implements InboxBackend {
 
   async skipDelivery(id: string): Promise<InboxChangeResult> {
     const deliveryResult = await this.reportDeliveryOutcome(id, 'skipped', 'target_missing');
-    const orphanRes = await this.http.request<{ item: WordstationItem }>(
+    const orphanRes = await this.request<{ item: WordstationItem }>(
       'POST',
       `/api/v1/items/${encodeURIComponent(id)}/orphan`,
       {
@@ -471,7 +519,7 @@ export class WordstationInboxStore implements InboxBackend {
       && (entry.item.status === 'open' || entry.item.status === 'answered')
     ));
     for (const entry of targets) {
-      const res = await this.http.request<{ item: WordstationItem }>(
+      const res = await this.request<{ item: WordstationItem }>(
         'POST',
         `/api/v1/items/${encodeURIComponent(entry.item.id)}/orphan`,
         {
@@ -509,7 +557,7 @@ export class WordstationInboxStore implements InboxBackend {
         params.set('sinceSeq', String(parsedSeq));
       }
     }
-    const res = await this.http.request<WordstationChildStatusResponse>(
+    const res = await this.request<WordstationChildStatusResponse>(
       'GET',
       `/api/v1/items/child-status?${params.toString()}`,
     );
@@ -583,7 +631,7 @@ export class WordstationInboxStore implements InboxBackend {
     let payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName);
     let idempotencyKey = `grimoire-reg-${this.newId()}`;
 
-    let res = await this.http.request<{ item: WordstationItem; deduplicated: boolean }>(
+    let res = await this.request<{ item: WordstationItem; deduplicated: boolean }>(
       'POST',
       '/api/v1/items',
       { idempotencyKey, body: payload },
@@ -594,7 +642,7 @@ export class WordstationInboxStore implements InboxBackend {
       sourceKey = deriveSourceKey(origin.conversationId, value.question, this.newId().slice(0, 8));
       payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName);
       idempotencyKey = `grimoire-reg-${this.newId()}`;
-      res = await this.http.request<{ item: WordstationItem; deduplicated: boolean }>(
+      res = await this.request<{ item: WordstationItem; deduplicated: boolean }>(
         'POST',
         '/api/v1/items',
         { idempotencyKey, body: payload },
@@ -641,7 +689,7 @@ export class WordstationInboxStore implements InboxBackend {
     let changed = false;
     for (const entry of queued) {
       if (this.disposed) return;
-      const res = await this.http.request<{ item: WordstationItem; deduplicated: boolean }>(
+      const res = await this.request<{ item: WordstationItem; deduplicated: boolean }>(
         'POST',
         '/api/v1/items',
         {
@@ -699,12 +747,14 @@ export class WordstationInboxStore implements InboxBackend {
         limit: '200',
       });
       if (cursor) params.set('cursor', cursor);
-      const listRes = await this.http.request<{ items: WordstationItemListEntry[]; nextCursor: string | null }>(
+      const listRes = await this.request<{ items: WordstationItemListEntry[]; nextCursor: string | null }>(
         'GET',
         `/api/v1/items?${params.toString()}`,
       );
+      if (this.disposed) return;
       if (!listRes.ok) {
-        // Server unreachable; keep current cache.
+        // Server unreachable or incompatible; keep current cache.
+        this.setConnectionState('disconnected', { code: listRes.code, message: listRes.message });
         return;
       }
       fetchedItems.push(...listRes.data.items);
@@ -717,10 +767,11 @@ export class WordstationInboxStore implements InboxBackend {
       this.storeServerItem(entry.item, entry.answerSummary, entry.deliverySummary);
     }
 
-    const pendingRes = await this.http.request<WordstationPendingDeliveriesResponse>(
+    const pendingRes = await this.request<WordstationPendingDeliveriesResponse>(
       'GET',
       '/api/v1/deliveries/pending?adapter=grimoire&includeFailedAutoRetryable=true&limit=200',
     );
+    if (this.disposed) return;
     const pendingItemIds: string[] = [];
     if (pendingRes.ok) {
       for (const delivery of pendingRes.data.deliveries) {
@@ -731,6 +782,7 @@ export class WordstationInboxStore implements InboxBackend {
         });
         if (!this.cache.has(delivery.itemId)) {
           await this.refreshItemDetail(delivery.itemId);
+          if (this.disposed) return;
         } else {
           this.applyDeliverySummary(delivery.itemId, delivery);
         }
@@ -738,6 +790,7 @@ export class WordstationInboxStore implements InboxBackend {
       }
     }
 
+    if (this.disposed) return;
     this.notify();
     for (const itemId of pendingItemIds) {
       if (this.disposed) return;
@@ -758,6 +811,7 @@ export class WordstationInboxStore implements InboxBackend {
         this.needsReconnectResync = false;
         await this.resync();
       } else {
+        this.setConnectionState('connected');
         await this.flushOutbox();
       }
       return;
@@ -773,6 +827,7 @@ export class WordstationInboxStore implements InboxBackend {
         });
       }
       await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
       this.notifyDeliveryReady(payload.itemId);
       return;
@@ -783,6 +838,7 @@ export class WordstationInboxStore implements InboxBackend {
       if (!payload || typeof payload.itemId !== 'string') return;
       const existed = this.cache.has(payload.itemId);
       const item = await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
       if (item && !existed) {
         this.notifyRegistered(item);
@@ -798,12 +854,13 @@ export class WordstationInboxStore implements InboxBackend {
       const payload = parseJsonObject<WordstationItemEvent>(message.data);
       if (!payload || typeof payload.itemId !== 'string') return;
       await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
     }
   }
 
   private async refreshItemDetail(itemId: string): Promise<InboxItem | null> {
-    const res = await this.http.request<WordstationItemDetailResponse>(
+    const res = await this.request<WordstationItemDetailResponse>(
       'GET',
       `/api/v1/items/${encodeURIComponent(itemId)}`,
     );
@@ -901,7 +958,7 @@ export class WordstationInboxStore implements InboxBackend {
       outcome,
       ...(errorCode ? { errorCode } : {}),
     };
-    const res = await this.http.request<{ delivery: WordstationDeliverySummary }>(
+    const res = await this.request<{ delivery: WordstationDeliverySummary }>(
       'POST',
       `/api/v1/deliveries/${encodeURIComponent(meta.deliveryId)}/result`,
       {
@@ -924,7 +981,57 @@ export class WordstationInboxStore implements InboxBackend {
     return { ok: true, item: updated };
   }
 
+  private async request<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    options?: WordstationRequestOptions,
+  ): Promise<WordstationHttpResult<T>> {
+    const res = await this.http.request<T>(method, path, options);
+    this.observeHttpResult(res);
+    return res;
+  }
+
+  private observeHttpResult(res: WordstationHttpResult<unknown>): void {
+    if (this.disposed) return;
+    if (res.ok) {
+      this.setConnectionState('connected');
+      return;
+    }
+    const isConnectionFailure = res.retryable
+      || res.status === 401
+      || res.status === 403
+      || res.code === 'INVALID_URL'
+      || res.code === 'INSECURE_URL';
+    if (isConnectionFailure) {
+      this.setConnectionState('disconnected', { code: res.code, message: res.message });
+    }
+  }
+
+  private setConnectionState(
+    state: InboxConnectionState,
+    error?: { readonly code?: string; readonly message?: string },
+  ): void {
+    if (this.disposed) return;
+    const nextReason = state === 'disconnected' && error?.message
+      ? redactWordstationSecret(error.message, this.token)
+      : undefined;
+    const nextCode = state === 'disconnected' ? error?.code : undefined;
+    if (
+      this.connectionState === state
+      && this.connectionReason === nextReason
+      && this.connectionErrorCode === nextCode
+    ) {
+      return;
+    }
+    this.connectionState = state;
+    this.connectionReason = nextReason;
+    this.connectionErrorCode = nextCode;
+    this.connectionUpdatedAt = this.now();
+    this.notify();
+  }
+
   private notifyRegistered(item: InboxItem): void {
+    if (this.disposed) return;
     for (const listener of this.registrationListeners) {
       try {
         listener(item);
@@ -935,6 +1042,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private notifyDeliveryReady(itemId: string): void {
+    if (this.disposed) return;
     for (const listener of this.deliveryReadyListeners) {
       try {
         listener(itemId);
@@ -945,6 +1053,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private notify(): void {
+    if (this.disposed) return;
     for (const listener of this.listeners) {
       try {
         listener();

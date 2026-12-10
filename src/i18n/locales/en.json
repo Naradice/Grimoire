@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} queued inbox item(s) could not be registered",
         "discard": "Discard",
         "failedRegistrationRetryLabel": "Retry registering {question}",
-        "failedRegistrationDiscardLabel": "Discard failed registration {question}"
+        "failedRegistrationDiscardLabel": "Discard failed registration {question}",
+        "disconnectedTitle": "Wordstation inbox disconnected",
+        "disconnectedUrl": "Server: {url}",
+        "disconnectedReason": "Reason: {reason}",
+        "disconnectedPending": "{count} unsent item(s) waiting in queue",
+        "switchToLocalNote": "Switching back to the built-in inbox does not automatically sync items with wordstation.",
+        "reconnect": "Reconnect",
+        "reconnecting": "Reconnecting…",
+        "reconnectFailed": "Could not connect to wordstation.",
+        "switchToLocal": "Switch back to built-in",
+        "switchedToLocalNotice": "Switched back to the built-in inbox (.grimoire/inbox/). Items are not synced automatically with wordstation."
       }
     }
   },
@@ -1169,7 +1179,7 @@
     },
     "inboxBackend": {
       "name": "Inbox storage backend",
-      "desc": "Choose whether human inbox items are stored in local vault files (.grimoire/inbox/) or synced with a wordstation server.",
+      "desc": "Choose whether human inbox items are stored in local vault files (.grimoire/inbox/) or on a wordstation server. Switching is manual: items are not synced automatically between the built-in inbox and wordstation.",
       "local": "Local vault files",
       "wordstation": "Wordstation server"
     },
@@ -1180,6 +1190,14 @@
     "wordstationToken": {
       "name": "Wordstation adapter token",
       "desc": "Bearer token issued for the Grimoire adapter. Stored in Obsidian SecretStorage (outside the vault) with WORDSTATION_ADAPTER_TOKEN env fallback, and never written to vault settings or logs."
+    },
+    "wordstationConnectionTest": {
+      "name": "Test wordstation connection",
+      "desc": "Check whether Grimoire can reach the configured wordstation server and authenticate with the saved token.",
+      "button": "Test connection",
+      "testing": "Testing connection…",
+      "success": "Connected to {url}.",
+      "failed": "Could not connect to {url}: {reason}"
     },
     "tabBarPosition": {
       "name": "Tab bar position",
