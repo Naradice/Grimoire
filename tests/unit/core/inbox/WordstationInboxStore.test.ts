@@ -1420,6 +1420,32 @@ describe('WordstationInboxStore', () => {
       }
     });
 
+    it('rejects URL query parameters and fragments and strips them from connectionStatus targetUrl', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: 'http://127.0.0.1:3840/?api_key=secret_query_param#secret_fragment',
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+      try {
+        expect(store.connectionStatus().targetUrl).toBe('http://127.0.0.1:3840');
+        expect(store.connectionStatus().targetUrl).not.toContain('secret_query_param');
+        expect(store.connectionStatus().targetUrl).not.toContain('secret_fragment');
+
+        await store.load();
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.errorCode).toBe('INVALID_URL');
+        expect(status.targetUrl).toBe('http://127.0.0.1:3840');
+        expect(status.reason).toBeDefined();
+        expect(status.reason).not.toContain('secret_query_param');
+        expect(status.reason).not.toContain('secret_fragment');
+      } finally {
+        store.dispose();
+      }
+    });
+
     it('suppresses notifications after dispose() even when async load/resync finishes later', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);

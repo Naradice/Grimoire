@@ -2,6 +2,7 @@ import { Platform, setIcon } from 'obsidian';
 
 import type { FailedInboxRegistration, InboxConnectionStatus } from '../../../core/inbox/InboxBackend';
 import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
+import { sanitizeWordstationDisplayUrl } from '../../../core/inbox/wordstationClient';
 import { t } from '../../../i18n/i18n';
 import { markDecorative } from '../../../shared/components/activatable';
 import {
@@ -274,10 +275,13 @@ export class InboxPanel {
       text: t('chat.ui.inbox.disconnectedTitle'),
     });
     if (connection.targetUrl) {
-      banner.createDiv({
-        cls: 'grimoire-inbox-connection-url',
-        text: t('chat.ui.inbox.disconnectedUrl', { url: connection.targetUrl }),
-      });
+      const displayUrl = sanitizeWordstationDisplayUrl(connection.targetUrl);
+      if (displayUrl) {
+        banner.createDiv({
+          cls: 'grimoire-inbox-connection-url',
+          text: t('chat.ui.inbox.disconnectedUrl', { url: displayUrl }),
+        });
+      }
     }
     if (connection.reason) {
       banner.createDiv({

@@ -1121,6 +1121,46 @@ describe('GrimoireSettingTab settings hub', () => {
       expect(text).toContain('[REDACTED]');
     });
 
+    it('strips query parameters and fragments from displayed targetUrl in connection test results', async () => {
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'https://wordstation.example.com/?token=secret_query_val#secret_hash_val',
+      });
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
+      plugin.testWordstationConnection = jest.fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          targetUrl: 'https://wordstation.example.com/?token=secret_query_val#secret_hash_val',
+          code: 'INVALID_URL',
+          message: 'Wordstation server URL must not contain query parameters or fragments.',
+        })
+        .mockRejectedValueOnce(new Error('Connection refused'));
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Could not connect to https://wordstation.example.com:'));
+      let text = collectText(container);
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('token=');
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Connection refused'));
+      text = collectText(container);
+      expect(text).toContain('https://wordstation.example.com');
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('token=');
+    });
+
     it('discards stale connection test results when URL changes while a test is in flight', async () => {
       let resolveFirstTest!: (res: { ok: true; targetUrl: string }) => void;
       const testWordstationConnection = jest.fn(

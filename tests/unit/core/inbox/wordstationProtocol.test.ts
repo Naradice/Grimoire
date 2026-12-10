@@ -309,4 +309,52 @@ describe('wordstationProtocol', () => {
       expect(message).not.toContain('localpass');
     }
   });
+
+  it('rejects URLs with query strings or fragments and strips them from display URLs', async () => {
+    const queryRemote = 'https://wordstation.example.com?token=secret_query_val';
+    const queryLocal = 'http://127.0.0.1:3840/?api_key=secret_key_val';
+    const hashLocal = 'http://127.0.0.1:3840/#secret_hash_val';
+    const bothRemote = 'https://wordstation.example.com/sub?token=secret_query_val#secret_hash_val';
+
+    for (const raw of [
+      queryRemote,
+      queryLocal,
+      hashLocal,
+      bothRemote,
+      'https://wordstation.example.com?',
+      'http://127.0.0.1:3840/#',
+    ]) {
+      const validated = validateWordstationBaseUrl(raw);
+      expect(validated).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      const message = validated.ok ? '' : validated.message;
+      expect(message).not.toContain('secret_query_val');
+      expect(message).not.toContain('secret_key_val');
+      expect(message).not.toContain('secret_hash_val');
+    }
+
+    expect(sanitizeWordstationDisplayUrl(queryRemote)).toBe('https://wordstation.example.com');
+    expect(sanitizeWordstationDisplayUrl(queryLocal)).toBe('http://127.0.0.1:3840');
+    expect(sanitizeWordstationDisplayUrl(hashLocal)).toBe('http://127.0.0.1:3840');
+    expect(sanitizeWordstationDisplayUrl(bothRemote)).toBe('https://wordstation.example.com/sub');
+    expect(sanitizeWordstationDisplayUrl('https://alice:topsecret@wordstation.example.com/sub/?token=secret_query_val#secret_hash_val'))
+      .toBe('https://wordstation.example.com/sub');
+    expect(sanitizeWordstationDisplayUrl('http://alice:topsecret@bad host:99999/?api_key=secret_key_val#secret_hash_val'))
+      .toBe('http://[REDACTED]@bad host:99999');
+    expect(sanitizeWordstationDisplayUrl('http://bad host:99999#secret_hash_val'))
+      .toBe('http://bad host:99999');
+
+    for (const raw of [queryRemote, queryLocal, hashLocal]) {
+      const res = await testWordstationConnection({ baseUrl: raw, token: 'ws_adp_token' });
+      expect(res).toMatchObject({ ok: false, code: 'INVALID_URL' });
+      expect(res.targetUrl).not.toContain('secret_query_val');
+      expect(res.targetUrl).not.toContain('secret_key_val');
+      expect(res.targetUrl).not.toContain('secret_hash_val');
+      expect(res.targetUrl).not.toContain('?');
+      expect(res.targetUrl).not.toContain('#');
+      const message = res.ok ? '' : res.message;
+      expect(message).not.toContain('secret_query_val');
+      expect(message).not.toContain('secret_key_val');
+      expect(message).not.toContain('secret_hash_val');
+    }
+  });
 });

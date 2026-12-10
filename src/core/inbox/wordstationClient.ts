@@ -51,11 +51,14 @@ function isLoopbackHostname(hostname: string): boolean {
  *
  * Plaintext `http:` is permitted ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`).
  * Any non-loopback host (including Tailscale or LAN addresses) MUST use `https:`.
+ * Embedded credentials (`user:pass@`), query strings (`?...`), and fragments (`#...`)
+ * are rejected.
  */
 export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValidation {
+  const trimmed = rawUrl.trim();
   let url: URL;
   try {
-    url = new URL(rawUrl.trim());
+    url = new URL(trimmed);
   } catch {
     return {
       ok: false,
@@ -69,6 +72,14 @@ export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValida
       ok: false,
       code: 'INVALID_URL',
       message: 'Wordstation server URL must not contain embedded credentials.',
+    };
+  }
+
+  if (url.search || url.hash || trimmed.includes('?') || trimmed.includes('#')) {
+    return {
+      ok: false,
+      code: 'INVALID_URL',
+      message: 'Wordstation server URL must not contain query parameters or fragments.',
     };
   }
 
@@ -97,21 +108,23 @@ function normalizeBaseUrl(raw: string): string {
 }
 
 /**
- * Strips any embedded URL credentials (`user:pass@`) so a base URL is safe to
- * display in UI banners, settings descriptions, and error statuses.
+ * Strips any embedded URL credentials (`user:pass@`), query strings (`?...`),
+ * and fragments (`#...`) so a base URL is safe to display in UI banners,
+ * settings descriptions, and error statuses.
  */
 export function sanitizeWordstationDisplayUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   try {
     const url = new URL(trimmed);
-    if (url.username || url.password) {
-      url.username = '';
-      url.password = '';
-    }
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
     return url.toString().replace(/\/+$/, '');
   } catch {
     return trimmed
+      .replace(/[?#][\s\S]*$/, '')
       .replace(/(:\/\/)([^/\s?#@]+)@/g, '$1[REDACTED]@')
       .replace(/\/+$/, '');
   }
@@ -157,17 +170,28 @@ export class WordstationHttpClient {
     path: string,
     options: WordstationRequestOptions = {},
   ): Promise<WordstationHttpResult<T>> {
-    const validated = validateWordstationBaseUrl(`${this.baseUrl}${path}`);
-    if (!validated.ok) {
+    const validatedBase = validateWordstationBaseUrl(this.baseUrl);
+    if (!validatedBase.ok) {
       return {
         ok: false,
         status: 0,
-        code: validated.code,
-        message: validated.message,
+        code: validatedBase.code,
+        message: validatedBase.message,
         retryable: false,
       };
     }
-    const url = validated.url;
+    let url: URL;
+    try {
+      url = new URL(`${this.baseUrl}${path}`);
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        code: 'INVALID_URL',
+        message: 'Invalid wordstation server URL.',
+        retryable: false,
+      };
+    }
 
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string> = {
@@ -378,15 +402,20 @@ export class WordstationSseClient {
     if (this.disposed) return;
     this.teardownActive();
 
+    const validatedBase = validateWordstationBaseUrl(this.baseUrl);
+    if (!validatedBase.ok) {
+      return;
+    }
     const params = new URLSearchParams({ adapter: this.adapter });
     if (this.lastInstanceId) {
       params.set('lastInstanceId', this.lastInstanceId);
     }
-    const validated = validateWordstationBaseUrl(`${this.baseUrl}/api/v1/events?${params.toString()}`);
-    if (!validated.ok) {
+    let url: URL;
+    try {
+      url = new URL(`${this.baseUrl}/api/v1/events?${params.toString()}`);
+    } catch {
       return;
     }
-    const url = validated.url;
 
     const headers: Record<string, string> = {
       Accept: 'text/event-stream',

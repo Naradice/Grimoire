@@ -1080,5 +1080,26 @@ describe('InboxPanel', () => {
       expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).not.toBeNull();
       expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')).toBeNull();
     });
+
+    it('sanitizes query parameters and fragments from the disconnected banner targetUrl', () => {
+      const { rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state: 'disconnected',
+          targetUrl: 'http://127.0.0.1:3840/?api_key=secret_query_val#secret_hash_val',
+          reason: 'Wordstation server URL must not contain query parameters or fragments.',
+        }),
+      });
+
+      const urlEl = rootEl.querySelector('.grimoire-inbox-connection-url');
+      expect(urlEl).not.toBeNull();
+      const text = urlEl?.textContent ?? '';
+      expect(text).toContain('http://127.0.0.1:3840');
+      expect(text).not.toContain('secret_query_val');
+      expect(text).not.toContain('secret_hash_val');
+      expect(text).not.toContain('api_key');
+      expect(text).not.toContain('?');
+      expect(text).not.toContain('#');
+    });
   });
 });
