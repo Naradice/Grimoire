@@ -5,6 +5,7 @@ import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStora
 import type { ManagedAcpLaunchInvocation } from '@/app/execution/acp/NodeManagedAcpProcessLauncher';
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import { executionSessionId } from '@/core/execution/ExecutionIds';
+import { GrimoireMcpServer } from '@/core/mcp/GrimoireMcpServer';
 import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
 import type { ApprovalDecision, StreamChunk } from '@/core/types';
 import { JsonRpcErrorResponse } from '@/providers/acp';
@@ -497,6 +498,61 @@ describe('Antigravity ACP execution composition', () => {
     expect(printStart).not.toHaveBeenCalled();
     expect(prompts).toHaveLength(rejectsLoad ? 0 : 1);
     expect(chunks.some(chunk => chunk.type === 'error')).toBe(rejectsLoad);
+  });
+
+  it('wires GrimoireMcpServer into ACP sessions when capabilities are installed and releases on tab cleanup', async () => {
+    const grimoireMcpServer = new GrimoireMcpServer();
+    cleanup.push(() => grimoireMcpServer.dispose());
+    const plugin = createPlugin();
+    plugin.grimoireMcpServer = grimoireMcpServer;
+
+    const { execution, runtime, prompts, newSessions, starts, closes } = await harness({ plugin });
+    runtime.syncConversationState({ id: 'conv-agy-1', providerState: {}, sessionId: null });
+    runtime.installInteractions({
+      humanAsker: () => ({ ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() }),
+      threadSpawner: () => jest.fn(),
+    });
+
+    await drain(runtime.query(runtime.prepareTurn({ text: 'Ask the human and start a worker.' })));
+
+    expect(grimoireMcpServer.isRunning).toBe(true);
+    expect(grimoireMcpServer.hasSession('conv-agy-1')).toBe(true);
+    expect(newSessions).toHaveBeenCalledWith(expect.objectContaining({
+      mcpServers: [expect.objectContaining({ type: 'stdio', name: 'grimoire' })],
+    }));
+    const text = (prompts[0]?.prompt ?? [])
+      .flatMap(block => block.type === 'text' ? [block.text] : [])
+      .join('\n');
+    expect(text).toContain('[Grimoire In-Vault MCP Tools]');
+    expect(text).toContain('start_thread');
+    expect(text).toContain('ask_human');
+
+    // Changing capabilities on the same tab (e.g. role note attached) restarts the ACP process.
+    runtime.installInteractions({
+      humanAsker: () => ({ ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() }),
+      threadSpawner: () => jest.fn(),
+      threadCloser: () => jest.fn(),
+    });
+    await drain(runtime.query(runtime.prepareTurn({ text: 'Now close finished workers too.' })));
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(closes).toHaveBeenCalledTimes(1);
+
+    // Reopening the same conversation in a second tab replaces ownership;
+    // closing the first tab must not drop the second tab's registration.
+    const runtime2 = execution.createRuntime();
+    runtime2.syncConversationState({ id: 'conv-agy-1', providerState: {}, sessionId: null });
+    runtime2.installInteractions({
+      humanAsker: () => ({ ask: jest.fn(), withdraw: jest.fn(), clarify: jest.fn() }),
+      threadSpawner: () => jest.fn(),
+      threadCloser: () => jest.fn(),
+    });
+    await drain(runtime2.query(runtime2.prepareTurn({ text: 'Continue in reopened tab.' })));
+
+    await runtime.cleanup();
+    expect(grimoireMcpServer.hasSession('conv-agy-1')).toBe(true);
+
+    await runtime2.cleanup();
+    expect(grimoireMcpServer.hasSession('conv-agy-1')).toBe(false);
   });
 
   it('applies runAbsoluteTimeoutMinutes (default, custom, and 0 = unlimited) on ACP turns', async () => {

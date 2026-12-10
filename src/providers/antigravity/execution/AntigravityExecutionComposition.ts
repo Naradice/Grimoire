@@ -6,6 +6,11 @@ import { ProviderWorkspaceHolder } from '@/app/execution/ProviderWorkspaceHolder
 import type { RunTerminalReason } from '@/core/execution/ExecutionContracts';
 import { executionSessionId, interactionId, runId, sessionInstanceId } from '@/core/execution/ExecutionIds';
 import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
+import type { ChildInboxReader, HumanAsker } from '@/core/inbox/askHuman';
+import {
+  getGrimoireToolDefinitions,
+  type GrimoireToolCapabilities,
+} from '@/core/mcp/grimoireToolDefinitions';
 import type { ProviderRuntimePorts, ProviderWorkspaceSlots } from '@/core/providers/ProviderModule';
 import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
 import {
@@ -18,6 +23,8 @@ import type {
   ChatTurnRequest,
   PreparedChatTurn,
 } from '@/core/runtime/types';
+import type { ThreadCloser } from '@/core/threads/threadClose';
+import type { ThreadSpawner } from '@/core/threads/threadSpawn';
 import type { ChatMessage } from '@/core/types';
 import {
   resolveRunAbsoluteTimeoutMs,
@@ -74,7 +81,11 @@ import {
   attachAntigravityImages,
 } from '../runtime/AntigravityImageAttachments';
 import { AntigravityAcpContentPresenter } from './AntigravityAcpContentPresenter';
-import { AntigravityAcpRequests, withPromptNote } from './AntigravityAcpRequests';
+import {
+  AntigravityAcpRequests,
+  grimoireToolsUnavailablePrompt,
+  withPromptNote,
+} from './AntigravityAcpRequests';
 
 /** Combined stdout, stderr, and recovered-transcript ceiling for one run. */
 /**
@@ -129,6 +140,7 @@ export class AntigravityExecution {
         ...(project ? { promptNote: project.promptNote } : {}),
         environment,
         permissionMode: antigravityPermissionMode(this.plugin),
+        ...(this.plugin.grimoireMcpServer ? { grimoireMcpServer: this.plugin.grimoireMcpServer } : {}),
       };
     },
     prompt => expandAntigravityVaultSkillInvocation(prompt,
@@ -393,11 +405,15 @@ export class AntigravityExecution {
       encodeRequestRef: (turn, history?: ChatMessage[], options?: ChatRuntimeQueryOptions) => {
         content.beginTurn();
         const projectId = options?.projectId ?? conversation?.projectId;
+        const capabilities = grimoireToolCapabilitiesFor(adapter);
         lastRequestRef = this.requests.reference({
           ...buildAntigravityRequest(plugin, agyTab, turn, history, options),
           ...(projectId ? { projectId } : {}),
           acpPrompt: buildAntigravityPrintPrompt(turn.prompt,
             ports.currentSessionId() ? [] : history),
+          ...(capabilities ? { capabilities } : {}),
+          scopeKey: conversation?.id ?? agyTab,
+          scopeOwner: agyTab,
         });
         return lastRequestRef;
       },
@@ -459,6 +475,7 @@ export class AntigravityExecution {
       () => {
         presenter.dismissAll();
         releaseSettled();
+        this.acpRequests.releaseOwner(agyTab);
         this.presenters.delete(presenter);
       },
     );
@@ -609,6 +626,12 @@ export class AntigravityExecution {
       });
     });
     this.liveAttachments.set(request.owner, attached);
+    const printToolsNote = request.capabilities && getGrimoireToolDefinitions(request.capabilities).length > 0
+      ? grimoireToolsUnavailablePrompt(
+        request.capabilities,
+        'Antigravity print mode does not support Grimoire MCP tools; use a version of Antigravity CLI with `agy acp`.',
+      )
+      : undefined;
     return {
       absoluteTimeoutMs: resolveRunAbsoluteTimeoutMs(plugin.settings),
       command,
@@ -627,7 +650,7 @@ export class AntigravityExecution {
       // lives, because `agy --print` exposes no approval hook and anything short
       // of full access must be refused before a process exists.
       permissionMode: antigravityPermissionMode(plugin),
-      prompt: withPromptNote(attached.prompt, project?.promptNote),
+      prompt: withPromptNote(withPromptNote(attached.prompt, project?.promptNote), printToolsNote),
     };
   }
 }
@@ -739,4 +762,27 @@ class AntigravityRuntimeAdapter extends ExecutionChatRuntimeAdapter {
     try { await super.cleanup(); }
     finally { this.releaseTab(); }
   }
+}
+
+function grimoireToolCapabilitiesFor(
+  adapter: {
+    interactionCallbacks(): {
+      readonly threadSpawner?: () => ThreadSpawner | null;
+      readonly threadCloser?: () => ThreadCloser | null;
+      readonly humanAsker?: () => HumanAsker | null;
+      readonly childInboxReader?: () => ChildInboxReader | null;
+    };
+  } | undefined,
+): GrimoireToolCapabilities | undefined {
+  const spawner = adapter?.interactionCallbacks().threadSpawner?.();
+  const closer = adapter?.interactionCallbacks().threadCloser?.();
+  const asker = adapter?.interactionCallbacks().humanAsker?.();
+  const reader = adapter?.interactionCallbacks().childInboxReader?.();
+  if (!spawner && !closer && !asker && !reader) return undefined;
+  return {
+    ...(spawner ? { threadSpawner: spawner } : {}),
+    ...(closer ? { threadCloser: closer } : {}),
+    ...(asker ? { humanAsker: asker } : {}),
+    ...(reader ? { childInboxReader: reader } : {}),
+  };
 }
