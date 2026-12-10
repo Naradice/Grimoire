@@ -554,4 +554,37 @@ describe('Antigravity ACP execution composition', () => {
     await runtime2.cleanup();
     expect(grimoireMcpServer.hasSession('conv-agy-1')).toBe(false);
   });
+
+  it('applies runAbsoluteTimeoutMinutes (default, custom, and 0 = unlimited) on ACP turns', async () => {
+    const plugin = createPlugin();
+    plugin.settings.runInactivityTimeoutMinutes = 10;
+    const { runtime } = await harness({ plugin });
+    const setTimeoutSpy = jest.spyOn(window, 'setTimeout');
+
+    try {
+      // Default (unset): 30 minutes
+      setTimeoutSpy.mockClear();
+      await drain(runtime.query(runtime.prepareTurn({ text: 'First turn.' })));
+      expect(setTimeoutSpy.mock.calls.map(call => call[1])).toContain(30 * 60_000);
+
+      // Custom: 60 minutes
+      plugin.settings.runAbsoluteTimeoutMinutes = 60;
+      setTimeoutSpy.mockClear();
+      await drain(runtime.query(runtime.prepareTurn({ text: 'Second turn.' })));
+      const sixtyMinDelays = setTimeoutSpy.mock.calls.map(call => call[1]);
+      expect(sixtyMinDelays).toContain(60 * 60_000);
+      expect(sixtyMinDelays).not.toContain(30 * 60_000);
+
+      // Unlimited (0): no absolute ceiling armed (only the 10-minute silence timer)
+      plugin.settings.runAbsoluteTimeoutMinutes = 0;
+      setTimeoutSpy.mockClear();
+      await drain(runtime.query(runtime.prepareTurn({ text: 'Third turn.' })));
+      const unlimitedDelays = setTimeoutSpy.mock.calls.map(call => call[1]);
+      expect(unlimitedDelays).toContain(10 * 60_000);
+      expect(unlimitedDelays).not.toContain(30 * 60_000);
+      expect(unlimitedDelays).not.toContain(60 * 60_000);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

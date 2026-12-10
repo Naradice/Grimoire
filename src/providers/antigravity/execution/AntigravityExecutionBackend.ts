@@ -63,6 +63,8 @@ export interface AntigravityInvocation {
    * reads it as the agent ignoring them.
    */
   readonly droppedAttachments?: readonly string[];
+  /** Absolute run ceiling in ms (`0` = no limit), forwarded to `--print-timeout`. */
+  readonly absoluteTimeoutMs?: number;
 }
 
 export interface AntigravityRequestResolver {
@@ -169,6 +171,8 @@ export interface AntigravityExecutionBackendContext {
   readonly runInactivityTimeoutMs?: () => number;
   /** The absolute ceiling for one request, however active it stays. */
   readonly absoluteTimeoutMs?: number;
+  /** Read each time the absolute ceiling is armed; `0` arms none. Wins over the fixed value. */
+  readonly runAbsoluteTimeoutMs?: () => number;
   readonly gracefulTerminationMs?: number;
   readonly forcedTerminationMs?: number;
   readonly resultCommitTimeoutMs?: number;
@@ -406,9 +410,7 @@ class AntigravityExecutionRun implements ExecutionRun {
       this.process = process;
       void process.outputLimitExceeded.then(() => this.requestTermination('output-limit'));
       this.armInactivityTimeout();
-      this.absoluteTimeoutHandle = this.context.scheduler.setTimeout(() => {
-        void this.requestTermination('timeout');
-      }, this.context.absoluteTimeoutMs ?? ANTIGRAVITY_ABSOLUTE_TIMEOUT_MS);
+      this.armAbsoluteTimeout();
       await process.started;
       if (this.cancellation) {
         await this.requestTermination('cancel');
@@ -758,6 +760,20 @@ class AntigravityExecutionRun implements ExecutionRun {
     this.timeoutHandle = this.context.scheduler.setTimeout(() => {
       void this.requestTermination('timeout');
     }, windowMs);
+  }
+
+  private armAbsoluteTimeout(): void {
+    if (this.terminal) {
+      return;
+    }
+    const ceilingMs = this.context.runAbsoluteTimeoutMs?.()
+      ?? this.context.absoluteTimeoutMs ?? ANTIGRAVITY_ABSOLUTE_TIMEOUT_MS;
+    if (ceilingMs <= 0) {
+      return;
+    }
+    this.absoluteTimeoutHandle = this.context.scheduler.setTimeout(() => {
+      void this.requestTermination('timeout');
+    }, ceilingMs);
   }
 
   private clearTimeout(): void {

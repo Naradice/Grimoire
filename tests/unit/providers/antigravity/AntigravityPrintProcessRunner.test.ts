@@ -7,6 +7,7 @@ import {
   AntigravityPrintProcessRunner,
   type AntigravityProcessTransportSpec,
 } from '@/providers/antigravity/runtime/AntigravityPrintProcessRunner';
+import { formatAntigravityPrintTimeout } from '@/providers/antigravity/runtime/AntigravityPrintProtocol';
 
 describe('AntigravityPrintProcessRunner', () => {
   it('builds the provider print protocol without shell-interpreting the prompt', async () => {
@@ -192,6 +193,35 @@ describe('AntigravityPrintProcessRunner', () => {
     // Once, for the poll that saw growth — not for the two that saw none.
     expect(activity).toEqual(['alive']);
     expect(transport.specs[0]?.args).toEqual(expect.arrayContaining(['--print-timeout', '29m']));
+  });
+
+  it.each([
+    [undefined, '29m'],
+    [30 * 60_000, '29m'],
+    [60 * 60_000, '59m'],
+    [2 * 60_000, '1m'],
+    [60_000, '55s'],
+    [0, '0s'],
+  ] as const)('passes --print-timeout aligned with absoluteTimeoutMs=%s as %s', async (absoluteTimeoutMs, expected) => {
+    expect(formatAntigravityPrintTimeout(absoluteTimeoutMs)).toBe(expected);
+
+    const child = new FakeManagedChild();
+    const transport = new FakeTransport(child);
+    const runner = new AntigravityPrintProcessRunner({
+      transport,
+      createLogPath: () => '/tmp/antigravity.log',
+      removeLog: jest.fn().mockResolvedValue(undefined),
+    });
+
+    const handle = runner.start({
+      ...INVOCATION,
+      ...(absoluteTimeoutMs !== undefined ? { absoluteTimeoutMs } : {}),
+      cliCapabilities: { addDir: false, printTimeout: true, streamJson: false },
+    });
+    child.exit.resolve({ code: 0 });
+    await handle.completed;
+
+    expect(transport.specs[0]?.args).toEqual(expect.arrayContaining(['--print-timeout', expected]));
   });
 
   it('signals a combined byte overflow instead of silently truncating provider output', async () => {
