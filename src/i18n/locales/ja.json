@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "送信待ちの受信箱項目 {count} 件の登録に失敗しました",
         "discard": "破棄",
         "failedRegistrationRetryLabel": "{question} の登録を再試行",
-        "failedRegistrationDiscardLabel": "失敗した登録 {question} を破棄"
+        "failedRegistrationDiscardLabel": "失敗した登録 {question} を破棄",
+        "disconnectedTitle": "wordstation 受信箱に接続できていません",
+        "disconnectedUrl": "サーバー: {url}",
+        "disconnectedReason": "理由: {reason}",
+        "disconnectedPending": "未送信の項目が {count} 件キューに待機しています",
+        "switchToLocalNote": "ビルトイン受信箱に戻しても、wordstation とビルトインの間で項目は自動同期されません。",
+        "reconnect": "再接続",
+        "reconnecting": "再接続中…",
+        "reconnectFailed": "wordstation に接続できませんでした。",
+        "switchToLocal": "ビルトインに戻す",
+        "switchedToLocalNotice": "ビルトイン受信箱（.grimoire/inbox/）に戻しました。wordstation との項目は自動同期されません。"
       }
     }
   },
@@ -1169,7 +1179,7 @@
     },
     "inboxBackend": {
       "name": "受信箱の保存先",
-      "desc": "受信箱のデータをローカル Vault ファイル（.grimoire/inbox/）に保存するか、wordstation サーバーと連携するかを選びます。",
+      "desc": "受信箱の項目をローカルの Vault ファイル（.grimoire/inbox/）に保存するか、wordstation サーバーに保存するかを選びます。切り替えは手動で、ビルトインと wordstation の間で項目は自動同期されません。",
       "local": "ローカル Vault ファイル",
       "wordstation": "Wordstation サーバー"
     },
@@ -1180,6 +1190,14 @@
     "wordstationToken": {
       "name": "Wordstation アダプタートークン",
       "desc": "Grimoire アダプター用の Bearer トークン。Vault 外の Obsidian SecretStorage（または環境変数 WORDSTATION_ADAPTER_TOKEN）に保管され、Vault 設定ファイルやログには保存されません。"
+    },
+    "wordstationConnectionTest": {
+      "name": "wordstation 接続テスト",
+      "desc": "設定した wordstation サーバーに到達し、保存済みのトークンで認証できるかを確認します。",
+      "button": "接続テスト",
+      "testing": "接続を確認中…",
+      "success": "{url} に接続できました。",
+      "failed": "{url} に接続できませんでした: {reason}"
     },
     "tabBarPosition": {
       "name": "タブバーの位置",

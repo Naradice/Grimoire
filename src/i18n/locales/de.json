@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} vorgemerkte Posteingangseinträge konnten nicht registriert werden",
         "discard": "Verwerfen",
         "failedRegistrationRetryLabel": "Registrierung für {question} erneut versuchen",
-        "failedRegistrationDiscardLabel": "Fehlgeschlagene Registrierung {question} verwerfen"
+        "failedRegistrationDiscardLabel": "Fehlgeschlagene Registrierung {question} verwerfen",
+        "disconnectedTitle": "Wordstation-Posteingang getrennt",
+        "disconnectedUrl": "Server-URL: {url}",
+        "disconnectedReason": "Grund: {reason}",
+        "disconnectedPending": "{count} ungesendete Einträge in der Warteschlange",
+        "switchToLocalNote": "Beim Zurückwechseln zum integrierten Posteingang werden Einträge nicht automatisch mit wordstation synchronisiert.",
+        "reconnect": "Erneut verbinden",
+        "reconnecting": "Verbinde erneut…",
+        "reconnectFailed": "Verbindung zu wordstation fehlgeschlagen.",
+        "switchToLocal": "Zum integrierten Posteingang wechseln",
+        "switchedToLocalNotice": "Zum integrierten Posteingang (.grimoire/inbox/) zurückgewechselt. Einträge werden nicht automatisch mit wordstation synchronisiert."
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "Posteingang-Speicherbackend",
-      "desc": "Wähle, ob Einträge des menschlichen Posteingangs lokal im Vault (.grimoire/inbox/) gespeichert oder mit einem wordstation-Server synchronisiert werden.",
+      "desc": "Wählen Sie, ob Einträge des menschlichen Posteingangs in lokalen Vault-Dateien (.grimoire/inbox/) oder auf einem wordstation-Server gespeichert werden. Der Wechsel erfolgt manuell: Einträge werden nicht automatisch zwischen dem integrierten Posteingang und wordstation synchronisiert.",
       "local": "Lokale Vault-Dateien",
       "wordstation": "Wordstation-Server"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Wordstation-Adapter-Token",
       "desc": "Bearer-Token für den Grimoire-Adapter. Wird in den Plugin-Einstellungen gespeichert und niemals protokolliert."
+    },
+    "wordstationConnectionTest": {
+      "name": "Wordstation-Verbindung testen",
+      "desc": "Prüft, ob Grimoire den konfigurierten wordstation-Server erreichen und sich mit dem gespeicherten Token authentifizieren kann.",
+      "button": "Verbindung testen",
+      "testing": "Verbindung wird getestet…",
+      "success": "Verbunden mit {url}.",
+      "failed": "Verbindung zu {url} fehlgeschlagen: {reason}"
     }
   },
   "plugin": {

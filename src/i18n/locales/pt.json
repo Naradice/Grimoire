@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "{count} item(ns) na fila não puderam ser registrados",
         "discard": "Descartar",
         "failedRegistrationRetryLabel": "Tentar registrar novamente {question}",
-        "failedRegistrationDiscardLabel": "Descartar registro falho de {question}"
+        "failedRegistrationDiscardLabel": "Descartar registro falho de {question}",
+        "disconnectedTitle": "Caixa de entrada do wordstation desconectada",
+        "disconnectedUrl": "Servidor: {url}",
+        "disconnectedReason": "Motivo: {reason}",
+        "disconnectedPending": "{count} item(ns) não enviado(s) na fila",
+        "switchToLocalNote": "Voltar para a caixa integrada não sincroniza automaticamente os itens com o wordstation.",
+        "reconnect": "Reconectar",
+        "reconnecting": "Reconectando…",
+        "reconnectFailed": "Não foi possível conectar ao wordstation.",
+        "switchToLocal": "Voltar para a integrada",
+        "switchedToLocalNotice": "Voltou para a caixa de entrada integrada (.grimoire/inbox/). Os itens não são sincronizados automaticamente com o wordstation."
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "Backend de armazenamento da caixa de entrada",
-      "desc": "Escolha se os itens da caixa de entrada humana são armazenados em arquivos locais do cofre (.grimoire/inbox/) ou sincronizados com um servidor wordstation.",
+      "desc": "Escolha se os itens da caixa humana são armazenados em arquivos locais do cofre (.grimoire/inbox/) ou em um servidor wordstation. A troca é manual: os itens não são sincronizados automaticamente entre a caixa integrada e o wordstation.",
       "local": "Arquivos locais do cofre",
       "wordstation": "Servidor Wordstation"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Token do adaptador Wordstation",
       "desc": "Token Bearer emitido para o adaptador do Grimoire. Salvo nas configurações do plugin e nunca gravado nos logs."
+    },
+    "wordstationConnectionTest": {
+      "name": "Testar conexão com wordstation",
+      "desc": "Verifica se o Grimoire consegue alcançar o servidor wordstation configurado e autenticar com o token salvo.",
+      "button": "Testar conexão",
+      "testing": "Testando conexão…",
+      "success": "Conectado a {url}.",
+      "failed": "Não foi possível conectar a {url}: {reason}"
     }
   },
   "plugin": {

@@ -904,7 +904,17 @@
         "failedRegistrationsTitle": "대기 중인 받은편지함 항목 {count}건을 등록하지 못했습니다",
         "discard": "폐기",
         "failedRegistrationRetryLabel": "{question} 등록 다시 시도",
-        "failedRegistrationDiscardLabel": "실패한 등록 {question} 폐기"
+        "failedRegistrationDiscardLabel": "실패한 등록 {question} 폐기",
+        "disconnectedTitle": "wordstation 받은편지함 연결이 끊어졌습니다",
+        "disconnectedUrl": "서버: {url}",
+        "disconnectedReason": "이유: {reason}",
+        "disconnectedPending": "전송 대기 중인 항목 {count}건",
+        "switchToLocalNote": "기본 받은편지함으로 되돌려도 wordstation과 항목이 자동으로 동기화되지 않습니다.",
+        "reconnect": "다시 연결",
+        "reconnecting": "다시 연결 중…",
+        "reconnectFailed": "wordstation에 연결할 수 없습니다.",
+        "switchToLocal": "기본 받은편지함으로 되돌리기",
+        "switchedToLocalNotice": "기본 받은편지함(.grimoire/inbox/)으로 전환했습니다. wordstation과 항목은 자동 동기화되지 않습니다."
       }
     }
   },
@@ -1820,7 +1830,7 @@
     },
     "inboxBackend": {
       "name": "받은편지함 저장소 백엔드",
-      "desc": "사람 받은편지함 항목을 로컬 볼트 파일(.grimoire/inbox/)에 저장할지 wordstation 서버와 동기화할지 선택합니다.",
+      "desc": "받은편지함 항목을 로컬 보관함 파일(.grimoire/inbox/)에 저장할지 wordstation 서버에 저장할지 선택합니다. 전환은 수동이며 기본 받은편지함과 wordstation 사이에 항목은 자동 동기화되지 않습니다.",
       "local": "로컬 볼트 파일",
       "wordstation": "Wordstation 서버"
     },
@@ -1831,6 +1841,14 @@
     "wordstationToken": {
       "name": "Wordstation 어댑터 토큰",
       "desc": "Grimoire 어댑터용 Bearer 토큰입니다. 플러그인 설정에 저장되며 로그에 기록되지 않습니다."
+    },
+    "wordstationConnectionTest": {
+      "name": "wordstation 연결 테스트",
+      "desc": "설정한 wordstation 서버에 연결하고 저장된 토큰으로 인증할 수 있는지 확인합니다.",
+      "button": "연결 테스트",
+      "testing": "연결 확인 중…",
+      "success": "{url}에 연결되었습니다.",
+      "failed": "{url}에 연결할 수 없습니다: {reason}"
     }
   },
   "plugin": {

@@ -399,6 +399,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.inboxBackend.name',
   'settings.wordstationUrl.name',
   'settings.wordstationToken.name',
+  'settings.wordstationConnectionTest.name',
   'settings.content',
   'settings.userName.name',
   'settings.deferMathRenderingDuringStreaming.name',
@@ -428,6 +429,11 @@ export class GrimoireSettingTab extends PluginSettingTab {
   /** The same, for the provider details pane. */
   private providerDetailsRenderGeneration = 0;
   private activeWorkspaceSection: AdvancedSettingsSection = 'general';
+  private wordstationConnectionTestState:
+    | { readonly kind: 'idle' }
+    | { readonly kind: 'testing' }
+    | { readonly kind: 'success'; readonly targetUrl: string }
+    | { readonly kind: 'error'; readonly targetUrl: string; readonly message: string } = { kind: 'idle' };
   private tabScroller: SettingsTabScroller | null = null;
   private workspaceLoadToken: symbol | null = null;
   private settingsRootEl: HTMLElement | null = null;
@@ -2076,6 +2082,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.inboxBackend === 'wordstation' ? 'wordstation' : 'local')
           .onChange(async (value) => {
             this.plugin.settings.inboxBackend = value === 'wordstation' ? 'wordstation' : 'local';
+            this.wordstationConnectionTestState = { kind: 'idle' };
             await this.plugin.saveSettings();
             await this.plugin.reloadHumanInbox?.();
             this.update();
@@ -2083,6 +2090,12 @@ export class GrimoireSettingTab extends PluginSettingTab {
       );
 
     if (this.plugin.settings.inboxBackend === 'wordstation') {
+      let connectionTestSetting: Setting | null = null;
+      const resetConnectionTestState = (): void => {
+        this.wordstationConnectionTestState = { kind: 'idle' };
+        connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
+      };
+
       new Setting(container)
         .setName(t('settings.wordstationUrl.name'))
         .setDesc(t('settings.wordstationUrl.desc'))
@@ -2092,6 +2105,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
             .setValue(this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840')
             .onChange(async (value) => {
               this.plugin.settings.wordstationUrl = value.trim();
+              resetConnectionTestState();
               await this.plugin.saveSettings();
             });
           text.inputEl.addEventListener('blur', () => {
@@ -2110,6 +2124,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
             .setValue(this.plugin.getStoredWordstationToken?.() ?? '')
             .onChange((value) => {
               this.plugin.setWordstationToken?.(value.trim());
+              resetConnectionTestState();
             });
           text.inputEl.addEventListener('blur', () => {
             void this.plugin.reloadHumanInbox?.();
@@ -2121,9 +2136,57 @@ export class GrimoireSettingTab extends PluginSettingTab {
             .setTooltip(t('common.clear'))
             .onClick(async () => {
               this.plugin.clearWordstationToken?.();
+              resetConnectionTestState();
               await this.plugin.reloadHumanInbox?.();
               this.update();
             });
+        });
+
+      connectionTestSetting = new Setting(container)
+        .setName(t('settings.wordstationConnectionTest.name'))
+        .setDesc(this.wordstationConnectionTestDescription())
+        .addButton((button) => {
+          const isTesting = this.wordstationConnectionTestState.kind === 'testing';
+          button
+            .setButtonText(isTesting
+              ? t('settings.wordstationConnectionTest.testing')
+              : t('settings.wordstationConnectionTest.button'))
+            .setDisabled(isTesting);
+          button.buttonEl?.addClass?.('grimoire-wordstation-test-btn');
+          button.onClick(async () => {
+            if (this.wordstationConnectionTestState.kind === 'testing') return;
+            this.wordstationConnectionTestState = { kind: 'testing' };
+            button.setDisabled(true);
+            button.setButtonText(t('settings.wordstationConnectionTest.testing'));
+            connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
+            try {
+              const result = await this.plugin.testWordstationConnection?.();
+              if (!result) {
+                this.wordstationConnectionTestState = { kind: 'idle' };
+              } else if (result.ok) {
+                this.wordstationConnectionTestState = {
+                  kind: 'success',
+                  targetUrl: result.targetUrl,
+                };
+              } else {
+                this.wordstationConnectionTestState = {
+                  kind: 'error',
+                  targetUrl: result.targetUrl,
+                  message: result.message,
+                };
+              }
+            } catch (error) {
+              this.wordstationConnectionTestState = {
+                kind: 'error',
+                targetUrl: (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
+                  || 'http://127.0.0.1:3840',
+                message: error instanceof Error ? error.message : String(error),
+              };
+            }
+            button.setDisabled(false);
+            button.setButtonText(t('settings.wordstationConnectionTest.button'));
+            connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
+          });
         });
     }
 
@@ -2684,6 +2747,23 @@ export class GrimoireSettingTab extends PluginSettingTab {
         }
       });
     }
+  }
+
+  private wordstationConnectionTestDescription(): string {
+    const state = this.wordstationConnectionTestState;
+    if (state.kind === 'testing') {
+      return t('settings.wordstationConnectionTest.testing');
+    }
+    if (state.kind === 'success') {
+      return t('settings.wordstationConnectionTest.success', { url: state.targetUrl });
+    }
+    if (state.kind === 'error') {
+      return t('settings.wordstationConnectionTest.failed', {
+        url: state.targetUrl,
+        reason: state.message,
+      });
+    }
+    return t('settings.wordstationConnectionTest.desc');
   }
 
   private async restartServiceForPromptChange(): Promise<void> {

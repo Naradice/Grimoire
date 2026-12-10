@@ -1004,6 +1004,94 @@ describe('GrimoireSettingTab settings hub', () => {
     expect(reveal).toHaveBeenCalled();
     expect(preventDefault).toHaveBeenCalled();
   });
+
+  describe('inbox backend switching and wordstation connection test', () => {
+    it('explains that backend switching is manual and does not auto-sync', () => {
+      const plugin = createSettingsPlugin({ inboxBackend: 'local' });
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const text = collectText(container);
+      expect(text).toContain('Switching is manual: items are not synced automatically between the built-in inbox and wordstation.');
+      expect(container.querySelector('.grimoire-wordstation-test-btn')).toBeNull();
+    });
+
+    it('renders Test connection when wordstation is selected, reports success/failure, and never switches backend automatically', async () => {
+      const testWordstationConnection = jest.fn()
+        .mockResolvedValueOnce({ ok: true, targetUrl: 'http://127.0.0.1:3840' })
+        .mockResolvedValueOnce({
+          ok: false,
+          targetUrl: 'http://127.0.0.1:3840',
+          code: 'UNAUTHORIZED',
+          message: 'Bad token',
+        });
+      const reloadHumanInbox = jest.fn().mockResolvedValue(undefined);
+      const plugin = createSettingsPlugin({
+        inboxBackend: 'wordstation',
+        wordstationUrl: 'http://127.0.0.1:3840',
+      });
+      plugin.testWordstationConnection = testWordstationConnection;
+      plugin.reloadHumanInbox = reloadHumanInbox;
+      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_secret_token');
+      plugin.setWordstationToken = jest.fn();
+      plugin.clearWordstationToken = jest.fn();
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+
+      (tab as any).renderGeneralTab(container);
+
+      const testBtn = container.querySelector('.grimoire-wordstation-test-btn');
+      expect(testBtn).not.toBeNull();
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Connected to http://127.0.0.1:3840.'));
+      expect(testWordstationConnection).toHaveBeenCalledTimes(1);
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+
+      testBtn.dispatchEvent('click');
+      await waitFor(() => collectText(container).includes('Could not connect to http://127.0.0.1:3840: Bad token'));
+      expect(testWordstationConnection).toHaveBeenCalledTimes(2);
+      // Failure must never automatically switch inboxBackend back to 'local'.
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+      expect(collectText(container)).not.toContain('ws_adp_secret_token');
+    });
+
+    it('switches inboxBackend manually via dropdown and reloads human inbox', async () => {
+      const reloadHumanInbox = jest.fn().mockResolvedValue(undefined);
+      const plugin = createSettingsPlugin({ inboxBackend: 'local' });
+      plugin.reloadHumanInbox = reloadHumanInbox;
+
+      const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+      const container = createMockEl('div');
+      (tab as any).containerEl = createMockEl('div');
+      const updateSpy = jest.spyOn(tab as any, 'update').mockImplementation(() => {});
+
+      (tab as any).renderGeneralTab(container);
+
+      const row = container.querySelectorAll('.setting-item')
+        .find((item: any) => collectText(item).includes('Inbox storage backend'));
+      expect(row).toBeDefined();
+      const findSelect = (el: any): any => (String(el.tagName).toUpperCase() === 'SELECT'
+        ? el
+        : (el.children ?? []).map(findSelect).find(Boolean));
+      const backendSelect = findSelect(row);
+      expect(backendSelect).toBeDefined();
+
+      backendSelect.value = 'wordstation';
+      backendSelect.dispatchEvent('change');
+      await waitFor(() => reloadHumanInbox.mock.calls.length === 1);
+
+      expect(plugin.settings.inboxBackend).toBe('wordstation');
+      expect(plugin.saveSettings).toHaveBeenCalled();
+      expect(reloadHumanInbox).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalled();
+    });
+  });
 });
 
 /** Waits for a condition the surface reaches on its own schedule. */

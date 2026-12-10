@@ -1,6 +1,6 @@
 import { Platform, setIcon } from 'obsidian';
 
-import type { FailedInboxRegistration } from '../../../core/inbox/InboxBackend';
+import type { FailedInboxRegistration, InboxConnectionStatus } from '../../../core/inbox/InboxBackend';
 import type { InboxEntry, InboxItem } from '../../../core/inbox/types';
 import { t } from '../../../i18n/i18n';
 import { markDecorative } from '../../../shared/components/activatable';
@@ -46,6 +46,12 @@ export interface InboxPanelDeps {
   readonly getFailedRegistrations?: () => readonly FailedInboxRegistration[];
   readonly retryFailedRegistration?: (id: string) => Promise<InboxActionResult>;
   readonly discardFailedRegistration?: (id: string) => Promise<InboxActionResult>;
+  /** Connection status for remote inbox backends (absent or local for built-in store). */
+  readonly getConnectionStatus?: () => InboxConnectionStatus | null;
+  /** Manually retries connecting/resyncing the remote backend without changing settings. */
+  readonly reconnectBackend?: () => Promise<InboxActionResult>;
+  /** Explicitly switches settings back to the built-in local inbox backend. */
+  readonly switchToLocalBackend?: () => Promise<InboxActionResult>;
   readonly isReady: () => boolean;
   /** The Human inbox setting. Off, threads cannot add items; the ones here can still be answered. */
   readonly isEnabled: () => boolean;
@@ -112,7 +118,8 @@ interface Draft {
 
 type FocusControl =
   | 'field' | 'option' | 'link' | 'header' | 'send' | 'dismiss' | 'retry' | 'sendNow' | 'sendHeld' | 'toggle'
-  | 'problems' | 'askBack' | 'askField' | 'askSend' | 'askCancel' | 'other';
+  | 'problems' | 'askBack' | 'askField' | 'askSend' | 'askCancel' | 'reconnect' | 'switchLocal' | 'switchedDismiss'
+  | 'other';
 
 /** The answer's field, not the question-back field beside it. */
 const ANSWER_FIELD = 'textarea.grimoire-inbox-field:not(.grimoire-inbox-ask-field)';
@@ -145,6 +152,10 @@ export class InboxPanel {
   private readonly askErrors = new Map<string, string>();
   private sendingId: string | null = null;
   private askingId: string | null = null;
+  private reconnecting = false;
+  private switchingToLocal = false;
+  private connectionActionError: string | null = null;
+  private switchedToLocalNotice = false;
   /** Focus put back after a redraw is not the person reading. */
   private restoringFocus = false;
 
@@ -191,6 +202,15 @@ export class InboxPanel {
 
     const body = this.bodyEl;
     body.empty();
+    const connection = this.deps.getConnectionStatus?.() ?? null;
+    const isDisconnected = connection?.backend === 'wordstation' && connection.state === 'disconnected';
+    if (connection?.backend === 'wordstation') {
+      this.switchedToLocalNotice = false;
+    }
+    this.renderConnectionBanner(connection);
+    if (this.switchedToLocalNotice && (!connection || connection.backend === 'local')) {
+      this.renderSwitchedToLocalNotice();
+    }
     this.renderProblems();
     const failedRegistrations = this.deps.getFailedRegistrations?.() ?? [];
     this.renderFailedRegistrations(failedRegistrations);
@@ -206,7 +226,7 @@ export class InboxPanel {
       projectLabel: this.deps.projectLabel,
       vaultLabel: this.deps.vaultLabel(),
     });
-    if (lanes.length === 0 && failedRegistrations.length === 0 && this.deps.isEnabled()) {
+    if (lanes.length === 0 && failedRegistrations.length === 0 && !isDisconnected && this.deps.isEnabled()) {
       this.note(t('chat.ui.inbox.empty'));
     }
     for (const lane of lanes) this.renderLane(lane);
@@ -236,6 +256,129 @@ export class InboxPanel {
 
   private note(text: string): void {
     this.bodyEl.createDiv({ cls: 'grimoire-inbox-note', text });
+  }
+
+  private renderConnectionBanner(connection: InboxConnectionStatus | null): void {
+    if (!connection || connection.backend !== 'wordstation' || connection.state !== 'disconnected') {
+      return;
+    }
+    const banner = this.bodyEl.createDiv({
+      cls: 'grimoire-inbox-connection-banner',
+      attr: { role: 'alert' },
+    });
+    banner.createDiv({
+      cls: 'grimoire-inbox-connection-title',
+      text: t('chat.ui.inbox.disconnectedTitle'),
+    });
+    if (connection.targetUrl) {
+      banner.createDiv({
+        cls: 'grimoire-inbox-connection-url',
+        text: t('chat.ui.inbox.disconnectedUrl', { url: connection.targetUrl }),
+      });
+    }
+    if (connection.reason) {
+      banner.createDiv({
+        cls: 'grimoire-inbox-connection-reason',
+        text: t('chat.ui.inbox.disconnectedReason', { reason: connection.reason }),
+      });
+    }
+    const pendingCount = connection.pendingOutboxCount ?? 0;
+    if (pendingCount > 0) {
+      banner.createDiv({
+        cls: 'grimoire-inbox-connection-pending',
+        text: t('chat.ui.inbox.disconnectedPending', { count: pendingCount }),
+      });
+    }
+    banner.createDiv({
+      cls: 'grimoire-inbox-connection-note',
+      text: t('chat.ui.inbox.switchToLocalNote'),
+    });
+    if (this.connectionActionError) {
+      banner.createDiv({
+        cls: 'grimoire-inbox-error',
+        text: this.connectionActionError,
+        attr: { role: 'alert' },
+      });
+    }
+    const actions = banner.createDiv({ cls: 'grimoire-inbox-connection-actions' });
+    const busy = this.reconnecting || this.switchingToLocal;
+    const reconnectBtn = actions.createEl('button', {
+      cls: 'grimoire-inbox-connection-reconnect',
+      text: this.reconnecting ? t('chat.ui.inbox.reconnecting') : t('chat.ui.inbox.reconnect'),
+      attr: { type: 'button' },
+    });
+    reconnectBtn.disabled = busy || !this.deps.reconnectBackend;
+    reconnectBtn.addEventListener('click', () => {
+      void this.handleReconnect();
+    });
+    const switchBtn = actions.createEl('button', {
+      cls: 'grimoire-inbox-connection-switch-local',
+      text: t('chat.ui.inbox.switchToLocal'),
+      attr: { type: 'button' },
+    });
+    switchBtn.disabled = busy || !this.deps.switchToLocalBackend;
+    switchBtn.addEventListener('click', () => {
+      void this.handleSwitchToLocal();
+    });
+  }
+
+  private renderSwitchedToLocalNotice(): void {
+    const notice = this.bodyEl.createDiv({
+      cls: 'grimoire-inbox-switched-notice',
+      attr: { role: 'status' },
+    });
+    notice.createDiv({
+      cls: 'grimoire-inbox-switched-text',
+      text: t('chat.ui.inbox.switchedToLocalNotice'),
+    });
+    const dismiss = notice.createEl('button', {
+      cls: 'grimoire-inbox-switched-dismiss',
+      text: t('chat.ui.inbox.problemsDismiss'),
+      attr: { type: 'button' },
+    });
+    dismiss.addEventListener('click', () => {
+      this.switchedToLocalNotice = false;
+      this.update();
+      this.headingEl.focus();
+    });
+  }
+
+  private async handleReconnect(): Promise<void> {
+    if (this.reconnecting || this.switchingToLocal || !this.deps.reconnectBackend) return;
+    this.reconnecting = true;
+    this.connectionActionError = null;
+    this.update();
+    let result: InboxActionResult;
+    try {
+      result = await this.deps.reconnectBackend();
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    this.reconnecting = false;
+    this.connectionActionError = result.ok ? null : result.message;
+    this.update();
+  }
+
+  private async handleSwitchToLocal(): Promise<void> {
+    if (this.reconnecting || this.switchingToLocal || !this.deps.switchToLocalBackend) return;
+    this.switchingToLocal = true;
+    this.connectionActionError = null;
+    this.update();
+    let result: InboxActionResult;
+    try {
+      result = await this.deps.switchToLocalBackend();
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    this.switchingToLocal = false;
+    if (!result.ok) {
+      this.connectionActionError = result.message;
+      this.update();
+      return;
+    }
+    this.connectionActionError = null;
+    this.switchedToLocalNotice = true;
+    this.update();
   }
 
   private renderProblems(): void {
@@ -787,6 +930,9 @@ export class InboxPanel {
     else if (active.matches('button.grimoire-inbox-ask-cancel')) control = 'askCancel';
     else if (active.matches('button.grimoire-inbox-toggle')) control = 'toggle';
     else if (active.matches('button.grimoire-inbox-problems-dismiss')) control = 'problems';
+    else if (active.matches('button.grimoire-inbox-connection-reconnect')) control = 'reconnect';
+    else if (active.matches('button.grimoire-inbox-connection-switch-local')) control = 'switchLocal';
+    else if (active.matches('button.grimoire-inbox-switched-dismiss')) control = 'switchedDismiss';
     const field = active as HTMLTextAreaElement;
     return {
       itemId,
@@ -841,6 +987,9 @@ export class InboxPanel {
         break;
       case 'toggle': found = scope.querySelector('button.grimoire-inbox-toggle'); break;
       case 'problems': found = scope.querySelector('button.grimoire-inbox-problems-dismiss'); break;
+      case 'reconnect': found = scope.querySelector('button.grimoire-inbox-connection-reconnect'); break;
+      case 'switchLocal': found = scope.querySelector('button.grimoire-inbox-connection-switch-local'); break;
+      case 'switchedDismiss': found = scope.querySelector('button.grimoire-inbox-switched-dismiss'); break;
       case 'other': found = null; break;
     }
     if (found && !(found as HTMLButtonElement).disabled) return found;
