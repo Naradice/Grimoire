@@ -1050,5 +1050,35 @@ describe('InboxPanel', () => {
       rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-switched-dismiss')!.click();
       expect(rootEl.querySelector('.grimoire-inbox-switched-notice')).toBeNull();
     });
+
+    it('clears stale manual reconnect error once the connection recovers', async () => {
+      let state: 'disconnected' | 'connected' = 'disconnected';
+      const { panel, rootEl } = setup([], {
+        getConnectionStatus: () => ({
+          backend: 'wordstation',
+          state,
+          targetUrl: 'http://127.0.0.1:3840',
+          ...(state === 'disconnected' ? { reason: 'Server down' } : {}),
+        }),
+        reconnectBackend: jest.fn(async () => ({ ok: false as const, message: 'Still unreachable' })),
+        switchToLocalBackend: jest.fn(async () => ({ ok: true as const })),
+      });
+
+      rootEl.querySelector<HTMLButtonElement>('button.grimoire-inbox-connection-reconnect')!.click();
+      await flush();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')?.textContent)
+        .toBe('Still unreachable');
+
+      // Connection recovers (e.g. via automatic SSE reconnect).
+      state = 'connected';
+      panel.update();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).toBeNull();
+
+      // Disconnects again later: the previous manual reconnect error must not reappear.
+      state = 'disconnected';
+      panel.update();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner')).not.toBeNull();
+      expect(rootEl.querySelector('.grimoire-inbox-connection-banner .grimoire-inbox-error')).toBeNull();
+    });
   });
 });

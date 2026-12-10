@@ -64,6 +64,14 @@ export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValida
     };
   }
 
+  if (url.username || url.password) {
+    return {
+      ok: false,
+      code: 'INVALID_URL',
+      message: 'Wordstation server URL must not contain embedded credentials.',
+    };
+  }
+
   if (url.protocol === 'https:') {
     return { ok: true, url };
   }
@@ -86,6 +94,27 @@ export function validateWordstationBaseUrl(rawUrl: string): WordstationUrlValida
 
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Strips any embedded URL credentials (`user:pass@`) so a base URL is safe to
+ * display in UI banners, settings descriptions, and error statuses.
+ */
+export function sanitizeWordstationDisplayUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    if (url.username || url.password) {
+      url.username = '';
+      url.password = '';
+    }
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed
+      .replace(/(:\/\/)([^/\s?#@]+)@/g, '$1[REDACTED]@')
+      .replace(/\/+$/, '');
+  }
 }
 
 function parseApiError(rawBody: string, status: number, token: string): { code: string; message: string } {
@@ -506,7 +535,7 @@ export type WordstationConnectionTestResult =
 export async function testWordstationConnection(
   options: WordstationHttpClientOptions,
 ): Promise<WordstationConnectionTestResult> {
-  const targetUrl = normalizeBaseUrl(options.baseUrl);
+  const targetUrl = sanitizeWordstationDisplayUrl(options.baseUrl);
   const client = new WordstationHttpClient(options);
   const res = await client.request<unknown>('GET', '/api/v1/items?sourceSystem=grimoire&limit=1');
   if (res.ok) {

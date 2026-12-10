@@ -13,6 +13,8 @@ import { parseChangelogRelease } from '../../app/changelog/parser';
 import { GRIMOIRE_CHANGELOG_URL, readBundledChangelog } from '../../app/changelog/source';
 import { formatGrimoireVersion } from '../../app/version';
 import { normalizeExcludedFolder } from '../../core/context/exclusions';
+import { sanitizeWordstationDisplayUrl } from '../../core/inbox/wordstationClient';
+import { redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
 import {
   getHiddenProviderCommands,
   normalizeHiddenCommandList,
@@ -434,6 +436,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
     | { readonly kind: 'testing' }
     | { readonly kind: 'success'; readonly targetUrl: string }
     | { readonly kind: 'error'; readonly targetUrl: string; readonly message: string } = { kind: 'idle' };
+  private wordstationConnectionTestGeneration = 0;
   private tabScroller: SettingsTabScroller | null = null;
   private workspaceLoadToken: symbol | null = null;
   private settingsRootEl: HTMLElement | null = null;
@@ -446,6 +449,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
 
   hide(): void {
     this.settingsRenderCycle += 1;
+    this.wordstationConnectionTestGeneration += 1;
     this.settingsRootEl = null;
     this.tabScroller?.destroy();
     this.tabScroller = null;
@@ -2082,6 +2086,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.inboxBackend === 'wordstation' ? 'wordstation' : 'local')
           .onChange(async (value) => {
             this.plugin.settings.inboxBackend = value === 'wordstation' ? 'wordstation' : 'local';
+            this.wordstationConnectionTestGeneration += 1;
             this.wordstationConnectionTestState = { kind: 'idle' };
             await this.plugin.saveSettings();
             await this.plugin.reloadHumanInbox?.();
@@ -2091,8 +2096,15 @@ export class GrimoireSettingTab extends PluginSettingTab {
 
     if (this.plugin.settings.inboxBackend === 'wordstation') {
       let connectionTestSetting: Setting | null = null;
+      let connectionTestButton: {
+        setDisabled: (disabled: boolean) => unknown;
+        setButtonText: (name: string) => unknown;
+      } | null = null;
       const resetConnectionTestState = (): void => {
+        this.wordstationConnectionTestGeneration += 1;
         this.wordstationConnectionTestState = { kind: 'idle' };
+        connectionTestButton?.setDisabled(false);
+        connectionTestButton?.setButtonText(t('settings.wordstationConnectionTest.button'));
         connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
       };
 
@@ -2146,6 +2158,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
         .setName(t('settings.wordstationConnectionTest.name'))
         .setDesc(this.wordstationConnectionTestDescription())
         .addButton((button) => {
+          connectionTestButton = button;
           const isTesting = this.wordstationConnectionTestState.kind === 'testing';
           button
             .setButtonText(isTesting
@@ -2155,34 +2168,42 @@ export class GrimoireSettingTab extends PluginSettingTab {
           button.buttonEl?.addClass?.('grimoire-wordstation-test-btn');
           button.onClick(async () => {
             if (this.wordstationConnectionTestState.kind === 'testing') return;
+            const generation = ++this.wordstationConnectionTestGeneration;
             this.wordstationConnectionTestState = { kind: 'testing' };
             button.setDisabled(true);
             button.setButtonText(t('settings.wordstationConnectionTest.testing'));
             connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
             try {
               const result = await this.plugin.testWordstationConnection?.();
+              if (generation !== this.wordstationConnectionTestGeneration) return;
+              const token = this.plugin.getStoredWordstationToken?.() ?? '';
               if (!result) {
                 this.wordstationConnectionTestState = { kind: 'idle' };
               } else if (result.ok) {
                 this.wordstationConnectionTestState = {
                   kind: 'success',
-                  targetUrl: result.targetUrl,
+                  targetUrl: sanitizeWordstationDisplayUrl(result.targetUrl),
                 };
               } else {
                 this.wordstationConnectionTestState = {
                   kind: 'error',
-                  targetUrl: result.targetUrl,
-                  message: result.message,
+                  targetUrl: sanitizeWordstationDisplayUrl(result.targetUrl),
+                  message: redactWordstationSecret(result.message, token),
                 };
               }
             } catch (error) {
+              if (generation !== this.wordstationConnectionTestGeneration) return;
+              const rawUrl = (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
+                || 'http://127.0.0.1:3840';
+              const token = this.plugin.getStoredWordstationToken?.() ?? '';
+              const rawMessage = error instanceof Error ? error.message : String(error);
               this.wordstationConnectionTestState = {
                 kind: 'error',
-                targetUrl: (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
-                  || 'http://127.0.0.1:3840',
-                message: error instanceof Error ? error.message : String(error),
+                targetUrl: sanitizeWordstationDisplayUrl(rawUrl),
+                message: redactWordstationSecret(rawMessage, token),
               };
             }
+            if (generation !== this.wordstationConnectionTestGeneration) return;
             button.setDisabled(false);
             button.setButtonText(t('settings.wordstationConnectionTest.button'));
             connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());

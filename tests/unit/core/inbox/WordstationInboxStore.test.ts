@@ -1393,5 +1393,56 @@ describe('WordstationInboxStore', () => {
       });
       expect(insecure).toMatchObject({ ok: false, code: 'INSECURE_URL' });
     });
+
+    it('rejects embedded URL credentials and omits them from connectionStatus targetUrl and reason', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: 'https://alice:supersecret@wordstation.example.com/',
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+      try {
+        expect(store.connectionStatus().targetUrl).toBe('https://wordstation.example.com');
+        expect(store.connectionStatus().targetUrl).not.toContain('alice');
+        expect(store.connectionStatus().targetUrl).not.toContain('supersecret');
+
+        await store.load();
+        const status = store.connectionStatus();
+        expect(status.state).toBe('disconnected');
+        expect(status.errorCode).toBe('INVALID_URL');
+        expect(status.targetUrl).toBe('https://wordstation.example.com');
+        expect(status.reason).toBeDefined();
+        expect(status.reason).not.toContain('alice');
+        expect(status.reason).not.toContain('supersecret');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('suppresses notifications after dispose() even when async load/resync finishes later', async () => {
+      const adapter = createDurableInMemoryVaultAdapter();
+      const storage = new VaultDurableStorage(adapter);
+      const store = new WordstationInboxStore(storage, {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        autoConnectSse: false,
+      });
+
+      const onChange = jest.fn();
+      const onRegistered = jest.fn();
+      const onDeliveryReady = jest.fn();
+      store.onChange(onChange);
+      store.onRegistered(onRegistered);
+      store.onDeliveryReady(onDeliveryReady);
+
+      const loadPromise = store.load();
+      store.dispose();
+      await loadPromise;
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onRegistered).not.toHaveBeenCalled();
+      expect(onDeliveryReady).not.toHaveBeenCalled();
+    });
   });
 });

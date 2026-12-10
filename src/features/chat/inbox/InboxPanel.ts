@@ -204,6 +204,9 @@ export class InboxPanel {
     body.empty();
     const connection = this.deps.getConnectionStatus?.() ?? null;
     const isDisconnected = connection?.backend === 'wordstation' && connection.state === 'disconnected';
+    if (!isDisconnected) {
+      this.connectionActionError = null;
+    }
     if (connection?.backend === 'wordstation') {
       this.switchedToLocalNotice = false;
     }

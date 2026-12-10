@@ -26,6 +26,7 @@ import type {
 } from './types';
 import { INBOX_LIMITS, normalizeQuestion, validateAskHumanArgs } from './validation';
 import {
+  sanitizeWordstationDisplayUrl,
   WordstationHttpClient,
   type WordstationHttpResult,
   type WordstationRequestOptions,
@@ -149,7 +150,7 @@ export class WordstationInboxStore implements InboxBackend {
   constructor(storage: DurableStorage, options: WordstationInboxStoreOptions) {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
-    this.baseUrl = options.baseUrl.trim().replace(/\/+$/, '');
+    this.baseUrl = sanitizeWordstationDisplayUrl(options.baseUrl);
     this.token = options.token;
     this.vaultName = options.vaultName;
     this.leaseOwner = options.leaseOwner ?? `grimoire-${this.newId().slice(0, 8)}`;
@@ -187,6 +188,7 @@ export class WordstationInboxStore implements InboxBackend {
 
   async load(): Promise<void> {
     await this.outbox.load();
+    if (this.disposed) return;
     this.loaded = true;
     await this.resync();
     if (!this.disposed) {
@@ -749,6 +751,7 @@ export class WordstationInboxStore implements InboxBackend {
         'GET',
         `/api/v1/items?${params.toString()}`,
       );
+      if (this.disposed) return;
       if (!listRes.ok) {
         // Server unreachable or incompatible; keep current cache.
         this.setConnectionState('disconnected', { code: listRes.code, message: listRes.message });
@@ -768,6 +771,7 @@ export class WordstationInboxStore implements InboxBackend {
       'GET',
       '/api/v1/deliveries/pending?adapter=grimoire&includeFailedAutoRetryable=true&limit=200',
     );
+    if (this.disposed) return;
     const pendingItemIds: string[] = [];
     if (pendingRes.ok) {
       for (const delivery of pendingRes.data.deliveries) {
@@ -778,6 +782,7 @@ export class WordstationInboxStore implements InboxBackend {
         });
         if (!this.cache.has(delivery.itemId)) {
           await this.refreshItemDetail(delivery.itemId);
+          if (this.disposed) return;
         } else {
           this.applyDeliverySummary(delivery.itemId, delivery);
         }
@@ -785,6 +790,7 @@ export class WordstationInboxStore implements InboxBackend {
       }
     }
 
+    if (this.disposed) return;
     this.notify();
     for (const itemId of pendingItemIds) {
       if (this.disposed) return;
@@ -821,6 +827,7 @@ export class WordstationInboxStore implements InboxBackend {
         });
       }
       await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
       this.notifyDeliveryReady(payload.itemId);
       return;
@@ -831,6 +838,7 @@ export class WordstationInboxStore implements InboxBackend {
       if (!payload || typeof payload.itemId !== 'string') return;
       const existed = this.cache.has(payload.itemId);
       const item = await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
       if (item && !existed) {
         this.notifyRegistered(item);
@@ -846,6 +854,7 @@ export class WordstationInboxStore implements InboxBackend {
       const payload = parseJsonObject<WordstationItemEvent>(message.data);
       if (!payload || typeof payload.itemId !== 'string') return;
       await this.refreshItemDetail(payload.itemId);
+      if (this.disposed) return;
       this.notify();
     }
   }
@@ -1002,6 +1011,7 @@ export class WordstationInboxStore implements InboxBackend {
     state: InboxConnectionState,
     error?: { readonly code?: string; readonly message?: string },
   ): void {
+    if (this.disposed) return;
     const nextReason = state === 'disconnected' && error?.message
       ? redactWordstationSecret(error.message, this.token)
       : undefined;
@@ -1021,6 +1031,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private notifyRegistered(item: InboxItem): void {
+    if (this.disposed) return;
     for (const listener of this.registrationListeners) {
       try {
         listener(item);
@@ -1031,6 +1042,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private notifyDeliveryReady(itemId: string): void {
+    if (this.disposed) return;
     for (const listener of this.deliveryReadyListeners) {
       try {
         listener(itemId);
@@ -1041,6 +1053,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   private notify(): void {
+    if (this.disposed) return;
     for (const listener of this.listeners) {
       try {
         listener();
