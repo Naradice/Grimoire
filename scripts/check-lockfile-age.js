@@ -6,6 +6,11 @@ const DEFAULT_CONCURRENCY = 8;
 const DEFAULT_RETRIES = 2;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_EXCEPTION_POLICY = 'lockfile-age-exceptions.json';
+// Git dependencies that are allowed without a registry publication time: only
+// the project's own repositories, and only when the lockfile pins a full commit
+// (a tag or branch could move under the lock). `.npmrc` `allow-git=root` keeps
+// them to the ones package.json names.
+const PINNED_GIT_DEPENDENCY = /^git\+(?:ssh:\/\/git@|https:\/\/)github\.com\/Naradice\/[A-Za-z0-9._-]+\.git#[0-9a-f]{40}$/;
 
 async function validateLockfileAge(lockfile, npmrc, options = {}) {
   if (lockfile.lockfileVersion !== 3 || !lockfile.packages || typeof lockfile.packages !== 'object') {
@@ -89,6 +94,7 @@ function collectLockedRegistryPackages(lockfile) {
   for (const [path, entry] of Object.entries(lockfile.packages)) {
     if (path === '') continue;
     if (entry?.link === true || (typeof entry?.resolved === 'string' && entry.resolved.startsWith('file:'))) continue;
+    if (typeof entry?.resolved === 'string' && PINNED_GIT_DEPENDENCY.test(entry.resolved)) continue;
 
     const name = entry?.name ?? packageNameFromLockfilePath(path);
     if (typeof name !== 'string' || typeof entry?.version !== 'string') {
