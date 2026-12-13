@@ -172,7 +172,12 @@ impl Runs {
         let item = question(&tx, thread, &id)?;
         let event = events::append(
             &tx, "inbox_question_created", thread, &run.run.id,
-            json!({ "externalId": id, "revision": item.revision, "status": item.status }),
+            json!({
+                "externalId": id,
+                "question": item.question,
+                "revision": item.revision,
+                "status": item.status,
+            }),
         )?;
         self.commit_with_event(tx, event)?;
         Ok((true, item))
@@ -212,7 +217,13 @@ impl Runs {
         let intent = delivery::enqueue(&tx, thread, "inbox_answered", id, backend)?;
         let event = events::append(
             &tx, "inbox_answer_accepted", thread, &run.run.id,
-            json!({ "externalId": id, "revision": accepted.revision, "deliveryId": intent }),
+            json!({
+                "externalId": id,
+                "answer": accepted.answer,
+                "revision": accepted.revision,
+                "status": accepted.status,
+                "deliveryId": intent,
+            }),
         )?;
         self.commit_with_event(tx, event)?;
         Ok(accepted)
@@ -275,7 +286,13 @@ impl Runs {
             )?;
             let event = events::append(
                 &tx, "thread_delivery_received", &intent.thread_id, &run_id,
-                json!({ "deliveryId": intent.id, "kind": intent.kind, "subjectId": intent.subject_id }),
+                json!({
+                    "deliveryId": intent.id,
+                    "kind": intent.kind,
+                    "subjectId": intent.subject_id,
+                    "backend": intent.backend,
+                    "status": status,
+                }),
             )?;
             self.commit_with_event(tx, event)?;
         } else {

@@ -95,7 +95,16 @@ pub(crate) fn validate_executable_path(path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-fn is_safe_file(path: &Path) -> bool {
+pub(crate) fn resolve_isolated_vault_root() -> Option<PathBuf> {
+    if let Some(configured) = env::var_os("GRIMOIRE_CORE_VAULT_ROOT") {
+        return validate_isolated_work_dir(&PathBuf::from(configured));
+    }
+    let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+    let default_vault = local_app_data.join("Grimoire-next-dev").join("vault");
+    validate_isolated_work_dir(&default_vault)
+}
+
+pub(crate) fn is_safe_file(path: &Path) -> bool {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             metadata.is_file()
@@ -145,7 +154,20 @@ fn is_local_absolute(path: &Path) -> bool {
     path.is_absolute() && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
 }
 
-fn matches_canonical_path(path: &Path) -> bool {
+#[cfg(windows)]
+pub(crate) fn is_valid_relative_component(component: &str) -> bool {
+    is_windows_component(component)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_valid_relative_component(component: &str) -> bool {
+    !component.is_empty()
+        && component != "."
+        && component != ".."
+        && !component.contains(['/', '\0'])
+}
+
+pub(crate) fn matches_canonical_path(path: &Path) -> bool {
     fs::canonicalize(path).is_ok_and(|canonical| {
         #[cfg(windows)]
         return canonical
@@ -159,7 +181,7 @@ fn matches_canonical_path(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -167,7 +189,7 @@ fn is_link(metadata: &Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     metadata.is_symlink()
 }
 

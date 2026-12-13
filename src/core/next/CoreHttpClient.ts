@@ -13,6 +13,91 @@ export type CoreRunStatus =
 
 export type CorePermissionMode = 'read_only' | 'workspace_write' | 'approval_required';
 
+export type CoreProtocolFamily = 'acp' | 'sdk_stream' | 'app_server' | 'cli_ndjson';
+
+export interface CoreProviderCapabilities {
+  protocol: CoreProtocolFamily;
+  authVerified: boolean;
+  supportsCancel: boolean;
+  sessionIsolation: boolean;
+  supportsResume: boolean;
+  allowedPermissionModes: CorePermissionMode[];
+}
+
+export interface CoreProviderDescriptor {
+  id: string;
+  protocolFamily: CoreProtocolFamily;
+  verified: boolean;
+  capabilities: CoreProviderCapabilities;
+  fallbackRoute: string;
+}
+
+export interface CoreProvidersResponse {
+  providers: CoreProviderDescriptor[];
+}
+
+export interface CoreKnowledgeNote {
+  path: string;
+  content: string;
+  revision: string;
+}
+
+export interface CoreWriteKnowledgeNoteInput {
+  path: string;
+  content: string;
+  expectedRevision: string | null;
+}
+
+export interface CoreAskInboxInput {
+  operationId: string;
+  question: string;
+}
+
+export interface CoreAnswerInboxInput {
+  operationId: string;
+  expectedRevision: number;
+  answer: string;
+}
+
+export interface CoreLegacyRunImport {
+  id: string;
+  status?: CoreRunStatus;
+  providerId?: string;
+  sessionId?: string;
+  permissionMode?: string;
+  errorMessage?: string;
+  outputText?: string;
+}
+
+export interface CoreLegacyThreadImport {
+  id: string;
+  parentThreadId?: string;
+  runs?: CoreLegacyRunImport[];
+}
+
+export interface CoreLegacyInboxImport {
+  externalId: string;
+  threadId: string;
+  question: string;
+  answer?: string;
+  revision?: number;
+  status?: 'open' | 'answered';
+}
+
+export interface CoreMigrationImportInput {
+  threads?: CoreLegacyThreadImport[];
+  inbox?: CoreLegacyInboxImport[];
+}
+
+export interface CoreMigrationImportSummary {
+  threadsImported: number;
+  threadsSkipped: number;
+  runsImported: number;
+  runsSkipped: number;
+  inboxImported: number;
+  inboxSkipped: number;
+}
+
 export interface CoreHealthResponse {
   status: string;
 }
@@ -361,6 +446,11 @@ export class CoreHttpClient {
     return this.requestJson<CoreSnapshot>('GET', '/snapshot');
   }
 
+  async listProviders(): Promise<CoreProviderDescriptor[]> {
+    const response = await this.requestJson<CoreProvidersResponse>('GET', '/providers');
+    return response.providers;
+  }
+
   async createThread(input?: CoreCreateThreadInput): Promise<CoreThread> {
     const body = input?.threadId !== undefined ? { threadId: input.threadId } : undefined;
     return this.requestJson<CoreThread>('POST', '/threads', body);
@@ -399,12 +489,123 @@ export class CoreHttpClient {
     return this.requestJson<CoreCatchUpResponse>('GET', `/events?cursor=${cursor}`);
   }
 
+  async spawnChild(parentThreadId: string, operationId: string): Promise<CoreThreadRun> {
+    const encodedParent = assertNonEmptyPathSegment(parentThreadId, 'parentThreadId');
+    return this.requestJson<CoreThreadRun>(
+      'POST',
+      `/fixtures/threads/${encodedParent}/children`,
+      { operationId },
+    );
+  }
+
+  async advanceChild(parentThreadId: string, runId: string): Promise<CoreRunState> {
+    const encodedParent = assertNonEmptyPathSegment(parentThreadId, 'parentThreadId');
+    const encodedRun = assertNonEmptyPathSegment(runId, 'runId');
+    return this.requestJson<CoreRunState>(
+      'POST',
+      `/fixtures/threads/${encodedParent}/children/${encodedRun}/advance`,
+    );
+  }
+
+  async completeChild(
+    parentThreadId: string,
+    runId: string,
+    operationId: string,
+  ): Promise<CoreRunState> {
+    const encodedParent = assertNonEmptyPathSegment(parentThreadId, 'parentThreadId');
+    const encodedRun = assertNonEmptyPathSegment(runId, 'runId');
+    return this.requestJson<CoreRunState>(
+      'POST',
+      `/fixtures/threads/${encodedParent}/children/${encodedRun}/complete`,
+      { operationId },
+    );
+  }
+
+  async listDeliveries(threadId: string): Promise<CoreDeliveryIntent[]> {
+    const encodedThread = assertNonEmptyPathSegment(threadId, 'threadId');
+    return this.requestJson<CoreDeliveryIntent[]>(
+      'GET',
+      `/fixtures/threads/${encodedThread}/deliveries`,
+    );
+  }
+
+  async createInboxQuestion(
+    threadId: string,
+    input: CoreAskInboxInput,
+  ): Promise<CoreInboxQuestion> {
+    const encodedThread = assertNonEmptyPathSegment(threadId, 'threadId');
+    return this.requestJson<CoreInboxQuestion>(
+      'POST',
+      `/fixtures/threads/${encodedThread}/inbox`,
+      {
+        operationId: input.operationId,
+        question: input.question,
+      },
+    );
+  }
+
+  async listInboxQuestions(threadId: string): Promise<CoreInboxQuestion[]> {
+    const encodedThread = assertNonEmptyPathSegment(threadId, 'threadId');
+    return this.requestJson<CoreInboxQuestion[]>(
+      'GET',
+      `/fixtures/threads/${encodedThread}/inbox`,
+    );
+  }
+
+  async answerInboxQuestion(
+    threadId: string,
+    externalId: string,
+    input: CoreAnswerInboxInput,
+  ): Promise<CoreInboxQuestion> {
+    const encodedThread = assertNonEmptyPathSegment(threadId, 'threadId');
+    const encodedId = assertNonEmptyPathSegment(externalId, 'externalId');
+    return this.requestJson<CoreInboxQuestion>(
+      'POST',
+      `/fixtures/threads/${encodedThread}/inbox/${encodedId}/answer`,
+      {
+        operationId: input.operationId,
+        expectedRevision: input.expectedRevision,
+        answer: input.answer,
+      },
+    );
+  }
+
+  async readKnowledgeNote(notePath: string): Promise<CoreKnowledgeNote> {
+    if (typeof notePath !== 'string' || notePath.trim().length === 0) {
+      throw new Error('notePath must be a non-empty string.');
+    }
+    return this.requestJson<CoreKnowledgeNote>(
+      'GET',
+      `/knowledge/notes?path=${encodeURIComponent(notePath)}`,
+    );
+  }
+
+  async writeKnowledgeNote(input: CoreWriteKnowledgeNoteInput): Promise<CoreKnowledgeNote> {
+    if (typeof input.path !== 'string' || input.path.trim().length === 0) {
+      throw new Error('note path must be a non-empty string.');
+    }
+    return this.requestJson<CoreKnowledgeNote>('PUT', '/knowledge/notes', {
+      path: input.path,
+      content: input.content,
+      expectedRevision: input.expectedRevision,
+    });
+  }
+
+  async importLegacyData(
+    input: CoreMigrationImportInput,
+  ): Promise<CoreMigrationImportSummary> {
+    return this.requestJson<CoreMigrationImportSummary>('POST', '/migration/import', {
+      threads: input.threads ?? [],
+      inbox: input.inbox ?? [],
+    });
+  }
+
   async shutdown(): Promise<CoreHealthResponse> {
     return this.requestJson<CoreHealthResponse>('POST', '/admin/shutdown');
   }
 
   private async requestJson<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     route: string,
     body?: unknown,
   ): Promise<T> {
@@ -460,10 +661,15 @@ export class CoreHttpClient {
     rawText: string,
   ): CoreHttpError {
     if (status === 410 && isResyncRequiredBody(parsed)) {
+      const safeReason = this.sanitizeMessage(parsed.reason);
+      const safeResync: CoreResyncRequired = {
+        ...parsed,
+        reason: safeReason,
+      };
       return new CoreHttpError(
-        `Core event cursor requires resync (${parsed.reason}).`,
+        `Core event cursor requires resync (${safeReason}).`,
         status,
-        { code: parsed.error, resync: parsed },
+        { code: this.sanitizeMessage(parsed.error), resync: safeResync },
       );
     }
 

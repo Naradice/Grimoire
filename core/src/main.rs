@@ -1,6 +1,9 @@
 mod database_path;
 mod delivery;
 mod events;
+mod knowledge;
+mod knowledge_http;
+mod migration;
 mod process_ownership;
 mod provider;
 mod provider_acp;
@@ -38,6 +41,7 @@ use runs::{RunState, Runs, Snapshot, ThreadRun};
 struct AppState {
     token: String,
     runs: Runs,
+    knowledge: knowledge::KnowledgeStore,
     processes: ProcessRegistry,
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
@@ -128,6 +132,7 @@ async fn serve() -> Result<(), &'static str> {
     let state = Arc::new(AppState {
         token,
         runs,
+        knowledge: knowledge::KnowledgeStore::new(),
         processes: ProcessRegistry::new(),
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
@@ -158,6 +163,8 @@ async fn serve() -> Result<(), &'static str> {
         .route("/admin/shutdown", post(shutdown))
         .merge(provider_http::routes())
         .merge(workflow_http::routes())
+        .merge(knowledge_http::routes())
+        .merge(migration::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state.clone());
 

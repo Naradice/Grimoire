@@ -2513,3 +2513,274 @@ fn real_acp_cli_registration_validates_env_and_isolated_work_dir() {
 
     stop_core(&mut child, address);
 }
+
+#[test]
+fn knowledge_notes_read_conditional_write_conflict_is_nondestructive_and_requires_auth() {
+    let (directory, db) = workflow_fixture();
+    let vault_dir = directory.0.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(&vault_dir).unwrap();
+    let (mut core, address) = start_core(&directory, &db);
+
+    // 1. Unauthenticated requests are rejected with 401.
+    let (status, _) = request(address, "GET", "/knowledge/notes?path=notes/hello.md", None);
+    assert_eq!(status, 401);
+    let (status, _) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(WRONG_TOKEN),
+        Some(json!({ "path": "notes/hello.md", "content": "# Hi", "expectedRevision": null })),
+    );
+    assert_eq!(status, 401);
+
+    // 2. Reading a missing note returns 404.
+    let (status, body) = call(address, "GET", "/knowledge/notes?path=notes/hello.md");
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "note_not_found");
+
+    // 3. Updating a missing note with a non-null expectedRevision returns 409 and does not create it.
+    let (status, body) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({
+            "path": "notes/hello.md",
+            "content": "# Should Not Create",
+            "expectedRevision": "deadbeef"
+        })),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "revision_conflict");
+    assert!(body["currentRevision"].is_null());
+    assert!(!vault_dir.join("notes").join("hello.md").exists());
+
+    // 4. Creating a new note with expectedRevision: null succeeds (201) with deterministic SHA-256 revision.
+    let (status, created) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({
+            "path": "notes/hello.md",
+            "content": "# Hello\nVersion 1\n",
+            "expectedRevision": null
+        })),
+    );
+    assert_eq!(status, 201);
+    assert_eq!(created["path"], "notes/hello.md");
+    assert_eq!(created["content"], "# Hello\nVersion 1\n");
+    let rev1 = created["revision"].as_str().unwrap().to_owned();
+    assert_eq!(rev1.len(), 64);
+
+    // 5. Reading returns exact content and matching revision.
+    let (status, read_back) = call(address, "GET", "/knowledge/notes?path=notes%2Fhello.md");
+    assert_eq!(status, 200);
+    assert_eq!(read_back["content"], "# Hello\nVersion 1\n");
+    assert_eq!(read_back["revision"], rev1);
+
+    // 6. Creating over existing note with expectedRevision: null returns 409 and leaves file untouched.
+    let (status, conflict) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({
+            "path": "notes/hello.md",
+            "content": "# Overwrite Attempt",
+            "expectedRevision": null
+        })),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(conflict["currentRevision"], rev1);
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("notes").join("hello.md")).unwrap(),
+        "# Hello\nVersion 1\n"
+    );
+
+    // 7. Conditional update with matching revision succeeds (200) and advances revision.
+    let (status, updated) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({
+            "path": "notes/hello.md",
+            "content": "# Hello\nVersion 2\n",
+            "expectedRevision": rev1
+        })),
+    );
+    assert_eq!(status, 200);
+    let rev2 = updated["revision"].as_str().unwrap().to_owned();
+    assert_ne!(rev2, rev1);
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("notes").join("hello.md")).unwrap(),
+        "# Hello\nVersion 2\n"
+    );
+
+    // 8. Stale expectedRevision is rejected with 409 Conflict and file remains intact.
+    let (status, stale) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({
+            "path": "notes/hello.md",
+            "content": "# Stale Write",
+            "expectedRevision": rev1
+        })),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(stale["error"], "revision_conflict");
+    assert_eq!(stale["currentRevision"], rev2);
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("notes").join("hello.md")).unwrap(),
+        "# Hello\nVersion 2\n"
+    );
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn knowledge_notes_rejects_outside_vault_traversal_links_and_non_markdown() {
+    let (directory, db) = workflow_fixture();
+    let vault_dir = directory.0.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(&vault_dir).unwrap();
+    let outside_note = directory.0.join("secret-outside.md");
+    fs::write(&outside_note, "outside secret").unwrap();
+    let hardlink_note = vault_dir.join("hardlinked.md");
+    fs::hard_link(&outside_note, &hardlink_note).unwrap();
+
+    let (mut core, address) = start_core(&directory, &db);
+
+    for bad_path in [
+        "../secret-outside.md",
+        "sub/../../secret-outside.md",
+        "/abs.md",
+        "C:/abs.md",
+    ] {
+        let query = format!("/knowledge/notes?path={bad_path}");
+        let (get_status, _) = call(address, "GET", &query);
+        assert!(get_status == 400 || get_status == 403, "GET {bad_path} got {get_status}");
+
+        let (put_status, _) = request_with_body(
+            address,
+            "PUT",
+            "/knowledge/notes",
+            Some(TOKEN),
+            Some(json!({ "path": bad_path, "content": "x", "expectedRevision": null })),
+        );
+        assert!(put_status == 400 || put_status == 403, "PUT {bad_path} got {put_status}");
+    }
+
+    // Non-markdown extensions rejected with 400.
+    for non_md in ["notes/config.json", "notes/script.txt", "notes/.md"] {
+        let (put_status, _) = request_with_body(
+            address,
+            "PUT",
+            "/knowledge/notes",
+            Some(TOKEN),
+            Some(json!({ "path": non_md, "content": "x", "expectedRevision": null })),
+        );
+        assert_eq!(put_status, 400, "PUT {non_md} should be 400");
+    }
+
+    // Hardlink inside vault is rejected with 403 and outside file stays untouched.
+    let (get_hl, _) = call(address, "GET", "/knowledge/notes?path=hardlinked.md");
+    assert_eq!(get_hl, 403);
+    let (put_hl, _) = request_with_body(
+        address,
+        "PUT",
+        "/knowledge/notes",
+        Some(TOKEN),
+        Some(json!({ "path": "hardlinked.md", "content": "tampered", "expectedRevision": null })),
+    );
+    assert_eq!(put_hl, 403);
+    assert_eq!(fs::read_to_string(&outside_note).unwrap(), "outside secret");
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn migration_import_is_idempotent_across_repeated_runs_and_requires_auth() {
+    let (directory, db_path) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db_path);
+
+    let payload = json!({
+        "threads": [
+            {
+                "id": "legacy-child-1",
+                "parentThreadId": "legacy-parent-1",
+                "runs": [
+                    {
+                        "id": "legacy-child-run-1",
+                        "status": "completed",
+                        "providerId": "acp-synthetic",
+                        "sessionId": "sess-child-1",
+                        "outputText": "child done"
+                    }
+                ]
+            },
+            {
+                "id": "legacy-parent-1",
+                "runs": [
+                    {
+                        "id": "legacy-parent-run-1",
+                        "status": "completed",
+                        "providerId": "acp-synthetic",
+                        "sessionId": "sess-parent-1",
+                        "outputText": "parent done"
+                    }
+                ]
+            }
+        ],
+        "inbox": [
+            {
+                "externalId": "legacy-q-1",
+                "threadId": "legacy-parent-1",
+                "question": "Approve deployment?",
+                "answer": "Approved",
+                "revision": 2,
+                "status": "answered"
+            },
+            {
+                "externalId": "legacy-q-2",
+                "threadId": "legacy-parent-1",
+                "question": "Next milestone?",
+                "status": "open"
+            }
+        ]
+    });
+
+    // Unauthenticated import is rejected with 401.
+    let (unauth_status, _) =
+        request_with_body(address, "POST", "/migration/import", None, Some(payload.clone()));
+    assert_eq!(unauth_status, 401);
+
+    // First import inserts all records.
+    let (status1, first) = post(address, "/migration/import", payload.clone());
+    assert_eq!(status1, 200);
+    assert_eq!(first["threadsImported"], 2);
+    assert_eq!(first["threadsSkipped"], 0);
+    assert_eq!(first["runsImported"], 2);
+    assert_eq!(first["runsSkipped"], 0);
+    assert_eq!(first["inboxImported"], 2);
+    assert_eq!(first["inboxSkipped"], 0);
+
+    // Second import with identical data produces zero duplicates.
+    let (status2, second) = post(address, "/migration/import", payload);
+    assert_eq!(status2, 200);
+    assert_eq!(second["threadsImported"], 0);
+    assert_eq!(second["threadsSkipped"], 2);
+    assert_eq!(second["runsImported"], 0);
+    assert_eq!(second["runsSkipped"], 2);
+    assert_eq!(second["inboxImported"], 0);
+    assert_eq!(second["inboxSkipped"], 2);
+
+    let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM threads WHERE id LIKE 'legacy-%'"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM runs WHERE id LIKE 'legacy-%'"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM local_inbox WHERE external_id LIKE 'legacy-%'"), 2);
+
+    stop_core(&mut core, address);
+}

@@ -526,4 +526,250 @@ describe('CoreClientSession projection and disconnect/reconnect', () => {
     unsubscribe();
     session.disconnect();
   });
+
+  it('projects run_failed events and prevents duplicate output when getRun() races with deltas', async () => {
+    const sse = createControlledSseResponse();
+    const fetchMock: jest.MockedFunction<typeof fetch> = jest.fn(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse({ status: 'ready' });
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({
+          threads: [{ id: 'thread-r' }],
+          runs: [{ id: 'run-r', threadId: 'thread-r', status: 'running', providerId: 'acp-synthetic' }],
+          watermark: 1,
+          minRetainedSeq: 1,
+        });
+      }
+      if (url.includes('/events/stream')) {
+        return sse.response;
+      }
+      if (url.endsWith('/runs/run-r')) {
+        return jsonResponse({
+          thread: { id: 'thread-r' },
+          run: { id: 'run-r', threadId: 'thread-r', providerId: 'acp-synthetic', outputText: 'hello ' },
+          status: 'running',
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    });
+
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+    await session.connect();
+
+    // getRun() returns output ahead of the SSE stream watermark.
+    await session.getRun('run-r');
+    expect(session.getState().outputByRunId['run-r']).toBe('hello ');
+
+    // SSE stream now delivers the same delta ('hello ') and a subsequent delta ('world').
+    sse.push(formatSseEvent({
+      seq: 2,
+      eventType: 'run_output_delta',
+      threadId: 'thread-r',
+      runId: 'run-r',
+      payload: { delta: 'hello ' },
+      createdAtMs: 2,
+    }));
+    sse.push(formatSseEvent({
+      seq: 3,
+      eventType: 'run_output_delta',
+      threadId: 'thread-r',
+      runId: 'run-r',
+      payload: { delta: 'world' },
+      createdAtMs: 3,
+    }));
+    sse.push(formatSseEvent({
+      seq: 4,
+      eventType: 'run_failed',
+      threadId: 'thread-r',
+      runId: 'run-r',
+      payload: {
+        status: 'failed',
+        providerId: 'acp-synthetic',
+        failureKind: 'core_restarted_before_completion',
+        error: 'core_restarted_before_completion',
+      },
+      createdAtMs: 4,
+    }));
+    await flushMicrotasks();
+
+    const state = session.getState();
+    expect(state.outputByRunId['run-r']).toBe('hello world');
+    expect(state.runs['run-r']).toMatchObject({
+      status: 'failed',
+      errorMessage: 'core_restarted_before_completion',
+      outputText: 'hello world',
+    });
+
+    session.disconnect();
+  });
+
+  it('sanitizes token in 410 resync_required reason', async () => {
+    const fetchMock: jest.MockedFunction<typeof fetch> = jest.fn(async (_input) =>
+      jsonResponse(
+        {
+          error: 'resync_required',
+          reason: `cursor_pruned:${TEST_TOKEN}`,
+          watermark: 10,
+          minRetainedSeq: 5,
+        },
+        410,
+      ));
+
+    const client = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+
+    let caught: unknown = null;
+    try {
+      await client.getEvents(1);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CoreHttpError);
+    const httpError = caught as CoreHttpError;
+    expect(httpError.status).toBe(410);
+    expect(httpError.message).not.toContain(TEST_TOKEN);
+    expect(httpError.message).toContain('[redacted]');
+    expect(httpError.resync?.reason).not.toContain(TEST_TOKEN);
+    expect(httpError.resync?.reason).toContain('[redacted]');
+  });
+
+  it('supports listProviders, Inbox, Knowledge, and parent/child APIs via CoreClientSession', async () => {
+    const sse = createControlledSseResponse();
+    const fetchMock: jest.MockedFunction<typeof fetch> = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse({ status: 'ready' });
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({
+          threads: [{ id: 'synthetic-thread' }],
+          runs: [{ id: 'synthetic-run', threadId: 'synthetic-thread', status: 'running' }],
+          inbox: [],
+          deliveries: [],
+          watermark: 1,
+          minRetainedSeq: 1,
+        });
+      }
+      if (url.includes('/events/stream')) {
+        return sse.response;
+      }
+      if (url.endsWith('/providers') && method === 'GET') {
+        return jsonResponse({
+          providers: [
+            {
+              id: 'acp-synthetic',
+              protocolFamily: 'acp',
+              verified: true,
+              capabilities: {
+                protocol: 'acp',
+                authVerified: true,
+                supportsCancel: true,
+                sessionIsolation: true,
+                supportsResume: true,
+                allowedPermissionModes: ['read_only', 'workspace_write'],
+              },
+              fallbackRoute: 'none',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/fixtures/threads/synthetic-thread/inbox') && method === 'POST') {
+        return jsonResponse({
+          externalId: 'local-q-1',
+          threadId: 'synthetic-thread',
+          question: 'Proceed?',
+          answer: null,
+          revision: 1,
+          status: 'open',
+        }, 201);
+      }
+      if (url.endsWith('/fixtures/threads/synthetic-thread/inbox/local-q-1/answer') && method === 'POST') {
+        return jsonResponse({
+          externalId: 'local-q-1',
+          threadId: 'synthetic-thread',
+          question: 'Proceed?',
+          answer: 'Yes',
+          revision: 2,
+          status: 'answered',
+        });
+      }
+      if (url.includes('/knowledge/notes?path=notes%2Fplan.md') && method === 'GET') {
+        return jsonResponse({
+          path: 'notes/plan.md',
+          content: '# Plan',
+          revision: 'rev-1',
+        });
+      }
+      if (url.endsWith('/knowledge/notes') && method === 'PUT') {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { expectedRevision?: string | null };
+        if (body.expectedRevision === 'stale-rev') {
+          return jsonResponse({ error: 'revision_conflict', currentRevision: 'rev-1' }, 409);
+        }
+        return jsonResponse({
+          path: 'notes/plan.md',
+          content: '# Plan v2',
+          revision: 'rev-2',
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    });
+
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+    await session.connect();
+
+    const providers = await session.listProviders();
+    expect(providers).toHaveLength(1);
+    expect(providers[0]?.id).toBe('acp-synthetic');
+
+    const asked = await session.createInboxQuestion('synthetic-thread', {
+      operationId: 'ask-1',
+      question: 'Proceed?',
+    });
+    expect(asked.externalId).toBe('local-q-1');
+    expect(session.getState().inbox['local-q-1']?.status).toBe('open');
+
+    const answered = await session.answerInboxQuestion('synthetic-thread', 'local-q-1', {
+      operationId: 'ans-1',
+      expectedRevision: 1,
+      answer: 'Yes',
+    });
+    expect(answered.status).toBe('answered');
+    expect(session.getState().inbox['local-q-1']?.answer).toBe('Yes');
+
+    const note = await session.readKnowledgeNote('notes/plan.md');
+    expect(note.revision).toBe('rev-1');
+
+    const updated = await session.writeKnowledgeNote({
+      path: 'notes/plan.md',
+      content: '# Plan v2',
+      expectedRevision: 'rev-1',
+    });
+    expect(updated.revision).toBe('rev-2');
+
+    await expect(
+      session.writeKnowledgeNote({
+        path: 'notes/plan.md',
+        content: '# Stale',
+        expectedRevision: 'stale-rev',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'revision_conflict' });
+
+    session.disconnect();
+  });
 });

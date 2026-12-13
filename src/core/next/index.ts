@@ -14,6 +14,8 @@ export type {
 } from './CoreEventStreamClient';
 export { CoreEventStreamClient, SseFrameParser } from './CoreEventStreamClient';
 export type {
+  CoreAnswerInboxInput,
+  CoreAskInboxInput,
   CoreCatchUpResponse,
   CoreCreateThreadInput,
   CoreDeliveryIntent,
@@ -22,7 +24,17 @@ export type {
   CoreHealthResponse,
   CoreHttpClientOptions,
   CoreInboxQuestion,
+  CoreKnowledgeNote,
+  CoreLegacyInboxImport,
+  CoreLegacyRunImport,
+  CoreLegacyThreadImport,
+  CoreMigrationImportInput,
+  CoreMigrationImportSummary,
   CorePermissionMode,
+  CoreProtocolFamily,
+  CoreProviderCapabilities,
+  CoreProviderDescriptor,
+  CoreProvidersResponse,
   CoreResyncRequired,
   CoreRun,
   CoreRunState,
@@ -31,6 +43,7 @@ export type {
   CoreStartRunInput,
   CoreThread,
   CoreThreadRun,
+  CoreWriteKnowledgeNoteInput,
 } from './CoreHttpClient';
 export {
   CoreHttpClient,
