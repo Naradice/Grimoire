@@ -222,6 +222,12 @@ function onMessage(message) {
   }
 }
 
+// An everyday Core uses the person's own Claude settings, MCP servers and skills.
+// Read-only stays closed to them: an allow rule of theirs would answer for it.
+function ownSettings() {
+  return process.env.GRIMOIRE_CLAUDE_USER_SETTINGS === '1' && permissionMode !== 'read_only';
+}
+
 function start(turn) {
   permissionMode = turn.permissionMode;
   sdk = query({
@@ -232,13 +238,16 @@ function start(turn) {
       resume: turn.resumeSessionId ?? undefined,
       model: turn.model ?? undefined,
       includePartialMessages: true,
-      settingSources: [],
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: projectInstructions(process.cwd()) },
+      settingSources: ownSettings() ? ['user', 'project', 'local'] : [],
+      // Loaded settings bring CLAUDE.md with them.
+      systemPrompt: ownSettings()
+        ? { type: 'preset', preset: 'claude_code' }
+        : { type: 'preset', preset: 'claude_code', append: projectInstructions(process.cwd()) },
       tools: permissionMode === 'read_only'
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
         : { type: 'preset', preset: 'claude_code' },
       mcpServers: turn.mcpServers ?? {},
-      strictMcpConfig: true,
+      strictMcpConfig: !ownSettings(),
       permissionMode: SDK_MODES[permissionMode],
       canUseTool: decide,
     },

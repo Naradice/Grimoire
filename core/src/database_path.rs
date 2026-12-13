@@ -3,6 +3,24 @@ use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+/// The vault an operational Core serves. Unset, Core is the development build and
+/// keeps to `Grimoire-next-dev`, its vault and its own provider homes.
+pub(crate) fn operational_vault() -> Option<PathBuf> {
+    env::var_os("GRIMOIRE_CORE_OPERATIONAL_VAULT").map(PathBuf::from)
+}
+
+/// The folder of LOCALAPPDATA that holds this Core's data.
+fn root_name() -> &'static str {
+    if operational_vault().is_some() { "Grimoire-ops" } else { "Grimoire-next-dev" }
+}
+
+/// The operational vault itself, and nothing else. Its own attributes are not
+/// inspected: a synchronised folder such as Dropbox is a reparse point.
+fn validate_operational_vault(path: &Path) -> Option<PathBuf> {
+    let vault = operational_vault()?;
+    (is_local_absolute(&vault) && vault.is_dir() && path == vault).then_some(vault)
+}
+
 pub(crate) fn fixture_path() -> Option<PathBuf> {
     let path = PathBuf::from(env::var_os("GRIMOIRE_CORE_DB_PATH")?);
     let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA")?);
@@ -10,7 +28,7 @@ pub(crate) fn fixture_path() -> Option<PathBuf> {
         return None;
     }
 
-    let directory = local_app_data.join("Grimoire-next-dev").join("db");
+    let directory = local_app_data.join(root_name()).join("db");
     let parent = path.parent()?;
     if parent.as_os_str() != directory.as_os_str() {
         return None;
@@ -45,6 +63,9 @@ pub(crate) fn validate_isolated_work_dir(path: &Path) -> Option<PathBuf> {
 
 /// Where providers may work: the isolated vault, or a development checkout under `workspaces`.
 pub(crate) fn validate_provider_work_dir(path: &Path) -> Option<PathBuf> {
+    if operational_vault().is_some() {
+        return validate_operational_vault(path);
+    }
     if let Some(directory) = validate_isolated_dir(path, "vault") {
         return Some(directory);
     }
@@ -118,6 +139,9 @@ pub(crate) fn validate_executable_path(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn resolve_isolated_vault_root() -> Option<PathBuf> {
+    if let Some(vault) = operational_vault() {
+        return validate_operational_vault(&vault);
+    }
     if let Some(configured) = env::var_os("GRIMOIRE_CORE_VAULT_ROOT") {
         return validate_isolated_work_dir(&PathBuf::from(configured));
     }

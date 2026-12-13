@@ -109,4 +109,12 @@ describe('CoreProcess', () => {
     expect(command.env).toEqual({ PATH: 'p', CARGO_TARGET_DIR: 'mine' });
     expect(command.args).toEqual([path.join('w', 'scripts', 'next-dev-core.cjs'), '--workspace', '--work-dir', 'd']);
   });
+
+  it('runs the launcher the settings name', () => {
+    const command = coreLaunchCommand(
+      { node: 'node', worktree: 'w', script: 'scripts/core-ops.cjs', env: {} }, {},
+    );
+
+    expect(command.args).toEqual([path.join('w', 'scripts', 'core-ops.cjs'), '--workspace']);
+  });
 });

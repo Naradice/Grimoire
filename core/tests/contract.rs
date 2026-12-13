@@ -4736,3 +4736,36 @@ fn cancelling_an_acp_turn_keeps_the_session_and_stopping_a_task_ends_it() {
     wait_until_process_exits(answering_pid(&first));
     stop_core(&mut core, address);
 }
+
+#[test]
+fn an_operational_core_keeps_its_own_data_and_works_only_in_the_named_vault() {
+    let (directory, dev_db) = workflow_fixture();
+    let db_dir = directory.0.join("Grimoire-ops").join("db");
+    fs::create_dir_all(&db_dir).unwrap();
+    let db = db_dir.join("core.sqlite3");
+    let vault = directory.0.join("notebooks");
+    let other = directory.0.join("other");
+    fs::create_dir_all(&vault).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let test_exe = env!("CARGO_BIN_EXE_grimoire-core");
+    // The person's own Codex login: no dedicated home is named.
+    let operational = |db: &Path, work_dir: &Path| {
+        let mut command = directory.command("127.0.0.1:0");
+        command
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", db)
+            .env("GRIMOIRE_CORE_OPERATIONAL_VAULT", &vault)
+            .env("GRIMOIRE_CORE_WORK_DIR", work_dir)
+            .env("GRIMOIRE_CORE_CODEX_BIN", test_exe)
+            .env_remove("CODEX_HOME");
+        command
+    };
+
+    assert!(!operational(&db, &other).output().unwrap().status.success());
+    assert!(!operational(&dev_db, &vault).output().unwrap().status.success());
+
+    let (_core, address) = spawn_core(operational(&db, &vault), &db);
+    let (status, body) = request(address, "GET", "/providers", Some(TOKEN));
+    assert_eq!(status, 200);
+    assert!(body.to_string().contains("codex"), "{body}");
+}
