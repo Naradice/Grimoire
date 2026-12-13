@@ -1756,6 +1756,8 @@ export class StreamController {
   // ============================================
 
   private static readonly SILENT_TURN_DELAY_MS = 10_000;
+  /** How long a turn may start with nothing on screen saying that it has. */
+  private static readonly BLANK_TURN_DELAY_MS = 1_000;
 
   /** Starts the per-tab heartbeat that acknowledges a provider's silent turn. */
   startTurnSilenceIndicator(providerId: ProviderId): void {
@@ -1768,7 +1770,7 @@ export class StreamController {
     this.silentTurnProviderId = providerId;
     this.silentTurnPaused = false;
     this.silentTurnStartedAt = Date.now();
-    this.scheduleSilenceCheck();
+    this.scheduleSilenceCheck(StreamController.BLANK_TURN_DELAY_MS);
   }
 
   /** Resets the heartbeat when any raw provider chunk arrives. */
@@ -1813,7 +1815,7 @@ export class StreamController {
     this.silentTurnStartedAt = null;
   }
 
-  private scheduleSilenceCheck(): void {
+  private scheduleSilenceCheck(delay = StreamController.SILENT_TURN_DELAY_MS): void {
     if (!this.silentTurnProviderId || this.silentTurnPaused) return;
     const timerWindow = this.getSilenceTimerWindow();
     this.silentTurnTimerWindow = timerWindow;
@@ -1824,8 +1826,13 @@ export class StreamController {
         this.scheduleSilenceCheck();
         return;
       }
+      // The early look only fills a blank: a thinking indicator keeps its turn.
+      if (delay === StreamController.BLANK_TURN_DELAY_MS && this.deps.state.thinkingEl) {
+        this.scheduleSilenceCheck(StreamController.SILENT_TURN_DELAY_MS - delay);
+        return;
+      }
       this.showSilentTurnStatus();
-    }, StreamController.SILENT_TURN_DELAY_MS);
+    }, delay);
   }
 
   private showSilentTurnStatus(): void {

@@ -2626,6 +2626,17 @@ describe('StreamController - silent turn heartbeat', () => {
     expect(status.children.some((child: any) => child.textContent === ' · 0:14')).toBe(true);
   });
 
+  it('shows the status after a second when nothing else says the turn is running', () => {
+    controller.startTurnSilenceIndicator('claude');
+
+    jest.advanceTimersByTime(999);
+    expect((controller as any).silentTurnStatusEl).toBeNull();
+
+    jest.advanceTimersByTime(1);
+    const status = (controller as any).silentTurnStatusEl;
+    expect(status?.children.some((child: any) => child.textContent === ' · 0:01')).toBe(true);
+  });
+
   it('resets on activity and pauses while awaiting user attention', () => {
     controller.startTurnSilenceIndicator('claude');
     jest.advanceTimersByTime(9_000);
