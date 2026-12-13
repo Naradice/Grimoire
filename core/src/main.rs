@@ -150,7 +150,7 @@ async fn serve() -> Result<(), &'static str> {
     let backends = delivery::Backends::configure(backend_mode.as_deref(), delivery_faults.as_deref())
         .ok_or("Invalid fixture delivery backend configuration.")?;
     let db_path = database_path::fixture_path().ok_or(
-        "Set GRIMOIRE_CORE_DB_PATH to a safe absolute file path directly in LOCALAPPDATA/Grimoire-next-dev/db.",
+        "Set GRIMOIRE_CORE_DB_PATH to a safe absolute file path directly in LOCALAPPDATA/Grimoire-next-dev/db (Grimoire-ops/db for an operational vault).",
     )?;
     // One database has one writer: a second Core would reconcile the first one's
     // live runs as orphans. Held until this process ends.

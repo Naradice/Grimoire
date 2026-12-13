@@ -426,6 +426,10 @@ fn configured_executable(name: &str) -> Result<PathBuf, &'static str> {
 }
 
 fn validate_provider_home(name: &str) -> Result<(), &'static str> {
+    // An operational Core uses the person's own settings and sign-in.
+    if database_path::operational_vault().is_some() {
+        return Ok(());
+    }
     env::var_os(name)
         .and_then(|path| database_path::validate_isolated_provider_home(&PathBuf::from(path)))
         .map(|_| ())
