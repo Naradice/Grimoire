@@ -18,10 +18,11 @@ import {
   type ExecutionInteractionCallbacks,
   type ExecutionInteractionPresenter,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
-import type { ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
+import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
 import type GrimoirePlugin from '@/main';
+import { decodeAntigravityModelId } from '@/providers/antigravity/models';
 import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
 import { appendBrowserContext } from '@/utils/browser';
 import { appendCanvasContext } from '@/utils/canvas';
@@ -118,7 +119,7 @@ export class CoreChatExecution {
       prompt += `\n\nThe MCP server \`${config.name}\` offers these Grimoire tools: `
         + `${tools.map(tool => tool.name).join(', ')}.`;
     }
-    return { prompt, permissionMode: turn.permissionMode, mcpServers };
+    return { prompt, permissionMode: turn.permissionMode, mcpServers, model: turn.model };
   }
 
   createRuntime(): ExecutionChatRuntimeAdapter {
@@ -149,7 +150,11 @@ export class CoreChatExecution {
           request,
         };
       },
-      encodeRequestRef: (turn: PreparedChatTurn, history?: ChatMessage[]) => {
+      encodeRequestRef: (
+        turn: PreparedChatTurn,
+        history?: ChatMessage[],
+        queryOptions?: ChatRuntimeQueryOptions,
+      ) => {
         if (turn.request.images?.length) {
           throw new Error('Grimoire Core does not send image attachments yet.');
         }
@@ -157,6 +162,7 @@ export class CoreChatExecution {
         this.turns.set(requestRef, {
           prompt: ports.currentSessionId() ? turn.prompt : withHistory(turn.prompt, history),
           permissionMode: corePermissionMode(plugin, providerId),
+          model: coreModel(plugin, providerId, queryOptions?.model),
           mentions: turn.mcpMentions,
           capabilities: toolCapabilities(adapter),
           scopeKey: conversation?.id ?? tabId,
@@ -213,9 +219,18 @@ export class CoreChatExecution {
 interface PendingTurn {
   readonly prompt: string;
   readonly permissionMode: CorePermissionMode;
+  readonly model: string | undefined;
   readonly mentions: Set<string>;
   readonly capabilities: GrimoireToolCapabilities | undefined;
   readonly scopeKey: string;
+}
+
+/** The picked model as the CLI names it, or `undefined` to keep the CLI's default. */
+function coreModel(plugin: GrimoirePlugin, providerId: ProviderId, picked?: string): string | undefined {
+  const saved = ProviderSettingsCoordinator.getProviderSettingsSnapshot(plugin.settings, providerId).model;
+  const model = picked || (typeof saved === 'string' ? saved : '');
+  if (providerId === 'antigravity') return decodeAntigravityModelId(model) ?? undefined;
+  return model || undefined;
 }
 
 function toolCapabilities(

@@ -419,6 +419,7 @@ export interface CoreCreateThreadInput {
 
 export interface CoreStartRunInput {
   mcpServers?: CoreMcpServer[];
+  model?: string;
   operationId: string;
   providerId?: string;
   roleId?: string;
@@ -731,6 +732,9 @@ export class CoreHttpClient {
       operationId: input.operationId,
       prompt: input.prompt,
     };
+    if (input.model !== undefined) {
+      payload.model = input.model;
+    }
     if (input.mcpServers?.length) {
       payload.mcpServers = input.mcpServers;
     }

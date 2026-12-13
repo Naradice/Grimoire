@@ -277,6 +277,9 @@ fn run_codex_session(
         PermissionMode::ApprovalRequired => ("workspace-write", "untrusted"),
     };
     let mut params = json!({ "cwd": cwd, "sandbox": sandbox, "approvalPolicy": approval_policy });
+    if let Some(model) = &request.model {
+        params["model"] = json!(model);
+    }
     if !request.mcp_servers.is_empty() {
         let servers: serde_json::Map<String, Value> = request.mcp_servers.iter()
             .map(|server| (server.name.clone(), json!({
@@ -297,12 +300,13 @@ fn run_codex_session(
         .ok_or_else(|| AppServerError::Protocol("Codex response missing thread ID.".into()))?
         .to_owned();
     sink.on_event(ProviderEvent::SessionBound { session_id: session.clone() });
-    send_rpc_line(writer, &json!({
-        "id": 3, "method": "turn/start",
-        "params": {
-            "threadId": session, "input": [{"type": "text", "text": request.prompt, "text_elements": []}]
-        }
-    }), sink)?;
+    let mut turn = json!({
+        "threadId": session, "input": [{"type": "text", "text": request.prompt, "text_elements": []}]
+    });
+    if let Some(model) = &request.model {
+        turn["model"] = json!(model);
+    }
+    send_rpc_line(writer, &json!({ "id": 3, "method": "turn/start", "params": turn }), sink)?;
     let mut output = String::new();
     // File change approvals name only an item, so keep what each item would change.
     let mut file_changes: BTreeMap<String, String> = BTreeMap::new();

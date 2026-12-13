@@ -28,9 +28,10 @@ are accepted. Claude runs receive the clone's root `CLAUDE.md` and the files it
 imports, but not its Claude settings, so those cannot approve tools ahead of Core.
 Chat still attaches to the vault's notes; name repository files by their path.
 
-Not yet covered: image attachments, model
-selection, fork, rewind and steering from chat, and remote MCP servers. Title
-generation and inline edit stay local.
+Chat sends the picked model to all three; title generation and inline edit stay local.
+
+Not yet covered: image attachments,
+fork, rewind and steering from chat, and remote MCP servers.
 
 Antigravity is enabled by default. To opt in to Codex app-server or the isolated
 Claude SDK worker, set `GRIMOIRE_CORE_CODEX_BIN` or `GRIMOIRE_CORE_CLAUDE_BIN` to

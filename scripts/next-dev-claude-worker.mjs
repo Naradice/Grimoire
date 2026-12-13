@@ -76,6 +76,7 @@ async function run() {
       cwd: process.cwd(),
       pathToClaudeCodeExecutable: process.argv[2],
       resume: init.resumeSessionId ?? undefined,
+      model: request.model ?? undefined,
       includePartialMessages: true,
       settingSources: [],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: projectInstructions(process.cwd()) },

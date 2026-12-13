@@ -571,6 +571,23 @@ fn run_acp_session(
         session_id: session_id.clone(),
     });
 
+    if let Some(model) = request.model.as_deref().filter(|_| is_real_cli) {
+        send_json_line(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "session/set_model",
+                "params": { "sessionId": session_id, "modelId": model }
+            }),
+            sink,
+        )?;
+        let response = read_rpc_response(30, request, is_real_cli, writer, reader, sink, None)?;
+        if response.get("error").is_some() {
+            return Err(check_rpc_error(&response, "ACP session/set_model failed"));
+        }
+    }
+
     // 3. session/prompt
     let prompt_req = if is_real_cli {
         json!({

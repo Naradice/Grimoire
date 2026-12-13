@@ -30,6 +30,7 @@ export interface CoreTurn {
   readonly prompt: string;
   readonly permissionMode: CorePermissionMode;
   readonly mcpServers?: CoreMcpServer[];
+  readonly model?: string;
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
@@ -268,6 +269,7 @@ class CoreRun implements ExecutionRun {
         resumeSessionId: this.session.nativeSessionRef,
         prompt: turn.prompt,
         mcpServers: turn.mcpServers,
+        model: turn.model,
       });
       coreRunId = started.run.id;
     } catch (error) {

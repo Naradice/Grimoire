@@ -83,11 +83,11 @@ describe('chat over Grimoire Core', () => {
     const approval = jest.fn(async () => ({ type: 'select-option' as const, value: 'allow' }));
     runtime.installInteractions({ approval });
 
-    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'write it' })));
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'write it' }), [], { model: 'opus' }));
 
     expect(approval).toHaveBeenCalledWith('Grimoire Core', {}, 'Allow Write?', expect.anything());
     expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:allow' }));
-    expect(core.started[0][1]).toMatchObject({ providerId: 'claude', permissionMode: 'approval_required' });
+    expect(core.started[0][1]).toMatchObject({ providerId: 'claude', permissionMode: 'approval_required', model: 'opus' });
     expect(runtime.getSessionId()).toBe('native-1');
     await runtime.cleanup();
     await host.dispose();

@@ -110,6 +110,8 @@ pub(crate) struct ProviderRunRequest {
     pub resume_session_id: Option<String>,
     pub permission_mode: PermissionMode,
     pub mcp_servers: Vec<McpServer>,
+    /// The model the person picked; `None` leaves the CLI's own default.
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

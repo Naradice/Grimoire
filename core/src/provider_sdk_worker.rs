@@ -266,6 +266,7 @@ fn run_sdk_worker_session(
             "type": "query",
             "sessionId": session_id,
             "prompt": request.prompt,
+            "model": request.model,
             "mcpServers": request.mcp_servers.iter()
                 .map(|server| (server.name.clone(), json!({
                     "type": "stdio", "command": server.command,

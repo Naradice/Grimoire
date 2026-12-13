@@ -95,6 +95,7 @@ struct StartRunRequest {
     permission_mode: Option<String>,
     #[serde(default)]
     mcp_servers: Vec<McpServer>,
+    model: Option<String>,
 }
 
 async fn create_thread(
@@ -189,6 +190,17 @@ async fn start_run(
     {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
+    if let Some(ref model) = req.model {
+        // Reaches CLI arguments and protocol fields, so it must not read as a flag.
+        if model.is_empty()
+            || model.len() > 200
+            || model.starts_with('-')
+            || model.contains(&state.token)
+            || model.chars().any(char::is_control)
+        {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        }
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256
@@ -256,6 +268,7 @@ async fn start_run(
         resume_session_id: req.resume_session_id,
         permission_mode: resolved.permission_mode,
         mcp_servers: req.mcp_servers,
+        model: req.model,
     };
 
     std::thread::spawn(move || {
