@@ -2605,8 +2605,9 @@ describe('StreamController - silent turn heartbeat', () => {
   });
 
   it('shows a provider-aware status after ten seconds of silence', () => {
-    deps.state.thinkingEl = createMockEl();
     controller.startTurnSilenceIndicator('claude');
+    controller.noteTurnActivity();
+    deps.state.thinkingEl = createMockEl();
 
     jest.advanceTimersByTime(9_999);
     expect((controller as any).silentTurnStatusEl).toBeNull();
@@ -2626,8 +2627,11 @@ describe('StreamController - silent turn heartbeat', () => {
     expect(status.children.some((child: any) => child.textContent === ' · 0:14')).toBe(true);
   });
 
-  it('shows the status after a second when nothing else says the turn is running', () => {
-    controller.startTurnSilenceIndicator('claude');
+  it('shows the status a second into a turn, in place of the waiting indicator', () => {
+    // `beginTurn` puts that indicator up first. Yielding to it left the status
+    // ten seconds late for every turn that opened with one.
+    deps.state.thinkingEl = createMockEl();
+    controller.startTurnSilenceIndicator('antigravity');
 
     jest.advanceTimersByTime(999);
     expect((controller as any).silentTurnStatusEl).toBeNull();
@@ -2635,6 +2639,19 @@ describe('StreamController - silent turn heartbeat', () => {
     jest.advanceTimersByTime(1);
     const status = (controller as any).silentTurnStatusEl;
     expect(status?.children.some((child: any) => child.textContent === ' · 0:01')).toBe(true);
+    expect(deps.state.thinkingEl).toBeNull();
+  });
+
+  it('leaves a compaction indicator in place', () => {
+    const indicator = createMockEl();
+    indicator.addClass('grimoire-thinking--compact');
+    deps.state.thinkingEl = indicator;
+    controller.startTurnSilenceIndicator('claude');
+
+    jest.advanceTimersByTime(1_000);
+
+    expect((controller as any).silentTurnStatusEl).toBeNull();
+    expect(deps.state.thinkingEl).toBe(indicator);
   });
 
   it('resets on activity and pauses while awaiting user attention', () => {

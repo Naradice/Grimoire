@@ -1756,8 +1756,8 @@ export class StreamController {
   // ============================================
 
   private static readonly SILENT_TURN_DELAY_MS = 10_000;
-  /** How long a turn may start with nothing on screen saying that it has. */
-  private static readonly BLANK_TURN_DELAY_MS = 1_000;
+  /** How long a new turn may run before the status line says that it is running. */
+  private static readonly TURN_START_DELAY_MS = 1_000;
 
   /** Starts the per-tab heartbeat that acknowledges a provider's silent turn. */
   startTurnSilenceIndicator(providerId: ProviderId): void {
@@ -1770,7 +1770,7 @@ export class StreamController {
     this.silentTurnProviderId = providerId;
     this.silentTurnPaused = false;
     this.silentTurnStartedAt = Date.now();
-    this.scheduleSilenceCheck(StreamController.BLANK_TURN_DELAY_MS);
+    this.scheduleSilenceCheck(StreamController.TURN_START_DELAY_MS);
   }
 
   /** Resets the heartbeat when any raw provider chunk arrives. */
@@ -1826,9 +1826,9 @@ export class StreamController {
         this.scheduleSilenceCheck();
         return;
       }
-      // The early look only fills a blank: a thinking indicator keeps its turn.
-      if (delay === StreamController.BLANK_TURN_DELAY_MS && this.deps.state.thinkingEl) {
-        this.scheduleSilenceCheck(StreamController.SILENT_TURN_DELAY_MS - delay);
+      // A compaction indicator names what is happening, so it keeps its turn.
+      if (this.deps.state.thinkingEl?.classList.contains('grimoire-thinking--compact')) {
+        this.scheduleSilenceCheck();
         return;
       }
       this.showSilentTurnStatus();
