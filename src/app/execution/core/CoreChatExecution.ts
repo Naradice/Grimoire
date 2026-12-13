@@ -152,10 +152,16 @@ export class CoreChatExecution {
       if (tasks.length !== running) {
         running = tasks.length;
         hooks.showTasks(running, async () => {
-          const current = await client.getThreadBackground(threadId);
-          for (const session of current.sessions) {
-            for (const task of session.tasks) {
-              if (task.status === 'running') await client.stopBackgroundTask(session.id, task.taskId);
+          const running = async () => (await client.getThreadBackground(threadId)).sessions
+            .flatMap(session => session.tasks
+              .filter(task => task.status === 'running')
+              .map(task => [session.id, task.taskId] as const));
+          for (const [sessionId, taskId] of await running()) {
+            try {
+              await client.stopBackgroundTask(sessionId, taskId);
+            } catch (error) {
+              // Where a provider cannot stop one task, the first stop ended them all.
+              if ((await running()).length) throw error;
             }
           }
         });

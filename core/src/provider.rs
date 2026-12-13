@@ -321,6 +321,7 @@ impl ProviderRegistry {
             adapters: BTreeMap::new(),
         };
         registry.register(Arc::new(AcpAdapter::synthetic()));
+        registry.register(Arc::new(AcpAdapter::synthetic_session()));
         registry.register(Arc::new(CliNdjsonAdapter::synthetic()));
         registry.register(Arc::new(AppServerAdapter::synthetic()));
         registry.register(Arc::new(AppServerAdapter::synthetic_session()));

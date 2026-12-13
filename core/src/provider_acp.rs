@@ -1,3 +1,5 @@
+use crate::provider_acp_session::{AcpSession, SYNTHETIC_ACP_SESSION_ARG, Silences};
+use crate::provider_session::LiveSession;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -8,6 +10,7 @@ use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const SYNTHETIC_ACP_PROVIDER_ARG: &str = "--synthetic-acp-provider";
@@ -60,7 +63,7 @@ impl AcpAdapter {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
-                supports_background_tasks: false,
+                supports_background_tasks: true,
                 allowed_permission_modes: vec![
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
@@ -69,6 +72,15 @@ impl AcpAdapter {
                 ],
             },
         }
+    }
+
+    /// A synthetic agent that keeps its session while a command runs.
+    pub(crate) fn synthetic_session() -> Self {
+        let mut adapter = Self::synthetic();
+        adapter.id = "acp-session-synthetic".to_owned();
+        adapter.args = vec![SYNTHETIC_ACP_SESSION_ARG.to_owned()];
+        adapter.capabilities.supports_background_tasks = true;
+        adapter
     }
 
     fn is_real_cli(&self) -> bool {
@@ -90,6 +102,26 @@ impl ProviderAdapter for AcpAdapter {
 
     fn capabilities(&self) -> &ProviderCapabilities {
         &self.capabilities
+    }
+
+    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+        if !self.capabilities.supports_background_tasks {
+            return None;
+        }
+        // The synthetic agent is quick, so its silences are short.
+        let silences = if self.is_real_cli() {
+            Silences::AGENT
+        } else {
+            Silences {
+                settled: Duration::from_millis(300),
+                unanswered: Duration::from_millis(600),
+                stalled: Duration::from_secs(5),
+            }
+        };
+        let opened = self.resolve_executable().and_then(|exe| {
+            AcpSession::open(&exe, &self.args, self.working_dir.clone(), silences)
+        });
+        Some(opened.map(|session| Arc::new(session) as Arc<dyn LiveSession>))
     }
 
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink) {
@@ -193,7 +225,7 @@ impl ProviderAdapter for AcpAdapter {
     }
 }
 
-enum AcpError {
+pub(crate) enum AcpError {
     Cancelled,
     PermissionDenied(String),
     UnexpectedEof,
@@ -257,7 +289,7 @@ fn extract_session_update_delta(params: &Value) -> Option<&str> {
     None
 }
 
-fn handle_server_message(
+pub(crate) fn handle_server_message(
     msg: &Value,
     request: &ProviderRunRequest,
     is_real_cli: bool,
@@ -408,7 +440,7 @@ fn relay_permission(
     sent
 }
 
-fn acp_mcp_servers(request: &ProviderRunRequest) -> Value {
+pub(crate) fn acp_mcp_servers(request: &ProviderRunRequest) -> Value {
     request
         .mcp_servers
         .iter()

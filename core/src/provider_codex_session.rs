@@ -5,17 +5,18 @@
 use crate::process_ownership::{self, OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::provider::{FailureKind, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::provider_app_server::{self, AppServerError};
-use crate::provider_session::{FrameWriter, LiveSession, SessionHost, TurnOutcome, lock};
+use crate::provider_session::{
+    FrameWriter, LiveSession, Pipe, SessionHost, TurnOutcome, json_frames, lock,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, TryLockError, mpsc};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 pub(crate) const SYNTHETIC_CODEX_SESSION_ARG: &str = "--synthetic-codex-session-provider";
@@ -24,19 +25,6 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of a command's output the reporting turn is given.
 const OUTPUT_TAIL: usize = 2000;
-
-/// The process's standard input, which closing the session drops.
-struct Pipe(Option<File>);
-
-impl Write for Pipe {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.flush()
-    }
-}
 
 /// A command that ended after the turn that left it running.
 struct Finished {
@@ -152,25 +140,11 @@ fn protocol_error() -> io::Error {
 impl CodexSession {
     pub(crate) fn open(executable: &Path, args: &[String], working_dir: Option<PathBuf>) -> io::Result<Self> {
         let process = process_ownership::spawn_owned_stdio_process(executable, args, working_dir.as_deref())?;
-        let (sender, frames) = mpsc::channel();
-        let stdout = process.stdout;
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(frame) = line.and_then(|line| {
-                    serde_json::from_str::<Value>(&line).map_err(io::Error::from)
-                }) else {
-                    break;
-                };
-                if sender.send(frame).is_err() {
-                    break;
-                }
-            }
-        });
         Ok(Self {
             control: process.control,
             writer: Mutex::new(Pipe(Some(process.stdin))),
             reader: Mutex::new(Reader {
-                frames,
+                frames: json_frames(process.stdout),
                 thread: None,
                 request: None,
                 next_id: 0,

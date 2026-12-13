@@ -35,6 +35,38 @@ pub(crate) struct TurnOutcome {
     pub live_tasks: Vec<String>,
 }
 
+/// A process's standard input, which closing its session drops.
+pub(crate) struct Pipe(pub(crate) Option<File>);
+
+impl Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.flush()
+    }
+}
+
+/// Reads a process's JSON lines at once, so that nothing it says between turns is
+/// left in the pipe.
+pub(crate) fn json_frames(stdout: File) -> Receiver<Value> {
+    let (sender, frames) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(frame) = line.and_then(|line| {
+                serde_json::from_str::<Value>(&line).map_err(io::Error::from)
+            }) else {
+                break;
+            };
+            if sender.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    frames
+}
+
 /// A live provider process, whatever it speaks.
 pub(crate) trait LiveSession: Send + Sync {
     fn pid(&self) -> u32;
@@ -127,19 +159,7 @@ impl ProviderSession {
     /// Takes over a started process. Its output is read at once, so that nothing it
     /// says between turns is left in the pipe.
     pub(crate) fn new(control: Arc<OwnedProcessControl>, stdin: File, stdout: File) -> Self {
-        let (sender, frames) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(frame) = line.and_then(|line| {
-                    serde_json::from_str::<Value>(&line).map_err(io::Error::from)
-                }) else {
-                    break;
-                };
-                if sender.send(frame).is_err() {
-                    break;
-                }
-            }
-        });
+        let frames = json_frames(stdout);
         Self {
             control,
             writer: Mutex::new(stdin),

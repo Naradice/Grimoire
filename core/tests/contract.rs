@@ -4651,3 +4651,88 @@ fn cancelling_a_codex_turn_leaves_the_session_and_its_command() {
     codex_turn(address, "codex", "cx-cancel-3", "three");
     stop_core(&mut core, address);
 }
+
+#[cfg(windows)]
+fn acp_run(address: SocketAddr, thread: &str, operation: &str, prompt: &str) -> String {
+    let mut body = json!({ "operationId": operation, "providerId": "acp-session-synthetic", "prompt": prompt });
+    if let Some(session) = sessions(address)
+        .iter()
+        .find(|session| session["threadId"] == thread && session["state"] != "closed")
+    {
+        body["resumeSessionId"] = session["nativeSessionId"].clone();
+    }
+    let (status, created) = post(address, &format!("/threads/{thread}/runs"), body);
+    assert_eq!(status, 201, "{created}");
+    created["run"]["id"].as_str().unwrap().to_owned()
+}
+
+#[cfg(windows)]
+fn acp_turn(address: SocketAddr, thread: &str, operation: &str, prompt: &str) -> Value {
+    let run = acp_run(address, thread, operation, prompt);
+    wait_for_run_status(address, &run, "completed")
+}
+
+#[cfg(windows)]
+#[test]
+fn an_acp_agent_that_speaks_after_a_command_gets_a_run_that_ends_on_silence() {
+    let (directory, db) = session_fixture("acp-woken");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "acp");
+
+    let first = acp_turn(address, "acp", "acp-1", "[task] [wake] go");
+    wait_for_sessions_closed(address);
+
+    let woken = woken_runs(&db);
+    assert_eq!(woken.len(), 1);
+    wait_for_run_status(address, &woken[0].0, "completed");
+    assert_eq!(woken_runs(&db)[0].2, format!("pid={} woken", answering_pid(&first)));
+    assert_eq!(sessions(address)[0]["tasks"][0]["status"], "completed");
+    assert_eq!(lease_count(address), 0);
+    wait_until_process_exits(answering_pid(&first));
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_acp_command_that_ends_unanswered_closes_the_session() {
+    let (directory, db) = session_fixture("acp-quiet");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "acp");
+
+    acp_turn(address, "acp", "acp-quiet-1", "[task] [quiet] go");
+    wait_for_sessions_closed(address);
+
+    assert!(woken_runs(&db).is_empty());
+    assert_eq!(sessions(address)[0]["tasks"][0]["status"], "completed");
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn cancelling_an_acp_turn_keeps_the_session_and_stopping_a_task_ends_it() {
+    let (directory, db) = session_fixture("acp-stop");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "acp");
+
+    let first = acp_turn(address, "acp", "acp-stop-1", "[task] one");
+    let run = acp_run(address, "acp", "acp-stop-2", "[slow] two");
+    wait_for_run_status(address, &run, "running");
+    std::thread::sleep(Duration::from_millis(200));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{run}/cancel"));
+    assert_eq!((status, cancelled["status"].as_str()), (200, Some("cancelled")));
+    assert_eq!(sessions(address)[0]["state"], "waiting");
+    let third = acp_turn(address, "acp", "acp-stop-3", "three");
+    assert_eq!(answering_pid(&first), answering_pid(&third));
+
+    let session = sessions(address)[0].clone();
+    let route = format!(
+        "/provider-sessions/{}/tasks/{}/stop",
+        session["id"].as_str().unwrap(),
+        session["tasks"][0]["taskId"].as_str().unwrap(),
+    );
+    let (status, stopped) = call(address, "POST", &route);
+    assert_eq!((status, stopped["state"].as_str()), (200, Some("closed")), "{stopped}");
+    assert_eq!(stopped["tasks"][0]["status"], "stopped");
+    wait_until_process_exits(answering_pid(&first));
+    stop_core(&mut core, address);
+}

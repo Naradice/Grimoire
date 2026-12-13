@@ -177,6 +177,22 @@ describe('following what Grimoire Core does between turns', () => {
     await following.end();
   });
 
+  it('counts a stop as done when ending one task ended them all', async () => {
+    const core = fakeCore();
+    const tasks = [{ taskId: 'task-1', status: 'running' }, { taskId: 'task-2', status: 'running' }];
+    let state = background({ sessions: [{ id: 'session-1', tasks }] });
+    core.client.getThreadBackground = async () => state;
+    core.client.stopBackgroundTask = async (_session, taskId) => {
+      if (taskId !== 'task-1') throw new Error('not running');
+      state = background();
+    };
+    const following = await follow(core.client);
+
+    await until(() => following.shown.length === 1);
+    await expect(following.shown[0].stop()).resolves.toBeUndefined();
+    await following.end();
+  });
+
   it('asks the chat what a woken turn wants approved', async () => {
     const core = fakeCore();
     await core.client.createThread();

@@ -1,7 +1,7 @@
 # Background work in Grimoire Core
 
 Status: design accepted; phases 0, 0.5, 2, 3 and 4 done, and phase 5 for Codex. Phase 1
-was dropped. Phase 5 for Antigravity is not implemented.
+was dropped. Phase 5 is also done for Antigravity (2026-12-14).
 
 ## Problem
 
@@ -259,6 +259,42 @@ Known gaps:
   read the result there.
 - A process the model detaches (`Start-Process`) is not a terminal and ends with the session.
 - A turn that fails ends the process, and with it the session's tasks (recorded `lost`).
+
+## Phase 5 as built: Antigravity
+
+Measured with `agy acp` (2026-12-14). There is no signal for the end of a turn the agent
+begins by itself, and no single behaviour:
+
+| Case | Observed |
+| --- | --- |
+| Asked to start a command and reply at once, probed directly | The prompt returned at once; about 43 s later the command ended, words followed within 3 to 5 s, then one `usage_update` within 0.6 s and nothing else |
+| The same through Core (5 runs, 45 s and 180 s commands) | The prompt was held until the command ended and its report was written, so it all arrived in one run |
+| Asked to act "later, when it has finished" | The prompt was held |
+| A second prompt while a command runs | Answered normally; the report came later, unasked |
+| `session/cancel` | The prompt returns `cancelled` and the running command is reported `failed`: the command dies with the turn |
+
+Why it holds the prompt under Core and not when probed directly is not known. Client info,
+working directory and environment filtering were ruled out.
+
+- `provider_acp_session::AcpSession` keeps the process while an `execute` tool call is
+  unfinished.
+- Words, thoughts, tool calls or permission requests that follow a task's end, outside a
+  prompt, open a woken run.
+- The woken run ends 5 s after the `usage_update` that follows its words, or after 120 s of
+  silence when no command of its own is running.
+- A task that ends and is not answered for within 20 s is recorded as ended, and the session
+  closes.
+- ACP cannot stop one command, so stopping one closes the session and every task in it. The
+  chat has a single Stop control for all tasks, and treats tasks already ended as stopped.
+
+Known gaps:
+
+- The path where the prompt returns early was checked against the synthetic agent only. The
+  real runs through Core all took the held path.
+- A report that pauses for more than 5 s right after a `usage_update` would be cut, and the
+  rest would be lost.
+- Cancelling a turn ends the commands it started.
+- A held prompt keeps the run, and so the chat, busy until the command ends.
 
 ## Open questions
 
