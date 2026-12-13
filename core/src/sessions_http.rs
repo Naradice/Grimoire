@@ -4,7 +4,7 @@ use crate::AppState;
 use crate::provider::{FailureKind, ProviderAdapter, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::provider_http::CoreProviderSink;
 use crate::provider_session::{SessionHost, TurnOutcome};
-use crate::sessions::SessionRecord;
+use crate::sessions::{SessionRecord, WokenRun};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/provider-sessions", get(list))
+        .route("/threads/{id}/background", get(thread_background))
         .route("/provider-sessions/{id}/close", post(close))
         .route("/provider-sessions/{id}/tasks/{task}/stop", post(stop_task))
 }
@@ -220,6 +221,28 @@ pub(crate) fn interrupt(state: &AppState, session_id: &str, run_id: &str) {
     while Instant::now() < deadline && !(!session.is_working_on(run_id) && recorded()) {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[derive(Serialize)]
+struct Background {
+    sessions: Vec<SessionRecord>,
+    runs: Vec<WokenRun>,
+}
+
+/// What a thread's chat cannot learn from the runs it started itself.
+async fn thread_background(
+    State(state): State<Arc<AppState>>,
+    Path(thread): Path<String>,
+) -> Result<Json<Background>, StatusCode> {
+    blocking(move || {
+        reap_exited(&state);
+        let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
+        let mut sessions = state.runs.provider_sessions().map_err(failed)?;
+        sessions.retain(|session| session.thread_id == thread && session.state != "closed");
+        let runs = state.runs.woken_runs(&thread).map_err(failed)?;
+        Ok(Background { sessions, runs })
+    })
+    .await
 }
 
 #[derive(Serialize)]

@@ -373,6 +373,25 @@ export interface CoreAgentsResponse {
   agents: CoreAgent[];
 }
 
+export interface CoreBackgroundSession {
+  readonly id: string;
+  readonly tasks: ReadonlyArray<{ readonly taskId: string; readonly status: string }>;
+}
+
+/** A run the provider began by itself, when a background task ended. */
+export interface CoreWokenRun {
+  readonly id: string;
+  readonly status: string;
+  readonly output: string;
+  readonly createdAtMs: number;
+}
+
+/** What a thread's chat cannot learn from the runs it started itself. */
+export interface CoreThreadBackground {
+  readonly sessions: readonly CoreBackgroundSession[];
+  readonly runs: readonly CoreWokenRun[];
+}
+
 export interface CoreSessionLease {
   providerId: string;
   nativeSessionId: string;
@@ -896,6 +915,18 @@ export class CoreHttpClient {
   async listSessionLeases(): Promise<CoreSessionLease[]> {
     const response = await this.requestJson<CoreSessionLeasesResponse>('GET', '/session-leases');
     return response.leases;
+  }
+
+  async getThreadBackground(threadId: string): Promise<CoreThreadBackground> {
+    return this.requestJson<CoreThreadBackground>(
+      'GET', `/threads/${encodeURIComponent(threadId)}/background`,
+    );
+  }
+
+  async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
+    await this.requestJson(
+      'POST', `/provider-sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
+    );
   }
 
   async getEvents(cursor = 0): Promise<CoreCatchUpResponse> {

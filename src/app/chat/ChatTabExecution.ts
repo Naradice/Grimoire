@@ -76,6 +76,8 @@ export interface ChatTabExecutionOptions {
    * Absent for a surface with no runtime, like the encoder.
    */
   turnMetadata?(): ChatTurnMetadata | null;
+  /** Watches a conversation for work its provider does between turns. */
+  followConversation?(conversationId: string): (() => void) | null;
   /** Creates the conversation this tab writes into, on the first send. */
   createConversation(): Promise<string>;
   nextCommandId(): string;
@@ -86,6 +88,7 @@ export class ChatTabExecution {
   private bound: string | null = null;
   private cancellationVersion = 0;
   private releasePresenter: (() => void) | null = null;
+  private stopFollowing: (() => void) | null = null;
 
   constructor(private readonly options: ChatTabExecutionOptions) {
     this.attachment = options.composition.bindSurface(options.surface);
@@ -126,6 +129,11 @@ export class ChatTabExecution {
       )
       : null;
     await this.attachment.open(conversationId, this.options.composition.coordinator);
+    // After the transcript is drawn, so that what was missed is added below it.
+    this.stopFollowing?.();
+    this.stopFollowing = this.bound === conversationId
+      ? this.options.followConversation?.(conversationId) ?? null
+      : null;
   }
 
   async send(
@@ -246,6 +254,8 @@ export class ChatTabExecution {
   }
 
   detach(): void {
+    this.stopFollowing?.();
+    this.stopFollowing = null;
     this.attachment.detach();
     // Released, not answered. A tab that closed while an approval was on screen
     // has nobody to click it, and resolving on their behalf is the one thing an

@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "Tâches en arrière-plan en cours : {count}",
+        "stop": "Arrêter",
+        "stopFailed": "Impossible d’arrêter la tâche. Réessayez à la fin de la réponse en cours.",
+        "settingsChanged": "Une tâche en arrière-plan utilise les anciens réglages de modèle, d’autorisation ou MCP. Arrêtez-la ou rétablissez-les, puis renvoyez."
+      },
       "agents": {
         "toolCount": "{count} appels d’outils",
         "showOlder": "Afficher {count} plus anciens",

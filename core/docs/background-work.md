@@ -1,7 +1,7 @@
 # Background work in Grimoire Core
 
-Status: design accepted; phases 0, 0.5, 2 and 3 done. Phase 1 was dropped. Phases 4 and 5
-are not implemented, so the plugin does not yet show a woken run.
+Status: design accepted; phases 0, 0.5, 2, 3 and 4 done. Phase 1 was dropped. Phase 5 is
+not implemented.
 
 ## Problem
 
@@ -190,6 +190,24 @@ Known gaps:
 - A tool request made between turns, by a background subagent outside full access, is
   refused: Core has no run to attach the question to.
 - A turn that fails ends the worker, and with it the session's tasks (recorded `lost`).
+
+## Phase 4 as built
+
+- An open tab asks `GET /threads/{id}/background` every 2 seconds. A completed woken run is
+  saved into the conversation under `assistant-core-{runId}`, so it is added once, also
+  after Obsidian was closed. It polls; it does not follow the event cursor.
+- What a woken turn wants approved or asked is shown with the chat's own prompts.
+- A line above the composer counts running tasks and stops them.
+- A turn refused with `session_busy` waits and is sent again. One refused with
+  `session_settings_changed` says so.
+
+Known gaps:
+
+- Only conversations open in a tab are followed. An answer found later is added at the end.
+- A woken answer shows its text only, not its tool calls, and appears when it is complete.
+- The chat cannot cancel a woken turn, and tasks can be stopped only between turns.
+- Reloading the plugin changes the Grimoire MCP address. While a task is running, the next
+  message is then refused until the task is stopped.
 
 ## Open questions
 

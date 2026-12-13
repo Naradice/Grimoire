@@ -3,11 +3,27 @@ import { randomUUID } from 'node:crypto';
 import { delayThroughWindow } from '@/app/execution/hostTimers';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
 import type { InteractionRequest } from '@/core/execution/ExecutionContracts';
-import { executionSessionId, interactionId, runId, sessionInstanceId } from '@/core/execution/ExecutionIds';
+import {
+  executionSessionId,
+  type InteractionId,
+  interactionId,
+  runId,
+  sessionInstanceId,
+} from '@/core/execution/ExecutionIds';
 import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
 import { getGrimoireToolDefinitions, type GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
-import { type CoreBackendClient, CoreExecutionBackend, type CoreTurn } from '@/core/next/CoreExecutionBackend';
-import { CoreHttpClient, type CoreMcpServer, type CorePermissionMode } from '@/core/next/CoreHttpClient';
+import {
+  type CoreBackendClient,
+  CoreExecutionBackend,
+  coreThreadId,
+  type CoreTurn,
+} from '@/core/next/CoreExecutionBackend';
+import {
+  CoreHttpClient,
+  type CoreInboxQuestion,
+  type CoreMcpServer,
+  type CorePermissionMode,
+} from '@/core/next/CoreHttpClient';
 import type { ProviderRuntimePorts } from '@/core/providers/ProviderModule';
 import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
 import {
@@ -21,6 +37,7 @@ import {
 import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
 import type { ChatMessage } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
+import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { decodeAntigravityModelId } from '@/providers/antigravity/models';
 import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
@@ -61,21 +78,39 @@ export interface CoreChatExecutionOptions {
   readonly capabilities: ExecutionChatRuntimeAdapterContext['capabilities'];
   connection(): Promise<CoreConnection>;
   client?(connection: CoreConnection): CoreBackendClient;
+  readonly followPollMs?: number;
+}
+
+/** How often an open conversation asks Core what happened between its turns. */
+const FOLLOW_POLL_MS = 2000;
+
+/** An answer the provider gave by itself, as the conversation stores it. */
+export interface CoreWokenAnswer {
+  readonly messageId: string;
+  readonly text: string;
+  readonly occurredAt: number;
+}
+
+export interface CoreFollowerHooks {
+  /** `false` when it could not be saved, so that it is offered again. */
+  saveAnswer(answer: CoreWokenAnswer): Promise<boolean>;
+  /** Called when the number of running background tasks changes. */
+  showTasks(count: number, stop: () => Promise<void>): void;
+  callbacks(): Readonly<ExecutionInteractionCallbacks>;
 }
 
 /** One provider's chat, run by Grimoire Core in place of a local provider process. */
 export class CoreChatExecution {
   private readonly turns = new Map<string, PendingTurn>();
   private readonly backend: CoreExecutionBackend;
+  private refusal: string | undefined;
 
   constructor(private readonly options: CoreChatExecutionOptions) {
     this.backend = new CoreExecutionBackend({
       descriptor: options.descriptor,
       coreProviderId: CORE_PROVIDER_IDS[options.providerId],
-      client: async () => {
-        const connection = await options.connection();
-        return options.client?.(connection) ?? new CoreHttpClient(connection);
-      },
+      client: () => this.client(),
+      refused: code => { this.refusal = code; },
       resolveTurn: requestRef => {
         const turn = this.turns.get(requestRef);
         if (!turn) throw new Error('Unknown Core request reference.');
@@ -85,6 +120,113 @@ export class CoreChatExecution {
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       interactionIdFactory: () => interactionId(opaqueId('ix')),
       delay: delayThroughWindow,
+    });
+  }
+
+  private async client(): Promise<CoreBackendClient> {
+    const connection = await this.options.connection();
+    return this.options.client?.(connection) ?? new CoreHttpClient(connection);
+  }
+
+  /**
+   * Watches one conversation for what Core does without being asked: answers to
+   * finished background tasks, what those turns want decided, and the tasks
+   * still running. Returns how to stop watching.
+   */
+  follow(conversationId: string, hooks: CoreFollowerHooks): () => void {
+    const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
+    const presenter = new CoreInteractionPresenter(this.backend, () => hooks.callbacks());
+    const releaseSettled = this.backend.onSettled(ref => presenter.dismiss(ref));
+    const saved = new Set<string>();
+    const asked = new Map<string, string>();
+    let running = 0;
+    let stopped = false;
+
+    const look = async () => {
+      const client = await this.client();
+      const state = await client.getThreadBackground(threadId);
+      if (stopped) return;
+      const tasks = state.sessions.flatMap(session => session.tasks
+        .filter(task => task.status === 'running')
+        .map(task => [session.id, task.taskId] as const));
+      if (tasks.length !== running) {
+        running = tasks.length;
+        hooks.showTasks(running, async () => {
+          const current = await client.getThreadBackground(threadId);
+          for (const session of current.sessions) {
+            for (const task of session.tasks) {
+              if (task.status === 'running') await client.stopBackgroundTask(session.id, task.taskId);
+            }
+          }
+        });
+      }
+      for (const run of state.runs) {
+        if (run.status === 'completed' && !saved.has(run.id) && run.output) {
+          const done = await hooks.saveAnswer({
+            messageId: `assistant-core-${run.id}`,
+            text: run.output,
+            occurredAt: run.createdAtMs,
+          });
+          if (done) saved.add(run.id);
+        }
+      }
+      const open = new Set(state.runs.filter(run => run.status === 'running').map(run => run.id));
+      if (!open.size && !asked.size) return;
+      for (const question of await client.listInboxQuestions(threadId)) {
+        const known = asked.get(question.externalId);
+        if (known) {
+          // Answered or withdrawn elsewhere: take the prompt down.
+          if (question.status !== 'open') this.backend.settle(known);
+          continue;
+        }
+        if (question.status !== 'open' || !question.runId || !open.has(question.runId)) continue;
+        const callbacks = hooks.callbacks();
+        // No chat to ask yet: it stays in the inbox and is looked at again.
+        if (!(question.kind === 'approval' ? callbacks.approval : callbacks.question)) continue;
+        const id = interactionId(opaqueId('ix'));
+        asked.set(question.externalId, id);
+        this.backend.open(id, question);
+        void this.askInChat(presenter, id, question).catch(() => undefined);
+      }
+    };
+
+    void (async () => {
+      while (!stopped) {
+        // Core may be restarting; the next look finds what was missed.
+        await look().catch(() => undefined);
+        await delayThroughWindow(this.options.followPollMs ?? FOLLOW_POLL_MS);
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      presenter.dismissAll();
+      releaseSettled();
+    };
+  }
+
+  private async askInChat(
+    presenter: CoreInteractionPresenter,
+    id: InteractionId,
+    question: CoreInboxQuestion,
+  ): Promise<void> {
+    const answer = await presenter.present({
+      interactionId: id,
+      // Core's run has no kernel run here; the prompt needs none.
+      runId: runId(opaqueId('run')),
+      kind: question.kind === 'approval' ? 'approval' : 'question',
+      presentationRef: id,
+      responseIds: question.kind === 'approval'
+        ? (question.options ?? []).map(option => option.id)
+        : ['answered'],
+    });
+    if (!answer) return;
+    const responseId = typeof answer === 'string' ? answer : answer.responseId;
+    await this.backend.resolve({
+      interactionId: id,
+      responseId,
+      resolvedAt: Date.now(),
+      ...(typeof answer === 'string' ? {} : { payload: answer.payload }),
     });
   }
 
@@ -180,12 +322,16 @@ export class CoreChatExecution {
           scope: 'core',
         });
       },
-      describeFailure: reason => (
-        reason === 'spawn-failed' || reason === 'pre-dispatch-rejected'
+      describeFailure: reason => {
+        if (reason === 'pre-dispatch-rejected' && this.refusal === 'session_settings_changed') {
+          this.refusal = undefined;
+          return t('chat.ui.coreTasks.settingsChanged');
+        }
+        return reason === 'spawn-failed' || reason === 'pre-dispatch-rejected'
           ? 'Grimoire Core did not start this turn. Check that the Core launcher is running and '
             + 'that this provider is signed in there.'
-          : undefined
-      ),
+          : undefined;
+      },
       presentProviderContent: payload => {
         const item = payload as { type?: unknown; sessionId?: unknown } | null;
         if (item?.type === 'core-session' && typeof item.sessionId === 'string') {

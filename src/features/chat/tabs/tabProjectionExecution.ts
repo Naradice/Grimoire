@@ -1,9 +1,12 @@
+import { Notice } from 'obsidian';
+
 import { ChatTabExecution } from '../../../app/chat/ChatTabExecution';
 import { resolveProjectScope } from '../../../core/context/projectScope';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import { describeRunFailure } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatMessage } from '../../../core/types';
+import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
 import { isChatContent } from '../rendering/chatContentChunks';
 import { buildAssistantResponseMetadata } from '../utils/assistantResponseMetadata';
@@ -75,7 +78,13 @@ export function createTabProjectionExecution(
   if (!composition) {
     return null;
   }
+  const providerId = tab.providerId;
   return new ChatTabExecution({
+    followConversation: conversationId => plugin.followCoreConversation?.(providerId, conversationId, {
+      saveAnswer: answer => composition.coordinator.saveBackgroundAnswer(conversationId, answer),
+      showTasks: (count, stop) => showCoreTasks(tab, count, stop),
+      callbacks: () => adapterOf(tab)?.interactionCallbacks() ?? {},
+    }) ?? null,
     composition,
     providerId: tab.providerId,
     backendId,
@@ -153,6 +162,24 @@ export function createTabProjectionExecution(
       return conversation.id;
     },
     nextCommandId: () => `turn-${tab.id}-${Date.now().toString(36)}`,
+  });
+}
+
+/** The line above the composer that says background tasks are running. */
+function showCoreTasks(tab: TabData, count: number, stop: () => Promise<void>): void {
+  const host = tab.dom.inputContainerEl;
+  host.querySelector('.grimoire-core-tasks')?.remove();
+  if (!count) return;
+  const row = host.createDiv({ cls: 'grimoire-core-tasks' });
+  host.prepend(row);
+  row.createSpan({ text: t('chat.ui.coreTasks.running', { count }) });
+  const button = row.createEl('button', { text: t('chat.ui.coreTasks.stop') });
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    stop().catch(() => {
+      button.disabled = false;
+      new Notice(t('chat.ui.coreTasks.stopFailed'));
+    });
   });
 }
 

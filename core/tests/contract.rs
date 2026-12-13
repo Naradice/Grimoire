@@ -4507,6 +4507,11 @@ fn a_finished_task_wakes_the_session_and_its_answer_is_a_new_run() {
     wait_for_run_status(address, &woken[0].0, "completed");
     assert_eq!(woken_runs(&db)[0].2, format!("pid={} woken", answering_pid(&first)));
     assert_eq!(sessions(address)[0]["tasks"][0]["status"], "completed");
+    let (status, background) = call(address, "GET", "/threads/woken/background");
+    assert_eq!(status, 200);
+    assert_eq!(background["runs"][0]["id"], woken[0].0.as_str());
+    assert_eq!(background["runs"][0]["status"], "completed");
+    assert!(background["sessions"].as_array().unwrap().is_empty());
     assert_eq!(lease_count(address), 0);
     wait_until_process_exits(answering_pid(&first));
     stop_core(&mut core, address);

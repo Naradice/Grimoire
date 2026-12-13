@@ -2,10 +2,11 @@ import '@/providers';
 
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
-import { CoreChatExecution } from '@/app/execution/core/CoreChatExecution';
+import { CoreChatExecution, type CoreWokenAnswer } from '@/app/execution/core/CoreChatExecution';
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { CoreBackendClient } from '@/core/next/CoreExecutionBackend';
-import { CoreHttpError, type CoreInboxQuestion } from '@/core/next/CoreHttpClient';
+import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground } from '@/core/next/CoreHttpClient';
+import type { ExecutionInteractionCallbacks } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { StreamChunk } from '@/core/types';
 import { claudeProviderModule } from '@/providers/claude/ClaudeProviderModule';
 
@@ -46,6 +47,8 @@ function fakeCore() {
       answer = input.answer;
       return question();
     },
+    getThreadBackground: async () => ({ sessions: [], runs: [] }),
+    stopBackgroundTask: async () => {},
   };
   return { client, started };
 }
@@ -64,10 +67,11 @@ async function createRuntime(client: CoreBackendClient, permissionMode = 'normal
     capabilities: claudeProviderModule.capabilities,
     connection: async () => ({ baseUrl: 'http://127.0.0.1:1', token: 'token' }),
     client: () => client,
+    followPollMs: 10,
   });
   host.registerBackend(chat.createBackendRegistration());
   await host.start();
-  return { host, runtime: chat.createRuntime() };
+  return { host, chat, runtime: chat.createRuntime() };
 }
 
 async function collect(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
@@ -113,6 +117,121 @@ describe('chat over Grimoire Core', () => {
     const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hello' })));
 
     expect(chunks).toContainEqual(expect.objectContaining({ type: 'error' }));
+    await runtime.cleanup();
+    await host.dispose();
+  });
+});
+
+describe('following what Grimoire Core does between turns', () => {
+  const task = { sessionId: 'session-1', taskId: 'task-1' };
+
+  function background(overrides: Partial<CoreThreadBackground> = {}): CoreThreadBackground {
+    return { sessions: [], runs: [], ...overrides };
+  }
+
+  async function follow(client: CoreBackendClient, callbacks: ExecutionInteractionCallbacks = {}) {
+    const { host, chat } = await createRuntime(client);
+    const saved: CoreWokenAnswer[] = [];
+    const shown: Array<{ count: number; stop: () => Promise<void> }> = [];
+    const stop = chat.follow('conv-1', {
+      saveAnswer: async answer => { saved.push(answer); return true; },
+      showTasks: (count, stopTasks) => { shown.push({ count, stop: stopTasks }); },
+      callbacks: () => callbacks,
+    });
+    const end = async () => { stop(); await host.dispose(); };
+    return { saved, shown, end };
+  }
+
+  async function until(done: () => boolean): Promise<void> {
+    for (let i = 0; i < 400 && !done(); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(done()).toBe(true);
+  }
+
+  it('saves each answer Core gave by itself once and offers to stop running tasks', async () => {
+    const core = fakeCore();
+    let state = background({ sessions: [{ id: task.sessionId, tasks: [{ taskId: task.taskId, status: 'running' }] }] });
+    const stopped: string[][] = [];
+    let reads = 0;
+    core.client.getThreadBackground = async threadId => {
+      expect(threadId).toBe('chat-conversation-conv-1');
+      reads += 1;
+      return state;
+    };
+    core.client.stopBackgroundTask = async (...args) => { stopped.push(args); state = background(); };
+    const following = await follow(core.client);
+
+    await until(() => following.shown.length === 1);
+    expect(following.shown[0].count).toBe(1);
+    await following.shown[0].stop();
+    expect(stopped).toEqual([['session-1', 'task-1']]);
+
+    state = background({ runs: [{ id: 'run-9', status: 'completed', output: 'It finished.', createdAtMs: 5 }] });
+    await until(() => following.saved.length === 1);
+    const seen = reads;
+    await until(() => reads > seen + 1);
+
+    expect(following.saved).toEqual([{ messageId: 'assistant-core-run-9', text: 'It finished.', occurredAt: 5 }]);
+    expect(following.shown.at(-1)?.count).toBe(0);
+    await following.end();
+  });
+
+  it('asks the chat what a woken turn wants approved', async () => {
+    const core = fakeCore();
+    await core.client.createThread();
+    core.client.getThreadBackground = async () => background({
+      runs: [{ id: 'core-run-1', status: 'running', output: '', createdAtMs: 1 }],
+    });
+    let answered: string | null = null;
+    core.client.listInboxQuestions = async threadId => [{
+      externalId: 'local-1', threadId, question: 'Allow Write?', answer: answered,
+      revision: 1, status: answered ? 'answered' : 'open', runId: 'core-run-1', kind: 'approval',
+      options: [{ id: 'allow', label: 'Allow once' }],
+    }];
+    core.client.answerInboxQuestion = async (_thread, _id, input) => {
+      answered = input.answer;
+      return {} as never;
+    };
+    const approval = jest.fn(async () => ({ type: 'select-option' as const, value: 'allow' }));
+    const following = await follow(core.client, { approval });
+
+    await until(() => answered === 'allow');
+
+    expect(approval).toHaveBeenCalledTimes(1);
+    await following.end();
+  });
+
+  it('waits for Core to finish its own turn before sending the next one', async () => {
+    const core = fakeCore();
+    const startRun = core.client.startRun;
+    let refusals = 2;
+    core.client.startRun = async (...args) => {
+      if (refusals-- > 0) throw new CoreHttpError('busy', 409, { code: 'session_busy' });
+      return startRun(...args);
+    };
+    const { host, runtime } = await createRuntime(core.client);
+    runtime.installInteractions({ approval: async () => ({ type: 'select-option', value: 'allow' }) });
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:allow' }));
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
+  it('says why when running tasks keep a turn from being sent', async () => {
+    const core = fakeCore();
+    core.client.startRun = async () => {
+      throw new CoreHttpError('changed', 409, { code: 'session_settings_changed' });
+    };
+    const { host, runtime } = await createRuntime(core.client);
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: 'error', content: expect.stringContaining('background task'),
+    }));
     await runtime.cleanup();
     await host.dispose();
   });

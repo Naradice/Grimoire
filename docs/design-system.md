@@ -24,6 +24,10 @@ Comparing a surface against it is a render, not a reading — see §16.
 
 ---
 
+> **Grimoire Core background tasks** (not in the drawing yet): a single muted line above the
+> composer, `.grimoire-core-tasks`, with the number of running tasks and one plain Stop
+> button. It takes no accent and is absent when nothing runs.
+
 ## 1 · Why a token system rather than a skin
 
 Obsidian's plugin review penalises a plugin that redecorates the host. A plugin that ships its own

@@ -115,6 +115,18 @@ describe('chat execution coordinator', () => {
     ]);
   });
 
+  it('saves an answer given between turns once, whoever reports it again', async () => {
+    const harness = await createHarness();
+    const answer = { messageId: 'assistant-core-run-9', text: 'Finished.', occurredAt: 5 };
+
+    await expect(harness.coordinator.saveBackgroundAnswer(CONVERSATION_ID, answer)).resolves.toBe(true);
+    await expect(harness.coordinator.saveBackgroundAnswer(CONVERSATION_ID, answer)).resolves.toBe(true);
+
+    await expect(storedMessages(harness)).resolves.toEqual([
+      expect.objectContaining({ id: 'assistant-core-run-9', content: 'Finished.' }),
+    ]);
+  });
+
   it('is satisfied by the registry it was written against', () => {
     // The port is narrow on purpose, and narrow contracts drift: a method
     // renamed on the registry would leave this coordinator compiling against a

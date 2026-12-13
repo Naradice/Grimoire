@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "正在运行的后台任务：{count}",
+        "stop": "停止",
+        "stopFailed": "无法停止任务。请在当前回复结束后重试。",
+        "settingsChanged": "有后台任务正在以之前的模型、权限或 MCP 设置运行。请停止任务或恢复设置后重新发送。"
+      },
       "agents": {
         "toolCount": "{count} 次工具调用",
         "showOlder": "显示更早的 {count} 个",

@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "Laufende Hintergrundaufgaben: {count}",
+        "stop": "Stoppen",
+        "stopFailed": "Die Aufgabe konnte nicht gestoppt werden. Versuche es nach der aktuellen Antwort erneut.",
+        "settingsChanged": "Eine Hintergrundaufgabe läuft mit den früheren Modell-, Berechtigungs- oder MCP-Einstellungen. Stoppe sie oder stelle die Einstellungen wieder her und sende erneut."
+      },
       "agents": {
         "toolCount": "{count} Werkzeugaufrufe",
         "showOlder": "{count} ältere anzeigen",

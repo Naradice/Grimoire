@@ -1,5 +1,5 @@
 // Must run before any SDK imports to patch Electron/Node.js realm incompatibility
-import type { CoreConnection } from './app/execution/core/CoreChatExecution';
+import type { CoreConnection, CoreFollowerHooks } from './app/execution/core/CoreChatExecution';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
 
@@ -618,6 +618,14 @@ export default class GrimoirePlugin extends Plugin {
    * a conversation's projection belongs to the conversation and two tabs open
    * on one chat must see one turn rather than two.
    */
+  followCoreConversation(
+    providerId: ProviderId,
+    conversationId: string,
+    hooks: CoreFollowerHooks,
+  ): (() => void) | null {
+    return this.applicationRuntime?.followCoreConversation(providerId, conversationId, hooks) ?? null;
+  }
+
   getChatExecution(): ChatExecutionComposition {
     if (!this.applicationRuntime) {
       throw new Error('Chat execution is not available before plugin load.');

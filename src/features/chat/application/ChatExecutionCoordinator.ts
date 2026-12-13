@@ -18,7 +18,6 @@ import type {
   ExecutionSessionRecord,
 } from '../../../core/execution/ExecutionControlRecords';
 import type {
-  ExecutionEvent,
   ExecutionEventEnvelope,
   ExecutionEventScope,
 } from '../../../core/execution/ExecutionEvents';
@@ -1035,7 +1034,9 @@ export class ChatExecutionCoordinator {
       return;
     }
     if (envelope.event.kind === 'background-turn') {
-      this.saveBackgroundTurn(entry, envelope.eventId, envelope.occurredAt, envelope.event);
+      this.saveBackgroundTurn(
+        entry, `assistant-${envelope.eventId}`, envelope.occurredAt, envelope.event,
+      );
       return;
     }
     const active = entry.active;
@@ -1047,6 +1048,23 @@ export class ChatExecutionCoordinator {
   }
 
   /**
+   * Keeps an answer reported from outside any execution session, such as one a
+   * server gave while this conversation was closed. Saved once per message id.
+   */
+  async saveBackgroundAnswer(
+    conversationId: string,
+    answer: { readonly messageId: string; readonly text: string; readonly occurredAt: number },
+  ): Promise<boolean> {
+    const entry = await this.requireEntry(conversationId);
+    const stored = async () => (await this.reloadConversation(conversationId))
+      .messages.some(message => message.id === answer.messageId);
+    if (await stored()) return true;
+    this.saveBackgroundTurn(entry, answer.messageId, answer.occurredAt, { text: answer.text });
+    await entry.backgroundWrites;
+    return stored();
+  }
+
+  /**
    * Keeps an answer no turn of ours asked for.
    *
    * It belongs to the conversation rather than to a run, so it is stored as a
@@ -1055,13 +1073,13 @@ export class ChatExecutionCoordinator {
    */
   private saveBackgroundTurn(
     entry: ConversationEntry,
-    eventId: string,
+    messageId: string,
     occurredAt: number,
-    event: Extract<ExecutionEvent, { readonly kind: 'background-turn' }>,
+    event: { readonly text: string; readonly providerMessageId?: string },
   ): void {
     const conversationId = entry.projection.conversationId;
     const message = createAssistantMessage(
-      `assistant-${eventId}`, event.providerMessageId, event.text, occurredAt,
+      messageId, event.providerMessageId, event.text, occurredAt,
     );
     if (!message) return;
     entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {

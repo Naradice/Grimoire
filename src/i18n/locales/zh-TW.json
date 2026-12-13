@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "執行中的背景工作：{count}",
+        "stop": "停止",
+        "stopFailed": "無法停止工作。請在目前回覆結束後再試一次。",
+        "settingsChanged": "有背景工作正以先前的模型、權限或 MCP 設定執行。請停止工作或還原設定後重新傳送。"
+      },
       "agents": {
         "toolCount": "{count} 次工具呼叫",
         "showOlder": "顯示更早的 {count} 個",

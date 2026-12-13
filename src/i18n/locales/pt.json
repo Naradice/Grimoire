@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "Tarefas em segundo plano em execução: {count}",
+        "stop": "Parar",
+        "stopFailed": "Não foi possível parar a tarefa. Tente novamente quando a resposta atual terminar.",
+        "settingsChanged": "Uma tarefa em segundo plano está usando as configurações anteriores de modelo, permissão ou MCP. Pare-a ou restaure-as e envie novamente."
+      },
       "agents": {
         "toolCount": "{count} usos de ferramentas",
         "showOlder": "Mostrar {count} anteriores",

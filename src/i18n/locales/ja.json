@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "バックグラウンドタスク実行中: {count}件",
+        "stop": "停止",
+        "stopFailed": "タスクを停止できませんでした。応答が終わってからもう一度試してください。",
+        "settingsChanged": "バックグラウンドタスクが以前のモデル・権限・MCP設定で実行中です。停止するか設定を戻してから、もう一度送信してください。"
+      },
       "agents": {
         "toolCount": "ツール {count} 回",
         "showOlder": "以前の {count} 件を表示",

@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 import { Notice } from 'obsidian';
 
-import { CoreChatExecution, type CoreConnection } from '@/app/execution/core/CoreChatExecution';
+import {
+  CoreChatExecution,
+  type CoreConnection,
+  type CoreFollowerHooks,
+} from '@/app/execution/core/CoreChatExecution';
 import type {
   AgentCancellationRecoveryPort,
   AgentDispatchRecoveryPort,
@@ -397,6 +401,15 @@ export class ApplicationRuntime {
    */
   builtWorkspaceFor(providerId: ProviderId): ProviderWorkspaceSlots | null {
     return this.compositionFor(providerId)?.builtWorkspace() ?? null;
+  }
+
+  /** `null` for a provider that does not run in Grimoire Core. */
+  followCoreConversation(
+    providerId: ProviderId,
+    conversationId: string,
+    hooks: CoreFollowerHooks,
+  ): (() => void) | null {
+    return this.coreChat.get(providerId)?.follow(conversationId, hooks) ?? null;
   }
 
   /**

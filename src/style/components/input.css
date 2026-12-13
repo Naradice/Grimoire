@@ -701,3 +701,14 @@ button.grimoire-queue-indicator-icon-action {
   color: var(--grimoire-accent-contrast);
   filter: none;
 }
+
+/* Background tasks Grimoire Core is still running for this conversation. */
+.grimoire-core-tasks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--grimoire-space-8);
+  padding: var(--grimoire-space-4) var(--grimoire-space-8);
+  color: var(--grimoire-ink-muted);
+  font-size: var(--grimoire-text-s);
+}

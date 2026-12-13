@@ -24,6 +24,16 @@ pub(crate) struct SessionRecord {
     pub tasks: Vec<TaskRecord>,
 }
 
+/// A run the session's process began by itself.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WokenRun {
+    pub id: String,
+    pub status: String,
+    pub output: String,
+    pub created_at_ms: i64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskRecord {
@@ -187,6 +197,22 @@ impl Runs {
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         ids.iter().map(|id| read(&db, id)).collect()
+    }
+
+    pub(crate) fn woken_runs(&self, thread_id: &str) -> rusqlite::Result<Vec<WokenRun>> {
+        self.connection
+            .lock()
+            .unwrap()
+            .prepare(
+                "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms
+                 FROM runs JOIN run_snapshots ON run_id = runs.id
+                 WHERE runs.thread_id = ?1 AND spawn_source = 'background_task'
+                 ORDER BY runs.rowid",
+            )?
+            .query_map([thread_id], |row| {
+                Ok(WokenRun { id: row.get(0)?, status: row.get(1)?, output: row.get(2)?, created_at_ms: row.get(3)? })
+            })?
+            .collect()
     }
 
     pub(crate) fn provider_session(&self, id: &str) -> rusqlite::Result<Option<SessionRecord>> {

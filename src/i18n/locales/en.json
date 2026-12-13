@@ -238,6 +238,12 @@
       }
     },
     "ui": {
+      "coreTasks": {
+        "running": "Background tasks running: {count}",
+        "stop": "Stop",
+        "stopFailed": "Couldn’t stop the task. Try again when the current answer ends.",
+        "settingsChanged": "A background task is running with the earlier model, permission or MCP settings. Stop it or restore them, then send again."
+      },
       "agents": {
         "toolCount": "{count} tool calls",
         "showOlder": "Show {count} older",

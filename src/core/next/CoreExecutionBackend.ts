@@ -34,7 +34,8 @@ export interface CoreTurn {
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
-  'createThread' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'>;
+  'createThread' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
+  | 'getThreadBackground' | 'stopBackgroundTask'>;
 
 export interface CoreExecutionBackendOptions {
   /** The provider's own backend descriptor: Core takes its place, never runs beside it. */
@@ -47,10 +48,20 @@ export interface CoreExecutionBackendOptions {
   interactionIdFactory(): InteractionId;
   delay(milliseconds: number): Promise<void>;
   readonly pollMs?: number;
+  /** Told why Core refused to start a run. */
+  refused?(code: string | undefined): void;
 }
 
 export interface CoreInteraction {
   readonly question: CoreInboxQuestion;
+}
+
+/** How long to wait before asking again while Core answers a background task. */
+const BUSY_RETRY_MS = 1000;
+
+/** One Core thread per conversation, so Core's history reads as the chat does. */
+export function coreThreadId(owner: { readonly kind: string; readonly ownerId: string }): string {
+  return `chat-${`${owner.kind}-${owner.ownerId}`.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 128);
 }
 
 /** Consecutive failed polls after which the run's outcome is reported as unknown. */
@@ -143,10 +154,8 @@ class CoreSession implements ExecutionSession {
     return this.config.executionSessionId;
   }
 
-  /** One Core thread per conversation, so Core's history reads as the chat does. */
   get threadId(): string {
-    const owner = `${this.config.owner.kind}-${this.config.owner.ownerId}`;
-    return `chat-${owner.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 128);
+    return coreThreadId(this.config.owner);
   }
 
   createRun(request: ExecutionRequest): ExecutionRun {
@@ -262,7 +271,7 @@ class CoreRun implements ExecutionRun {
         this.finish('cancelled', 'cancellation-confirmed', true);
         return;
       }
-      const started = await client.startRun(threadId, {
+      const input = {
         operationId: this.request.runId.replace(/[^A-Za-z0-9_-]/g, '-'),
         providerId: this.options.coreProviderId,
         permissionMode: turn.permissionMode,
@@ -270,10 +279,24 @@ class CoreRun implements ExecutionRun {
         prompt: turn.prompt,
         mcpServers: turn.mcpServers,
         model: turn.model,
-      });
-      coreRunId = started.run.id;
+      };
+      for (;;) {
+        try {
+          coreRunId = (await client.startRun(threadId, input)).run.id;
+          break;
+        } catch (error) {
+          // Turns are taken one at a time: a background answer finishes first.
+          if (!(error instanceof CoreHttpError && error.code === 'session_busy')) throw error;
+          await this.options.delay(BUSY_RETRY_MS);
+          if (this.cancelRequested || this.finished) {
+            this.finish('cancelled', 'cancellation-confirmed', true);
+            return;
+          }
+        }
+      }
     } catch (error) {
       // A refusal means nothing ran. A lost connection may have started the run.
+      if (error instanceof CoreHttpError) this.options.refused?.(error.code);
       if (error instanceof CoreHttpError && error.status >= 400 && error.status < 500) {
         this.finish('invalidated', 'pre-dispatch-rejected', true);
       } else if (error instanceof CoreHttpError) {
