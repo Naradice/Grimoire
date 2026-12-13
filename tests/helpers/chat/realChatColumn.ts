@@ -209,6 +209,7 @@ export function createRealChatColumn(options: RealChatColumnOptions): RealChatCo
 
   const renderer: ChatMessageOperations = {
     addMessage: () => messageElement() as unknown as HTMLElement,
+    addCompletedMessage: () => messageElement() as unknown as HTMLElement,
     renderMessages: () => messagesEl,
   };
 

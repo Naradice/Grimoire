@@ -1192,6 +1192,16 @@ describe('MessageRenderer', () => {
   // addMessage (streaming)
   // ============================================
 
+  it('addCompletedMessage draws the text of an answer that will not be streamed', () => {
+    const messagesEl = createMockEl();
+    const { renderer } = createRenderer(messagesEl);
+    const renderContent = jest.spyOn(renderer, 'renderContent').mockResolvedValue(undefined);
+
+    renderer.addCompletedMessage({ id: 'woken', role: 'assistant', content: 'done', timestamp: 1 });
+
+    expect(renderContent).toHaveBeenCalledWith(expect.anything(), 'done');
+  });
+
   it('addMessage creates user message bubble with text', () => {
     const messagesEl = createMockEl();
     const { renderer } = createRenderer(messagesEl);

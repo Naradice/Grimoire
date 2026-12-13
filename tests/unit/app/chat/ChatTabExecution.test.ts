@@ -82,6 +82,7 @@ function surface() {
       state,
       renderer: {
         addMessage: () => element as unknown as HTMLElement,
+        addCompletedMessage: () => element as unknown as HTMLElement,
         renderMessages: () => element as unknown as HTMLElement,
       } as unknown as ChatMessageOperations,
       stream: {

@@ -89,6 +89,10 @@ function harness() {
       calls.push({ method: 'renderer.addMessage', args: [message] });
       return messageEl as unknown as HTMLElement;
     },
+    addCompletedMessage: (message: ChatMessage) => {
+      calls.push({ method: 'renderer.addMessage', args: [message] });
+      return messageEl as unknown as HTMLElement;
+    },
     renderMessages: (messages: ChatMessage[]) => {
       calls.push({ method: 'renderer.renderMessages', args: [messages] });
       return messageEl as unknown as HTMLElement;

@@ -85,6 +85,7 @@ export interface ChatStreamOperations {
 /** What the target needs from the renderer that owns the message elements. */
 export interface ChatMessageOperations {
   addMessage(msg: ChatMessage): HTMLElement;
+  addCompletedMessage(msg: ChatMessage): HTMLElement;
   renderMessages(
     messages: ChatMessage[],
     getGreeting: () => string,
@@ -213,7 +214,7 @@ export class ChatSurfaceRenderTarget implements ChatRenderTarget {
     // what a person sees. One without the other is a message that exists in
     // only half the places that look for it.
     this.deps.state.addMessage(message);
-    const element = this.deps.renderer.addMessage(message);
+    const element = this.deps.renderer.addCompletedMessage(message);
     this.placeBeforeOpenTurn(message, element);
   }
 

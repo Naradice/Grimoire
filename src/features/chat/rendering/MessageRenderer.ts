@@ -313,6 +313,22 @@ export class MessageRenderer {
     return msgEl;
   }
 
+  /**
+   * A message added whole, such as an answer given between turns. `addMessage`
+   * leaves an answer's bubble empty for a stream to fill, and none will.
+   */
+  addCompletedMessage(msg: ChatMessage): HTMLElement {
+    const msgEl = this.addMessage(msg);
+    const contentEl = msg.role === 'assistant'
+      ? msgEl.querySelector<HTMLElement>('.grimoire-message-content')
+      : null;
+    if (contentEl) {
+      this.renderAssistantContent(msg, contentEl);
+      this.renderResponseFooter(contentEl, msg);
+    }
+    return msgEl;
+  }
+
   updateLiveUserMessage(msg: ChatMessage): void {
     if (msg.role !== 'user') {
       return;

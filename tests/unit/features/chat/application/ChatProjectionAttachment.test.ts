@@ -95,6 +95,10 @@ function surface() {
       calls.push({ method: 'addMessage', args: [message.role] });
       return messageEl as unknown as HTMLElement;
     },
+    addCompletedMessage: (message: ChatMessage) => {
+      calls.push({ method: 'addMessage', args: [message.role] });
+      return messageEl as unknown as HTMLElement;
+    },
     renderMessages: (messages: ChatMessage[]) => {
       calls.push({ method: 'renderMessages', args: [messages.map(message => message.id)] });
       return messageEl as unknown as HTMLElement;
