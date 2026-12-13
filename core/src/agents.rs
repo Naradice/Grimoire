@@ -718,6 +718,13 @@ pub(crate) fn acquire_session_lease_tx(
     thread_id: &str,
     agent_id: Option<&str>,
 ) -> profiles::Result<()> {
+    // A lease held by the run's own live session passes to the run.
+    tx.execute(
+        "UPDATE session_leases SET run_id = ?1
+         WHERE provider_id = ?2 AND native_session_id = ?3
+           AND session_ref = (SELECT provider_session FROM runs WHERE id = ?1)",
+        params![run_id, provider_id, native_session_id],
+    )?;
     let existing_holder: Option<String> = tx
         .query_row(
             "SELECT run_id FROM session_leases WHERE provider_id = ?1 AND native_session_id = ?2",
@@ -776,13 +783,14 @@ pub(crate) fn bind_session_lease_tx(
 }
 
 pub(crate) fn release_session_lease_tx(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result<usize> {
-    tx.execute("DELETE FROM session_leases WHERE run_id = ?1", [run_id])
+    tx.execute("DELETE FROM session_leases WHERE run_id = ?1 AND session_ref IS NULL", [run_id])
 }
 
 pub(crate) fn release_terminal_session_leases_tx(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
     tx.execute(
         "DELETE FROM session_leases
-         WHERE run_id IN (SELECT id FROM runs WHERE status IN ('completed', 'failed', 'cancelled'))",
+         WHERE session_ref IS NULL
+           AND run_id IN (SELECT id FROM runs WHERE status IN ('completed', 'failed', 'cancelled'))",
         [],
     )
 }

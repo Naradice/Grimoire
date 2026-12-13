@@ -34,6 +34,7 @@ impl AppServerAdapter {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
+                supports_background_tasks: false,
                 allowed_permission_modes: vec![
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
@@ -55,6 +56,7 @@ impl AppServerAdapter {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
+                supports_background_tasks: false,
                 allowed_permission_modes: vec![
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,

@@ -4253,3 +4253,213 @@ fn a_second_core_cannot_open_the_same_database() {
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already using this database"));
 }
+
+// Provider sessions: a process that outlives its run while it has background tasks.
+
+fn session_fixture(name: &str) -> (FixtureDirectory, PathBuf) {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db = directory.db_dir().join(format!("{name}.sqlite3"));
+    (directory, db)
+}
+
+fn create_thread_named(address: SocketAddr, thread: &str) {
+    assert_eq!(post(address, "/threads", json!({ "threadId": thread })).0, 201);
+}
+
+fn turn(address: SocketAddr, thread: &str, operation: &str, prompt: &str, extra: Value) -> (u16, Value) {
+    let mut body = json!({ "operationId": operation, "providerId": "session-synthetic", "prompt": prompt });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    post(address, &format!("/threads/{thread}/runs"), body)
+}
+
+/// A turn that must be accepted and complete; returns the finished run.
+fn completed_turn(address: SocketAddr, thread: &str, operation: &str, prompt: &str, extra: Value) -> Value {
+    let (status, created) = turn(address, thread, operation, prompt, extra);
+    assert_eq!(status, 201, "{created}");
+    wait_for_run_status(address, created["run"]["id"].as_str().unwrap(), "completed")
+}
+
+fn sessions(address: SocketAddr) -> Vec<Value> {
+    let (status, body) = call(address, "GET", "/provider-sessions");
+    assert_eq!(status, 200);
+    body["sessions"].as_array().unwrap().clone()
+}
+
+fn lease_count(address: SocketAddr) -> usize {
+    call(address, "GET", "/session-leases").1["leases"].as_array().unwrap().len()
+}
+
+fn active_jobs(address: SocketAddr) -> u64 {
+    call(address, "GET", "/fixtures/diagnostics/handles").1["activeJobs"].as_u64().unwrap()
+}
+
+/// The synthetic session reports the id of the process that answered.
+fn answering_pid(run: &Value) -> u32 {
+    let text = run["run"]["outputText"].as_str().unwrap();
+    text.split_whitespace().find_map(|word| word.strip_prefix("pid=")).unwrap().parse().unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_session_without_background_tasks_ends_with_its_run() {
+    let (directory, db) = session_fixture("session-idle");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "idle");
+
+    let run = completed_turn(address, "idle", "idle-1", "hello", json!({}));
+
+    wait_until_process_exits(answering_pid(&run));
+    assert_eq!(sessions(address)[0]["state"], "closed");
+    assert_eq!(sessions(address)[0]["closeReason"], "idle");
+    assert_eq!(lease_count(address), 0);
+    assert_eq!(active_jobs(address), 0);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_background_task_keeps_the_process_and_lease_for_the_next_turn() {
+    let (directory, db) = session_fixture("session-live");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "live");
+    create_thread_named(address, "other");
+
+    let first = completed_turn(address, "live", "live-1", "[task] start", json!({}));
+    let native = first["run"]["sessionId"].as_str().unwrap().to_owned();
+    let session = sessions(address)[0].clone();
+    assert_eq!(session["state"], "waiting");
+    assert_eq!(session["tasks"][0]["status"], "running");
+    assert!(is_process_alive(answering_pid(&first)));
+    assert_eq!(lease_count(address), 1);
+    assert_eq!(active_jobs(address), 1);
+
+    // Nothing else may resume a session whose process is alive.
+    let resume = json!({ "resumeSessionId": native });
+    let (status, body) = turn(address, "other", "live-other", "resume", resume.clone());
+    assert_eq!((status, body["error"].as_str()), (409, Some("session_lease_conflict")));
+
+    // Nor may this thread change what the live process was started with.
+    let wider = json!({ "resumeSessionId": native, "permissionMode": "approval_required" });
+    let (status, body) = turn(address, "live", "live-mode", "change", wider);
+    assert_eq!((status, body["error"].as_str()), (409, Some("session_settings_changed")));
+
+    let second = completed_turn(address, "live", "live-2", "again", resume);
+    assert_eq!(answering_pid(&second), answering_pid(&first));
+    assert_eq!(sessions(address).len(), 1);
+
+    let (status, stopped) = call(
+        address,
+        "POST",
+        &format!("/provider-sessions/{}/tasks/task-1/stop", session["id"].as_str().unwrap()),
+    );
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "closed");
+    assert_eq!(stopped["tasks"][0]["status"], "stopped");
+    wait_until_process_exits(answering_pid(&first));
+    assert_eq!(lease_count(address), 0);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn cancelling_a_turn_interrupts_it_and_leaves_the_session_and_task() {
+    let (directory, db) = session_fixture("session-cancel");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "cancel");
+    let first = completed_turn(address, "cancel", "cancel-1", "[task] start", json!({}));
+    let resume = json!({ "resumeSessionId": sessions(address)[0]["nativeSessionId"] });
+
+    let (status, slow) = turn(address, "cancel", "cancel-2", "[slow] wait", resume.clone());
+    assert_eq!(status, 201);
+    let run_id = slow["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &run_id, "running");
+    // One turn at a time on one process.
+    let (status, body) = turn(address, "cancel", "cancel-busy", "me too", resume.clone());
+    assert_eq!((status, body["error"].as_str()), (409, Some("session_busy")));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{run_id}/cancel"));
+    assert_eq!((status, cancelled["status"].as_str()), (200, Some("cancelled")));
+
+    assert_eq!(sessions(address)[0]["state"], "waiting");
+    assert_eq!(sessions(address)[0]["tasks"][0]["status"], "running");
+    assert!(is_process_alive(answering_pid(&first)));
+    // Cancelled at once, before or after the turn reaches the process.
+    let (status, quick) = turn(address, "cancel", "cancel-quick", "[slow] wait", resume.clone());
+    assert_eq!(status, 201);
+    let quick_id = quick["run"]["id"].as_str().unwrap();
+    assert_eq!(call(address, "POST", &format!("/runs/{quick_id}/cancel")).0, 200);
+    let deadline = Instant::now() + TIMEOUT;
+    while sessions(address)[0]["state"] != "waiting" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Longer than the watchdog of an interrupt that found no turn would take.
+    std::thread::sleep(Duration::from_secs(4));
+    let next = completed_turn(address, "cancel", "cancel-3", "after", resume);
+    assert_eq!(answering_pid(&next), answering_pid(&first));
+    stop_core(&mut core, address);
+    wait_until_process_exits(answering_pid(&first));
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_shutting_down_and_crashing_all_record_how_tasks_ended() {
+    let (directory, db) = session_fixture("session-end");
+    let (mut core, address) = start_core(&directory, &db);
+    for thread in ["closed", "shutdown"] {
+        create_thread_named(address, thread);
+    }
+    let closed = completed_turn(address, "closed", "end-1", "[task] a", json!({}));
+    let shutdown = completed_turn(address, "shutdown", "end-2", "[task] b", json!({}));
+    let id_of = |address, thread: &str| {
+        sessions(address).into_iter().find(|session| session["threadId"] == thread).unwrap()
+    };
+
+    let session = id_of(address, "closed")["id"].as_str().unwrap().to_owned();
+    let (status, body) = call(address, "POST", &format!("/provider-sessions/{session}/close"));
+    assert_eq!((status, body["state"].as_str()), (200, Some("closed")));
+    wait_until_process_exits(answering_pid(&closed));
+
+    stop_core(&mut core, address);
+    wait_until_process_exits(answering_pid(&shutdown));
+    let (mut core, address) = start_core(&directory, &db);
+    let ended = id_of(address, "shutdown");
+    assert_eq!(ended["closeReason"], "core_shutdown");
+    assert_eq!(ended["tasks"][0]["status"], "stopped");
+
+    create_thread_named(address, "crashed");
+    completed_turn(address, "crashed", "end-3", "[task] c", json!({}));
+    let _ = core.0.kill();
+    let _ = core.0.wait();
+    let (mut core, address) = start_core(&directory, &db);
+    let lost = id_of(address, "crashed");
+    assert_eq!(lost["state"], "closed");
+    assert_eq!(lost["closeReason"], "core_restarted");
+    assert_eq!(lost["tasks"][0]["status"], "lost");
+    assert_eq!(lease_count(address), 0);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_child_with_a_live_task_is_not_reported_complete_until_it_ends() {
+    let (directory, db) = session_fixture("session-child");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "parent");
+    let child = json!({ "threadId": "child", "parentThreadId": "parent" });
+    assert_eq!(post(address, "/threads", child).0, 201);
+    let notified = || {
+        let db = Connection::open(&db).unwrap();
+        count(&db, "SELECT COUNT(*) FROM delivery_journal WHERE kind = 'child_completed'")
+    };
+
+    completed_turn(address, "child", "child-1", "[task] work", json!({}));
+    assert_eq!(notified(), 0);
+
+    let session = sessions(address)[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(address, "POST", &format!("/provider-sessions/{session}/close")).0, 200);
+    assert_eq!(notified(), 1);
+    stop_core(&mut core, address);
+}

@@ -17,6 +17,9 @@ mod provider_app_server;
 mod provider_cli_ndjson;
 mod provider_http;
 mod provider_sdk_worker;
+mod provider_session;
+mod sessions;
+mod sessions_http;
 mod runs;
 mod workflow;
 mod workflow_http;
@@ -49,6 +52,7 @@ struct AppState {
     runs: Runs,
     knowledge: knowledge::KnowledgeStore,
     processes: ProcessRegistry,
+    sessions: provider_session::LiveSessions,
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
@@ -74,6 +78,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = provider_sdk_worker::maybe_run_synthetic_sdk_worker() {
+        return code;
+    }
+    if let Some(code) = provider_session::maybe_run_synthetic_session_provider() {
         return code;
     }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -137,12 +144,15 @@ async fn serve() -> Result<(), &'static str> {
     let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
     runs.reconcile_orphan_provider_runs()
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
+    runs.reconcile_orphan_sessions(backends.selected())
+        .map_err(|_| "Could not reconcile orphan provider sessions.")?;
     let (shutdown_signal, mut shutdown_listener) = watch::channel(false);
     let state = Arc::new(AppState {
         token,
         runs,
         knowledge: knowledge::KnowledgeStore::new(),
         processes: ProcessRegistry::new(),
+        sessions: provider_session::LiveSessions::default(),
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
@@ -171,6 +181,7 @@ async fn serve() -> Result<(), &'static str> {
         .route("/events/stream", get(stream_events))
         .route("/admin/shutdown", post(shutdown))
         .merge(provider_http::routes())
+        .merge(sessions_http::routes())
         .merge(profiles_http::routes())
         .merge(agents_http::routes())
         .merge(workflow_http::routes())
@@ -192,7 +203,10 @@ async fn serve() -> Result<(), &'static str> {
     state.shutdown.send_replace(true);
     let worker_result = worker.await;
     let shutdown_state = state.clone();
-    let _ = tokio::task::spawn_blocking(move || shutdown_state.processes.shutdown_all()).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        sessions_http::end_all(&shutdown_state);
+        shutdown_state.processes.shutdown_all();
+    }).await;
     worker_result.map_err(|_| "Core delivery worker failed.")??;
     result.map_err(|_| "Core listener failed.")
 }
@@ -387,10 +401,14 @@ async fn cancel_synthetic_process(
 async fn handle_diagnostics(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<HandleDiagnostics>, StatusCode> {
+    let sessions = state.sessions.len();
     state
         .processes
         .diagnostics()
-        .map(Json)
+        .map(|mut diagnostics| {
+            diagnostics.active_jobs += sessions;
+            Json(diagnostics)
+        })
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 

@@ -1,3 +1,5 @@
+use crate::provider_session::{ProviderSession, SyntheticSessionAdapter};
+use std::io;
 use crate::database_path;
 use crate::process_ownership::OwnedProcessControl;
 use crate::provider_acp::AcpAdapter;
@@ -61,6 +63,8 @@ pub(crate) struct ProviderCapabilities {
     pub supports_cancel: bool,
     pub session_isolation: bool,
     pub supports_resume: bool,
+    /// Whether a run may leave tasks running, which needs `open_session`.
+    pub supports_background_tasks: bool,
     pub allowed_permission_modes: Vec<PermissionMode>,
 }
 
@@ -216,6 +220,10 @@ pub(crate) trait ProviderAdapter: Send + Sync {
     fn id(&self) -> &str;
     fn capabilities(&self) -> &ProviderCapabilities;
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink);
+    /// A process that takes several turns. `None` for one process per run.
+    fn open_session(&self) -> Option<io::Result<ProviderSession>> {
+        None
+    }
 }
 
 struct StubUnsupportedAdapter {
@@ -316,6 +324,7 @@ impl ProviderRegistry {
         registry.register(Arc::new(CliNdjsonAdapter::synthetic()));
         registry.register(Arc::new(AppServerAdapter::synthetic()));
         registry.register(Arc::new(SdkWorkerAdapter::synthetic()));
+        registry.register(Arc::new(SyntheticSessionAdapter::new()));
         registry.register(Arc::new(StubUnsupportedAdapter {
             id: "acp-unverified".to_owned(),
             capabilities: ProviderCapabilities {
@@ -324,6 +333,7 @@ impl ProviderRegistry {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
+                supports_background_tasks: false,
                 allowed_permission_modes: vec![PermissionMode::ReadOnly],
             },
         }));
@@ -335,6 +345,7 @@ impl ProviderRegistry {
                 supports_cancel: false,
                 session_isolation: false,
                 supports_resume: false,
+                supports_background_tasks: false,
                 allowed_permission_modes: vec![PermissionMode::ReadOnly],
             },
         }));

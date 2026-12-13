@@ -61,6 +61,12 @@ Restart Core with the same database to reconcile outstanding work. The worker ch
 
 To exercise failures on an isolated database, start Core with `GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND=synthetic`. Set `GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS` to a comma-separated sequence of `read_timeout`, `timeout`, `500`, `network_drop_after_write`, or `conflict`. The synthetic receiver commits its receipt separately from the journal update, and the drop fixture hides that receipt from lookup. Each intent retains its backend choice on restart. The receiver is SQLite-backed fixture code and uses no provider or external service.
 
+## Provider sessions
+
+A provider that supports background tasks keeps its process while any task is running, and
+later turns of the thread go to that process. See `docs/background-work.md`. Only the
+synthetic `session-synthetic` provider does so for now.
+
 ## Windows process ownership and handle audit
 
 Core owns synthetic worker process trees via per-worker Windows Job Objects (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Each owned worker is spawned with `CREATE_SUSPENDED`, assigned to its dedicated Job Object via `AssignProcessToJobObject` before `ResumeThread` (terminated immediately if assignment fails), and launched with a sanitized environment block that strips all `GRIMOIRE_CORE_*` variables (including the Bearer token and DB path). Self-re-exec modes `--synthetic-worker` (which spawns `--synthetic-leaf`, reports `<childPid> <grandchildPid>` on stdout, and waits) and `--synthetic-leaf` avoid external shell dependencies.

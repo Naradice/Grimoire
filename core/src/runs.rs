@@ -2,7 +2,7 @@ use crate::agents;
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
 use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
 use crate::provider::ProviderRegistry;
-use crate::{delivery, workflow};
+use crate::{delivery, sessions, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::json;
@@ -125,6 +125,7 @@ impl Runs {
         workflow::initialize(&transaction)?;
         profiles::initialize(&transaction)?;
         agents::initialize(&transaction)?;
+        sessions::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
@@ -225,6 +226,20 @@ impl Runs {
         transaction.commit()?;
         // The connection lock is still held, so concurrent commits publish in sequence order.
         let _ = self.committed.send(event);
+        Ok(())
+    }
+
+    /// Commits several events of one change and publishes them in order.
+    pub(crate) fn commit_with_events(
+        &self,
+        transaction: Transaction<'_>,
+        emitted: Vec<DurableEvent>,
+    ) -> rusqlite::Result<()> {
+        events::prune(&transaction, self.retention)?;
+        transaction.commit()?;
+        for event in emitted {
+            let _ = self.committed.send(event);
+        }
         Ok(())
     }
 
@@ -531,6 +546,7 @@ impl Runs {
         providers: &ProviderRegistry,
         operation_id: &str,
         input: &ResolveRunInput<'_>,
+        settings: &str,
     ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -582,6 +598,15 @@ impl Runs {
             ],
             |row| row.get(0),
         )?;
+        // Before the lease: a live session of this thread already holds its own.
+        sessions::attach_tx(&transaction, &sessions::Attach {
+            thread_id: input.thread_id,
+            run_id: &run_id,
+            provider_id: &resolved.provider_id,
+            settings: &format!("{mode_str}:{settings}"),
+            resume_session_id: input.resume_session_id,
+            keeps_sessions: resolved.adapter.capabilities().supports_background_tasks,
+        })?;
         if let Some(native_session_id) = input.resume_session_id {
             agents::acquire_session_lease_tx(
                 &transaction,
@@ -590,6 +615,12 @@ impl Runs {
                 &run_id,
                 input.thread_id,
                 resolved_agent_id,
+            )?;
+            // The session holds it from now, even if this turn never reports its id.
+            transaction.execute(
+                "UPDATE session_leases SET session_ref = (SELECT provider_session FROM runs WHERE id = ?1)
+                 WHERE run_id = ?1",
+                [&run_id],
             )?;
         }
         transaction.execute(
@@ -700,6 +731,16 @@ impl Runs {
             &thread_id,
             agent_id.as_deref(),
         )?;
+        if let Some(session) = sessions::of_run(&transaction, run_id)? {
+            transaction.execute(
+                "UPDATE provider_sessions SET native_session_id = ?1 WHERE id = ?2",
+                params![session_id, session],
+            )?;
+            transaction.execute(
+                "UPDATE session_leases SET session_ref = ?1 WHERE run_id = ?2",
+                params![session, run_id],
+            )?;
+        }
         let event = events::append(
             &transaction,
             "run_session_bound",
@@ -775,7 +816,10 @@ impl Runs {
             [&thread_id],
             |row| row.get(0),
         )?;
-        if let Some(parent) = parent {
+        // A thread with background work left is not finished; closing its session reports it.
+        if let Some(parent) = parent
+            && !sessions::has_running_tasks(&transaction, &thread_id)?
+        {
             delivery::enqueue(&transaction, &parent, "child_completed", &thread_id, delivery_backend)?;
         }
         let event = events::append(

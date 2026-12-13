@@ -1,6 +1,7 @@
 # Background work in Grimoire Core
 
-Status: design accepted, phases 0 and 0.5 done. Phases 1 to 5 are not implemented.
+Status: design accepted; phases 0, 0.5 and 2 done. Phase 1 was dropped. Phases 3 to 5
+are not implemented.
 
 ## Problem
 
@@ -90,8 +91,8 @@ breaks without the change.
 0. **Facts first.** Done, see below.
 0.5. **Containment.** Make cancel, close and shutdown stop every process a run started,
    including packaged ones. Comes first: every later phase depends on it.
-1. **Honest stopgap.** While Core cannot report completion, disable background tasks
-   in the Claude worker. Removed in phase 3.
+1. **Stopgap.** Not done, by decision: no temporary disabling of background tasks. Until
+   phase 3, the model may promise a notification that will not arrive.
 2. **Sessions in Core.** Tables, lease move, adapter interface, one-shot adapters
    unchanged in behaviour.
 3. **Claude background tasks.** Streaming worker, task events, woken runs, stop and
@@ -142,7 +143,29 @@ process id instead (`core/src/process_descendants.rs`), sampling every 100 ms an
 a handle on each process so its id cannot be reused. Limits are listed in `README.md`.
 
 Consequence: a background PowerShell command now ends with its run, as a Bash one
-already did. That makes phase 1 more urgent.
+already did. Long
+background work is unusable under Core until phase 3.
+
+## Phase 2 as built
+
+Core has provider sessions (`sessions.rs`, `sessions_http.rs`, `provider_session.rs`),
+exercised only by the `session-synthetic` provider. Every other adapter still runs one
+process per run.
+
+- `GET /provider-sessions`, `POST /provider-sessions/{id}/close`,
+  `POST /provider-sessions/{id}/tasks/{taskId}/stop`.
+- A run is refused with `session_busy` or `session_settings_changed` when the thread's live
+  session cannot serve it.
+- A session with no live task closes as soon as its turn ends; there is no idle grace period.
+- At most 8 sessions wait at once. One more is closed with `session_limit`.
+
+Left for phase 3, because nothing can report a task's progress between turns yet:
+
+- Task completion, failure and woken turns. A task ends only when a turn no longer lists
+  it, or when it is stopped, closed or lost.
+- The maximum session lifetime.
+- Noticing a process that dies while waiting, other than when the next run or the session
+  list looks.
 
 ## Open questions
 

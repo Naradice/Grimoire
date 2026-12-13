@@ -4,7 +4,7 @@ use crate::profiles::ResolveRunInput;
 use crate::profiles_http::map_profile_error;
 use crate::provider::{Answer, Decision, McpServer, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
-use crate::{AppState, workflow};
+use crate::{AppState, sessions_http, workflow};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -225,6 +226,7 @@ async fn start_run(
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
+    let db_settings = launch_fingerprint(req.model.as_deref(), &req.mcp_servers);
 
     let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
         let resolve_input = ResolveRunInput {
@@ -239,10 +241,12 @@ async fn start_run(
             resume_session_id: db_resume_session_id.as_deref(),
             spawn_source: db_spawn_source.as_deref(),
         };
+        sessions_http::reap_exited(&db_state);
         db_state.runs.create_resolved_provider_run(
             &db_state.providers,
             &db_operation_id,
             &resolve_input,
+            &db_settings,
         )
     })
     .await
@@ -278,7 +282,12 @@ async fn start_run(
             provider_id,
             cancel_flag,
         };
-        adapter.execute(provider_request, &sink);
+        match exec_state.runs.session_of_run(&run_id) {
+            Ok(Some(session)) => sessions_http::run_turn(
+                &exec_state, &session, adapter.as_ref(), &provider_request, &sink,
+            ),
+            _ => adapter.execute(provider_request, &sink),
+        }
         let _ = exec_state.runs.release_session_lease(&run_id);
         exec_state.processes.unregister_run_process(&run_id);
         exec_state.run_cancels.unregister(&run_id);
@@ -296,7 +305,13 @@ async fn cancel_run(
     let id = run_id.clone();
     let run_state = tokio::task::spawn_blocking(move || {
         cancel_state.processes.cancel_run_process(&id);
-        cancel_state.runs.cancel_run(&id)
+        let session = cancel_state.runs.session_of_run(&id).ok().flatten();
+        let cancelled = cancel_state.runs.cancel_run(&id)?;
+        // A session's turn is interrupted; its process and tasks stay.
+        if let Some(session) = session {
+            sessions_http::interrupt(&cancel_state, &session);
+        }
+        Ok(cancelled)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -409,6 +424,17 @@ impl ProviderSink for CoreProviderSink {
             .runs
             .mark_answer_delivered(&answer.inbox_id, delivered);
     }
+}
+
+/// Stands for everything a session's process was started with, without keeping it:
+/// MCP environments can hold secrets.
+fn launch_fingerprint(model: Option<&str>, servers: &[McpServer]) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    model.hash(&mut hasher);
+    for server in servers {
+        (&server.name, &server.command, &server.args, &server.env).hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 fn check_identifier(state: &AppState, value: &str) -> Result<(), StatusCode> {
