@@ -65,6 +65,13 @@ To exercise failures on an isolated database, start Core with `GRIMOIRE_CORE_FIX
 
 Core owns synthetic worker process trees via per-worker Windows Job Objects (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Each owned worker is spawned with `CREATE_SUSPENDED`, assigned to its dedicated Job Object via `AssignProcessToJobObject` before `ResumeThread` (terminated immediately if assignment fails), and launched with a sanitized environment block that strips all `GRIMOIRE_CORE_*` variables (including the Bearer token and DB path). Self-re-exec modes `--synthetic-worker` (which spawns `--synthetic-leaf`, reports `<childPid> <grandchildPid>` on stdout, and waits) and `--synthetic-leaf` avoid external shell dependencies.
 
+Packaged (MSIX) executables, such as the Microsoft Store PowerShell 7, start outside the
+job object of their creator and cannot be added to it. For provider runs Core therefore
+also follows the processes started by the job's members, by parent process id, and stops
+them itself on cancel, run completion and shutdown. Two cases are not covered: a parent
+that starts a packaged process and exits within 100 ms can be missed, and if Core itself
+is killed, processes outside the job keep running.
+
 All fixture process and diagnostics routes require the existing Bearer token:
 
 | Method and route | Result |

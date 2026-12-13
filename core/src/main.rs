@@ -6,6 +6,8 @@ mod events;
 mod knowledge;
 mod knowledge_http;
 mod migration;
+#[cfg(windows)]
+mod process_descendants;
 mod process_ownership;
 mod profiles;
 mod profiles_http;

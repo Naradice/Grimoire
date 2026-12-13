@@ -238,6 +238,7 @@ impl Drop for ProcessRegistry {
 #[cfg(windows)]
 mod platform {
     use super::{SYNTHETIC_WORKER_ARG, TERMINATE_TIMEOUT, is_core_env_key};
+    use crate::process_descendants::Descendants;
     use std::env;
     use std::ffi::OsStr;
     use std::fs::File;
@@ -248,7 +249,7 @@ mod platform {
     use std::path::Path;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE,
@@ -263,6 +264,7 @@ mod platform {
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -413,6 +415,26 @@ mod platform {
             (ok != 0).then_some(info.ActiveProcesses)
         }
 
+        fn process_ids(&self) -> Vec<u32> {
+            // Far more than one run starts; a longer list is cut off and seen next time.
+            const MAX: usize = 1024;
+            let bytes = size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() + MAX * size_of::<usize>();
+            let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+            let list = buffer.as_mut_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+            unsafe {
+                QueryInformationJobObject(
+                    self.handle.raw(),
+                    JobObjectBasicProcessIdList,
+                    list.cast(),
+                    bytes as u32,
+                    null_mut(),
+                );
+                let count = ((*list).NumberOfProcessIdsInList as usize).min(MAX);
+                let first = std::ptr::addr_of!((*list).ProcessIdList).cast::<usize>();
+                (0..count).map(|index| *first.add(index) as u32).collect()
+            }
+        }
+
         fn terminate_and_wait(&self, process: &OwnedHandle, timeout: Duration) {
             unsafe {
                 TerminateJobObject(self.handle.raw(), 1);
@@ -431,9 +453,29 @@ mod platform {
         }
     }
 
+    /// A run's job, and the processes that may have started outside it.
+    struct Watch {
+        job: OwnedJob,
+        descendants: Mutex<Descendants>,
+    }
+
+    impl Watch {
+        /// Short enough to see a parent before it exits, cheap enough to run per run.
+        const INTERVAL: Duration = Duration::from_millis(100);
+
+        fn descendants(&self) -> std::sync::MutexGuard<'_, Descendants> {
+            self.descendants.lock().unwrap_or_else(|poison| poison.into_inner())
+        }
+
+        fn sample(&self) {
+            let mut descendants = self.descendants();
+            descendants.sample(&self.job.process_ids());
+        }
+    }
+
     pub(crate) struct OwnedProcessControl {
         child_pid: u32,
-        job: OwnedJob,
+        watch: Arc<Watch>,
         process: OwnedHandle,
         terminated: AtomicBool,
     }
@@ -445,7 +487,17 @@ mod platform {
 
         pub(crate) fn terminate_and_reap(&self, timeout: Duration) {
             if !self.terminated.swap(true, Ordering::AcqRel) {
-                self.job.terminate_and_wait(&self.process, timeout);
+                let deadline = Instant::now() + timeout;
+                // Before the job goes, while the parents of anything outside it are known.
+                self.watch.sample();
+                self.watch.job.terminate_and_wait(&self.process, timeout);
+                loop {
+                    self.watch.sample();
+                    if !self.watch.descendants().terminate() || Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
         }
 
@@ -567,19 +619,33 @@ mod platform {
             return Err(err);
         }
 
+        let watch = Arc::new(Watch {
+            job,
+            descendants: Mutex::default(),
+        });
+        watch.sample();
         let prev_suspend = unsafe { ResumeThread(thread.raw()) };
         drop(thread);
         if prev_suspend == u32::MAX {
             let err = io::Error::last_os_error();
-            job.terminate_and_wait(&process, TERMINATE_TIMEOUT);
+            watch.job.terminate_and_wait(&process, TERMINATE_TIMEOUT);
             return Err(err);
         }
+        // Ends with the control: it holds the only lasting reference.
+        let watched = Arc::downgrade(&watch);
+        std::thread::spawn(move || {
+            while let Some(watch) = watched.upgrade() {
+                watch.sample();
+                drop(watch);
+                std::thread::sleep(Watch::INTERVAL);
+            }
+        });
 
         let stdin = unsafe { File::from_raw_handle(stdin_write.into_raw().cast()) };
         let stdout = unsafe { File::from_raw_handle(stdout_read.into_raw().cast()) };
         let control = Arc::new(OwnedProcessControl {
             child_pid,
-            job,
+            watch,
             process,
             terminated: AtomicBool::new(false),
         });
@@ -951,3 +1017,115 @@ mod platform {
 
 pub(crate) use platform::{OwnedProcessControl, spawn_owned_stdio_process};
 use platform::{OwnedWorker, current_process_handle_count};
+
+/// Packaged (MSIX) executables start outside the job object of the process that runs
+/// them. Needs the Store PowerShell; there is nothing to escape with otherwise.
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const WINDOWS_POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+    fn store_pwsh() -> Option<PathBuf> {
+        let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+            .join(r"Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe");
+        std::fs::symlink_metadata(&path).is_ok().then_some(path)
+    }
+
+    fn sleeper(pid_file: &Path) -> String {
+        format!("Set-Content -LiteralPath '{}' -Value $PID; Start-Sleep -Seconds 40", pid_file.display())
+    }
+
+    fn pid_from(file: &Path) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()) {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "the packaged process never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        let output = Command::new("tasklist")
+            .args(["/fi", &format!("PID eq {pid}"), "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    fn assert_exits(pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(pid) {
+            if Instant::now() >= deadline {
+                let _ = Command::new("taskkill").args(["/f", "/pid", &pid.to_string()]).output();
+                panic!("process {pid} escaped the run that started it");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("grimoire-core-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A job member that starts the packaged process and stays up for `stay_secs`.
+    fn launch(dir: &Path, pwsh: &Path, stay_secs: u32) -> platform::OwnedStdioProcess {
+        std::fs::write(dir.join("sleep.ps1"), sleeper(&dir.join("pid.txt"))).unwrap();
+        let script = format!(
+            "Start-Process -NoNewWindow -FilePath '{}' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'; Start-Sleep -Seconds {stay_secs}",
+            pwsh.display(),
+            dir.join("sleep.ps1").display(),
+        );
+        let args = ["-NoProfile".to_owned(), "-Command".to_owned(), script];
+        spawn_owned_stdio_process(Path::new(WINDOWS_POWERSHELL), &args, Some(dir)).unwrap()
+    }
+
+    #[test]
+    fn terminating_a_run_stops_packaged_children_but_not_unrelated_ones() {
+        let Some(pwsh) = store_pwsh() else {
+            eprintln!("skipped: the Store PowerShell is not installed");
+            return;
+        };
+        let dir = scratch("cancel");
+        let mut peer = Command::new(&pwsh)
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 40"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let run = launch(&dir, &pwsh, 40);
+        let escaped = pid_from(&dir.join("pid.txt"));
+        std::thread::sleep(Duration::from_secs(1));
+
+        run.control.terminate_and_reap(TERMINATE_TIMEOUT);
+
+        assert_exits(escaped);
+        assert!(peer.try_wait().unwrap().is_none(), "an unrelated process was stopped");
+        peer.kill().unwrap();
+        let _ = peer.wait();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn packaged_children_are_stopped_after_their_parent_has_exited() {
+        let Some(pwsh) = store_pwsh() else {
+            eprintln!("skipped: the Store PowerShell is not installed");
+            return;
+        };
+        let dir = scratch("orphan");
+        let run = launch(&dir, &pwsh, 3);
+        let escaped = pid_from(&dir.join("pid.txt"));
+        assert_eq!(run.control.wait_for_exit(Duration::from_secs(20)).unwrap().is_some(), true);
+
+        run.control.terminate_and_reap(TERMINATE_TIMEOUT);
+
+        assert_exits(escaped);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

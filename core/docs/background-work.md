@@ -1,0 +1,149 @@
+# Background work in Grimoire Core
+
+Status: design accepted, phases 0 and 0.5 done. Phases 1 to 5 are not implemented.
+
+## Problem
+
+A run owns its provider process. The SDK worker returns on the first `result`
+(`scripts/next-dev-claude-worker.mjs`), and Core then reaps the process and marks the
+run `completed`. A background command that finishes later has nowhere to report, so
+the model's "I will be notified" is never true under Core.
+
+Seen in live testing on 2026-12-13: a 600 s poll started in the background, the run
+completed about 4 s later, the poll finished 10 minutes after, and nothing resumed.
+
+## Goals
+
+1. A background task's completion reaches the model and the person.
+2. The person can keep talking in the same thread while a task runs.
+3. No process or task is ever alive without Core knowing it, being able to stop it,
+   and recording how it ended.
+
+## Decision: separate the session from the run
+
+A **run** stays one turn: one input, one answer, one terminal status.
+A new **provider session** owns the process and outlives runs.
+
+| | Run | Provider session |
+|---|---|---|
+| Starts | A person sends a turn, or the provider wakes itself | First run of a thread that needs a process |
+| Ends | The turn's `result` | No live task and no active run, after an idle grace period |
+| Owns | Output, turn status | Process, job object, session lease, live tasks, MCP servers |
+
+A provider that wakes itself creates a new run in the same thread with
+`spawn_source = "background_task"`. A person's turn sent while tasks are live goes to
+the same process. Turns on one session are serialized; a second process never resumes
+a session that has a live one.
+
+Rejected: keeping the first run `running` until tasks finish. It is much smaller, but
+it blocks the thread for the whole wait (goal 2), and "running" would stop meaning
+"the model is answering".
+
+## State
+
+- `provider_sessions`: id, thread, provider, native session id, state
+  (`active`, `waiting`, `closed`), launch settings, opened and closed times, close reason.
+- `background_tasks`: session, task id, originating run, status (`running`,
+  `completed`, `failed`, `stopped`, `lost`), times. No command text or output.
+- `session_leases` move from the run to the provider session.
+- Events: `session_state_changed`, `task_status_changed`.
+
+## Rules
+
+| Case | Behaviour |
+|---|---|
+| Cancel a run | Interrupt the turn. Background tasks keep running. The interrupted request must not be carried out by a later woken turn (see phase 0). |
+| Stop a task | New operation; stops that task only. |
+| Close a session, delete a thread, shut Core down | Stop all tasks, reap the job object, record `stopped`. |
+| Core or worker dies | The job object kills the tree. On restart, tasks are recorded `lost` and the thread shows it. Never resent. |
+| Permission mode lowered while tasks live | Applies from the next turn. If the provider cannot change it in place, ask the person to stop the tasks first. Never keep the wider mode silently. |
+| Model or MCP change while tasks live | Same as above. |
+| Approval or question from a woken turn | Lands in the inbox as usual. It must survive the person not looking at the chat. |
+| Child thread completes a run with live tasks | Do not queue `child_completed` until the session has no live task. |
+| Limits | A cap on waiting sessions and a maximum session lifetime. Hitting either is recorded and shown, never silent. |
+
+## Provider interface
+
+`ProviderAdapter::execute` is one-shot. It becomes: open a session, send a turn,
+receive events, stop a task, close. Capabilities gain `supportsBackgroundTasks`.
+An adapter without it keeps today's one-run-one-process behaviour, and must disable
+background execution in its CLI, or say that completion will not be reported, so the
+model cannot promise it. Codex and ACP have not been checked.
+
+## Plugin
+
+`CoreExecutionBackend` only follows runs it started (it polls `getRun`). It needs to
+follow a thread's events from a saved cursor, so that a woken run appears in the chat
+and in the conversation record, including one that happened while Obsidian was closed.
+The tab shows that a task is running and offers to stop it. Grimoire's MCP server
+registration for the conversation must live as long as the session, not the turn.
+
+## Decided
+
+- A woken turn runs under auto-approve like any other, and the UI says so.
+
+## Phases
+
+Each phase ships with contract tests against the synthetic worker, and a test that
+breaks without the change.
+
+0. **Facts first.** Done, see below.
+0.5. **Containment.** Make cancel, close and shutdown stop every process a run started,
+   including packaged ones. Comes first: every later phase depends on it.
+1. **Honest stopgap.** While Core cannot report completion, disable background tasks
+   in the Claude worker. Removed in phase 3.
+2. **Sessions in Core.** Tables, lease move, adapter interface, one-shot adapters
+   unchanged in behaviour.
+3. **Claude background tasks.** Streaming worker, task events, woken runs, stop and
+   recovery rules.
+4. **Plugin.** Thread event following, task status and stop, catch-up after restart.
+5. **Other providers**, one at a time, after checking what each CLI does.
+
+## Phase 0 results (2026-12-13)
+
+### Streaming input
+
+Probe: SDK with an input stream held open, Claude Haiku, Claude Code from
+`~/.local/bin`, one 40 s background `sleep`. Run twice; the second run was read in full.
+
+- The first turn ends with a normal `result` while the task is live.
+- A second user turn is accepted while the task runs.
+- `interrupt()` ends only that turn (`error_during_execution`). The task keeps running.
+- On completion the CLI sends `task_notification` and starts a turn by itself. Its
+  `result` carries `origin.kind = "task-notification"`, so Core can tell a woken run apart.
+- **The woken turn carried out the interrupted request** instead of only reporting the
+  task. Under auto-approve this can redo work a person had just stopped. Phase 3 must
+  settle how an interrupted request is closed off, and test it. One observation.
+- The worker treats any non-success `result` as a crash. It must accept interrupted turns.
+
+### Processes that escape the job object
+
+Reproduced through an isolated Core with one run that started two background commands:
+
+| Command | After the run completed |
+|---|---|
+| Bash tool | Killed |
+| PowerShell tool | Kept running and wrote its file; Core reported `activeJobs: 0` |
+
+Cause: PowerShell 7 here is the Microsoft Store (MSIX) package. In a direct job object
+test, `pwsh.exe` started by its alias or package path from a process in a job was **not**
+in that job, survived `TerminateJobObject`, and could not be assigned to it afterwards.
+Windows PowerShell 5.1 under the same test was killed.
+
+So the guarantee in `README.md` does not hold for packaged executables. This is not
+specific to background work: any process started this way is outside cancel and shutdown,
+for every provider that can run a shell.
+
+### Phase 0.5 as built
+
+A desktop app breakaway policy (`PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY`, values 1, 2,
+5 and 6) did not keep the Store `pwsh` inside the job. Core follows descendants by parent
+process id instead (`core/src/process_descendants.rs`), sampling every 100 ms and holding
+a handle on each process so its id cannot be reused. Limits are listed in `README.md`.
+
+Consequence: a background PowerShell command now ends with its run, as a Bash one
+already did. That makes phase 1 more urgent.
+
+## Open questions
+
+- Lifetime cap and waiting-session cap values.
