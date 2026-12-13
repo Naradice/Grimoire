@@ -65,7 +65,7 @@ To exercise failures on an isolated database, start Core with `GRIMOIRE_CORE_FIX
 
 A provider that supports background tasks keeps its process while any task is running, and
 later turns of the thread go to that process. See `docs/background-work.md`. Only the
-synthetic `session-synthetic` provider does so for now.
+Claude adapter and the synthetic `session-synthetic` provider do so for now.
 
 ## Windows process ownership and handle audit
 

@@ -1,9 +1,13 @@
 //! A provider process that takes several turns, one at a time, over JSON lines.
 //!
 //! Core sends `turn`, `interrupt` and `stop_task`; the process answers with `delta`,
-//! `turn_complete` and `task_stopped`. Only the synthetic provider speaks it so far.
+//! tool requests, `turn_complete` and `task_stopped`. It may also speak unasked:
+//! `task_status`, and `woken_started` for a turn it began by itself, which runs to
+//! its own `turn_complete`. A process that answers the end of a task reports that
+//! end inside the woken turn, not before it.
 
 use crate::process_ownership::{self, OwnedProcessControl, TERMINATE_TIMEOUT};
+use crate::provider_sdk_worker::{self, WorkerError};
 use crate::provider::{
     PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities, ProviderEvent,
     ProviderRunRequest, ProviderSink,
@@ -14,13 +18,15 @@ use std::env;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, mpsc};
 use std::time::Duration;
 
 const SYNTHETIC_SESSION_ARG: &str = "--synthetic-session-provider";
 /// How long an interrupted turn or a task stop may take before the process is ended.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How a turn ended on a process that is still usable.
 pub(crate) struct TurnOutcome {
@@ -29,21 +35,85 @@ pub(crate) struct TurnOutcome {
     pub live_tasks: Vec<String>,
 }
 
+/// What a session asks of Core for the things its process does unasked.
+pub(crate) trait SessionHost {
+    /// Opens a run for a turn the process began, and the sink that records it.
+    fn start_woken(&self) -> Option<(String, Box<dyn ProviderSink>)>;
+    /// `None` when the process stopped answering during the turn.
+    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Option<TurnOutcome>);
+    fn task_status(&self, task_id: &str, status: &str);
+}
+
+/// Which runs the process is working on: the turn now speaking, and a person's turn
+/// sent to it. They differ while a woken turn runs ahead of one already sent.
+#[derive(Default)]
+struct Turns {
+    speaking: Option<String>,
+    sent: Option<String>,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Writes whole frames, holding the pipe only while one is written.
+struct FrameWriter<'a> {
+    pipe: &'a Mutex<File>,
+    frame: Vec<u8>,
+}
+
+impl Write for FrameWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.frame.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut pipe = lock(self.pipe);
+        pipe.write_all(&std::mem::take(&mut self.frame))?;
+        pipe.flush()
+    }
 }
 
 pub(crate) struct ProviderSession {
     control: Arc<OwnedProcessControl>,
     writer: Mutex<File>,
-    reader: Mutex<BufReader<File>>,
-    /// Whether a turn is running. Only changed while `writer` is held.
-    in_turn: AtomicBool,
+    /// What the process has said. Held for the length of a turn or a task stop.
+    frames: Mutex<Receiver<Value>>,
+    turns: Mutex<Turns>,
+    /// Set by the first turn; every later one has the same.
+    permission_mode: Mutex<PermissionMode>,
     /// Counts finished exchanges, so a watchdog can tell that its own one ended.
     answered: Arc<AtomicU64>,
 }
 
 impl ProviderSession {
+    /// Takes over a started process. Its output is read at once, so that nothing it
+    /// says between turns is left in the pipe.
+    pub(crate) fn new(control: Arc<OwnedProcessControl>, stdin: File, stdout: File) -> Self {
+        let (sender, frames) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(frame) = line.and_then(|line| {
+                    serde_json::from_str::<Value>(&line).map_err(io::Error::from)
+                }) else {
+                    break;
+                };
+                if sender.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            control,
+            writer: Mutex::new(stdin),
+            frames: Mutex::new(frames),
+            turns: Mutex::default(),
+            permission_mode: Mutex::new(PermissionMode::ReadOnly),
+            answered: Arc::default(),
+        }
+    }
+
     pub(crate) fn pid(&self) -> u32 {
         self.control.pid()
     }
@@ -52,20 +122,35 @@ impl ProviderSession {
         matches!(self.control.wait_for_exit(Duration::ZERO), Ok(Some(_)))
     }
 
+    /// Asks an idle process to end, so that it finishes writing its session.
+    pub(crate) fn close(&self) {
+        if self.send(&json!({ "type": "close" })).is_ok() {
+            let _ = self.control.wait_for_exit(CLOSE_TIMEOUT);
+        }
+        self.terminate();
+    }
+
     pub(crate) fn terminate(&self) {
         self.control.terminate_and_reap(TERMINATE_TIMEOUT);
+    }
+
+    /// Whether a person's turn has been sent and not yet answered.
+    pub(crate) fn has_sent_turn(&self) -> bool {
+        lock(&self.turns).sent.is_some()
+    }
+
+    /// Whether the process is still working on the run.
+    pub(crate) fn is_working_on(&self, run_id: &str) -> bool {
+        let turns = lock(&self.turns);
+        [&turns.speaking, &turns.sent].iter().any(|turn| turn.as_deref() == Some(run_id))
     }
 
     fn send(&self, frame: &Value) -> io::Result<()> {
         write_frame(&mut lock(&self.writer), frame)
     }
 
-    fn receive(reader: &mut BufReader<File>) -> io::Result<Value> {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        serde_json::from_str(&line).map_err(|_| io::ErrorKind::InvalidData.into())
+    fn receive(frames: &Receiver<Value>) -> io::Result<Value> {
+        frames.recv().map_err(|_| io::ErrorKind::UnexpectedEof.into())
     }
 
     /// Ends the process if the exchange now in progress does not finish in time.
@@ -81,77 +166,185 @@ impl ProviderSession {
         });
     }
 
-    /// Runs one turn; `None` when the run was cancelled before it could be sent.
-    /// An error means the process can no longer be used.
+    /// Runs one person's turn; `None` when the run was cancelled before it could be
+    /// sent. An error means the process can no longer be used.
     pub(crate) fn turn(
         &self,
         request: &ProviderRunRequest,
         sink: &dyn ProviderSink,
+        host: &dyn SessionHost,
     ) -> io::Result<Option<TurnOutcome>> {
-        let mut reader = lock(&self.reader);
+        let frames = lock(&self.frames);
         {
             // Held across the check: a cancel either stops the send or follows it.
-            let mut writer = lock(&self.writer);
+            let mut turns = lock(&self.turns);
             if sink.is_cancelled() {
                 return Ok(None);
             }
-            write_frame(&mut writer, &json!({
+            *lock(&self.permission_mode) = request.permission_mode;
+            self.send(&json!({
                 "type": "turn",
+                "turnId": request.run_id,
+                "threadId": request.thread_id,
                 "prompt": request.prompt,
                 "resumeSessionId": request.resume_session_id,
+                "permissionMode": request.permission_mode.as_str(),
+                "model": request.model,
+                "mcpServers": request.mcp_servers.iter()
+                    .map(|server| (server.name.clone(), json!({
+                        "type": "stdio", "command": server.command,
+                        "args": server.args, "env": server.env,
+                    })))
+                    .collect::<serde_json::Map<String, Value>>(),
             }))?;
-            self.in_turn.store(true, Ordering::Release);
+            turns.sent = Some(request.run_id.clone());
         }
-        let mut output = String::new();
         let outcome = loop {
-            let frame = Self::receive(&mut reader)?;
-            match frame["type"].as_str() {
-                Some("session_bound") => sink.on_event(ProviderEvent::SessionBound {
+            match self.read_turn(&frames, &request.run_id, sink, host)? {
+                Some(outcome) => break outcome,
+                None => self.woken(&frames, host)?,
+            }
+        };
+        lock(&self.turns).sent = None;
+        Ok(Some(outcome))
+    }
+
+    /// Reads one turn's frames to its end. `None` when a woken turn begins first.
+    fn read_turn(
+        &self,
+        frames: &Receiver<Value>,
+        run_id: &str,
+        sink: &dyn ProviderSink,
+        host: &dyn SessionHost,
+    ) -> io::Result<Option<TurnOutcome>> {
+        let mut output = String::new();
+        let mut spoke = false;
+        loop {
+            let frame = Self::receive(frames)?;
+            let kind = frame["type"].as_str().unwrap_or_default();
+            if kind == "woken_started" && !spoke {
+                return Ok(None);
+            }
+            if kind == "task_status" {
+                Self::report_task(&frame, host);
+                continue;
+            }
+            spoke = true;
+            lock(&self.turns).speaking = Some(run_id.to_owned());
+            match kind {
+                "session_bound" => sink.on_event(ProviderEvent::SessionBound {
                     session_id: frame["sessionId"].as_str().unwrap_or_default().to_owned(),
                 }),
-                Some("delta") => {
+                "delta" => {
                     let text = frame["text"].as_str().unwrap_or_default();
                     output.push_str(text);
                     sink.on_event(ProviderEvent::Delta { text: text.to_owned() });
                 }
-                Some("turn_complete") => {
-                    break TurnOutcome {
+                "ask_user" | "can_use_tool" => self.answer_tool(&frame, sink)?,
+                "turn_complete" => {
+                    lock(&self.turns).speaking = None;
+                    self.answered.fetch_add(1, Ordering::AcqRel);
+                    return Ok(Some(TurnOutcome {
                         session_id: frame["sessionId"].as_str().unwrap_or_default().to_owned(),
                         output,
                         live_tasks: task_ids(&frame),
-                    };
+                    }));
                 }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
-        };
-        {
-            let _writer = lock(&self.writer);
-            self.in_turn.store(false, Ordering::Release);
-            self.answered.fetch_add(1, Ordering::AcqRel);
         }
-        Ok(Some(outcome))
     }
 
-    /// Asks the running turn to stop; its `turn` call returns as usual.
-    pub(crate) fn interrupt(&self) {
-        let mut writer = lock(&self.writer);
-        if self.in_turn.load(Ordering::Acquire) {
-            self.watch_answer();
-            let _ = write_frame(&mut writer, &json!({ "type": "interrupt" }));
+    fn answer_tool(&self, frame: &Value, sink: &dyn ProviderSink) -> io::Result<()> {
+        let mode = *lock(&self.permission_mode);
+        let mut writer = FrameWriter { pipe: &self.writer, frame: Vec::new() };
+        match provider_sdk_worker::answer_tool_frame(frame, mode, &mut writer, sink) {
+            Ok(()) => Ok(()),
+            // The turn is being cancelled: refuse the tool and keep the session.
+            Err(WorkerError::Cancelled) => self.send(&json!({
+                "type": "tool_decision", "requestId": frame["requestId"], "allow": false,
+            })),
+            Err(_) => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+
+    fn report_task(frame: &Value, host: &dyn SessionHost) {
+        if let (Some(task), Some(status @ ("completed" | "failed" | "stopped"))) =
+            (frame["taskId"].as_str(), frame["status"].as_str())
+        {
+            host.task_status(task, status);
+        }
+    }
+
+    /// Records a turn the process began by itself.
+    fn woken(&self, frames: &Receiver<Value>, host: &dyn SessionHost) -> io::Result<()> {
+        let (run_id, sink) = host
+            .start_woken()
+            .ok_or_else(|| io::Error::other("The woken turn could not be recorded."))?;
+        let outcome = self.read_turn(frames, &run_id, sink.as_ref(), host);
+        lock(&self.turns).speaking = None;
+        match outcome {
+            Ok(Some(outcome)) => {
+                host.finish_woken(sink.as_ref(), &run_id, Some(outcome));
+                Ok(())
+            }
+            other => {
+                host.finish_woken(sink.as_ref(), &run_id, None);
+                Err(other.err().unwrap_or_else(|| io::ErrorKind::InvalidData.into()))
+            }
+        }
+    }
+
+    /// Handles whatever the process said unasked. Does nothing while a turn or a
+    /// task stop is reading.
+    pub(crate) fn listen(&self, host: &dyn SessionHost, wait: Duration) -> io::Result<()> {
+        let frames = match self.frames.try_lock() {
+            Ok(frames) => frames,
+            Err(TryLockError::Poisoned(poison)) => poison.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        match frames.recv_timeout(wait) {
+            Ok(frame) => match frame["type"].as_str() {
+                Some("woken_started") => self.woken(&frames, host),
+                Some("task_status") => {
+                    Self::report_task(&frame, host);
+                    Ok(())
+                }
+                _ => Ok(()),
+            },
+            Err(RecvTimeoutError::Timeout) => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+
+    /// Asks the process to stop a run's turn; its reader sees the turn end as usual.
+    pub(crate) fn interrupt(&self, run_id: &str) {
+        let turns = lock(&self.turns);
+        if turns.speaking.as_deref() == Some(run_id) {
+            self.watch_answer();
+        } else if turns.sent.as_deref() != Some(run_id) {
+            return;
+        }
+        let _ = self.send(&json!({ "type": "interrupt", "turnId": run_id }));
     }
 
     /// Stops one task between turns and returns the ones still running.
-    pub(crate) fn stop_task(&self, task_id: &str) -> io::Result<Vec<String>> {
-        let mut reader = lock(&self.reader);
+    pub(crate) fn stop_task(&self, task_id: &str, host: &dyn SessionHost) -> io::Result<Vec<String>> {
+        let frames = lock(&self.frames);
         self.watch_answer();
         self.send(&json!({ "type": "stop_task", "taskId": task_id }))?;
-        let frame = Self::receive(&mut reader)?;
-        self.answered.fetch_add(1, Ordering::AcqRel);
-        if frame["type"] != "task_stopped" {
-            return Err(io::ErrorKind::InvalidData.into());
+        loop {
+            let frame = Self::receive(&frames)?;
+            match frame["type"].as_str() {
+                Some("task_stopped") => {
+                    self.answered.fetch_add(1, Ordering::AcqRel);
+                    return Ok(task_ids(&frame));
+                }
+                Some("task_status") => Self::report_task(&frame, host),
+                Some("woken_started") => self.woken(&frames, host)?,
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
         }
-        Ok(task_ids(&frame))
     }
 }
 
@@ -237,13 +430,7 @@ impl ProviderAdapter for SyntheticSessionAdapter {
         let spawned = env::current_exe().and_then(|exe| {
             process_ownership::spawn_owned_stdio_process(&exe, &[SYNTHETIC_SESSION_ARG.to_owned()], None)
         });
-        Some(spawned.map(|process| ProviderSession {
-            control: process.control,
-            writer: Mutex::new(process.stdin),
-            reader: Mutex::new(BufReader::new(process.stdout)),
-            in_turn: AtomicBool::new(false),
-            answered: Arc::default(),
-        }))
+        Some(spawned.map(|process| ProviderSession::new(process.control, process.stdin, process.stdout)))
     }
 
     /// Every run of a session provider goes through a session.
@@ -287,6 +474,24 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                     break;
                 }
                 send(json!({ "type": "turn_complete", "sessionId": session, "liveTasks": tasks }));
+                // A task that finishes later: the process then speaks unasked.
+                let wakes = prompt.contains("[wake]") || prompt.contains("[wake-slow]");
+                if wakes || prompt.contains("[quiet]") {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let Some(task) = tasks.pop() else { continue };
+                    // Before a woken turn it would leave the session idle, and closed.
+                    if !wakes {
+                        send(json!({ "type": "task_status", "taskId": task, "status": "completed" }));
+                    } else {
+                        send(json!({ "type": "woken_started" }));
+                        send(json!({ "type": "delta", "text": format!("pid={pid} woken") }));
+                        // A slow one ends only when Core interrupts it.
+                        if prompt.contains("[wake-slow]") && lines.next().is_none() {
+                            break;
+                        }
+                        send(json!({ "type": "turn_complete", "sessionId": session, "liveTasks": tasks }));
+                    }
+                }
             }
             Some("stop_task") => {
                 tasks.retain(|task| Some(task.as_str()) != frame["taskId"].as_str());
@@ -294,6 +499,7 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
             }
             // An interrupt can cross the end of the turn it was meant for.
             Some("interrupt") => {}
+            Some("close") => break,
             _ => return Some(ExitCode::FAILURE),
         }
     }

@@ -203,6 +203,8 @@ impl Runs {
         &self,
         session_id: &str,
         live_tasks: &[String],
+        // A person's turn is already with the process, so it stays in use.
+        sent_turn: bool,
         delivery_backend: &str,
     ) -> rusqlite::Result<bool> {
         let mut db = self.connection.lock().unwrap();
@@ -235,6 +237,10 @@ impl Runs {
             |row| row.get(0),
         )?;
         let keep = !live_tasks.is_empty() && waiting < MAX_WAITING_SESSIONS;
+        if sent_turn {
+            self.commit_with_events(tx, emitted)?;
+            return Ok(true);
+        }
         if keep {
             tx.execute("UPDATE provider_sessions SET state = 'waiting' WHERE id = ?1", [session_id])?;
             emitted.push(events::append(
@@ -243,7 +249,7 @@ impl Runs {
             )?);
         } else {
             let reason = if live_tasks.is_empty() { "idle" } else { "session_limit" };
-            emitted.extend(close(&tx, session_id, reason, "stopped", delivery_backend)?);
+            emitted.extend(close(&tx, session_id, reason, "stopped", false, delivery_backend)?);
         }
         self.commit_with_events(tx, emitted)?;
         Ok(keep)
@@ -259,7 +265,7 @@ impl Runs {
     ) -> rusqlite::Result<()> {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let emitted = close(&tx, session_id, reason, task_status, delivery_backend)?;
+        let emitted = close(&tx, session_id, reason, task_status, false, delivery_backend)?;
         self.commit_with_events(tx, emitted)
     }
 
@@ -311,12 +317,14 @@ fn close(
     session_id: &str,
     reason: &str,
     task_status: &str,
+    // A completed child is already being held back for its tasks.
+    held: bool,
     delivery_backend: &str,
 ) -> rusqlite::Result<Vec<events::DurableEvent>> {
     let Some((thread, run)) = live(tx, session_id)? else {
         return Ok(Vec::new());
     };
-    let had_tasks = has_running_tasks(tx, &thread)?;
+    let had_tasks = held || has_running_tasks(tx, &thread)?;
     let running = tx
         .prepare("SELECT task_id FROM background_tasks WHERE session_id = ?1 AND status = 'running'")?
         .query_map([session_id], |row| row.get::<_, String>(0))?
@@ -387,5 +395,76 @@ impl Runs {
         };
         let event = end_task(&tx, session_id, task_id, "stopped", &thread, &run)?;
         self.commit_with_events(tx, vec![event])
+    }
+}
+
+impl Runs {
+    /// Records that a task ended by itself. A waiting session with none left closes.
+    pub(crate) fn end_background_task(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        status: &str,
+        delivery_backend: &str,
+    ) -> rusqlite::Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((thread, run)) = live(&tx, session_id)? else {
+            return Ok(());
+        };
+        let mut emitted = vec![end_task(&tx, session_id, task_id, status, &thread, &run)?];
+        let idle: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM provider_sessions WHERE id = ?1 AND state = 'waiting')",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        // A process that answers the end of a task reports it inside that turn instead.
+        if idle && !has_running_tasks(&tx, &thread)? {
+            emitted.extend(close(&tx, session_id, "idle", "stopped", true, delivery_backend)?);
+        }
+        self.commit_with_events(tx, emitted)
+    }
+
+    /// A run for a turn the session's process began by itself. It has the settings
+    /// of the run before it, and takes over the session's lease.
+    pub(crate) fn create_woken_run(&self, session_id: &str) -> rusqlite::Result<Option<String>> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((thread, last_run)) = live(&tx, session_id)? else {
+            return Ok(None);
+        };
+        let run_id: String = tx.query_row(
+            "INSERT INTO runs (id, thread_id, status, provider_id, permission_mode, project_id,
+                               agent_id, session_id, provider_session)
+             SELECT 'run-' || lower(hex(randomblob(16))), thread_id, 'queued', provider_id,
+                    permission_mode, project_id, agent_id, session_id, provider_session
+             FROM runs WHERE id = ?1
+             RETURNING id",
+            [&last_run],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO run_snapshots
+             SELECT ?1, thread_id, project_id, agent_id, agent_version, profile_id, profile_version,
+                    role_id, role_version, provider_id, model, reasoning, permission_mode,
+                    knowledge_ref_path, memory_refs_json, isolation_boundary_json,
+                    'background_task', resolved_json, ?2
+             FROM run_snapshots WHERE run_id = ?3",
+            params![run_id, now_ms(), last_run],
+        )?;
+        tx.execute(
+            "UPDATE session_leases SET run_id = ?1 WHERE session_ref = ?2",
+            params![run_id, session_id],
+        )?;
+        tx.execute(
+            "UPDATE provider_sessions SET state = 'active', last_run_id = ?1 WHERE id = ?2",
+            params![run_id, session_id],
+        )?;
+        let event = events::append(
+            &tx, "run_created", &thread, &run_id,
+            json!({ "status": "queued", "spawnSource": "background_task" }),
+        )?;
+        self.commit_with_event(tx, event)?;
+        Ok(Some(run_id))
     }
 }

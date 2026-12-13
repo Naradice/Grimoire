@@ -29,10 +29,13 @@ struct FixtureDirectory(PathBuf);
 impl FixtureDirectory {
     fn new() -> Self {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        // The clock alone can name two fixtures alike.
+        static FIXTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "grimoire-core-contract-{}-{}",
+            "grimoire-core-contract-{}-{}-{}",
             std::process::id(),
-            timestamp.as_nanos()
+            timestamp.as_nanos(),
+            FIXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -4461,5 +4464,96 @@ fn a_child_with_a_live_task_is_not_reported_complete_until_it_ends() {
     let session = sessions(address)[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(call(address, "POST", &format!("/provider-sessions/{session}/close")).0, 200);
     assert_eq!(notified(), 1);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+fn wait_for_sessions_closed(address: SocketAddr) {
+    let deadline = Instant::now() + TIMEOUT;
+    while sessions(address).iter().any(|session| session["state"] != "closed") {
+        assert!(Instant::now() < deadline, "a session stayed open");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Runs a session started by itself, as (id, status, output).
+#[cfg(windows)]
+fn woken_runs(db: &Path) -> Vec<(String, String, String)> {
+    Connection::open(db)
+        .unwrap()
+        .prepare(
+            "SELECT runs.id, status, COALESCE(output_text, '') FROM runs
+             JOIN run_snapshots ON run_id = runs.id WHERE spawn_source = 'background_task'",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_task_wakes_the_session_and_its_answer_is_a_new_run() {
+    let (directory, db) = session_fixture("session-woken");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "woken");
+
+    let first = completed_turn(address, "woken", "woken-1", "[task] [wake] go", json!({}));
+    wait_for_sessions_closed(address);
+
+    let woken = woken_runs(&db);
+    assert_eq!(woken.len(), 1);
+    wait_for_run_status(address, &woken[0].0, "completed");
+    assert_eq!(woken_runs(&db)[0].2, format!("pid={} woken", answering_pid(&first)));
+    assert_eq!(sessions(address)[0]["tasks"][0]["status"], "completed");
+    assert_eq!(lease_count(address), 0);
+    wait_until_process_exits(answering_pid(&first));
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_task_that_ends_without_a_woken_turn_closes_the_session_and_reports_the_child() {
+    let (directory, db) = session_fixture("session-quiet");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "parent");
+    let child = json!({ "threadId": "child", "parentThreadId": "parent" });
+    assert_eq!(post(address, "/threads", child).0, 201);
+
+    completed_turn(address, "child", "quiet-1", "[task] [quiet] go", json!({}));
+    wait_for_sessions_closed(address);
+
+    assert!(woken_runs(&db).is_empty());
+    let journal = Connection::open(&db).unwrap();
+    assert_eq!(count(&journal, "SELECT COUNT(*) FROM delivery_journal WHERE kind = 'child_completed'"), 1);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_woken_run_can_be_cancelled_like_any_other() {
+    let (directory, db) = session_fixture("session-woken-cancel");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "woken");
+    completed_turn(address, "woken", "slow-1", "[task] one", json!({}));
+    let resume = json!({ "resumeSessionId": sessions(address)[0]["nativeSessionId"] });
+    completed_turn(address, "woken", "slow-2", "[task] [wake-slow] two", resume);
+
+    let deadline = Instant::now() + TIMEOUT;
+    while woken_runs(&db).first().is_none_or(|run| run.2.is_empty()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let run = woken_runs(&db)[0].0.clone();
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{run}/cancel"));
+    assert_eq!((status, cancelled["status"].as_str()), (200, Some("cancelled")));
+
+    let deadline = Instant::now() + TIMEOUT;
+    while sessions(address)[0]["state"] != "waiting" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(woken_runs(&db)[0].1, "cancelled");
     stop_core(&mut core, address);
 }

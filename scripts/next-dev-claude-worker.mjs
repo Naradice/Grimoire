@@ -1,33 +1,69 @@
+// One Claude session for one Core provider session: it takes turns over stdin for as
+// long as Core keeps it, and reports the turns Claude begins by itself when a
+// background task ends. The frames are those of core/src/provider_session.rs.
+import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-const lines = createInterface({ input: process.stdin });
-const input = lines[Symbol.asyncIterator]();
 const send = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
-const read = async () => JSON.parse((await input.next()).value);
 
 const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
 const SDK_MODES = { read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default', full_access: 'default' };
+const CANCELLED_NOTE = 'I cancelled my previous request. Do not carry it out, now or later.';
+// How long an ended task waits for the turn that answers it before it is reported.
+const ANSWER_GRACE_MS = Number(process.env.GRIMOIRE_CLAUDE_TASK_GRACE_MS) || 15_000;
+
+let sdk;
+let sessionId;
+let permissionMode;
+/** The person's turn Core is waiting for. */
+let person;
+/** The turn Claude is working on: the person's, or one it began itself. */
+let current;
+const finishedTurns = new Set();
+/** Background tasks Core has not been told the end of. */
+const tasks = new Map();
+
+const inbox = [];
+let wakeInput;
+let inputClosed = false;
+async function* userMessages() {
+  for (;;) {
+    while (inbox.length) yield inbox.shift();
+    if (inputClosed) return;
+    await new Promise(resolve => { wakeInput = resolve; });
+  }
+}
+function toClaude(content, extra) {
+  inbox.push({
+    type: 'user', message: { role: 'user', content }, parent_tool_use_id: null,
+    session_id: sessionId ?? '', ...extra,
+  });
+  wakeInput?.();
+}
 
 // Core answers one request at a time, so concurrent tool checks wait their turn.
-let turn = Promise.resolve();
+let asking = Promise.resolve();
 let requests = 0;
+const decisions = new Map();
 function askCore(frame) {
-  const reply = turn.then(async () => {
+  const reply = asking.then(() => {
+    // A question can come before the turn has streamed anything. Core only listens
+    // for one while a turn is running.
+    if (!current && person?.pushed) beginTurn(true);
+    if (!current) return { allow: false, answers: {} };
     const requestId = `claude-${++requests}`;
     send({ ...frame, requestId });
-    const decision = await read();
-    if (decision.type !== 'tool_decision' || decision.requestId !== requestId) throw new Error();
-    return decision;
+    return new Promise(resolve => decisions.set(requestId, resolve));
   });
-  turn = reply.catch(() => {});
+  asking = reply.catch(() => {});
   return reply;
 }
 
-async function decide(permissionMode, toolName, toolInput) {
+async function decide(toolName, toolInput) {
   if (toolName === 'AskUserQuestion') {
     const decision = await askCore({
       type: 'ask_user',
@@ -36,7 +72,8 @@ async function decide(permissionMode, toolName, toolInput) {
         options: item.options.map(option => option.label),
       })),
     });
-    return { behavior: 'allow', updatedInput: { ...toolInput, answers: decision.answers } };
+    if (decision.answers) return { behavior: 'allow', updatedInput: { ...toolInput, answers: decision.answers } };
+    return { behavior: 'deny', message: 'The user did not answer.' };
   }
   // Every other tool runs unasked here; questions above still reach the person.
   if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
@@ -64,54 +101,193 @@ function projectInstructions(root) {
   return readInside('CLAUDE.md').replace(/^@(\S+)[ \t]*\r?$/gm, (line, file) => readInside(file) || line);
 }
 
-async function run() {
-  const init = await read();
-  if (init.type !== 'init' || !Object.hasOwn(SDK_MODES, init.permissionMode)) throw new Error();
-  send({ type: 'ready' });
-  const request = await read();
-  if (request.type !== 'query' || typeof request.prompt !== 'string') throw new Error();
+const liveTasks = () => [...tasks.keys()];
 
-  let streamed = false;
-  for await (const message of query({
-    prompt: request.prompt,
+function reportEnded(id) {
+  const task = tasks.get(id);
+  if (!task) return;
+  clearTimeout(task.timer);
+  tasks.delete(id);
+  send({ type: 'task_status', taskId: id, status: task.status ?? 'completed' });
+}
+
+// An ended task normally gets a turn that answers it. If none comes, report it anyway.
+function awaitAnswers() {
+  for (const [id, task] of tasks) {
+    if (task.live || task.timer || current) continue;
+    task.timer = setTimeout(() => reportEnded(id), ANSWER_GRACE_MS);
+  }
+}
+
+function fail() {
+  send({ type: 'worker_error', code: 'worker_crashed', message: 'Claude SDK query failed.' });
+  process.exit(1);
+}
+
+function stopTurn() {
+  current.interrupted = true;
+  void sdk.interrupt().then(
+    // Without this a later turn can take up the request that was just cancelled.
+    () => toClaude(CANCELLED_NOTE, { shouldQuery: false }),
+    fail,
+  );
+}
+
+function handOver() {
+  if (!person || person.pushed || current) return;
+  if (person.cancelled) return completePerson();
+  person.pushed = true;
+  toClaude(person.prompt, { uuid: person.uuid });
+}
+
+function completePerson() {
+  finishedTurns.add(person.turnId);
+  person = undefined;
+  send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks() });
+}
+
+const answers = message => (message.user_message_uuids ?? [message.user_message_uuid]).includes(person?.uuid);
+
+function beginTurn(mine) {
+  for (const task of tasks.values()) {
+    clearTimeout(task.timer);
+    task.timer = undefined;
+  }
+  current = { woken: !mine, streamed: false, interrupted: false };
+  if (!mine) {
+    send({ type: 'woken_started' });
+    return;
+  }
+  if (sessionId) send({ type: 'session_bound', sessionId });
+  if (person.cancelled) stopTurn();
+}
+
+function endTurn(result) {
+  const { woken, streamed, interrupted } = current;
+  if (!interrupted && (result.subtype !== 'success' || result.is_error)) fail();
+  sessionId = result.session_id ?? sessionId;
+  if (!interrupted && !streamed && result.result) send({ type: 'delta', text: result.result });
+  current = undefined;
+  if (woken) {
+    // This turn answered the tasks that had ended.
+    for (const [id, task] of tasks) {
+      if (task.live) continue;
+      if (task.status && task.status !== 'completed') reportEnded(id);
+      else tasks.delete(id);
+    }
+    send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks() });
+    // Claude can fold a waiting request into the turn it began itself.
+    if (person?.pushed && answers(result)) completePerson();
+  } else {
+    completePerson();
+  }
+  awaitAnswers();
+  handOver();
+}
+
+function onMessage(message) {
+  if (message.type === 'system' && message.subtype === 'init') {
+    sessionId = message.session_id;
+  } else if (message.type === 'system' && message.subtype === 'background_tasks_changed') {
+    const live = new Set(message.tasks.filter(task => !task.ambient).map(task => task.task_id));
+    for (const id of live) {
+      if (!tasks.has(id)) tasks.set(id, { live: true });
+    }
+    for (const [id, task] of tasks) task.live = live.has(id);
+    awaitAnswers();
+  } else if (message.type === 'system' && message.subtype === 'task_notification') {
+    const task = tasks.get(message.task_id);
+    if (task) task.status = message.status;
+  } else if (message.type === 'stream_event' && !message.parent_tool_use_id) {
+    if (!current) {
+      const stamped = message.user_message_uuid ?? message.user_message_uuids;
+      const ended = [...tasks.values()].some(task => !task.live);
+      beginTurn(Boolean(person?.pushed) && (stamped ? answers(message) : !ended));
+    }
+    if (message.event.type === 'content_block_delta' && message.event.delta.type === 'text_delta') {
+      current.streamed = true;
+      send({ type: 'delta', text: message.event.delta.text });
+    }
+  } else if (message.type === 'result') {
+    if (!current) {
+      // A turn that streamed nothing. The cancellation note also ends in an empty
+      // result, which belongs to no turn.
+      const woken = message.origin?.kind === 'task-notification';
+      const mine = !woken && person?.pushed
+        && (answers(message) || message.is_error || Boolean(message.result));
+      if (!woken && !mine) return;
+      beginTurn(mine);
+    }
+    endTurn(message);
+  }
+}
+
+function start(turn) {
+  permissionMode = turn.permissionMode;
+  sdk = query({
+    prompt: userMessages(),
     options: {
       cwd: process.cwd(),
       pathToClaudeCodeExecutable: process.argv[2],
-      resume: init.resumeSessionId ?? undefined,
-      model: request.model ?? undefined,
+      resume: turn.resumeSessionId ?? undefined,
+      model: turn.model ?? undefined,
       includePartialMessages: true,
       settingSources: [],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: projectInstructions(process.cwd()) },
-      tools: init.permissionMode === 'read_only'
+      tools: permissionMode === 'read_only'
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
         : { type: 'preset', preset: 'claude_code' },
-      mcpServers: request.mcpServers ?? {},
+      mcpServers: turn.mcpServers ?? {},
       strictMcpConfig: true,
-      permissionMode: SDK_MODES[init.permissionMode],
-      canUseTool: (toolName, toolInput) => decide(init.permissionMode, toolName, toolInput),
+      permissionMode: SDK_MODES[permissionMode],
+      canUseTool: decide,
     },
-  })) {
-    if (message.type === 'system' && message.subtype === 'init') {
-      send({ type: 'session_bound', sessionId: message.session_id });
-    } else if (message.type === 'stream_event' && message.event.type === 'content_block_delta'
-        && message.event.delta.type === 'text_delta') {
-      streamed = true;
-      send({ type: 'stream_delta', text: message.event.delta.text });
-    } else if (message.type === 'result') {
-      if (message.subtype !== 'success' || message.is_error) throw new Error();
-      if (!streamed && message.result) send({ type: 'stream_delta', text: message.result });
-      send({ type: 'query_complete', sessionId: message.session_id });
-      return;
-    }
-  }
-  throw new Error();
+  });
+  void (async () => {
+    for await (const message of sdk) onMessage(message);
+    if (!inputClosed) fail();
+    process.exit(0);
+  })().catch(fail);
 }
 
-try {
-  await run();
-} catch {
-  send({ type: 'worker_error', code: 'worker_crashed', message: 'Claude SDK query failed.' });
-  process.exitCode = 1;
-} finally {
-  lines.close();
+async function onFrame(frame) {
+  if (frame.type === 'turn') {
+    if (person || typeof frame.prompt !== 'string' || !Object.hasOwn(SDK_MODES, frame.permissionMode)) fail();
+    person = { turnId: frame.turnId, prompt: frame.prompt, uuid: randomUUID(), pushed: false, cancelled: false };
+    sessionId ??= frame.resumeSessionId ?? undefined;
+    if (!sdk) start(frame);
+    handOver();
+  } else if (frame.type === 'tool_decision') {
+    decisions.get(frame.requestId)?.(frame);
+    decisions.delete(frame.requestId);
+  } else if (frame.type === 'interrupt') {
+    if (person && frame.turnId === person.turnId) {
+      person.cancelled = true;
+      if (current && !current.woken) stopTurn();
+      else handOver();
+    } else if (current?.woken && !finishedTurns.has(frame.turnId)) {
+      stopTurn();
+    }
+  } else if (frame.type === 'stop_task') {
+    await sdk?.stopTask(frame.taskId);
+    clearTimeout(tasks.get(frame.taskId)?.timer);
+    tasks.delete(frame.taskId);
+    send({ type: 'task_stopped', liveTasks: liveTasks() });
+  } else if (frame.type === 'close') {
+    inputClosed = true;
+    wakeInput?.();
+    if (!sdk) process.exit(0);
+  } else {
+    fail();
+  }
 }
+
+createInterface({ input: process.stdin })
+  .on('line', line => {
+    void Promise.resolve().then(() => onFrame(JSON.parse(line))).catch(fail);
+  })
+  .on('close', () => {
+    inputClosed = true;
+    wakeInput?.();
+    if (!sdk) process.exit(0);
+  });

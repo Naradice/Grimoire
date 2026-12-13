@@ -1,7 +1,7 @@
 # Background work in Grimoire Core
 
-Status: design accepted; phases 0, 0.5 and 2 done. Phase 1 was dropped. Phases 3 to 5
-are not implemented.
+Status: design accepted; phases 0, 0.5, 2 and 3 done. Phase 1 was dropped. Phases 4 and 5
+are not implemented, so the plugin does not yet show a woken run.
 
 ## Problem
 
@@ -166,6 +166,30 @@ Left for phase 3, because nothing can report a task's progress between turns yet
 - The maximum session lifetime.
 - Noticing a process that dies while waiting, other than when the next run or the session
   list looks.
+
+## Phase 3 as built
+
+The Claude adapter keeps a session (`scripts/next-dev-claude-worker.mjs`).
+
+- Core reads a session's output all the time. A turn the process begins by itself is
+  announced by `woken_started` and recorded as a new run with
+  `spawnSource = "background_task"`, under the settings of the run before it.
+- The worker lists a task until the turn that answers its end has finished. If no such turn
+  comes within 15 seconds, it reports the task as ended with `task_status`.
+- Cancelling a run interrupts its turn and appends a note to the conversation, with
+  `shouldQuery: false`, that the request was cancelled. Checked with Claude Haiku: without
+  the note the woken turn carried out the cancelled request in 2 of 2 tries, with it in 0
+  of 3. The note lowers the risk; it is not a guarantee.
+- A session that ends for lack of tasks is asked to `close` and given 2 seconds, so the
+  conversation is written before it is resumed.
+
+Known gaps:
+
+- No maximum session lifetime yet. A task that never ends keeps its session until it is
+  stopped, closed or Core shuts down. Only the cap of 8 waiting sessions applies.
+- A tool request made between turns, by a background subagent outside full access, is
+  refused: Core has no run to attach the question to.
+- A turn that fails ends the worker, and with it the session's tasks (recorded `lost`).
 
 ## Open questions
 

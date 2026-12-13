@@ -29,7 +29,7 @@ impl ActiveRunCancels {
         }
     }
 
-    fn register(&self, run_id: &str) -> Arc<AtomicBool> {
+    pub(crate) fn register(&self, run_id: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         let mut flags = self.flags.lock().unwrap_or_else(|poison| poison.into_inner());
         flags.insert(run_id.to_owned(), flag.clone());
@@ -43,7 +43,7 @@ impl ActiveRunCancels {
         }
     }
 
-    fn unregister(&self, run_id: &str) {
+    pub(crate) fn unregister(&self, run_id: &str) {
         let mut flags = self.flags.lock().unwrap_or_else(|poison| poison.into_inner());
         flags.remove(run_id);
     }
@@ -309,7 +309,7 @@ async fn cancel_run(
         let cancelled = cancel_state.runs.cancel_run(&id)?;
         // A session's turn is interrupted; its process and tasks stay.
         if let Some(session) = session {
-            sessions_http::interrupt(&cancel_state, &session);
+            sessions_http::interrupt(&cancel_state, &session, &id);
         }
         Ok(cancelled)
     })
@@ -319,11 +319,11 @@ async fn cancel_run(
     Ok(Json(run_state))
 }
 
-struct CoreProviderSink {
-    state: Arc<AppState>,
-    run_id: String,
-    provider_id: String,
-    cancel_flag: Arc<AtomicBool>,
+pub(crate) struct CoreProviderSink {
+    pub(crate) state: Arc<AppState>,
+    pub(crate) run_id: String,
+    pub(crate) provider_id: String,
+    pub(crate) cancel_flag: Arc<AtomicBool>,
 }
 
 impl ProviderSink for CoreProviderSink {

@@ -2,6 +2,8 @@
 
 use crate::AppState;
 use crate::provider::{FailureKind, ProviderAdapter, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider_http::CoreProviderSink;
+use crate::provider_session::{SessionHost, TurnOutcome};
 use crate::sessions::SessionRecord;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -18,6 +20,100 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/provider-sessions/{id}/tasks/{task}/stop", post(stop_task))
 }
 
+/// How long one look for something an idle session's process said may wait.
+const LISTEN_WAIT: Duration = Duration::from_millis(50);
+
+struct Host {
+    state: Arc<AppState>,
+    session_id: String,
+    provider_id: String,
+}
+
+impl Host {
+    /// Records a finished turn, then lets the run complete.
+    fn finish(&self, sink: &dyn ProviderSink, outcome: TurnOutcome, sent_turn: bool) {
+        let kept = self.state.runs.finish_turn(
+            &self.session_id,
+            &outcome.live_tasks,
+            sent_turn,
+            self.state.delivery_backend,
+        );
+        match kept {
+            Ok(true) => {}
+            // Already recorded as closed; the process is left to end by itself.
+            Ok(false) => end(&self.state, &self.session_id, "idle", "stopped"),
+            Err(_) => end(&self.state, &self.session_id, "record_failed", "lost"),
+        }
+        // After the session is recorded: a client that sees the run complete may send again.
+        sink.on_event(ProviderEvent::Completed {
+            session_id: Some(outcome.session_id),
+            output: outcome.output,
+        });
+    }
+}
+
+impl SessionHost for Host {
+    fn start_woken(&self) -> Option<(String, Box<dyn ProviderSink>)> {
+        let session = self.state.sessions.get(&self.session_id)?;
+        let run_id = self.state.runs.create_woken_run(&self.session_id).ok()??;
+        let sink = CoreProviderSink {
+            state: self.state.clone(),
+            cancel_flag: self.state.run_cancels.register(&run_id),
+            run_id: run_id.clone(),
+            provider_id: self.provider_id.clone(),
+        };
+        let _ = self
+            .state
+            .runs
+            .mark_run_running(&run_id, &self.provider_id, session.pid());
+        Some((run_id, Box::new(sink)))
+    }
+
+    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Option<TurnOutcome>) {
+        match outcome {
+            Some(outcome) => {
+                let sent = self
+                    .state
+                    .sessions
+                    .get(&self.session_id)
+                    .is_some_and(|session| session.has_sent_turn());
+                self.finish(sink, outcome, sent);
+            }
+            None => sink.on_event(ProviderEvent::Failed {
+                kind: FailureKind::ProcessCrashed,
+                message: "The provider session ended during the turn.".to_owned(),
+            }),
+        }
+        self.state.run_cancels.unregister(run_id);
+    }
+
+    fn task_status(&self, task_id: &str, status: &str) {
+        let _ = self.state.runs.end_background_task(
+            &self.session_id,
+            task_id,
+            status,
+            self.state.delivery_backend,
+        );
+        // A session that lost its last task while idle is now closed.
+        if matches!(self.state.runs.provider_session(&self.session_id), Ok(Some(record)) if record.state == "closed")
+        {
+            end(&self.state, &self.session_id, "idle", "stopped");
+        }
+    }
+}
+
+/// Watches an open session for turns and task changes its process starts.
+fn listen(host: Host) {
+    std::thread::spawn(move || {
+        while let Some(session) = host.state.sessions.get(&host.session_id) {
+            if session.listen(&host, LISTEN_WAIT).is_err() {
+                crashed(&host.state, &host.session_id);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
 /// Records sessions whose process ended while nothing was talking to it.
 pub(crate) fn reap_exited(state: &AppState) {
     for (id, session) in state.sessions.entries() {
@@ -30,11 +126,23 @@ pub(crate) fn reap_exited(state: &AppState) {
 /// Stops the session's process and records how its tasks ended.
 pub(crate) fn end(state: &AppState, id: &str, reason: &str, task_status: &str) {
     if let Some(session) = state.sessions.remove(id) {
-        session.terminate();
+        if reason == "idle" {
+            session.close();
+        } else {
+            session.terminate();
+        }
     }
     let _ = state
         .runs
         .close_provider_session(id, reason, task_status, state.delivery_backend);
+}
+
+/// The process stopped answering. A session Core is ending itself has already left
+/// the registry, and keeps the reason it was ended for.
+fn crashed(state: &AppState, id: &str) {
+    if state.sessions.get(id).is_some() {
+        end(state, id, "process_crashed", "lost");
+    }
 }
 
 pub(crate) fn end_all(state: &AppState) {
@@ -45,7 +153,7 @@ pub(crate) fn end_all(state: &AppState) {
 
 /// Runs one turn on the run's session, opening its process first if needed.
 pub(crate) fn run_turn(
-    state: &AppState,
+    state: &Arc<AppState>,
     session_id: &str,
     adapter: &dyn ProviderAdapter,
     request: &ProviderRunRequest,
@@ -54,12 +162,19 @@ pub(crate) fn run_turn(
     let fail = |kind: FailureKind, message: &str| {
         sink.on_event(ProviderEvent::Failed { kind, message: message.to_owned() });
     };
+    let provider_id = adapter.id();
+    let host = || Host {
+        state: state.clone(),
+        session_id: session_id.to_owned(),
+        provider_id: provider_id.to_owned(),
+    };
     let session = match state.sessions.get(session_id) {
         Some(session) => session,
         None => match adapter.open_session() {
             Some(Ok(session)) => {
                 let session = Arc::new(session);
                 state.sessions.insert(session_id, session.clone());
+                listen(host());
                 session
             }
             _ => {
@@ -68,49 +183,41 @@ pub(crate) fn run_turn(
             }
         },
     };
-    let provider_id = adapter.id();
     let _ = state.runs.mark_run_running(&request.run_id, provider_id, session.pid());
-    match session.turn(request, sink) {
+    let host = host();
+    match session.turn(request, sink, &host) {
         // Cancelled before it was sent: the session is as the last turn left it.
         Ok(None) => {
-            let kept = state
-                .runs
-                .running_tasks(session_id)
-                .and_then(|tasks| state.runs.finish_turn(session_id, &tasks, state.delivery_backend));
-            if !matches!(kept, Ok(true)) {
-                end(state, session_id, "record_failed", "lost");
-            }
-        }
-        Ok(Some(outcome)) => {
-            let kept = state
-                .runs
-                .finish_turn(session_id, &outcome.live_tasks, state.delivery_backend);
-            if !matches!(kept, Ok(true)) {
-                end(state, session_id, "record_failed", "lost");
-            }
-            // After the session is recorded: a client that sees the run complete may send again.
-            sink.on_event(ProviderEvent::Completed {
-                session_id: Some(outcome.session_id),
-                output: outcome.output,
+            let kept = state.runs.running_tasks(session_id).and_then(|tasks| {
+                state.runs.finish_turn(session_id, &tasks, false, state.delivery_backend)
             });
+            match kept {
+                Ok(true) => {}
+                Ok(false) => end(state, session_id, "idle", "stopped"),
+                Err(_) => end(state, session_id, "record_failed", "lost"),
+            }
         }
+        Ok(Some(outcome)) => host.finish(sink, outcome, false),
         Err(_) => {
-            end(state, session_id, "process_crashed", "lost");
+            crashed(state, session_id);
             fail(FailureKind::ProcessCrashed, "The provider session ended during the turn.");
         }
     }
 }
 
 /// Interrupts the run's turn and waits for the session to take turns again.
-pub(crate) fn interrupt(state: &AppState, session_id: &str) {
+pub(crate) fn interrupt(state: &AppState, session_id: &str, run_id: &str) {
     let Some(session) = state.sessions.get(session_id) else {
         return;
     };
-    session.interrupt();
+    session.interrupt(run_id);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline
-        && matches!(state.runs.provider_session(session_id), Ok(Some(record)) if record.state == "active")
-    {
+    // The session stays in use only if a person's turn is waiting behind this one.
+    let recorded = || {
+        session.has_sent_turn()
+            || !matches!(state.runs.provider_session(session_id), Ok(Some(record)) if record.state == "active")
+    };
+    while Instant::now() < deadline && !(!session.is_working_on(run_id) && recorded()) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -176,7 +283,12 @@ async fn stop_task(
         if !matches!(state.runs.claim_waiting_session(&id), Ok(true)) {
             return Err(StatusCode::CONFLICT);
         }
-        match session.stop_task(&task) {
+        let host = Host {
+            state: state.clone(),
+            session_id: id.clone(),
+            provider_id: current.provider_id.clone(),
+        };
+        match session.stop_task(&task, &host) {
             Ok(live) => {
                 let _ = state.runs.stop_background_task(&id, &task);
                 if live.is_empty() {
@@ -185,7 +297,7 @@ async fn stop_task(
                     let _ = state.runs.release_claimed_session(&id);
                 }
             }
-            Err(_) => end(&state, &id, "process_crashed", "lost"),
+            Err(_) => crashed(&state, &id),
         }
         record(&state, &id)
     })

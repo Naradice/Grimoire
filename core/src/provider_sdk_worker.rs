@@ -1,3 +1,4 @@
+use crate::provider_session::ProviderSession;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -55,7 +56,7 @@ impl SdkWorkerAdapter {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
-                supports_background_tasks: false,
+                supports_background_tasks: true,
                 allowed_permission_modes: vec![
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
@@ -81,6 +82,15 @@ impl ProviderAdapter for SdkWorkerAdapter {
 
     fn capabilities(&self) -> &ProviderCapabilities {
         &self.capabilities
+    }
+
+    /// Claude's worker keeps its session; the synthetic one runs once per run.
+    fn open_session(&self) -> Option<io::Result<ProviderSession>> {
+        let node = self.executable.as_ref()?;
+        let spawned = process_ownership::spawn_owned_stdio_process(
+            node, &self.args, self.working_dir.as_deref(),
+        );
+        Some(spawned.map(|process| ProviderSession::new(process.control, process.stdin, process.stdout)))
     }
 
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink) {
@@ -114,7 +124,7 @@ impl ProviderAdapter for SdkWorkerAdapter {
         let mut writer = spawned.stdin;
         let mut reader = BufReader::new(spawned.stdout);
 
-        let result = run_sdk_worker_session(&request, &mut writer, &mut reader, sink, self.working_dir.is_some());
+        let result = run_sdk_worker_session(&request, &mut writer, &mut reader, sink);
         drop(writer);
         drop(reader);
 
@@ -176,7 +186,7 @@ impl ProviderAdapter for SdkWorkerAdapter {
     }
 }
 
-enum WorkerError {
+pub(crate) enum WorkerError {
     Cancelled,
     PermissionDenied(String),
     WorkerCrashed(Option<String>),
@@ -225,80 +235,14 @@ fn read_worker_frame(
     }
 }
 
-fn run_sdk_worker_session(
-    request: &ProviderRunRequest,
+/// Puts a worker's question or tool request to the person and returns the decision.
+pub(crate) fn answer_tool_frame(
+    frame: &Value,
+    permission_mode: PermissionMode,
     writer: &mut impl Write,
-    reader: &mut impl BufRead,
     sink: &dyn ProviderSink,
-    native_session_on_query: bool,
-) -> Result<(String, String), WorkerError> {
-    // 1. Initialize isolated SDK worker session
-    send_worker_frame(
-        writer,
-        &json!({
-            "type": "init",
-            "runId": request.run_id,
-            "threadId": request.thread_id,
-            "permissionMode": request.permission_mode.as_str(),
-            "resumeSessionId": request.resume_session_id,
-        }),
-        sink,
-    )?;
-    let ready = read_worker_frame(reader, sink)?;
-    if ready["type"].as_str() != Some("ready") {
-        let message = ready["message"]
-            .as_str()
-            .unwrap_or("SDK Worker failed during init.")
-            .to_owned();
-        return Err(WorkerError::Protocol(message));
-    }
-    let mut session_id = ready["sessionId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    if !native_session_on_query {
-        let id = session_id.clone()
-            .ok_or_else(|| WorkerError::Protocol("SDK Worker ready frame missing sessionId".to_owned()))?;
-        sink.on_event(ProviderEvent::SessionBound { session_id: id });
-    }
-
-    // 2. Dispatch query to worker
-    send_worker_frame(
-        writer,
-        &json!({
-            "type": "query",
-            "sessionId": session_id,
-            "prompt": request.prompt,
-            "model": request.model,
-            "mcpServers": request.mcp_servers.iter()
-                .map(|server| (server.name.clone(), json!({
-                    "type": "stdio", "command": server.command,
-                    "args": server.args, "env": server.env,
-                })))
-                .collect::<serde_json::Map<String, Value>>(),
-            "permissionMode": request.permission_mode.as_str(),
-        }),
-        sink,
-    )?;
-
-    let mut output = String::new();
-    loop {
-        let frame = read_worker_frame(reader, sink)?;
-        match frame["type"].as_str() {
-            Some("session_bound") if native_session_on_query => {
-                let id = frame["sessionId"].as_str().filter(|id| !id.is_empty())
-                    .ok_or_else(|| WorkerError::Protocol("Claude SDK returned an empty session ID.".into()))?;
-                session_id = Some(id.to_owned());
-                sink.on_event(ProviderEvent::SessionBound { session_id: id.to_owned() });
-            }
-            Some("stream_delta") => {
-                if let Some(text) = frame["text"].as_str() {
-                    output.push_str(text);
-                    sink.on_event(ProviderEvent::Delta {
-                        text: text.to_owned(),
-                    });
-                }
-            }
+) -> Result<(), WorkerError> {
+    match frame["type"].as_str() {
             Some("ask_user") => {
                 let request_id = frame["requestId"].clone();
                 let mut answers = serde_json::Map::new();
@@ -328,7 +272,7 @@ fn run_sdk_worker_session(
             }
             Some("can_use_tool")
                 if frame["requestId"].is_string()
-                    && request.permission_mode != PermissionMode::ReadOnly =>
+                    && permission_mode != PermissionMode::ReadOnly =>
             {
                 let tool = frame["toolName"].as_str().unwrap_or("unknown");
                 let detail = frame.get("input").filter(|input| !input.is_null())
@@ -347,7 +291,7 @@ fn run_sdk_worker_session(
             Some("can_use_tool") => {
                 let tool = frame["toolName"].as_str().unwrap_or("unknown");
                 let action = frame["action"].as_str().unwrap_or("write");
-                match request.permission_mode {
+                match permission_mode {
                     PermissionMode::ReadOnly if action != "read" => {
                         return Err(WorkerError::PermissionDenied(format!(
                             "Tool '{tool}' ({action}) denied under read_only permission mode."
@@ -360,6 +304,79 @@ fn run_sdk_worker_session(
                     }
                     _ => {}
                 }
+            }
+            _ => {}
+    }
+    Ok(())
+}
+
+fn run_sdk_worker_session(
+    request: &ProviderRunRequest,
+    writer: &mut impl Write,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<(String, String), WorkerError> {
+    // 1. Initialize isolated SDK worker session
+    send_worker_frame(
+        writer,
+        &json!({
+            "type": "init",
+            "runId": request.run_id,
+            "threadId": request.thread_id,
+            "permissionMode": request.permission_mode.as_str(),
+            "resumeSessionId": request.resume_session_id,
+        }),
+        sink,
+    )?;
+    let ready = read_worker_frame(reader, sink)?;
+    if ready["type"].as_str() != Some("ready") {
+        let message = ready["message"]
+            .as_str()
+            .unwrap_or("SDK Worker failed during init.")
+            .to_owned();
+        return Err(WorkerError::Protocol(message));
+    }
+    let session_id = ready["sessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let id = session_id.clone()
+        .ok_or_else(|| WorkerError::Protocol("SDK Worker ready frame missing sessionId".to_owned()))?;
+    sink.on_event(ProviderEvent::SessionBound { session_id: id });
+
+    // 2. Dispatch query to worker
+    send_worker_frame(
+        writer,
+        &json!({
+            "type": "query",
+            "sessionId": session_id,
+            "prompt": request.prompt,
+            "model": request.model,
+            "mcpServers": request.mcp_servers.iter()
+                .map(|server| (server.name.clone(), json!({
+                    "type": "stdio", "command": server.command,
+                    "args": server.args, "env": server.env,
+                })))
+                .collect::<serde_json::Map<String, Value>>(),
+            "permissionMode": request.permission_mode.as_str(),
+        }),
+        sink,
+    )?;
+
+    let mut output = String::new();
+    loop {
+        let frame = read_worker_frame(reader, sink)?;
+        match frame["type"].as_str() {
+            Some("stream_delta") => {
+                if let Some(text) = frame["text"].as_str() {
+                    output.push_str(text);
+                    sink.on_event(ProviderEvent::Delta {
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            Some("ask_user" | "can_use_tool") => {
+                answer_tool_frame(&frame, request.permission_mode, writer, sink)?;
             }
             Some("worker_error") => {
                 let code = frame["code"].as_str().unwrap_or("");

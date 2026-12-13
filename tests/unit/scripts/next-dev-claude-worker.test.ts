@@ -1,14 +1,68 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 
 const WORKER = path.resolve(__dirname, '../../../scripts/next-dev-claude-worker.mjs');
 const dataUrl = (source: string): string => `data:text/javascript,${encodeURIComponent(source)}`;
 
-// Stands in for the SDK: runs one Bash call past the worker's gate and reports the verdict.
+// Stands in for Claude Code. The prompt says what a turn does; a message sent with
+// shouldQuery false is answered with the empty result the CLI gives it.
 const FAKE_SDK = dataUrl(`
-  export async function* query({ options }) {
-    const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
-    yield { type: 'result', subtype: 'success', session_id: 's', result: verdict.behavior };
+  export function query({ prompt, options }) {
+    const out = [];
+    const notes = [];
+    let wake;
+    let done = false;
+    let release;
+    const emit = message => { out.push(message); wake?.(); };
+    const text = (value, extra) => emit({ type: 'stream_event', ...extra,
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: value } } });
+    const result = extra => emit({ type: 'result', subtype: 'success', session_id: 's', ...extra });
+    const level = (...ids) => emit({ type: 'system', subtype: 'background_tasks_changed',
+      tasks: ids.map(id => ({ task_id: id })) });
+    (async () => {
+      for await (const message of prompt) {
+        const said = message.message.content;
+        if (message.shouldQuery === false) { notes.push(said); result({ result: '' }); continue; }
+        const mine = { user_message_uuid: message.uuid };
+        if (said === 'tool') {
+          const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
+          text(verdict.behavior, mine);
+        } else if (said === 'task') {
+          level('t1');
+          text('started', mine);
+          result(mine);
+          setTimeout(() => {
+            level();
+            emit({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed' });
+            text('finished');
+            result({ origin: { kind: 'task-notification' } });
+          }, 100);
+          continue;
+        } else if (said === 'slow') {
+          text('working', mine);
+          await new Promise(resolve => { release = resolve; });
+          emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 's', ...mine });
+          continue;
+        } else {
+          text('notes: ' + notes.join('|'), mine);
+        }
+        result(mine);
+      }
+      done = true;
+      wake?.();
+    })();
+    return {
+      async interrupt() { release(); },
+      async stopTask() {},
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          while (out.length) yield out.shift();
+          if (done) return;
+          await new Promise(resolve => { wake = resolve; });
+        }
+      },
+    };
   }
 `);
 const HOOKS = dataUrl(`
@@ -21,27 +75,71 @@ const HOOKS = dataUrl(`
 `);
 const REGISTER = dataUrl(`import { register } from 'node:module'; register(${JSON.stringify(HOOKS)});`);
 
-function runWorker(permissionMode: string): Array<Record<string, unknown>> {
-  const input = [
-    { type: 'init', permissionMode },
-    { type: 'query', prompt: 'run it' },
-    // Read only if the worker asks Core about the tool.
-    { type: 'tool_decision', requestId: 'claude-1', allow: false },
-  ].map(frame => `${JSON.stringify(frame)}\n`).join('');
-  const result = spawnSync(process.execPath, ['--import', REGISTER, WORKER, 'claude'], {
-    input, encoding: 'utf8', timeout: 20_000,
+type Frame = Record<string, unknown>;
+
+function startWorker() {
+  const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude']);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
+  const next = async (): Promise<Frame> => JSON.parse((await lines.next()).value as string);
+  /** Frames up to and including the first of the given type. */
+  const until = async (type: string): Promise<Frame[]> => {
+    const frames: Frame[] = [];
+    do frames.push(await next()); while (frames[frames.length - 1].type !== type);
+    return frames;
+  };
+  const turn = (turnId: string, prompt: string, permissionMode = 'full_access') =>
+    send({ type: 'turn', turnId, prompt, permissionMode });
+  const close = () => new Promise(resolve => {
+    child.once('exit', resolve);
+    send({ type: 'close' });
   });
-  return result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  return { send, turn, until, close };
 }
 
-describe('next dev Claude worker', () => {
-  it('runs tools without asking Core only under full access', () => {
-    const unasked = runWorker('full_access');
-    expect(unasked.map(frame => frame.type)).toEqual(['ready', 'stream_delta', 'query_complete']);
-    expect(unasked[1].text).toBe('allow');
+const types = (frames: Frame[]) => frames.map(frame => frame.type);
+const said = (frames: Frame[]) => frames.filter(frame => frame.type === 'delta').map(frame => frame.text);
 
-    const asked = runWorker('approval_required');
-    expect(asked.map(frame => frame.type)).toEqual(['ready', 'can_use_tool', 'stream_delta', 'query_complete']);
-    expect(asked[2].text).toBe('deny');
+describe('next dev Claude worker', () => {
+  jest.setTimeout(20_000);
+
+  it('runs tools without asking Core only under full access', async () => {
+    const unasked = startWorker();
+    unasked.turn('r1', 'tool');
+    expect(said(await unasked.until('turn_complete'))).toEqual(['allow']);
+    await unasked.close();
+
+    const asked = startWorker();
+    asked.turn('r1', 'tool', 'approval_required');
+    const question = (await asked.until('can_use_tool')).pop() as Frame;
+    asked.send({ type: 'tool_decision', requestId: question.requestId, allow: false });
+    expect(said(await asked.until('turn_complete'))).toEqual(['deny']);
+    await asked.close();
+  });
+
+  it('keeps a task listed until the turn Claude begins for it has answered', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'task');
+    const first = await worker.until('turn_complete');
+    expect(first[first.length - 1].liveTasks).toEqual(['t1']);
+
+    const woken = await worker.until('turn_complete');
+    expect(types(woken)).toEqual(['woken_started', 'delta', 'turn_complete']);
+    expect(said(woken)).toEqual(['finished']);
+    expect(woken[2].liveTasks).toEqual([]);
+    await worker.close();
+  });
+
+  it('tells Claude that a cancelled request is not to be carried out', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'slow');
+    await worker.until('delta');
+    worker.send({ type: 'interrupt', turnId: 'r1' });
+    await worker.until('turn_complete');
+
+    worker.turn('r2', 'what were you told');
+    const next = await worker.until('turn_complete');
+    expect(said(next)).toEqual(['notes: I cancelled my previous request. Do not carry it out, now or later.']);
+    await worker.close();
   });
 });
