@@ -1855,6 +1855,29 @@
         "diskFull": "ディスク容量が不足しています。空き容量を確保して再試行してください。",
         "configCorrupted": "設定ファイルが破損しています。.claude/mcp.jsonを確認してください。"
       }
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "状態",
+      "log": "ログ",
+      "showLog": "ログを表示",
+      "start": "起動",
+      "stop": "停止",
+      "restart": "再起動",
+      "refresh": "更新",
+      "state": {
+        "unconfigured": "未設定",
+        "stopped": "停止中",
+        "starting": "起動しています…",
+        "running": "稼働中",
+        "incompatible": "別のバージョンが稼働中です。このプラグインで使うには再起動してください。",
+        "unreachable": "このVaultに応答していません"
+      },
+      "setupHint": "最初に一度だけ、ターミナルからCoreの起動スクリプトを実行してください。以後はプラグインがCoreを起動します。",
+      "confirmStop": "Grimoire Coreを停止しますか？実行中のエージェントもすべて停止します。",
+      "logEmpty": "ログはありません。",
+      "incompatibleNotice": "Grimoire Coreのバージョンがプラグインと合いません。設定画面から再起動してください。",
+      "startFailedNotice": "Grimoire Coreを起動できませんでした: {reason}"
     }
   },
   "plugin": {

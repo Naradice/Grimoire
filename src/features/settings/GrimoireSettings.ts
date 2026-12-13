@@ -56,6 +56,7 @@ import { formatContextLimit, parseContextLimit, parseEnvironmentVariables } from
 import { buildNavMappingText, parseNavMappings } from './keyboardNavigation';
 import { renderProjectWorkspaceSettings } from './ProjectWorkspaceSettings';
 import { renderAdvancedSection } from './ui/AdvancedSection';
+import { renderCoreSettings } from './ui/CoreSettingsSection';
 import { renderEnvironmentSettingsSection } from './ui/EnvironmentSettingsSection';
 
 type SettingsTabId = 'general' | 'providers' | 'workspace' | 'about';
@@ -1983,6 +1984,8 @@ export class GrimoireSettingTab extends PluginSettingTab {
       });
 
     // --- Display ---
+
+    if (this.plugin.coreProcess) renderCoreSettings(this.app, container, this.plugin.coreProcess);
 
     new Setting(container).setName(t('settings.display')).setHeading();
 

@@ -1855,6 +1855,29 @@
       "testing": "正在测试连接…",
       "success": "已连接到 {url}。",
       "failed": "无法连接到 {url}：{reason}"
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "状态",
+      "log": "日志",
+      "showLog": "显示日志",
+      "start": "启动",
+      "stop": "停止",
+      "restart": "重启",
+      "refresh": "刷新",
+      "state": {
+        "unconfigured": "未设置",
+        "stopped": "已停止",
+        "starting": "正在启动…",
+        "running": "运行中",
+        "incompatible": "正在运行其他版本。请重启后再用此插件版本。",
+        "unreachable": "未响应此仓库"
+      },
+      "setupHint": "请先在终端中运行一次 Core 启动脚本。之后插件会自动启动 Core。",
+      "confirmStop": "要停止 Grimoire Core 吗？其中运行的所有代理都会停止。",
+      "logEmpty": "日志为空。",
+      "incompatibleNotice": "Grimoire Core 的版本与插件不符。请在设置中重启。",
+      "startFailedNotice": "Grimoire Core 启动失败：{reason}"
     }
   },
   "plugin": {

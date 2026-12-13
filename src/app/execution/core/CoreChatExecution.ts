@@ -20,6 +20,7 @@ import {
 } from '@/core/next/CoreExecutionBackend';
 import {
   CoreHttpClient,
+  CoreHttpError,
   type CoreInboxQuestion,
   type CoreMcpServer,
   type CorePermissionMode,
@@ -70,6 +71,14 @@ export interface CoreConnection {
 /** Messages replayed into a session Core has not seen. */
 const HISTORY_WINDOW = 12;
 
+/** Where Core run ids are kept across reloads, so their answers are not lost. */
+const PENDING_RUNS_KEY = 'grimoire-core-pending-runs';
+
+interface PendingRun {
+  readonly threadId: string;
+  readonly runId: string;
+}
+
 export interface CoreChatExecutionOptions {
   readonly plugin: GrimoirePlugin;
   readonly registry: ExecutionLifecycleRegistry;
@@ -111,6 +120,11 @@ export class CoreChatExecution {
       coreProviderId: CORE_PROVIDER_IDS[options.providerId],
       client: () => this.client(),
       refused: code => { this.refusal = code; },
+      detaching: () => options.plugin.isUnloadingPlugin?.() === true,
+      ledger: {
+        started: (threadId, id) => this.savePendingRuns([...this.pendingRuns(), { threadId, runId: id }]),
+        ended: id => this.savePendingRuns(this.pendingRuns().filter(run => run.runId !== id)),
+      },
       resolveTurn: requestRef => {
         const turn = this.turns.get(requestRef);
         if (!turn) throw new Error('Unknown Core request reference.');
@@ -121,6 +135,49 @@ export class CoreChatExecution {
       interactionIdFactory: () => interactionId(opaqueId('ix')),
       delay: delayThroughWindow,
     });
+  }
+
+  private pendingRuns(): PendingRun[] {
+    const saved: unknown = this.options.plugin.app?.loadLocalStorage?.(PENDING_RUNS_KEY);
+    return Array.isArray(saved) ? saved as PendingRun[] : [];
+  }
+
+  private savePendingRuns(runs: PendingRun[]): void {
+    this.options.plugin.app?.saveLocalStorage?.(PENDING_RUNS_KEY, runs.length ? runs : null);
+  }
+
+  /**
+   * Collects the answers of turns an earlier plugin instance left running, and
+   * returns the ids of those still at work.
+   */
+  private async recoverRuns(
+    client: CoreBackendClient,
+    threadId: string,
+    hooks: CoreFollowerHooks,
+  ): Promise<string[]> {
+    const running: string[] = [];
+    for (const pending of this.pendingRuns()) {
+      if (pending.threadId !== threadId || this.backend.watches(pending.runId)) continue;
+      let answer = '';
+      try {
+        const state = await client.getRun(pending.runId);
+        if (state.status === 'running' || state.status === 'queued') {
+          running.push(pending.runId);
+          continue;
+        }
+        if (state.status === 'completed') answer = state.run.outputText ?? '';
+      } catch (error) {
+        // Only a run Core no longer knows is given up; anything else is asked again.
+        if (!(error instanceof CoreHttpError && error.status === 404)) continue;
+      }
+      if (answer && !await hooks.saveAnswer({
+        messageId: `assistant-core-${pending.runId}`,
+        text: answer,
+        occurredAt: Date.now(),
+      })) continue;
+      this.savePendingRuns(this.pendingRuns().filter(run => run.runId !== pending.runId));
+    }
+    return running;
   }
 
   private async client(): Promise<CoreBackendClient> {
@@ -176,7 +233,10 @@ export class CoreChatExecution {
           if (done) saved.add(run.id);
         }
       }
-      const open = new Set(state.runs.filter(run => run.status === 'running').map(run => run.id));
+      const open = new Set([
+        ...state.runs.filter(run => run.status === 'running').map(run => run.id),
+        ...await this.recoverRuns(client, threadId, hooks),
+      ]);
       if (!open.size && !asked.size) return;
       for (const question of await client.listInboxQuestions(threadId)) {
         const known = asked.get(question.externalId);

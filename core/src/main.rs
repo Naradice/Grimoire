@@ -61,6 +61,16 @@ struct AppState {
     shutdown: watch::Sender<bool>,
 }
 
+/// Raised when a change to the HTTP API would break the plugin that speaks it.
+const API_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Version {
+    api_version: u32,
+    version: &'static str,
+}
+
 #[derive(Serialize)]
 struct Health {
     status: &'static str,
@@ -174,6 +184,12 @@ async fn serve() -> Result<(), &'static str> {
         .route(
             "/health/ready",
             get(|| async { Json(Health { status: "ready" }) }),
+        )
+        .route(
+            "/version",
+            get(|| async {
+                Json(Version { api_version: API_VERSION, version: env!("CARGO_PKG_VERSION") })
+            }),
         )
         .route("/fixtures/thread-run", post(create_thread_run))
         .route("/fixtures/runs/{id}/advance", post(advance_run))

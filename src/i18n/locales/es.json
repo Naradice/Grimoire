@@ -1855,6 +1855,29 @@
       "testing": "Probando conexión…",
       "success": "Conectado a {url}.",
       "failed": "No se pudo conectar a {url}: {reason}"
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "Estado",
+      "log": "Registro",
+      "showLog": "Mostrar registro",
+      "start": "Iniciar",
+      "stop": "Detener",
+      "restart": "Reiniciar",
+      "refresh": "Actualizar",
+      "state": {
+        "unconfigured": "Sin configurar",
+        "stopped": "Detenido",
+        "starting": "Iniciando…",
+        "running": "En ejecución",
+        "incompatible": "Se está ejecutando otra versión. Reiníciala para usar esta versión del plugin.",
+        "unreachable": "No responde a esta bóveda"
+      },
+      "setupHint": "Ejecuta una vez el lanzador de Core desde un terminal. Después, el plugin iniciará Core solo.",
+      "confirmStop": "¿Detener Grimoire Core? Se detendrán todos los agentes que esté ejecutando.",
+      "logEmpty": "El registro está vacío.",
+      "incompatibleNotice": "Grimoire Core ejecuta una versión distinta de la que espera este plugin. Reinícialo desde los ajustes.",
+      "startFailedNotice": "Grimoire Core no se inició: {reason}"
     }
   },
   "plugin": {

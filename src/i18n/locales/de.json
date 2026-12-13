@@ -1855,6 +1855,29 @@
       "testing": "Verbindung wird getestet…",
       "success": "Verbunden mit {url}.",
       "failed": "Verbindung zu {url} fehlgeschlagen: {reason}"
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "Status",
+      "log": "Protokoll",
+      "showLog": "Protokoll anzeigen",
+      "start": "Starten",
+      "stop": "Stoppen",
+      "restart": "Neu starten",
+      "refresh": "Aktualisieren",
+      "state": {
+        "unconfigured": "Nicht eingerichtet",
+        "stopped": "Gestoppt",
+        "starting": "Wird gestartet…",
+        "running": "Läuft",
+        "incompatible": "Eine andere Version läuft. Starte sie neu, um diese Plugin-Version zu verwenden.",
+        "unreachable": "Antwortet diesem Vault nicht"
+      },
+      "setupHint": "Starte den Core-Launcher einmal in einem Terminal. Danach startet das Plugin Core selbst.",
+      "confirmStop": "Grimoire Core stoppen? Alle darin laufenden Agenten werden gestoppt.",
+      "logEmpty": "Das Protokoll ist leer.",
+      "incompatibleNotice": "Grimoire Core läuft in einer anderen Version, als dieses Plugin erwartet. Starte ihn in den Einstellungen neu.",
+      "startFailedNotice": "Grimoire Core wurde nicht gestartet: {reason}"
     }
   },
   "plugin": {
