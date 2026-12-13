@@ -276,6 +276,21 @@ describe('chat surface render target', () => {
     expect(noted).toHaveLength(3);
   });
 
+  it('does not count a payload that draws nothing as the provider speaking', async () => {
+    // Core names the provider session before a word of the answer. Counting
+    // that as activity pushed the first sign of life out to ten seconds, and
+    // a shorter turn never showed one.
+    const chat = harness();
+    const noted = jest.fn();
+    chat.stream.noteTurnActivity = noted as never;
+    beginTurn(chat.target);
+
+    chat.target.openTurnBlock(RUN_ID, 0, { kind: 'provider-content', payload: { type: 'core-session' } });
+
+    await drained(chat.target);
+    expect(noted).not.toHaveBeenCalled();
+  });
+
   it('closes the block the next one displaces, and only that one', async () => {
     const chat = harness();
     beginTurn(chat.target);

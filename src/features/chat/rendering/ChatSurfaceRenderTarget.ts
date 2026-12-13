@@ -310,18 +310,22 @@ export class ChatSurfaceRenderTarget implements ChatRenderTarget {
     // button. So each kind closes what it actually displaces, and a payload
     // closes nothing until it is known to draw.
     this.open = { runId, index, kind: item.kind };
-    this.deps.stream.noteTurnActivity();
     switch (item.kind) {
       case 'assistant-text':
+        this.deps.stream.noteTurnActivity();
         this.enqueue(() => this.deps.stream.finalizeCurrentThinkingBlock(message));
         message.content += item.text;
         this.enqueue(() => this.deps.stream.appendText(item.text));
         return;
       case 'reasoning-text':
+        this.deps.stream.noteTurnActivity();
         this.enqueue(() => this.deps.stream.finalizeCurrentTextBlock(message));
         this.enqueue(() => this.deps.stream.appendThinking(item.text));
         return;
       case 'provider-content': {
+        // Activity is noted by `handleStreamChunk`, for what is drawn. A
+        // payload that draws nothing, like Core naming its session, is not the
+        // provider speaking and must not put off the "still working" line.
         const presented = this.deps.presentProviderContent(item.payload);
         // **Nothing closes here.** `handleStreamChunk` already closes what each
         // chunk displaces — a tool call and a progress block close the prose and
