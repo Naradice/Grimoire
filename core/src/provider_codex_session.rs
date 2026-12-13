@@ -25,6 +25,13 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of a command's output the reporting turn is given.
 const OUTPUT_TAIL: usize = 2000;
+/// Core sees only Codex's own terminals, and Codex left to itself may detach a
+/// command from them.
+const BACKGROUND_INSTRUCTIONS: &str = "When the person asks you to run a command in the \
+    background, run it with exec_command and a yield_time_ms of 1000, then leave its session \
+    running and end your turn. Do not detach it with Start-Process, Start-Job, nohup or \"&\": \
+    Grimoire cannot follow a detached process, so it could never report the result. Grimoire \
+    starts a new turn for you when the command ends.";
 
 /// A command that ended after the turn that left it running.
 struct Finished {
@@ -210,8 +217,9 @@ impl CodexSession {
             "capabilities": { "experimentalApi": true },
         }))?;
         self.send(&json!({ "method": "initialized" }))?;
-        let (method, params) =
+        let (method, mut params) =
             provider_app_server::codex_thread_request(request, self.working_dir.as_deref());
+        params["developerInstructions"] = json!(BACKGROUND_INSTRUCTIONS);
         let result = self.call(reader, method, params)?;
         reader.thread = Some(result["thread"]["id"].as_str().ok_or_else(protocol_error)?.to_owned());
         reader.request = Some(request.clone());
@@ -519,6 +527,11 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                 send(json!({ "id": id, "result": {} }));
             }
             Some("thread/start" | "thread/resume") => {
+                let told = msg["params"]["developerInstructions"].as_str();
+                if !told.is_some_and(|text| text.contains("exec_command")) {
+                    send(json!({ "id": id, "error": { "message": "No background instructions." } }));
+                    continue;
+                }
                 send(json!({ "id": id, "result": { "thread": { "id": thread } } }));
             }
             Some("turn/start") => {
