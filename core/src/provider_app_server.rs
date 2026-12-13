@@ -1,12 +1,13 @@
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
-    FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
+    Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
     ProviderEvent, ProviderRunRequest, ProviderSink,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ pub(crate) struct AppServerAdapter {
     id: String,
     executable: Option<PathBuf>,
     args: Vec<String>,
+    working_dir: Option<PathBuf>,
     capabilities: ProviderCapabilities,
 }
 
@@ -25,6 +27,28 @@ impl AppServerAdapter {
             id: "app-server-synthetic".to_owned(),
             executable: None,
             args: vec![SYNTHETIC_APP_SERVER_PROVIDER_ARG.to_owned()],
+            working_dir: None,
+            capabilities: ProviderCapabilities {
+                protocol: ProtocolFamily::AppServer,
+                auth_verified: true,
+                supports_cancel: true,
+                session_isolation: true,
+                supports_resume: true,
+                allowed_permission_modes: vec![
+                    PermissionMode::ReadOnly,
+                    PermissionMode::WorkspaceWrite,
+                    PermissionMode::ApprovalRequired,
+                ],
+            },
+        }
+    }
+
+    pub(crate) fn codex(executable: PathBuf, working_dir: PathBuf) -> Self {
+        Self {
+            id: "codex".to_owned(),
+            executable: Some(executable),
+            args: vec!["app-server".to_owned(), "--listen".to_owned(), "stdio://".to_owned()],
+            working_dir: Some(working_dir),
             capabilities: ProviderCapabilities {
                 protocol: ProtocolFamily::AppServer,
                 auth_verified: true,
@@ -70,7 +94,9 @@ impl ProviderAdapter for AppServerAdapter {
         };
 
         // Per-run Job Object owns only this child App Server process tree, never non-owned shared daemons.
-        let spawned = match process_ownership::spawn_owned_stdio_process(&exe, &self.args, None) {
+        let spawned = match process_ownership::spawn_owned_stdio_process(
+            &exe, &self.args, self.working_dir.as_deref(),
+        ) {
             Ok(proc) => proc,
             Err(err) => {
                 sink.on_event(ProviderEvent::Failed {
@@ -87,7 +113,10 @@ impl ProviderAdapter for AppServerAdapter {
         let mut writer = spawned.stdin;
         let mut reader = BufReader::new(spawned.stdout);
 
-        let result = run_app_server_session(&request, &mut writer, &mut reader, sink);
+        let result = match &self.working_dir {
+            Some(cwd) => run_codex_session(&request, cwd, &mut writer, &mut reader, sink),
+            None => run_app_server_session(&request, &mut writer, &mut reader, sink),
+        };
         drop(writer);
         drop(reader);
 
@@ -212,6 +241,215 @@ fn check_rpc_error(msg: &Value, fallback: &str) -> AppServerError {
     AppServerError::Protocol(fallback.to_owned())
 }
 
+fn codex_response(
+    id: i64,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<Value, AppServerError> {
+    loop {
+        let msg = read_rpc_line(reader, sink)?;
+        if msg.get("method").is_some() && msg.get("id").is_some() {
+            return Err(AppServerError::PermissionDenied("Unexpected Codex server request.".into()));
+        }
+        if msg["id"].as_i64() == Some(id) {
+            return msg.get("result").cloned()
+                .ok_or_else(|| check_rpc_error(&msg, "Codex request failed"));
+        }
+    }
+}
+
+fn run_codex_session(
+    request: &ProviderRunRequest,
+    cwd: &Path,
+    writer: &mut impl Write,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<(String, String), AppServerError> {
+    send_rpc_line(writer, &json!({
+        "id": 1, "method": "initialize",
+        "params": { "clientInfo": { "name": "grimoire-core", "version": "0.1.0" } }
+    }), sink)?;
+    codex_response(1, reader, sink)?;
+    send_rpc_line(writer, &json!({"method": "initialized"}), sink)?;
+    let (sandbox, approval_policy) = match request.permission_mode {
+        PermissionMode::ReadOnly => ("read-only", "never"),
+        PermissionMode::WorkspaceWrite => ("workspace-write", "on-request"),
+        PermissionMode::ApprovalRequired => ("workspace-write", "untrusted"),
+    };
+    let mut params = json!({ "cwd": cwd, "sandbox": sandbox, "approvalPolicy": approval_policy });
+    if !request.mcp_servers.is_empty() {
+        let servers: serde_json::Map<String, Value> = request.mcp_servers.iter()
+            .map(|server| (server.name.clone(), json!({
+                "command": server.command, "args": server.args, "env": server.env,
+            })))
+            .collect();
+        params["config"] = json!({ "mcp_servers": servers });
+    }
+    let method = if let Some(session) = &request.resume_session_id {
+        params["threadId"] = json!(session);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    send_rpc_line(writer, &json!({"id": 2, "method": method, "params": params}), sink)?;
+    let result = codex_response(2, reader, sink)?;
+    let session = result["thread"]["id"].as_str()
+        .ok_or_else(|| AppServerError::Protocol("Codex response missing thread ID.".into()))?
+        .to_owned();
+    sink.on_event(ProviderEvent::SessionBound { session_id: session.clone() });
+    send_rpc_line(writer, &json!({
+        "id": 3, "method": "turn/start",
+        "params": {
+            "threadId": session, "input": [{"type": "text", "text": request.prompt, "text_elements": []}]
+        }
+    }), sink)?;
+    let mut output = String::new();
+    // File change approvals name only an item, so keep what each item would change.
+    let mut file_changes: BTreeMap<String, String> = BTreeMap::new();
+    loop {
+        let msg = read_rpc_line(reader, sink)?;
+        let params = &msg["params"];
+        if msg.get("method").is_some() && msg.get("id").is_some() {
+            answer_codex_request(request, &msg, &file_changes, writer, sink)?;
+            continue;
+        }
+        if msg["id"].as_i64() == Some(3) && msg.get("error").is_some() {
+            return Err(check_rpc_error(&msg, "Codex turn failed"));
+        }
+        if params["threadId"].as_str() != Some(session.as_str()) {
+            continue;
+        }
+        match msg["method"].as_str() {
+            Some("item/started") if params["item"]["type"] == "fileChange" => {
+                if let (Some(id), Some(changes)) =
+                    (params["item"]["id"].as_str(), params["item"]["changes"].as_array())
+                {
+                    let paths: Vec<&str> =
+                        changes.iter().filter_map(|change| change["path"].as_str()).collect();
+                    file_changes.insert(id.to_owned(), paths.join(", "));
+                }
+            }
+            Some("item/agentMessage/delta") => {
+                if let Some(delta) = params["delta"].as_str() {
+                    output.push_str(delta);
+                    sink.on_event(ProviderEvent::Delta { text: delta.to_owned() });
+                }
+            }
+            Some("turn/completed") => {
+                if params["turn"]["status"].as_str() != Some("completed") {
+                    return Err(AppServerError::Protocol(
+                        params["turn"]["error"]["message"].as_str()
+                            .unwrap_or("Codex turn ended without completion.").to_owned()
+                    ));
+                }
+                return Ok((session, output));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Relays a Codex server request to the Human Inbox and answers it on the same session.
+fn answer_codex_request(
+    request: &ProviderRunRequest,
+    msg: &Value,
+    file_changes: &BTreeMap<String, String>,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+) -> Result<(), AppServerError> {
+    let params = &msg["params"];
+    let method = msg["method"].as_str().unwrap_or("");
+    let question = match method {
+        "item/commandExecution/requestApproval" => format!(
+            "Allow this command? {}{}",
+            params["command"].as_str().unwrap_or("(network or unnamed command)"),
+            params["reason"].as_str().map(|r| format!("\n{r}")).unwrap_or_default(),
+        ),
+        "item/fileChange/requestApproval" => format!(
+            "Allow these file changes? {}{}",
+            params["itemId"].as_str().and_then(|id| file_changes.get(id)).map(String::as_str)
+                .unwrap_or("(files not reported)"),
+            params["reason"].as_str().map(|r| format!("\n{r}")).unwrap_or_default(),
+        ),
+        "item/tool/requestUserInput" => {
+            let mut answers = serde_json::Map::new();
+            let mut delivered = Vec::new();
+            for item in params["questions"].as_array().into_iter().flatten() {
+                let Some(id) = item["id"].as_str() else { continue };
+                let options = item["options"].as_array().into_iter().flatten()
+                    .filter_map(|option| option["label"].as_str())
+                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned() })
+                    .collect();
+                let answer = sink.request_decision(Decision {
+                    kind: "question",
+                    question: item["question"].as_str().unwrap_or("Codex needs input.").to_owned(),
+                    options,
+                }).ok_or(AppServerError::Cancelled)?;
+                answers.insert(id.to_owned(), json!({ "answers": [answer.value] }));
+                delivered.push(answer);
+            }
+            let sent = send_rpc_line(
+                writer, &json!({ "id": msg["id"], "result": { "answers": answers } }), sink,
+            );
+            for answer in &delivered {
+                sink.answer_delivered(answer, sent.is_ok());
+            }
+            return sent;
+        }
+        // Codex asks before an MCP tool call through an elicitation with an empty form.
+        "mcpServer/elicitation/request" => {
+            let server = params["serverName"].as_str().unwrap_or("");
+            let empty_form = params["mode"] == "form"
+                && params["requestedSchema"]["properties"].as_object().is_none_or(|fields| fields.is_empty());
+            let mut answer = None;
+            let accept = if !empty_form {
+                false
+            } else if server == "grimoire" {
+                // Grimoire's own tools reach the person through the inbox already.
+                true
+            } else if request.permission_mode == PermissionMode::ReadOnly {
+                false
+            } else {
+                let question = format!("Allow this MCP tool? {server}\n{}", params["message"].as_str().unwrap_or(""));
+                let decided = sink.request_decision(Decision::approval(question))
+                    .ok_or(AppServerError::Cancelled)?;
+                let allowed = decided.value == "allow";
+                answer = Some(decided);
+                allowed
+            };
+            let result = if accept {
+                json!({ "action": "accept", "content": {} })
+            } else {
+                json!({ "action": "decline" })
+            };
+            let sent = send_rpc_line(writer, &json!({ "id": msg["id"], "result": result }), sink);
+            if let Some(answer) = &answer {
+                sink.answer_delivered(answer, sent.is_ok());
+            }
+            return sent;
+        }
+        _ => {
+            return send_rpc_line(writer, &json!({
+                "id": msg["id"],
+                "error": { "code": -32601, "message": format!("Unsupported client method '{method}'") }
+            }), sink);
+        }
+    };
+    if request.permission_mode == PermissionMode::ReadOnly {
+        return Err(AppServerError::PermissionDenied(format!(
+            "Codex asked for '{method}' under read_only permission mode."
+        )));
+    }
+    let answer = sink.request_decision(Decision::approval(question))
+        .ok_or(AppServerError::Cancelled)?;
+    let decision = if answer.value == "allow" { "accept" } else { "decline" };
+    let sent = send_rpc_line(
+        writer, &json!({ "id": msg["id"], "result": { "decision": decision } }), sink,
+    );
+    sink.answer_delivered(&answer, sent.is_ok());
+    sent
+}
+
 fn run_app_server_session(
     request: &ProviderRunRequest,
     writer: &mut impl Write,
@@ -302,17 +540,18 @@ fn run_app_server_session(
                         });
                     }
                 }
+                "item/commandExecution/requestApproval"
+                    if request.permission_mode == PermissionMode::ApprovalRequired
+                        && msg.get("id").is_some() =>
+                {
+                    answer_codex_request(request, &msg, &BTreeMap::new(), writer, sink)?;
+                }
                 "item/commandExecution/requestApproval" => {
                     let action = msg["params"]["action"].as_str().unwrap_or("execute");
                     match request.permission_mode {
                         PermissionMode::ReadOnly if action != "read" => {
                             return Err(AppServerError::PermissionDenied(format!(
                                 "Action '{action}' denied under read_only permission mode."
-                            )));
-                        }
-                        PermissionMode::ApprovalRequired => {
-                            return Err(AppServerError::PermissionDenied(format!(
-                                "Action '{action}' denied fail-closed under approval_required permission mode."
                             )));
                         }
                         _ => {}
@@ -366,7 +605,8 @@ fn run_synthetic_app_server_provider() -> ExitCode {
     let mut session_id = String::new();
     let mut resumed = false;
 
-    for line in stdin.lock().lines() {
+    let mut lines = stdin.lock().lines();
+    while let Some(line) = lines.next() {
         let Ok(line) = line else {
             break;
         };
@@ -470,6 +710,32 @@ fn run_synthetic_app_server_provider() -> ExitCode {
                     {
                         return ExitCode::FAILURE;
                     }
+                }
+
+                if permission_mode == "approval_required" && prompt.contains("[await-decision]") {
+                    let _ = write_rpc(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": 900,
+                            "method": "item/commandExecution/requestApproval",
+                            "params": { "threadId": session_id, "command": "synthetic command" }
+                        }),
+                    );
+                    let reply = lines
+                        .next()
+                        .and_then(Result::ok)
+                        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                        .unwrap_or_default();
+                    let chosen = reply["result"]["decision"].as_str().unwrap_or("none");
+                    let _ = write_rpc(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "item/agentMessage/delta",
+                            "params": { "threadId": session_id, "delta": format!("decision:{chosen};") }
+                        }),
+                    );
                 }
 
                 if prompt.contains("[deny-permission]")

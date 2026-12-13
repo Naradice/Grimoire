@@ -388,11 +388,14 @@ export class WordstationSseClient {
   private teardownActive(): void {
     if (this.activeRes) {
       this.activeRes.removeAllListeners();
+      // Destroying can still report a socket error, which unheard would be thrown.
+      this.activeRes.on('error', () => {});
       this.activeRes.destroy();
       this.activeRes = null;
     }
     if (this.activeReq) {
       this.activeReq.removeAllListeners();
+      this.activeReq.on('error', () => {});
       this.activeReq.destroy();
       this.activeReq = null;
     }

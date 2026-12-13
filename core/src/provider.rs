@@ -4,7 +4,7 @@ use crate::provider_acp::AcpAdapter;
 use crate::provider_app_server::AppServerAdapter;
 use crate::provider_cli_ndjson::CliNdjsonAdapter;
 use crate::provider_sdk_worker::SdkWorkerAdapter;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
@@ -84,6 +84,24 @@ impl ProviderCapabilities {
     }
 }
 
+/// A stdio MCP server the client offers to this run. Never persisted or logged.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "McpServer({})", self.name)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ProviderRunRequest {
     pub run_id: String,
@@ -91,6 +109,7 @@ pub(crate) struct ProviderRunRequest {
     pub prompt: String,
     pub resume_session_id: Option<String>,
     pub permission_mode: PermissionMode,
+    pub mcp_servers: Vec<McpServer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -144,10 +163,47 @@ pub(crate) struct ProviderRejection {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct DecisionOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// A provider-originated request that only the person can settle.
+#[derive(Clone, Debug)]
+pub(crate) struct Decision {
+    /// `approval` (answer must be an option id) or `question` (free text allowed).
+    pub kind: &'static str,
+    pub question: String,
+    pub options: Vec<DecisionOption>,
+}
+
+impl Decision {
+    pub(crate) fn approval(question: String) -> Self {
+        Self {
+            kind: "approval",
+            question,
+            options: vec![
+                DecisionOption { id: "allow".into(), label: "Allow once".into() },
+                DecisionOption { id: "deny".into(), label: "Deny".into() },
+            ],
+        }
+    }
+}
+
+pub(crate) struct Answer {
+    pub inbox_id: String,
+    pub value: String,
+}
+
 pub(crate) trait ProviderSink: Send + Sync {
     fn on_process_started(&self, control: Arc<OwnedProcessControl>);
     fn on_event(&self, event: ProviderEvent);
     fn is_cancelled(&self) -> bool;
+    /// Blocks until the person answers. `None` when the run is cancelled or Core is stopping.
+    fn request_decision(&self, decision: Decision) -> Option<Answer>;
+    /// Records whether the answer reached the live provider session.
+    fn answer_delivered(&self, answer: &Answer, delivered: bool);
 }
 
 pub(crate) trait ProviderAdapter: Send + Sync {
@@ -195,6 +251,31 @@ pub(crate) struct ProviderRegistry {
 impl ProviderRegistry {
     pub(crate) fn from_env() -> Result<Self, &'static str> {
         let mut registry = Self::with_defaults();
+        let isolated_vault = || {
+            database_path::resolve_isolated_vault_root()
+                .ok_or("A valid isolated vault is required for native providers.")
+        };
+        // Native providers work in the configured directory, else in the isolated vault.
+        let provider_work_dir = || match env::var_os("GRIMOIRE_CORE_WORK_DIR") {
+            Some(raw) => database_path::validate_provider_work_dir(&PathBuf::from(raw)).ok_or(
+                "GRIMOIRE_CORE_WORK_DIR must be a safe absolute directory inside the isolated vault or workspaces.",
+            ),
+            None => isolated_vault(),
+        };
+        if let Some(bin) = env::var_os("GRIMOIRE_CORE_CODEX_BIN") {
+            let bin = database_path::validate_executable_path(&PathBuf::from(bin))
+                .ok_or("GRIMOIRE_CORE_CODEX_BIN must be a safe local executable.")?;
+            validate_provider_home("CODEX_HOME")?;
+            registry.register(Arc::new(AppServerAdapter::codex(bin, provider_work_dir()?)));
+        }
+        if let Some(bin) = env::var_os("GRIMOIRE_CORE_CLAUDE_BIN") {
+            let bin = database_path::validate_executable_path(&PathBuf::from(bin))
+                .ok_or("GRIMOIRE_CORE_CLAUDE_BIN must be a safe local executable.")?;
+            validate_provider_home("CLAUDE_CONFIG_DIR")?;
+            let node = configured_executable("GRIMOIRE_CORE_NODE_BIN")?;
+            let worker = configured_executable("GRIMOIRE_CORE_CLAUDE_WORKER")?;
+            registry.register(Arc::new(SdkWorkerAdapter::claude(node, worker, bin, provider_work_dir()?)));
+        }
         match env::var("GRIMOIRE_CORE_ENABLE_AGY_ACP") {
             Err(env::VarError::NotPresent) => return Ok(registry),
             Ok(value) if value.is_empty() || value == "0" => return Ok(registry),
@@ -207,10 +288,10 @@ impl ProviderRegistry {
         let bin_path = database_path::validate_executable_path(&PathBuf::from(bin_raw))
             .ok_or("GRIMOIRE_CORE_AGY_BIN must be a safe local absolute executable path.")?;
 
-        let work_dir_raw = env::var_os("GRIMOIRE_CORE_WORK_DIR")
-            .ok_or("Set GRIMOIRE_CORE_WORK_DIR to a directory inside LOCALAPPDATA/Grimoire-next-dev/vault.")?;
-        let work_dir = database_path::validate_isolated_work_dir(&PathBuf::from(work_dir_raw))
-            .ok_or("GRIMOIRE_CORE_WORK_DIR must be a safe absolute directory inside LOCALAPPDATA/Grimoire-next-dev/vault.")?;
+        if env::var_os("GRIMOIRE_CORE_WORK_DIR").is_none() {
+            return Err("Set GRIMOIRE_CORE_WORK_DIR to the directory Antigravity works in.");
+        }
+        let work_dir = provider_work_dir()?;
 
         registry.register(Arc::new(AcpAdapter::real_cli(
             "acp-agy",
@@ -317,4 +398,17 @@ impl ProviderRegistry {
         }
         Ok((adapter, mode))
     }
+}
+
+fn configured_executable(name: &str) -> Result<PathBuf, &'static str> {
+    env::var_os(name)
+        .and_then(|path| database_path::validate_executable_path(&PathBuf::from(path)))
+        .ok_or("Native provider runtime and worker paths must be safe local files.")
+}
+
+fn validate_provider_home(name: &str) -> Result<(), &'static str> {
+    env::var_os(name)
+        .and_then(|path| database_path::validate_isolated_provider_home(&PathBuf::from(path)))
+        .map(|_| ())
+        .ok_or("Native providers require a dedicated home below Grimoire-next-dev/config.")
 }

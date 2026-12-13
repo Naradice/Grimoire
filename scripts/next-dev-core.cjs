@@ -86,17 +86,72 @@ function withTimeout(promise, message) {
   ]).finally(() => clearTimeout(timeout));
 }
 
-async function withDevelopmentCore(useCore, { worktree = WORKTREE, env = process.env, cwd = process.cwd() } = {}) {
+function configuredProviderEnv(manifest, env) {
+  const providerEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GRIMOIRE_CORE_')));
+  function enable(name, binKey, homeKey, authArgs) {
+    const executable = env[binKey];
+    if (!executable) return false;
+    if (!path.isAbsolute(executable) || !fs.lstatSync(executable).isFile() ||
+        path.relative(executable, fs.realpathSync.native(executable)) !== '') {
+      throw new Error(`${name} requires a local executable path.`);
+    }
+    const home = path.join(manifest.configDirectory, name.toLowerCase());
+    if (!fs.lstatSync(home).isDirectory() || path.relative(home, fs.realpathSync.native(home)) !== '') {
+      throw new Error(`${name} requires a dedicated configuration directory under the development root.`);
+    }
+    providerEnv[homeKey] = home;
+    const login = childProcess.spawnSync(executable, authArgs, {
+      env: providerEnv, cwd: manifest.vault, timeout: TIMEOUT, stdio: 'ignore', windowsHide: true,
+    });
+    if (login.status !== 0) throw new Error(`${name} authentication is unavailable in the isolated configuration directory.`);
+    providerEnv[binKey] = executable;
+    return true;
+  }
+  enable('Codex', 'GRIMOIRE_CORE_CODEX_BIN', 'CODEX_HOME', ['login', 'status']);
+  if (enable('Claude', 'GRIMOIRE_CORE_CLAUDE_BIN', 'CLAUDE_CONFIG_DIR', ['auth', 'status'])) {
+    providerEnv.GRIMOIRE_CORE_NODE_BIN = fs.realpathSync.native(process.execPath);
+    providerEnv.GRIMOIRE_CORE_CLAUDE_WORKER = path.join(manifest.worktree, 'scripts', 'next-dev-claude-worker.mjs');
+  }
+  return providerEnv;
+}
+
+// The directory providers edit: the development vault, or a checkout under `workspaces`.
+function providerWorkDir(manifest, requested) {
+  if (requested === undefined) return manifest.vault;
+  const workDir = path.resolve(requested);
+  const relative = path.relative(path.join(manifest.root, 'workspaces'), workDir);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
+      !fs.lstatSync(workDir).isDirectory() || path.relative(workDir, fs.realpathSync.native(workDir)) !== '') {
+    throw new Error('--work-dir must be a directory under the workspaces folder of the development root.');
+  }
+  return workDir;
+}
+
+async function withDevelopmentCore(useCore, {
+  worktree = WORKTREE, env = process.env, cwd = process.cwd(), workspace = false, workDir,
+} = {}) {
   const manifest = await checkedManifest(worktree, cwd, env);
   if (debuglog('http').enabled) throw new Error('Disable Node HTTP debugging before starting Core.');
   const executable = executablePath(manifest, env);
   const { host, port } = manifest.listener;
   const address = `${host === '::1' ? '[::1]' : host}:${port}`;
-  const dbPath = path.join(manifest.databaseDirectory, `core-${crypto.randomUUID()}.sqlite3`);
+  const dbPath = path.join(manifest.databaseDirectory,
+    workspace ? 'core-workspace.sqlite3' : `core-${crypto.randomUUID()}.sqlite3`);
   const token = crypto.randomBytes(32).toString('hex');
+  const providerEnv = workspace ? {
+    ...configuredProviderEnv(manifest, env),
+    GRIMOIRE_CORE_ENABLE_AGY_ACP: '1',
+    GRIMOIRE_CORE_AGY_BIN: env.GRIMOIRE_CORE_AGY_BIN || path.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.EXE'),
+    GRIMOIRE_CORE_WORK_DIR: providerWorkDir(manifest, workDir),
+  } : {};
+  if (workspace) {
+    // Tools a provider runs should find the same Node the launcher was started with.
+    const key = Object.keys(providerEnv).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+    providerEnv[key] = [path.dirname(process.execPath), providerEnv[key]].filter(Boolean).join(path.delimiter);
+  }
   const child = childProcess.spawn(executable, [address], {
     cwd: worktree,
-    env: { LOCALAPPDATA: env.LOCALAPPDATA, GRIMOIRE_CORE_TOKEN: token, GRIMOIRE_CORE_DB_PATH: dbPath },
+    env: { ...providerEnv, LOCALAPPDATA: env.LOCALAPPDATA, GRIMOIRE_CORE_TOKEN: token, GRIMOIRE_CORE_DB_PATH: dbPath },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -122,12 +177,14 @@ async function withDevelopmentCore(useCore, { worktree = WORKTREE, env = process
     listening = true;
     expectStatus(await request('GET', '/health/live'), 200, 'live');
     expectStatus(await request('GET', '/health/ready'), 200, 'ready');
-    return await useCore(request);
+    return await useCore(request, { manifest, config: { baseUrl: `http://${address}`, token }, closed });
   } finally {
     lines.close();
     try {
       if (listening) {
-        expectStatus(await request('POST', '/admin/shutdown'), 200, 'shutting_down');
+        if (child.exitCode === null && child.signalCode === null) {
+          expectStatus(await request('POST', '/admin/shutdown'), 200, 'shutting_down');
+        }
         const code = await withTimeout(closed, 'Core did not finish shutting down.');
         exited = true;
         if (code !== 0) throw new Error('Core did not exit successfully.');
@@ -138,10 +195,50 @@ async function withDevelopmentCore(useCore, { worktree = WORKTREE, env = process
         child.kill();
         await withTimeout(closed, 'Could not stop the Core child.');
       }
-      for (const suffix of ['', '-journal', '-wal', '-shm']) {
-        fs.rmSync(dbPath + suffix, { force: true });
+      if (!workspace) {
+        for (const suffix of ['', '-journal', '-wal', '-shm']) {
+          fs.rmSync(dbPath + suffix, { force: true });
+        }
       }
     }
+  }
+}
+
+async function serveWorkspace(_request, { manifest, config, closed }) {
+  let directory = manifest.vault;
+  for (const entry of ['.obsidian', 'plugins', 'grimoire']) {
+    directory = path.join(directory, entry);
+    try {
+      fs.mkdirSync(directory);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    const info = fs.lstatSync(directory);
+    if (!info.isDirectory() || info.isSymbolicLink() ||
+        path.relative(directory, fs.realpathSync.native(directory)) !== '') {
+      throw new Error('The Core workspace plugin directory must be local to the development vault.');
+    }
+  }
+  for (const asset of ['main.js', 'manifest.json', 'styles.css']) {
+    writeWorkspaceFile(directory, asset, fs.readFileSync(path.join(manifest.worktree, asset)));
+  }
+  writeWorkspaceFile(directory, 'core-connection.json', JSON.stringify(config));
+  process.stdout.write(`Core workspace ready in ${manifest.vault}. Keep this terminal open while using Obsidian.\n`);
+  const wait = new AbortController();
+  try {
+    await Promise.race([once(process, 'SIGINT', { signal: wait.signal }), closed]);
+  } finally {
+    wait.abort();
+  }
+}
+
+function writeWorkspaceFile(directory, name, contents) {
+  const temp = path.join(directory, `.core-workspace-${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(temp, contents, { flag: 'wx', mode: 0o600 });
+  try {
+    fs.renameSync(temp, path.join(directory, name));
+  } finally {
+    fs.rmSync(temp, { force: true });
   }
 }
 
@@ -152,8 +249,14 @@ if (require.main === module) {
     if (process.platform !== 'win32' || path.relative(WORKTREE, path.resolve(__dirname, '..')) !== '') {
       throw new Error('Run Core from the designated Windows Grimoire-next worktree.');
     }
+    const [mode, flag, workDir] = process.argv.slice(2);
+    const count = process.argv.length - 2;
+    if (mode === '--workspace' && (count === 1 || (count === 3 && flag === '--work-dir'))) {
+      await withDevelopmentCore(serveWorkspace, { workspace: true, workDir });
+      return;
+    }
     if (process.argv.length !== 3 || process.argv[2] !== '--smoke') {
-      throw new Error('Usage: node scripts/next-dev-core.cjs --smoke');
+      throw new Error('Usage: node scripts/next-dev-core.cjs --smoke | --workspace [--work-dir <path>]');
     }
     await withDevelopmentCore(async (request) => {
       expectStatus(await request('POST', '/fixtures/thread-run'), 201);

@@ -1,6 +1,6 @@
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
-    FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
+    Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
     ProviderEvent, ProviderRunRequest, ProviderSink,
 };
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ pub(crate) struct SdkWorkerAdapter {
     id: String,
     executable: Option<PathBuf>,
     args: Vec<String>,
+    working_dir: Option<PathBuf>,
     capabilities: ProviderCapabilities,
 }
 
@@ -25,6 +26,28 @@ impl SdkWorkerAdapter {
             id: "sdk-worker-synthetic".to_owned(),
             executable: None,
             args: vec![SYNTHETIC_SDK_WORKER_ARG.to_owned()],
+            working_dir: None,
+            capabilities: ProviderCapabilities {
+                protocol: ProtocolFamily::SdkStream,
+                auth_verified: true,
+                supports_cancel: true,
+                session_isolation: true,
+                supports_resume: true,
+                allowed_permission_modes: vec![
+                    PermissionMode::ReadOnly,
+                    PermissionMode::WorkspaceWrite,
+                    PermissionMode::ApprovalRequired,
+                ],
+            },
+        }
+    }
+
+    pub(crate) fn claude(node: PathBuf, worker: PathBuf, cli: PathBuf, working_dir: PathBuf) -> Self {
+        Self {
+            id: "claude".to_owned(),
+            executable: Some(node),
+            args: vec![worker.to_string_lossy().into_owned(), cli.to_string_lossy().into_owned()],
+            working_dir: Some(working_dir),
             capabilities: ProviderCapabilities {
                 protocol: ProtocolFamily::SdkStream,
                 auth_verified: true,
@@ -69,7 +92,9 @@ impl ProviderAdapter for SdkWorkerAdapter {
             }
         };
 
-        let spawned = match process_ownership::spawn_owned_stdio_process(&exe, &self.args, None) {
+        let spawned = match process_ownership::spawn_owned_stdio_process(
+            &exe, &self.args, self.working_dir.as_deref(),
+        ) {
             Ok(proc) => proc,
             Err(err) => {
                 sink.on_event(ProviderEvent::Failed {
@@ -86,7 +111,7 @@ impl ProviderAdapter for SdkWorkerAdapter {
         let mut writer = spawned.stdin;
         let mut reader = BufReader::new(spawned.stdout);
 
-        let result = run_sdk_worker_session(&request, &mut writer, &mut reader, sink);
+        let result = run_sdk_worker_session(&request, &mut writer, &mut reader, sink, self.working_dir.is_some());
         drop(writer);
         drop(reader);
 
@@ -202,6 +227,7 @@ fn run_sdk_worker_session(
     writer: &mut impl Write,
     reader: &mut impl BufRead,
     sink: &dyn ProviderSink,
+    native_session_on_query: bool,
 ) -> Result<(String, String), WorkerError> {
     // 1. Initialize isolated SDK worker session
     send_worker_frame(
@@ -223,14 +249,15 @@ fn run_sdk_worker_session(
             .to_owned();
         return Err(WorkerError::Protocol(message));
     }
-    let session_id = ready["sessionId"]
+    let mut session_id = ready["sessionId"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| WorkerError::Protocol("SDK Worker ready frame missing sessionId".to_owned()))?
-        .to_owned();
-    sink.on_event(ProviderEvent::SessionBound {
-        session_id: session_id.clone(),
-    });
+        .map(ToOwned::to_owned);
+    if !native_session_on_query {
+        let id = session_id.clone()
+            .ok_or_else(|| WorkerError::Protocol("SDK Worker ready frame missing sessionId".to_owned()))?;
+        sink.on_event(ProviderEvent::SessionBound { session_id: id });
+    }
 
     // 2. Dispatch query to worker
     send_worker_frame(
@@ -239,6 +266,12 @@ fn run_sdk_worker_session(
             "type": "query",
             "sessionId": session_id,
             "prompt": request.prompt,
+            "mcpServers": request.mcp_servers.iter()
+                .map(|server| (server.name.clone(), json!({
+                    "type": "stdio", "command": server.command,
+                    "args": server.args, "env": server.env,
+                })))
+                .collect::<serde_json::Map<String, Value>>(),
             "permissionMode": request.permission_mode.as_str(),
         }),
         sink,
@@ -248,6 +281,12 @@ fn run_sdk_worker_session(
     loop {
         let frame = read_worker_frame(reader, sink)?;
         match frame["type"].as_str() {
+            Some("session_bound") if native_session_on_query => {
+                let id = frame["sessionId"].as_str().filter(|id| !id.is_empty())
+                    .ok_or_else(|| WorkerError::Protocol("Claude SDK returned an empty session ID.".into()))?;
+                session_id = Some(id.to_owned());
+                sink.on_event(ProviderEvent::SessionBound { session_id: id.to_owned() });
+            }
             Some("stream_delta") => {
                 if let Some(text) = frame["text"].as_str() {
                     output.push_str(text);
@@ -255,6 +294,51 @@ fn run_sdk_worker_session(
                         text: text.to_owned(),
                     });
                 }
+            }
+            Some("ask_user") => {
+                let request_id = frame["requestId"].clone();
+                let mut answers = serde_json::Map::new();
+                let mut delivered = Vec::new();
+                for item in frame["questions"].as_array().into_iter().flatten() {
+                    let Some(question) = item["question"].as_str() else { continue };
+                    let options = item["options"].as_array().into_iter().flatten()
+                        .filter_map(Value::as_str)
+                        .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned() })
+                        .collect();
+                    let answer = sink.request_decision(Decision {
+                        kind: "question",
+                        question: question.to_owned(),
+                        options,
+                    }).ok_or(WorkerError::Cancelled)?;
+                    answers.insert(question.to_owned(), json!(answer.value));
+                    delivered.push(answer);
+                }
+                let sent = send_worker_frame(writer, &json!({
+                    "type": "tool_decision", "requestId": request_id,
+                    "allow": true, "answers": answers,
+                }), sink);
+                for answer in &delivered {
+                    sink.answer_delivered(answer, sent.is_ok());
+                }
+                sent?;
+            }
+            Some("can_use_tool")
+                if frame["requestId"].is_string()
+                    && request.permission_mode != PermissionMode::ReadOnly =>
+            {
+                let tool = frame["toolName"].as_str().unwrap_or("unknown");
+                let detail = frame.get("input").filter(|input| !input.is_null())
+                    .map(|input| format!("\n{input}"))
+                    .unwrap_or_default();
+                let answer = sink
+                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")))
+                    .ok_or(WorkerError::Cancelled)?;
+                let sent = send_worker_frame(writer, &json!({
+                    "type": "tool_decision", "requestId": frame["requestId"],
+                    "allow": answer.value == "allow",
+                }), sink);
+                sink.answer_delivered(&answer, sent.is_ok());
+                sent?;
             }
             Some("can_use_tool") => {
                 let tool = frame["toolName"].as_str().unwrap_or("unknown");
@@ -267,7 +351,7 @@ fn run_sdk_worker_session(
                     }
                     PermissionMode::ApprovalRequired => {
                         return Err(WorkerError::PermissionDenied(format!(
-                            "Tool '{tool}' ({action}) denied fail-closed under approval_required permission mode."
+                            "Tool '{tool}' ({action}) sent no request ID, so it cannot be approved."
                         )));
                     }
                     _ => {}
@@ -290,7 +374,8 @@ fn run_sdk_worker_session(
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)
-                    .unwrap_or(session_id);
+                    .or(session_id)
+                    .ok_or_else(|| WorkerError::Protocol("SDK Worker completed without a session ID.".into()))?;
                 return Ok((final_session, output));
             }
             _ => {
@@ -322,7 +407,8 @@ fn run_synthetic_sdk_worker() -> ExitCode {
     let mut session_id = String::new();
     let mut resumed = false;
 
-    for line in stdin.lock().lines() {
+    let mut lines = stdin.lock().lines();
+    while let Some(line) = lines.next() {
         let Ok(line) = line else {
             break;
         };
@@ -388,6 +474,26 @@ fn run_synthetic_sdk_worker() -> ExitCode {
                     {
                         return ExitCode::FAILURE;
                     }
+                }
+
+                if permission_mode == "approval_required" && prompt.contains("[await-decision]") {
+                    let _ = write_frame(
+                        &mut stdout,
+                        &json!({
+                            "type": "can_use_tool", "requestId": "synthetic-1",
+                            "toolName": "Write", "input": { "file_path": "synthetic.md" }
+                        }),
+                    );
+                    let reply = lines
+                        .next()
+                        .and_then(Result::ok)
+                        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                        .unwrap_or_default();
+                    let chosen = if reply["allow"] == true { "allow" } else { "deny" };
+                    let _ = write_frame(
+                        &mut stdout,
+                        &json!({ "type": "stream_delta", "text": format!("decision:{chosen};") }),
+                    );
                 }
 
                 if prompt.contains("[deny-permission]")

@@ -80,6 +80,20 @@ test('preflight rejects deployment, port conflicts and external paths before spa
   assert.deepEqual(fs.readdirSync(f.localAppData), ['Grimoire-next-dev']);
 });
 
+test('refuses a work directory outside the workspaces folder before starting Core', async (t) => {
+  const f = await fixture(t);
+  // The executable is only checked for existence here; nothing may run it.
+  fs.writeFileSync(path.join(f.binaryDirectory, 'grimoire-core.exe'), '');
+  const spawn = t.mock.method(childProcess, 'spawn');
+  for (const workDir of [f.manifest.vault, f.manifest.root, path.join(f.manifest.root, 'workspaces')]) {
+    await assert.rejects(
+      withDevelopmentCore(() => assert.fail('Core must not start'), { ...f.options, workspace: true, workDir }),
+      /--work-dir must be a directory under the workspaces folder/,
+    );
+  }
+  assert.equal(spawn.mock.callCount(), 0);
+});
+
 test('refuses a manifest changed during the preflight port check', async (t) => {
   const f = await fixture(t);
   const createServer = net.createServer;
@@ -137,7 +151,9 @@ test('real Core uses an isolated database and a fresh secret and exits cleanly',
         assert.deepEqual(fs.readdirSync(f.manifest[field]), []);
       }
       const files = fs.readdirSync(f.manifest.databaseDirectory);
-      assert.equal(files.length, 1);
+      assert.equal(files.length, 2);
+      // The running Core holds its writer lock beside the database.
+      assert.equal(files.sort()[1], `${files[0]}.lock`);
       assert.match(files[0], /^core-[\da-f-]+\.sqlite3$/);
       const database = fs.readFileSync(path.join(f.manifest.databaseDirectory, files[0]));
       assert.ok(database.subarray(0, 16).equals(Buffer.from('SQLite format 3\0')));

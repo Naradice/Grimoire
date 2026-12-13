@@ -1,4 +1,45 @@
-# Synthetic Core workflows
+# Isolated Obsidian workspace
+
+On Windows, build Core in the development manifest's `artifactDirectory/rust-target` and
+run `npm run build` with vault auto-deployment disabled. From the Grimoire-next checkout,
+run `node scripts/next-dev-core.cjs --workspace`. The launcher installs the plugin into
+the dedicated development vault, starts Core with Antigravity ACP, and writes a local
+connection file beside the plugin. Keep the launcher running across Obsidian restarts.
+
+Open the development vault in Obsidian, enable Grimoire, and run **Open Core workspace**.
+Use **New thread** and **Run** for a new conversation. Select a finished run with a
+native session ID before choosing **Resume session**. **Inspect run configuration**
+shows the Profile, Role, Project and Agent that Core resolved for the selected run.
+The workspace reads its state from Core when the tab opens. Ctrl+C stops Core, and the
+launcher retains the development database for the next launch.
+
+A connected development vault also runs chat through Core: the Antigravity, Claude
+and Codex tabs use it instead of their local backends, and a turn fails rather than
+falling back when Core is unreachable. Approvals and questions raised by a provider
+open in Core's inbox, appear in the chat and in the Core workspace, and the answer is
+delivered to the live session. The permission mode is read-only, workspace write or
+approval required. Core takes an exclusive lock beside its database, so a second Core
+cannot use it.
+
+Providers work in the development vault. To work on a repository instead, clone it
+under `workspaces` in the development root and start the launcher with
+`--workspace --work-dir <that clone>`. Only the vault and folders under `workspaces`
+are accepted. Claude runs receive the clone's root `CLAUDE.md` and the files it
+imports, but not its Claude settings, so those cannot approve tools ahead of Core.
+Chat still attaches to the vault's notes; name repository files by their path.
+
+Not yet covered: image attachments, model
+selection, fork, rewind and steering from chat, and remote MCP servers. Title
+generation and inline edit stay local.
+
+Antigravity is enabled by default. To opt in to Codex app-server or the isolated
+Claude SDK worker, set `GRIMOIRE_CORE_CODEX_BIN` or `GRIMOIRE_CORE_CLAUDE_BIN` to
+the respective native executable. The launcher checks login status in
+`config/codex` or `config/claude` under the development root. Authenticate in
+that directory using `CODEX_HOME` or `CLAUDE_CONFIG_DIR` before launching. Core owns
+a separate process for each run.
+
+## Synthetic Core workflows
 
 These loopback fixtures use the launcher's existing Bearer token. Create the root with `POST /fixtures/thread-run`. The workflow routes below are relative to `/fixtures/threads/{threadId}`.
 

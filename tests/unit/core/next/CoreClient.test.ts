@@ -1,16 +1,12 @@
-import type {
-  CoreDurableEvent,
-  CoreSnapshot,
-} from '@/core/next';
+import { CoreClientSession } from '@/core/next';
+import { CoreEventStreamClient, SseFrameParser } from '@/core/next/CoreEventStreamClient';
+import type { CoreDurableEvent, CoreSnapshot } from '@/core/next/CoreHttpClient';
 import {
-  CoreClientSession,
-  CoreEventStreamClient,
   CoreHttpClient,
   CoreHttpError,
-  SseFrameParser,
   validateCoreToken,
   validateLoopbackBaseUrl,
-} from '@/core/next';
+} from '@/core/next/CoreHttpClient';
 
 const TEST_TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -347,6 +343,43 @@ describe('SseFrameParser and CoreEventStreamClient', () => {
 });
 
 describe('CoreClientSession projection and disconnect/reconnect', () => {
+  it('keeps a completed run observed before its start response', async () => {
+    const sse = createControlledSseResponse();
+    const fetchMock: typeof fetch = jest.fn(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/health/ready')) return jsonResponse({ status: 'ready' });
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({ threads: [{ id: 'thread' }], runs: [], watermark: 0, minRetainedSeq: 0 });
+      }
+      if (url.includes('/events/stream')) return sse.response;
+      sse.push(formatSseEvent({
+        seq: 1,
+        eventType: 'run_status_changed',
+        threadId: 'thread',
+        runId: 'run',
+        payload: { status: 'completed', providerId: 'acp-synthetic', sessionId: 'session', output: 'ready' },
+        createdAtMs: 1,
+      }));
+      await flushMicrotasks();
+      return jsonResponse({
+        thread: { id: 'thread' },
+        run: { id: 'run', threadId: 'thread', providerId: 'acp-synthetic' },
+        status: 'queued',
+      }, 201);
+    });
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+    await session.connect();
+    await session.startRun({ threadId: 'thread', providerId: 'acp-synthetic', prompt: 'hello' });
+    expect(session.getState().runs.run).toMatchObject({
+      status: 'completed', sessionId: 'session', outputText: 'ready',
+    });
+    session.disconnect();
+  });
+
   it('connects, projects deltas, disconnects without stopping Core, and catches up cleanly on reconnect', async () => {
     const streamUrls: string[] = [];
     let firstStreamCancelled = false;

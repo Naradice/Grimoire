@@ -1,4 +1,4 @@
-﻿use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1355,6 +1355,46 @@ fn wait_for_run_terminal(address: SocketAddr, run_id: &str) -> Value {
     }
 }
 
+fn wait_for_provider_question(address: SocketAddr, thread: &str, run_id: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (status, body) = call(address, "GET", &format!("/fixtures/threads/{thread}/inbox"));
+        if status == 200 {
+            let items = body.as_array().or_else(|| body["questions"].as_array());
+            if let Some(item) = items
+                .into_iter()
+                .flatten()
+                .find(|item| item["runId"] == run_id)
+            {
+                return item.clone();
+            }
+        }
+        assert!(Instant::now() < deadline, "No question for {run_id}: {body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Answers the question a live run asked and returns it once delivery is recorded.
+fn answer_provider_question(address: SocketAddr, thread: &str, run_id: &str, value: &str) -> Value {
+    let open = wait_for_provider_question(address, thread, run_id);
+    let external = open["externalId"].as_str().unwrap().to_owned();
+    let (status, _) = post(
+        address,
+        &format!("/fixtures/threads/{thread}/inbox/{external}/answer"),
+        json!({ "operationId": format!("{external}-answer"), "expectedRevision": 1, "answer": value }),
+    );
+    assert_eq!(status, 200);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let item = wait_for_provider_question(address, thread, run_id);
+        if item["delivery"].is_string() {
+            return item;
+        }
+        assert!(Instant::now() < deadline, "Answer was not delivered: {item}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn acp_run_streams_deltas_completes_and_persists_session_across_restart() {
@@ -1491,6 +1531,39 @@ fn acp_run_resumes_prior_session_id() {
         format!("resumed({session_id}): second-turn")
     );
 
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn provider_child_completion_delivers_one_notification_to_an_idle_parent() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+    assert_eq!(post(address, "/threads", json!({ "threadId": "idle-parent" })).0, 201);
+    assert_eq!(post(address, "/threads", json!({
+        "threadId": "provider-child", "parentThreadId": "idle-parent"
+    })).0, 201);
+
+    for operation in ["first-child-run", "second-child-run"] {
+        let (status, run) = post(address, "/threads/provider-child/runs", json!({
+            "operationId": operation, "providerId": "acp-synthetic", "prompt": "child turn"
+        }));
+        assert_eq!(status, 201);
+        assert_eq!(wait_for_run_terminal(address, run["run"]["id"].as_str().unwrap())["status"], "completed");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = call(address, "GET", "/snapshot").1;
+        let deliveries = snapshot["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0]["threadId"], "idle-parent");
+        assert_eq!(deliveries[0]["subjectId"], "provider-child");
+        if deliveries[0]["status"] == "delivered" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "parent delivery did not complete");
+        std::thread::sleep(Duration::from_millis(25));
+    }
     stop_core(&mut core, address);
 }
 
@@ -2162,24 +2235,23 @@ fn sdk_worker_adapter_streams_resumes_enforces_permissions_cancels_and_isolates_
             && e["payload"]["failureKind"] == "permission_denied"
     }));
 
-    let (status, approval_denied) = post(
+    // approval_required waits for the person, and the answer reaches the waiting session.
+    let (status, asked) = post(
         address,
         "/threads/sdk-thread/runs",
         json!({
             "operationId": "sdk-op-deny-approval",
             "providerId": "sdk-worker-synthetic",
-            "prompt": "[request-tool] attempt",
+            "prompt": "[await-decision] attempt",
             "permissionMode": "approval_required"
         }),
     );
     assert_eq!(status, 201);
-    let approval_id = approval_denied["run"]["id"].as_str().unwrap().to_owned();
-    let approval_done = wait_for_run_terminal(address, &approval_id);
-    assert_eq!(approval_done["status"], "failed");
-    assert!(approval_done["run"]["errorMessage"]
-        .as_str()
-        .unwrap()
-        .contains("approval_required"));
+    let asked_run = asked["run"]["id"].as_str().unwrap().to_owned();
+    let denied = answer_provider_question(address, "sdk-thread", &asked_run, "deny");
+    assert_eq!(denied["delivery"], "delivered");
+    let done = wait_for_run_terminal(address, &asked_run);
+    assert!(done["run"]["outputText"].as_str().unwrap().starts_with("decision:deny;"));
 
     // 4. Cancel reaps owned child + grandchild
     let mut stream = subscribe(address, 0, None);
@@ -2340,7 +2412,7 @@ fn core_restart_reconciles_orphan_provider_runs_to_failed_without_touching_fixtu
 
 #[cfg(windows)]
 #[test]
-fn acp_approval_required_denies_permission_request_fail_closed_and_sinks_child_stderr() {
+fn provider_approvals_reach_the_live_session_through_the_inbox_and_child_stderr_is_sunk() {
     let (directory, db) = workflow_fixture();
     let (mut core, address) = start_core(&directory, &db);
 
@@ -2349,33 +2421,65 @@ fn acp_approval_required_denies_permission_request_fail_closed_and_sinks_child_s
         201
     );
 
-    // 1. ACP PermissionMode::ApprovalRequired must deny session/request_permission fail-closed.
+    // 1. Every protocol family puts the request in the inbox and returns the choice to its session.
+    for (thread, provider, chosen, delta) in [
+        ("approval-thread", "acp-synthetic", "allow", "decision:allow;"),
+        ("approval-app", "app-server-synthetic", "allow", "decision:accept;"),
+        ("approval-sdk", "sdk-worker-synthetic", "allow", "decision:allow;"),
+    ] {
+        if thread != "approval-thread" {
+            assert_eq!(post(address, "/threads", json!({ "threadId": thread })).0, 201);
+        }
+        let (status, created) = post(
+            address,
+            &format!("/threads/{thread}/runs"),
+            json!({
+                "operationId": format!("{thread}-op"),
+                "providerId": provider,
+                "prompt": "[await-decision] check",
+                "permissionMode": "approval_required"
+            }),
+        );
+        assert_eq!(status, 201);
+        let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+        let question = answer_provider_question(address, thread, &run_id, chosen);
+        assert_eq!(question["kind"], "approval");
+        assert_eq!(question["runId"], run_id.as_str());
+        assert_eq!(question["delivery"], "delivered");
+        let done = wait_for_run_terminal(address, &run_id);
+        assert_eq!(done["status"], "completed", "{done}");
+        assert!(done["run"]["outputText"].as_str().unwrap().starts_with(delta), "{done}");
+    }
+
+    // A cancelled run closes its question, and a late answer is refused.
     let (status, created) = post(
         address,
         "/threads/approval-thread/runs",
         json!({
-            "operationId": "acp-approval-deny",
+            "operationId": "approval-cancel",
             "providerId": "acp-synthetic",
-            "prompt": "[request-permission] [read-action] check fail-closed",
+            "prompt": "[await-decision] cancel",
             "permissionMode": "approval_required"
         }),
     );
     assert_eq!(status, 201);
     let run_id = created["run"]["id"].as_str().unwrap().to_owned();
-    let failed = wait_for_run_terminal(address, &run_id);
-    assert_eq!(failed["status"], "failed");
-    assert!(failed["run"]["errorMessage"]
-        .as_str()
-        .unwrap()
-        .contains("approval_required"));
-
-    let (_, events) = call(address, "GET", "/events?cursor=0");
-    assert!(events["events"].as_array().unwrap().iter().any(|e| {
-        e["runId"] == run_id
-            && e["eventType"] == "run_status_changed"
-            && e["payload"]["status"] == "failed"
-            && e["payload"]["failureKind"] == "permission_denied"
-    }));
+    let open = wait_for_provider_question(address, "approval-thread", &run_id);
+    let external = open["externalId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        call(address, "POST", &format!("/runs/{run_id}/cancel")).0,
+        200
+    );
+    let (status, _) = post(
+        address,
+        &format!("/fixtures/threads/approval-thread/inbox/{external}/answer"),
+        json!({ "operationId": "approval-late", "expectedRevision": 1, "answer": "allow" }),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(
+        wait_for_provider_question(address, "approval-thread", &run_id)["status"],
+        "closed"
+    );
 
     // 2. Child writing to stderr succeeds (connected to NUL) and never leaks into Core's stderr.
     let (status, stderr_run) = post(
@@ -4134,4 +4238,18 @@ fn m2_session_lease_rejects_concurrent_write_409_and_releases_on_cancel_complete
     wait_for_run_status(address2, &r6_id, "completed");
 
     stop_core(&mut core2, address2);
+}
+
+#[test]
+fn a_second_core_cannot_open_the_same_database() {
+    let (directory, db_path) = workflow_fixture();
+    let (_core, _) = start_core(&directory, &db_path);
+    let second = directory
+        .command("127.0.0.1:0")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .env("GRIMOIRE_CORE_DB_PATH", &db_path)
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already using this database"));
 }

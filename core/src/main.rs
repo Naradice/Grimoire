@@ -125,6 +125,9 @@ async fn serve() -> Result<(), &'static str> {
     let db_path = database_path::fixture_path().ok_or(
         "Set GRIMOIRE_CORE_DB_PATH to a safe absolute file path directly in LOCALAPPDATA/Grimoire-next-dev/db.",
     )?;
+    // One database has one writer: a second Core would reconcile the first one's
+    // live runs as orphans. Held until this process ends.
+    let _writer_lock = lock_database(&db_path)?;
     let providers = provider::ProviderRegistry::from_env()?;
     let listener = bind_loopback(address)
         .await
@@ -190,6 +193,25 @@ async fn serve() -> Result<(), &'static str> {
     let _ = tokio::task::spawn_blocking(move || shutdown_state.processes.shutdown_all()).await;
     worker_result.map_err(|_| "Core delivery worker failed.")??;
     result.map_err(|_| "Core listener failed.")
+}
+
+fn lock_database(db_path: &std::path::Path) -> Result<std::fs::File, &'static str> {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push(".lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    // Exclusive, and removed by Windows however the process ends.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        options.share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    const IN_USE: &str = "Another Grimoire Core is already using this database.";
+    let file = options.open(name).map_err(|_| IN_USE)?;
+    #[cfg(not(windows))]
+    file.try_lock().map_err(|_| IN_USE)?;
+    Ok(file)
 }
 
 fn optional_env(name: &str) -> Result<Option<String>, &'static str> {

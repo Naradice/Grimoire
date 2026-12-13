@@ -1,6 +1,6 @@
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
-    FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
+    Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
     ProviderEvent, ProviderRunRequest, ProviderSink,
 };
 use serde_json::{Value, json};
@@ -260,14 +260,14 @@ fn handle_server_message(
     is_real_cli: bool,
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
-    output: &mut String,
+    output: Option<&mut String>,
 ) -> Result<bool, AcpError> {
     let Some(method) = msg["method"].as_str() else {
         return Ok(false);
     };
     match method {
         "session/update" | "sessionUpdate" => {
-            if let Some(delta) = extract_session_update_delta(&msg["params"]) {
+            if let (Some(output), Some(delta)) = (output, extract_session_update_delta(&msg["params"])) {
                 if !delta.is_empty() {
                     output.push_str(delta);
                     sink.on_event(ProviderEvent::Delta {
@@ -277,6 +277,15 @@ fn handle_server_message(
             }
         }
         "session/request_permission" | "requestPermission" => {
+            let ask = match request.permission_mode {
+                PermissionMode::ApprovalRequired => true,
+                PermissionMode::WorkspaceWrite => is_real_cli,
+                PermissionMode::ReadOnly => false,
+            };
+            if ask {
+                relay_permission(msg, writer, sink)?;
+                return Ok(true);
+            }
             if is_real_cli {
                 if let Some(req_id) = msg.get("id").filter(|id| !id.is_null()) {
                     let _ = send_json_line(
@@ -300,18 +309,10 @@ fn handle_server_message(
                 )));
             }
             let action = msg["params"]["action"].as_str().unwrap_or("unknown");
-            match request.permission_mode {
-                PermissionMode::ReadOnly if action != "read" => {
-                    return Err(AcpError::PermissionDenied(format!(
-                        "Action '{action}' denied under read_only permission mode."
-                    )));
-                }
-                PermissionMode::ApprovalRequired => {
-                    return Err(AcpError::PermissionDenied(format!(
-                        "Action '{action}' denied fail-closed under approval_required permission mode."
-                    )));
-                }
-                _ => {}
+            if request.permission_mode == PermissionMode::ReadOnly && action != "read" {
+                return Err(AcpError::PermissionDenied(format!(
+                    "Action '{action}' denied under read_only permission mode."
+                )));
             }
         }
         _ => {
@@ -334,6 +335,68 @@ fn handle_server_message(
     Ok(true)
 }
 
+/// Puts an ACP permission request in the Human Inbox and returns the chosen option
+/// to the session that asked.
+fn relay_permission(
+    msg: &Value,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+) -> Result<(), AcpError> {
+    let params = &msg["params"];
+    let action = params["toolCall"]["title"]
+        .as_str()
+        .or_else(|| params["toolCall"]["kind"].as_str())
+        .or_else(|| params["action"].as_str())
+        .unwrap_or("unknown");
+    let mut question = format!("Allow this action? {action}");
+    if let Some(input) = params["toolCall"].get("rawInput").filter(|input| !input.is_null()) {
+        question.push_str(&format!("\n{input}"));
+    }
+    let mut decision = Decision::approval(question);
+    let offered: Vec<DecisionOption> = params["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let id = option["optionId"].as_str()?.to_owned();
+            let label = option["name"].as_str().unwrap_or(&id).to_owned();
+            Some(DecisionOption { id, label })
+        })
+        .collect();
+    if !offered.is_empty() {
+        decision.options = offered;
+    }
+    let answer = sink.request_decision(decision).ok_or(AcpError::Cancelled)?;
+    let sent = send_json_line(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": { "outcome": { "outcome": "selected", "optionId": answer.value } }
+        }),
+        sink,
+    );
+    sink.answer_delivered(&answer, sent.is_ok());
+    sent
+}
+
+fn acp_mcp_servers(request: &ProviderRunRequest) -> Value {
+    request
+        .mcp_servers
+        .iter()
+        .map(|server| {
+            json!({
+                "name": server.name,
+                "command": server.command,
+                "args": server.args,
+                "env": server.env.iter()
+                    .map(|(name, value)| json!({ "name": name, "value": value }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 fn read_rpc_response(
     expected_id: i64,
     request: &ProviderRunRequest,
@@ -341,11 +404,11 @@ fn read_rpc_response(
     writer: &mut impl Write,
     reader: &mut impl BufRead,
     sink: &dyn ProviderSink,
-    output: &mut String,
+    mut output: Option<&mut String>,
 ) -> Result<Value, AcpError> {
     loop {
         let msg = read_json_line(reader, sink)?;
-        if handle_server_message(&msg, request, is_real_cli, writer, sink, output)? {
+        if handle_server_message(&msg, request, is_real_cli, writer, sink, output.as_deref_mut())? {
             continue;
         }
         if msg["id"].as_i64() == Some(expected_id) {
@@ -379,7 +442,7 @@ fn run_acp_session(
         }),
         sink,
     )?;
-    let init_resp = read_rpc_response(1, request, is_real_cli, writer, reader, sink, &mut output)?;
+    let init_resp = read_rpc_response(1, request, is_real_cli, writer, reader, sink, None)?;
     if init_resp.get("result").is_none() {
         return Err(check_rpc_error(&init_resp, "ACP initialize failed"));
     }
@@ -400,13 +463,14 @@ fn run_acp_session(
                         "params": {
                             "sessionId": requested_id,
                             "cwd": cwd_str,
-                            "mcpServers": []
+                            "mcpServers": acp_mcp_servers(request)
                         }
                     }),
                     sink,
                 )?;
-                let load_resp =
-                    read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+                // ACP emits historical message chunks during load. Only the new prompt
+                // contributes to this run's stream and persisted output.
+                let load_resp = read_rpc_response(2, request, is_real_cli, writer, reader, sink, None)?;
                 if load_resp["error"]["code"].as_i64() == Some(-32601) {
                     send_json_line(
                         writer,
@@ -417,7 +481,7 @@ fn run_acp_session(
                             "params": {
                                 "sessionId": requested_id,
                                 "cwd": cwd_str,
-                                "mcpServers": []
+                                "mcpServers": acp_mcp_servers(request)
                             }
                         }),
                         sink,
@@ -429,7 +493,7 @@ fn run_acp_session(
                         writer,
                         reader,
                         sink,
-                        &mut output,
+                        None,
                     )?;
                     if resume_resp.get("error").is_some() || resume_resp.get("result").is_none() {
                         return Err(check_rpc_error(&resume_resp, "ACP session/resume failed"));
@@ -456,13 +520,13 @@ fn run_acp_session(
                         "method": "session/new",
                         "params": {
                             "cwd": cwd_str,
-                            "mcpServers": []
+                            "mcpServers": acp_mcp_servers(request)
                         }
                     }),
                     sink,
                 )?;
                 let session_resp =
-                    read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+                    read_rpc_response(2, request, is_real_cli, writer, reader, sink, None)?;
                 session_resp["result"]["sessionId"]
                     .as_str()
                     .ok_or_else(|| {
@@ -497,7 +561,7 @@ fn run_acp_session(
         };
         send_json_line(writer, &session_req, sink)?;
         let session_resp =
-            read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+            read_rpc_response(2, request, is_real_cli, writer, reader, sink, None)?;
         session_resp["result"]["sessionId"]
             .as_str()
             .ok_or_else(|| check_rpc_error(&session_resp, "ACP session response missing sessionId"))?
@@ -534,7 +598,7 @@ fn run_acp_session(
     };
     send_json_line(writer, &prompt_req, sink)?;
 
-    let prompt_resp = read_rpc_response(3, request, is_real_cli, writer, reader, sink, &mut output)?;
+    let prompt_resp = read_rpc_response(3, request, is_real_cli, writer, reader, sink, Some(&mut output))?;
     if prompt_resp.get("error").is_some() {
         return Err(check_rpc_error(&prompt_resp, "ACP prompt failed"));
     }
@@ -578,7 +642,8 @@ fn run_synthetic_acp_provider() -> ExitCode {
     let mut session_id = String::new();
     let mut resumed = false;
 
-    for line in stdin.lock().lines() {
+    let mut lines = stdin.lock().lines();
+    while let Some(line) = lines.next() {
         let Ok(line) = line else {
             break;
         };
@@ -652,6 +717,19 @@ fn run_synthetic_acp_provider() -> ExitCode {
                     &mut stdout,
                     &json!({
                         "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": { "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "Historical output" }
+                        } }
+                    }),
+                ).is_err() {
+                    return ExitCode::FAILURE;
+                }
+                if write_rpc(
+                    &mut stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
                         "id": id,
                         "result": { "sessionId": session_id, "resumed": true }
                     }),
@@ -691,6 +769,41 @@ fn run_synthetic_acp_provider() -> ExitCode {
                     {
                         return ExitCode::FAILURE;
                     }
+                }
+
+                // Under approval_required the fixture waits for the decision and echoes it,
+                // which shows the answer reaching the session that asked.
+                if permission_mode == "approval_required" && prompt.contains("[await-decision]") {
+                    let _ = write_rpc(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": 900,
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": session_id,
+                                "toolCall": { "title": "synthetic write" },
+                                "options": [
+                                    { "optionId": "allow", "name": "Allow once" },
+                                    { "optionId": "deny", "name": "Deny" }
+                                ]
+                            }
+                        }),
+                    );
+                    let reply = lines
+                        .next()
+                        .and_then(Result::ok)
+                        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                        .unwrap_or_default();
+                    let chosen = reply["result"]["outcome"]["optionId"].as_str().unwrap_or("none");
+                    let _ = write_rpc(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": { "sessionId": session_id, "delta": format!("decision:{chosen};") }
+                        }),
+                    );
                 }
 
                 if prompt.contains("[deny-permission]")

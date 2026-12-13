@@ -98,7 +98,10 @@ pub(crate) fn enqueue(
 ) -> rusqlite::Result<i64> {
     tx.query_row(
         "INSERT INTO delivery_journal (thread_id, kind, subject_id, backend)
-         VALUES (?1, ?2, ?3, ?4) RETURNING id",
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (kind, subject_id) DO UPDATE SET subject_id = excluded.subject_id
+         WHERE delivery_journal.thread_id = excluded.thread_id
+         RETURNING id",
         params![thread_id, kind, subject_id, backend],
         |row| row.get(0),
     )

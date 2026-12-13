@@ -1,0 +1,365 @@
+import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
+import type {
+  CancellationReason,
+  ExecutionBackend,
+  ExecutionRequest,
+  ExecutionRun,
+  ExecutionSession,
+  ExecutionSessionConfig,
+  ExecutionSessionSnapshot,
+  InteractionPort,
+  InteractionResolution,
+  RunTerminalKind,
+  RunTerminalReason,
+  Unsubscribe,
+} from '@/core/execution/ExecutionContracts';
+import { ExecutionEventQueue } from '@/core/execution/ExecutionEventQueue';
+import type { ExecutionEvent, ProviderExecutionEvent } from '@/core/execution/ExecutionEvents';
+import type { InteractionId, SessionInstanceId } from '@/core/execution/ExecutionIds';
+
+import {
+  type CoreHttpClient,
+  CoreHttpError,
+  type CoreInboxQuestion,
+  type CoreMcpServer,
+  type CorePermissionMode,
+} from './CoreHttpClient';
+
+/** What one chat turn asks Core to run. Resolved from the opaque request reference. */
+export interface CoreTurn {
+  readonly prompt: string;
+  readonly permissionMode: CorePermissionMode;
+  readonly mcpServers?: CoreMcpServer[];
+}
+
+export type CoreBackendClient = Pick<CoreHttpClient,
+  'createThread' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'>;
+
+export interface CoreExecutionBackendOptions {
+  /** The provider's own backend descriptor: Core takes its place, never runs beside it. */
+  readonly descriptor: ExecutionBackendDescriptor;
+  readonly coreProviderId: string;
+  /** Read per use, so a restarted Core with a new token is picked up. */
+  client(): Promise<CoreBackendClient>;
+  resolveTurn(requestRef: string): Promise<CoreTurn> | CoreTurn;
+  sessionInstanceIdFactory(): SessionInstanceId;
+  interactionIdFactory(): InteractionId;
+  delay(milliseconds: number): Promise<void>;
+  readonly pollMs?: number;
+}
+
+export interface CoreInteraction {
+  readonly question: CoreInboxQuestion;
+}
+
+/** Consecutive failed polls after which the run's outcome is reported as unknown. */
+const MAX_POLL_FAILURES = 25;
+
+/**
+ * Runs chat turns in Grimoire Core instead of launching a provider in Obsidian.
+ *
+ * Core owns the run, the provider process and the Human Inbox; this only relays
+ * them into the execution kernel. There is deliberately no local fallback: a
+ * provider routed here has one writer.
+ */
+export class CoreExecutionBackend implements ExecutionBackend, InteractionPort {
+  readonly descriptor: ExecutionBackendDescriptor;
+  private readonly sessions = new Set<CoreSession>();
+  private readonly interactions = new Map<string, CoreInteraction>();
+  private readonly settledListeners = new Set<(presentationRef: string) => void>();
+
+  constructor(readonly options: CoreExecutionBackendOptions) {
+    this.descriptor = options.descriptor;
+  }
+
+  async createSession(config: ExecutionSessionConfig): Promise<ExecutionSession> {
+    const session = new CoreSession(this, config, () => this.sessions.delete(session));
+    this.sessions.add(session);
+    return session;
+  }
+
+  async dispose(): Promise<void> {
+    // Unloading Obsidian leaves Core's runs going; that is what Core is for.
+    for (const session of [...this.sessions]) await session.dispose();
+  }
+
+  presentation(presentationRef: string): CoreInteraction | undefined {
+    return this.interactions.get(presentationRef);
+  }
+
+  onSettled(listener: (presentationRef: string) => void): Unsubscribe {
+    this.settledListeners.add(listener);
+    return () => this.settledListeners.delete(listener);
+  }
+
+  async resolve(resolution: InteractionResolution): Promise<void> {
+    const entry = this.interactions.get(resolution.interactionId);
+    if (!entry) return;
+    const { question } = entry;
+    const answer = question.kind === 'approval' ? resolution.responseId : resolution.payload;
+    if (typeof answer !== 'string' || !answer) throw new Error('The answer is empty.');
+    const client = await this.options.client();
+    await client.answerInboxQuestion(question.threadId, question.externalId, {
+      operationId: resolution.interactionId,
+      expectedRevision: question.revision,
+      answer,
+    });
+    this.settle(resolution.interactionId);
+  }
+
+  async cancel(interactionId: InteractionId): Promise<void> {
+    this.settle(interactionId);
+  }
+
+  open(interactionId: InteractionId, question: CoreInboxQuestion): void {
+    this.interactions.set(interactionId, { question });
+  }
+
+  settle(interactionId: string): void {
+    if (!this.interactions.delete(interactionId)) return;
+    for (const listener of this.settledListeners) listener(interactionId);
+  }
+}
+
+class CoreSession implements ExecutionSession {
+  readonly sessionInstanceId: SessionInstanceId;
+  nativeSessionRef: string | undefined;
+  private readonly listeners = new Set<(event: ProviderExecutionEvent) => void>();
+  private readonly runs = new Set<CoreRun>();
+  private disposed = false;
+  private deliveries = 0;
+
+  constructor(
+    readonly backend: CoreExecutionBackend,
+    readonly config: ExecutionSessionConfig,
+    private readonly onDispose: () => void,
+  ) {
+    this.sessionInstanceId = backend.options.sessionInstanceIdFactory();
+    this.nativeSessionRef = config.nativeSessionRef;
+  }
+
+  get executionSessionId() {
+    return this.config.executionSessionId;
+  }
+
+  /** One Core thread per conversation, so Core's history reads as the chat does. */
+  get threadId(): string {
+    const owner = `${this.config.owner.kind}-${this.config.owner.ownerId}`;
+    return `chat-${owner.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 128);
+  }
+
+  createRun(request: ExecutionRequest): ExecutionRun {
+    if (this.disposed) throw new Error('Core session is disposed.');
+    const run = new CoreRun(this, request, () => this.runs.delete(run));
+    this.runs.add(run);
+    void run.drive();
+    return run;
+  }
+
+  delivery(run: CoreRun, event: ExecutionEvent): ProviderExecutionEvent {
+    const delivery: ProviderExecutionEvent = {
+      backendId: this.backend.descriptor.backendId,
+      backendGeneration: this.config.backendGeneration,
+      executionSessionId: this.executionSessionId,
+      sessionInstanceId: this.sessionInstanceId,
+      deliveryId: `core-${run.runId}-${++this.deliveries}`,
+      occurredAt: Date.now(),
+      scope: { kind: 'run', runId: run.runId },
+      event,
+    };
+    for (const listener of this.listeners) listener(delivery);
+    return delivery;
+  }
+
+  getSnapshot(): ExecutionSessionSnapshot {
+    return {
+      executionSessionId: this.executionSessionId,
+      sessionInstanceId: this.sessionInstanceId,
+      ...(this.nativeSessionRef ? { nativeSessionRef: this.nativeSessionRef } : {}),
+    };
+  }
+
+  subscribe(listener: (event: ProviderExecutionEvent) => void): Unsubscribe {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const run of this.runs) run.detach();
+    this.onDispose();
+  }
+}
+
+class CoreRun implements ExecutionRun {
+  private readonly queue = new ExecutionEventQueue<ProviderExecutionEvent>();
+  readonly events: AsyncIterable<ProviderExecutionEvent> = this.queue;
+  private coreRunId: string | null = null;
+  private cancelRequested = false;
+  private finished = false;
+  private readonly opened = new Map<string, InteractionId>();
+
+  constructor(
+    private readonly session: CoreSession,
+    private readonly request: ExecutionRequest,
+    private readonly onFinish: () => void,
+  ) {}
+
+  get runId() {
+    return this.request.runId;
+  }
+
+  private get options() {
+    return this.session.backend.options;
+  }
+
+  private emit(event: ExecutionEvent): void {
+    if (!this.finished) this.queue.push(this.session.delivery(this, event));
+  }
+
+  private finish(kind: RunTerminalKind, reason: RunTerminalReason, sideEffectFree = false): void {
+    if (this.finished) return;
+    for (const interactionId of this.opened.values()) this.session.backend.settle(interactionId);
+    this.emit({ kind: 'terminal', terminal: kind, reason, sideEffectFree });
+    this.finished = true;
+    this.queue.close();
+    this.onFinish();
+  }
+
+  /** Stops watching without touching the Core run. */
+  detach(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.queue.close();
+    this.onFinish();
+  }
+
+  async cancel(_reason?: CancellationReason): Promise<void> {
+    if (this.finished || this.cancelRequested) return;
+    this.cancelRequested = true;
+    if (!this.coreRunId) return;
+    const client = await this.options.client();
+    try {
+      await client.cancelRun(this.coreRunId);
+    } catch (error) {
+      // A run that already ended refuses cancellation; the next poll reports how.
+      if (!(error instanceof CoreHttpError && error.status === 409)) throw error;
+    }
+  }
+
+  async drive(): Promise<void> {
+    let client: CoreBackendClient;
+    let coreRunId: string;
+    try {
+      client = await this.options.client();
+      const turn = await this.options.resolveTurn(this.request.requestRef);
+      const threadId = this.session.threadId;
+      // Fails when the thread exists already; a thread that is really missing fails the start.
+      await client.createThread({ threadId }).catch(() => undefined);
+      if (this.cancelRequested) {
+        this.finish('cancelled', 'cancellation-confirmed', true);
+        return;
+      }
+      const started = await client.startRun(threadId, {
+        operationId: this.request.runId.replace(/[^A-Za-z0-9_-]/g, '-'),
+        providerId: this.options.coreProviderId,
+        permissionMode: turn.permissionMode,
+        resumeSessionId: this.session.nativeSessionRef,
+        prompt: turn.prompt,
+        mcpServers: turn.mcpServers,
+      });
+      coreRunId = started.run.id;
+    } catch (error) {
+      // A refusal means nothing ran. A lost connection may have started the run.
+      if (error instanceof CoreHttpError && error.status >= 400 && error.status < 500) {
+        this.finish('invalidated', 'pre-dispatch-rejected', true);
+      } else if (error instanceof CoreHttpError) {
+        this.finish('indeterminate', 'dispatch-unknown');
+      } else {
+        this.finish('failed', 'spawn-failed');
+      }
+      return;
+    }
+    this.coreRunId = coreRunId;
+    this.emit({ kind: 'run-started' });
+    if (this.cancelRequested) {
+      this.cancelRequested = false;
+      await this.cancel().catch(() => undefined);
+    }
+    await this.watch(client, coreRunId);
+  }
+
+  private async watch(client: CoreBackendClient, coreRunId: string): Promise<void> {
+    let written = 0;
+    let failures = 0;
+    while (!this.finished) {
+      try {
+        const state = await client.getRun(coreRunId);
+        const sessionId = state.run.sessionId;
+        if (sessionId && sessionId !== this.session.nativeSessionRef) {
+          this.session.nativeSessionRef = sessionId;
+          this.emit({ kind: 'provider-content', payload: { type: 'core-session', sessionId } });
+        }
+        const output = state.run.outputText ?? '';
+        if (output.length > written) {
+          this.emit({ kind: 'output-delta', channel: 'assistant', text: output.slice(written) });
+          written = output.length;
+        }
+        if (state.status === 'completed') {
+          this.emit({
+            kind: 'result',
+            result: { resultId: `core-result-${coreRunId}`.slice(0, 128), storage: 'projection' },
+          });
+          this.finish('succeeded', 'completed');
+        } else if (state.status === 'failed') {
+          this.finish('failed', 'provider-failure');
+        } else if (state.status === 'cancelled') {
+          this.emit({ kind: 'cancellation-acknowledged' });
+          this.finish('cancelled', 'cancellation-confirmed');
+        } else {
+          await this.relayQuestions(client, coreRunId);
+        }
+        failures = 0;
+      } catch {
+        if (++failures >= MAX_POLL_FAILURES) this.finish('indeterminate', 'effects-unknown');
+      }
+      if (!this.finished) await this.options.delay(this.options.pollMs ?? 150);
+    }
+  }
+
+  private async relayQuestions(client: CoreBackendClient, coreRunId: string): Promise<void> {
+    const questions = await client.listInboxQuestions(this.session.threadId);
+    for (const question of questions) {
+      if (question.runId !== coreRunId) continue;
+      const known = this.opened.get(question.externalId);
+      if (!known && question.status === 'open') {
+        const interactionId = this.options.interactionIdFactory();
+        this.opened.set(question.externalId, interactionId);
+        this.session.backend.open(interactionId, question);
+        this.emit({
+          kind: 'interaction-opened',
+          interaction: {
+            interactionId,
+            runId: this.runId,
+            kind: question.kind === 'approval' ? 'approval' : 'question',
+            presentationRef: interactionId,
+            responseIds: question.kind === 'approval'
+              ? (question.options ?? []).map(option => option.id)
+              : ['answered'],
+          },
+        });
+      } else if (known && question.status !== 'open' && this.session.backend.presentation(known)) {
+        // Answered somewhere else: record it and take the prompt down.
+        if (question.status === 'answered') {
+          this.emit({
+            kind: 'interaction-resolved',
+            interactionId: known,
+            responseId: question.kind === 'approval' ? (question.answer ?? '') : 'answered',
+          });
+        }
+        this.session.backend.settle(known);
+      }
+    }
+  }
+}

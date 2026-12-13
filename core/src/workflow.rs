@@ -34,6 +34,15 @@ pub(crate) struct Question {
     answer: Option<String>,
     revision: i64,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<serde_json::Value>,
+    /// `delivered` or `undeliverable`, for questions a live provider session asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
 }
 
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -65,7 +74,38 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             scope TEXT NOT NULL REFERENCES threads(id),
             subject_id TEXT NOT NULL
         );",
-    )
+    )?;
+    for (column, definition) in [
+        ("run_id", "TEXT"),
+        ("kind", "TEXT"),
+        ("options", "TEXT"),
+        ("closed", "INTEGER NOT NULL DEFAULT 0"),
+        ("delivery", "TEXT"),
+    ] {
+        let present: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('local_inbox') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !present {
+            tx.execute(&format!("ALTER TABLE local_inbox ADD COLUMN {column} {definition}"), [])?;
+        }
+    }
+    Ok(())
+}
+
+/// A finished run can no longer receive answers. Never resend: the outcome is unknown.
+pub(crate) fn close_run_questions(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE local_inbox SET closed = 1 WHERE run_id = ?1 AND status = 'open'",
+        [run_id],
+    )?;
+    tx.execute(
+        "UPDATE local_inbox SET delivery = 'undeliverable'
+         WHERE run_id = ?1 AND status = 'answered' AND delivery IS NULL",
+        [run_id],
+    )?;
+    Ok(())
 }
 
 impl Runs {
@@ -283,7 +323,7 @@ impl Runs {
         }
         let changed = tx.execute(
             "UPDATE local_inbox SET revision = revision + 1, status = 'answered', answer = ?1
-             WHERE external_id = ?2 AND thread_id = ?3 AND revision = ?4 AND status = 'open'",
+             WHERE external_id = ?2 AND thread_id = ?3 AND revision = ?4 AND status = 'open' AND closed = 0",
             params![answer, id, thread, expected_revision],
         )?;
         if changed != 1 {
@@ -291,10 +331,21 @@ impl Runs {
         }
         remember(&tx, operation_id, "answer", thread, id)?;
         let accepted = question(&tx, thread, id)?;
-        let run = thread_run(&tx, thread)?;
-        let intent = delivery::enqueue(&tx, thread, "inbox_answered", id, backend)?;
+        // A provider question is delivered by the thread holding its live session.
+        let (run_id, intent) = match &accepted.run_id {
+            Some(run_id) => {
+                if accepted.kind.as_deref() == Some("approval") && !accepted.offers(answer) {
+                    return Err(Error::Conflict);
+                }
+                (run_id.clone(), None)
+            }
+            None => (
+                thread_run(&tx, thread)?.run.id,
+                Some(delivery::enqueue(&tx, thread, "inbox_answered", id, backend)?),
+            ),
+        };
         let event = events::append(
-            &tx, "inbox_answer_accepted", thread, &run.run.id,
+            &tx, "inbox_answer_accepted", thread, &run_id,
             json!({
                 "externalId": id,
                 "answer": accepted.answer,
@@ -305,6 +356,84 @@ impl Runs {
         )?;
         self.commit_with_event(tx, event)?;
         Ok(accepted)
+    }
+
+    pub(crate) fn open_provider_question(
+        &self,
+        run_id: &str,
+        kind: &str,
+        text: &str,
+        options: &serde_json::Value,
+    ) -> Result<Option<String>> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread: Option<String> = tx.query_row(
+            "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+            [run_id],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(thread) = thread else {
+            return Ok(None);
+        };
+        let id: String = tx.query_row(
+            "INSERT INTO local_inbox (external_id, thread_id, question, run_id, kind, options)
+             VALUES ('local-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5) RETURNING external_id",
+            params![thread, text, run_id, kind, options.to_string()],
+            |row| row.get(0),
+        )?;
+        let item = question(&tx, &thread, &id)?;
+        let event = events::append(
+            &tx, "inbox_question_created", &thread, run_id,
+            json!({
+                "externalId": id,
+                "question": item.question,
+                "revision": item.revision,
+                "status": item.status,
+                "runId": run_id,
+                "kind": kind,
+                "options": options,
+            }),
+        )?;
+        self.commit_with_event(tx, event)?;
+        Ok(Some(id))
+    }
+
+    /// `Ok(None)` while unanswered, `Err` once the question can no longer be answered.
+    pub(crate) fn provider_answer(&self, id: &str) -> Result<Option<String>> {
+        let db = self.connection.lock().unwrap();
+        let (answer, closed): (Option<String>, bool) = db.query_row(
+            "SELECT answer, closed FROM local_inbox WHERE external_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if closed {
+            return Err(Error::Conflict);
+        }
+        Ok(answer)
+    }
+
+    pub(crate) fn mark_answer_delivered(&self, id: &str, delivered: bool) -> Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let outcome = if delivered { "delivered" } else { "undeliverable" };
+        let changed = tx.execute(
+            "UPDATE local_inbox SET delivery = ?1 WHERE external_id = ?2 AND delivery IS NULL",
+            params![outcome, id],
+        )?;
+        if changed != 1 {
+            return Ok(());
+        }
+        let (thread, run_id): (String, String) = tx.query_row(
+            "SELECT thread_id, run_id FROM local_inbox WHERE external_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let event = events::append(
+            &tx, "inbox_answer_delivered", &thread, &run_id,
+            json!({ "externalId": id, "delivery": outcome }),
+        )?;
+        self.commit_with_event(tx, event)?;
+        Ok(())
     }
 
     pub(crate) fn inbox(&self, thread: &str) -> Result<Vec<Question>> {
@@ -357,13 +486,13 @@ impl Runs {
     ) -> rusqlite::Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if delivery::record(&tx, intent, status, reason)? && status == "delivered" {
-            let run_id: String = tx.query_row(
-                "SELECT id FROM runs WHERE thread_id = ?1",
+            let run_id: Option<String> = tx.query_row(
+                "SELECT id FROM runs WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1",
                 [&intent.thread_id],
                 |row| row.get(0),
-            )?;
+            ).optional()?;
             let event = events::append(
-                &tx, "thread_delivery_received", &intent.thread_id, &run_id,
+                &tx, "thread_delivery_received", &intent.thread_id, run_id.as_deref().unwrap_or_default(),
                 json!({
                     "deliveryId": intent.id,
                     "kind": intent.kind,
@@ -418,7 +547,16 @@ fn remember(tx: &Transaction<'_>, id: &str, action: &str, scope: &str, subject: 
     Ok(())
 }
 
-const SELECT_QUESTION: &str = "SELECT external_id, thread_id, question, answer, revision, status FROM local_inbox";
+const SELECT_QUESTION: &str = "SELECT external_id, thread_id, question, answer, revision,
+    CASE WHEN closed = 1 AND status = 'open' THEN 'closed' ELSE status END,
+    run_id, kind, options, delivery FROM local_inbox";
+
+impl Question {
+    fn offers(&self, option_id: &str) -> bool {
+        self.options.as_ref().and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id)))
+    }
+}
 
 fn read_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<Question> {
     Ok(Question {
@@ -428,6 +566,11 @@ fn read_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<Question> {
         answer: row.get(3)?,
         revision: row.get(4)?,
         status: row.get(5)?,
+        run_id: row.get(6)?,
+        kind: row.get(7)?,
+        options: row.get::<_, Option<String>>(8)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
+        delivery: row.get(9)?,
     })
 }
 

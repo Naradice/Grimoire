@@ -18,7 +18,7 @@ const {
 const TIMEOUT_MS = 10_000;
 
 function loadClientModule(tempDir) {
-  const entryPoint = path.resolve(__dirname, '../../../src/core/next/index.ts');
+  const entryPoint = path.resolve(__dirname, '../../helpers/coreClientEntry.ts');
   const outfile = path.join(tempDir, 'core-next-client.cjs');
   esbuild.buildSync({
     entryPoints: [entryPoint],

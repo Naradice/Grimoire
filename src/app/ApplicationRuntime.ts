@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Notice } from 'obsidian';
 
+import { CoreChatExecution, type CoreConnection } from '@/app/execution/core/CoreChatExecution';
 import type {
   AgentCancellationRecoveryPort,
   AgentDispatchRecoveryPort,
@@ -19,8 +20,11 @@ import type { ProviderId } from '@/core/types/provider';
 import { resolveSessionIdleTimeoutMs } from '@/core/types/settings';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
+import { antigravityProviderModule } from '@/providers/antigravity/AntigravityProviderModule';
 import { AntigravityExecution } from '@/providers/antigravity/execution/AntigravityExecutionComposition';
+import { claudeProviderModule } from '@/providers/claude/ClaudeProviderModule';
 import { ClaudeExecution } from '@/providers/claude/execution/ClaudeExecutionComposition';
+import { codexProviderModule } from '@/providers/codex/CodexProviderModule';
 import { CodexExecution } from '@/providers/codex/execution/CodexExecutionComposition';
 import { CommandcodeExecution } from '@/providers/commandcode/execution/CommandcodeExecutionComposition';
 import { DevinExecution } from '@/providers/devin/execution/DevinExecutionComposition';
@@ -92,6 +96,12 @@ export interface ApplicationRuntimeOptions {
    * dependency on the registry purely to pass it straight through.
    */
   resolveTitleProviderId(): ProviderId;
+  /**
+   * Set when this vault is connected to Grimoire Core. The providers Core can
+   * run are then registered through it instead of locally, so each has one
+   * writer; an unreachable Core fails the turn rather than falling back.
+   */
+  readonly coreConnection?: () => Promise<CoreConnection>;
   /** Reports a failure that must not take the load down; never thrown at the caller. */
   report(event: {
     readonly error?: unknown;
@@ -156,6 +166,8 @@ export class ApplicationRuntime {
   readonly reasonix: ReasonixExecution;
   readonly pi: PiExecution;
 
+  private readonly coreChat = new Map<ProviderId, CoreChatExecution>();
+
   constructor(private readonly options: ApplicationRuntimeOptions) {
     const { plugin } = options;
     this.kernel = new ExecutionKernelHost({
@@ -178,8 +190,29 @@ export class ApplicationRuntime {
     this.localShell = new LocalShellExecution(registry);
     this.kernel.registerBackend({ backend: this.localShell.createBackend() });
 
+    if (options.coreConnection) {
+      for (const [providerId, module] of [
+        ['antigravity', antigravityProviderModule],
+        ['claude', claudeProviderModule],
+        ['codex', codexProviderModule],
+      ] as const) {
+        const core = new CoreChatExecution({
+          plugin,
+          registry,
+          providerId,
+          descriptor: module.execution.descriptor,
+          capabilities: module.capabilities,
+          connection: options.coreConnection,
+        });
+        this.coreChat.set(providerId, core);
+        this.kernel.registerBackend(core.createBackendRegistration());
+      }
+    }
+
     this.antigravity = new AntigravityExecution(plugin, registry);
-    this.kernel.registerBackend(this.antigravity.createBackendRegistration());
+    if (!this.coreChat.has('antigravity')) {
+      this.kernel.registerBackend(this.antigravity.createBackendRegistration());
+    }
     this.commandcode = new CommandcodeExecution(plugin, registry);
     const commandcodeBackend = this.commandcode.createBackend();
     this.kernel.registerBackend({ backend: commandcodeBackend, interactions: commandcodeBackend.interactions });
@@ -191,9 +224,13 @@ export class ApplicationRuntime {
     // waiting on it for ever. What differs between them lives in each
     // composition rather than here.
     this.codex = new CodexExecution(plugin, registry);
-    this.kernel.registerBackend(this.codex.createBackendRegistration());
+    if (!this.coreChat.has('codex')) {
+      this.kernel.registerBackend(this.codex.createBackendRegistration());
+    }
     this.claude = new ClaudeExecution(plugin, registry);
-    this.kernel.registerBackend(this.claude.createBackendRegistration());
+    if (!this.coreChat.has('claude')) {
+      this.kernel.registerBackend(this.claude.createBackendRegistration());
+    }
     this.opencode = new OpencodeExecution(plugin, registry);
     this.kernel.registerBackend(this.opencode.createBackendRegistration());
     this.grok = new GrokExecution(plugin, registry);
@@ -379,7 +416,7 @@ export class ApplicationRuntime {
     if (!composition) return null;
     // Background workers need the same provider settings and MCP catalog as tabs.
     await this.workspaceFor(providerId);
-    return composition.createRuntime();
+    return this.coreChat.get(providerId)?.createRuntime() ?? composition.createRuntime();
   }
 
   private compositionFor(

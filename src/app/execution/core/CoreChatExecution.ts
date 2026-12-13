@@ -1,0 +1,374 @@
+import { randomUUID } from 'node:crypto';
+
+import { delayThroughWindow } from '@/app/execution/hostTimers';
+import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
+import type { InteractionRequest } from '@/core/execution/ExecutionContracts';
+import { executionSessionId, interactionId, runId, sessionInstanceId } from '@/core/execution/ExecutionIds';
+import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
+import { getGrimoireToolDefinitions, type GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
+import { type CoreBackendClient, CoreExecutionBackend, type CoreTurn } from '@/core/next/CoreExecutionBackend';
+import { CoreHttpClient, type CoreMcpServer, type CorePermissionMode } from '@/core/next/CoreHttpClient';
+import type { ProviderRuntimePorts } from '@/core/providers/ProviderModule';
+import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
+import {
+  type BoundConversation,
+  ExecutionChatRuntimeAdapter,
+  type ExecutionChatRuntimeAdapterContext,
+  type ExecutionChatRuntimeHostPorts,
+  type ExecutionInteractionCallbacks,
+  type ExecutionInteractionPresenter,
+} from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
+import type { ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
+import type { ChatMessage } from '@/core/types';
+import type { ProviderId } from '@/core/types/provider';
+import type GrimoirePlugin from '@/main';
+import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
+import { appendBrowserContext } from '@/utils/browser';
+import { appendCanvasContext } from '@/utils/canvas';
+import {
+  appendContextFiles,
+  appendCurrentNote,
+  appendExcludedFoldersContext,
+  appendProjectWorkspaceContext,
+  appendThreadRoleContext,
+  appendVaultSearchContext,
+} from '@/utils/context';
+import { appendEditorContext } from '@/utils/editor';
+
+/** The providers Core can run today, under the id Core knows each one by. */
+export const CORE_PROVIDER_IDS = {
+  antigravity: 'acp-agy',
+  claude: 'claude',
+  codex: 'codex',
+} as const;
+
+export type CoreRoutedProviderId = keyof typeof CORE_PROVIDER_IDS;
+
+export interface CoreConnection {
+  readonly baseUrl: string;
+  readonly token: string;
+}
+
+/** Messages replayed into a session Core has not seen. */
+const HISTORY_WINDOW = 12;
+
+export interface CoreChatExecutionOptions {
+  readonly plugin: GrimoirePlugin;
+  readonly registry: ExecutionLifecycleRegistry;
+  readonly providerId: CoreRoutedProviderId;
+  readonly descriptor: ExecutionBackendDescriptor;
+  readonly capabilities: ExecutionChatRuntimeAdapterContext['capabilities'];
+  connection(): Promise<CoreConnection>;
+  client?(connection: CoreConnection): CoreBackendClient;
+}
+
+/** One provider's chat, run by Grimoire Core in place of a local provider process. */
+export class CoreChatExecution {
+  private readonly turns = new Map<string, PendingTurn>();
+  private readonly backend: CoreExecutionBackend;
+
+  constructor(private readonly options: CoreChatExecutionOptions) {
+    this.backend = new CoreExecutionBackend({
+      descriptor: options.descriptor,
+      coreProviderId: CORE_PROVIDER_IDS[options.providerId],
+      client: async () => {
+        const connection = await options.connection();
+        return options.client?.(connection) ?? new CoreHttpClient(connection);
+      },
+      resolveTurn: requestRef => {
+        const turn = this.turns.get(requestRef);
+        if (!turn) throw new Error('Unknown Core request reference.');
+        this.turns.delete(requestRef);
+        return this.withTools(turn);
+      },
+      sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
+      interactionIdFactory: () => interactionId(opaqueId('ix')),
+      delay: delayThroughWindow,
+    });
+  }
+
+  createBackendRegistration(): BackendLifecycleRegistration {
+    return { backend: this.backend, interactions: this.backend };
+  }
+
+  /**
+   * Offers the run the same MCP servers a local turn gets: the user's managed
+   * ones, and Grimoire's own tools, which keep writing to the Obsidian inbox.
+   */
+  private async withTools(turn: PendingTurn): Promise<CoreTurn> {
+    const { plugin, providerId } = this.options;
+    const mcpServers: CoreMcpServer[] = [];
+    if (providerId === 'claude') {
+      const managed = maybeGetClaudeWorkspaceServices(plugin)?.mcpManager.getActiveServers(turn.mentions);
+      for (const [name, config] of Object.entries(managed ?? {})) {
+        // Core offers stdio servers only; remote ones stay with the CLI's own configuration.
+        if ('command' in config) {
+          mcpServers.push({ name, command: config.command, args: config.args, env: config.env });
+        }
+      }
+    }
+    let prompt = turn.prompt;
+    const tools = turn.capabilities ? getGrimoireToolDefinitions(turn.capabilities) : [];
+    const server = plugin.grimoireMcpServer;
+    if (turn.capabilities && tools.length && server) {
+      await server.start();
+      server.registerSession(turn.scopeKey, turn.capabilities);
+      const config = server.getMcpServerConfig(turn.scopeKey);
+      mcpServers.push({ name: config.name, command: config.command, args: [...config.args] });
+      prompt += `\n\nThe MCP server \`${config.name}\` offers these Grimoire tools: `
+        + `${tools.map(tool => tool.name).join(', ')}.`;
+    }
+    return { prompt, permissionMode: turn.permissionMode, mcpServers };
+  }
+
+  createRuntime(): ExecutionChatRuntimeAdapter {
+    const { plugin, providerId } = this.options;
+    const tabId = opaqueId('coretab');
+    let conversation: BoundConversation | null = null;
+    let sessionId: string | null = null;
+    let adapter: ExecutionChatRuntimeAdapter | undefined;
+    const presenter = new CoreInteractionPresenter(this.backend,
+      () => (adapter?.interactionCallbacks() ?? {}));
+    const releaseSettled = this.backend.onSettled(ref => presenter.dismiss(ref));
+    // A session id minted by a local provider process means nothing to Core.
+    const storedSessionId = () => (conversation?.providerState?.grimoireCore === true
+      ? conversation.sessionId ?? null
+      : null);
+    const ports: ExecutionChatRuntimeHostPorts = {
+      syncConversation: next => {
+        if (next?.id !== conversation?.id) sessionId = null;
+        conversation = next;
+      },
+      prepareTurn: (request: ChatTurnRequest) => {
+        const prompt = buildPrompt(request);
+        return {
+          isCompact: false,
+          mcpMentions: request.enabledMcpServers ?? new Set<string>(),
+          persistedContent: prompt,
+          prompt,
+          request,
+        };
+      },
+      encodeRequestRef: (turn: PreparedChatTurn, history?: ChatMessage[]) => {
+        if (turn.request.images?.length) {
+          throw new Error('Grimoire Core does not send image attachments yet.');
+        }
+        const requestRef = opaqueId('corereq');
+        this.turns.set(requestRef, {
+          prompt: ports.currentSessionId() ? turn.prompt : withHistory(turn.prompt, history),
+          permissionMode: corePermissionMode(plugin, providerId),
+          mentions: turn.mcpMentions,
+          capabilities: toolCapabilities(adapter),
+          scopeKey: conversation?.id ?? tabId,
+        });
+        return requestRef;
+      },
+      currentSessionId: () => sessionId ?? storedSessionId(),
+      interactionPresenter: presenter,
+      delay: delayThroughWindow,
+      reportCleanupFailure: error => {
+        plugin.recordDebugLog({
+          error,
+          event: 'execution.cleanup.failed',
+          level: 'warn',
+          scope: 'core',
+        });
+      },
+      describeFailure: reason => (
+        reason === 'spawn-failed' || reason === 'pre-dispatch-rejected'
+          ? 'Grimoire Core did not start this turn. Check that the Core launcher is running and '
+            + 'that this provider is signed in there.'
+          : undefined
+      ),
+      presentProviderContent: payload => {
+        const item = payload as { type?: unknown; sessionId?: unknown } | null;
+        if (item?.type === 'core-session' && typeof item.sessionId === 'string') {
+          sessionId = item.sessionId;
+        }
+        return [];
+      },
+    };
+    adapter = new CoreRuntimeAdapter(
+      {
+        registry: this.options.registry,
+        backendId: this.options.descriptor.backendId,
+        capabilities: this.options.capabilities,
+        owner: () => (conversation?.id
+          ? { kind: 'conversation', ownerId: conversation.id }
+          : { kind: 'internal-service', ownerId: tabId }),
+        nextExecutionSessionId: () => executionSessionId(opaqueId('es')),
+        nextRunId: () => runId(opaqueId('run')),
+      },
+      ports,
+      coreRuntimePorts(providerId, () => sessionId),
+      () => {
+        presenter.dismissAll();
+        releaseSettled();
+      },
+    );
+    return adapter;
+  }
+}
+
+interface PendingTurn {
+  readonly prompt: string;
+  readonly permissionMode: CorePermissionMode;
+  readonly mentions: Set<string>;
+  readonly capabilities: GrimoireToolCapabilities | undefined;
+  readonly scopeKey: string;
+}
+
+function toolCapabilities(
+  adapter: ExecutionChatRuntimeAdapter | undefined,
+): GrimoireToolCapabilities | undefined {
+  const callbacks = adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined;
+  const threadSpawner = callbacks?.threadSpawner?.();
+  const threadCloser = callbacks?.threadCloser?.();
+  const humanAsker = callbacks?.humanAsker?.();
+  const childInboxReader = callbacks?.childInboxReader?.();
+  if (!threadSpawner && !threadCloser && !humanAsker && !childInboxReader) return undefined;
+  return {
+    ...(threadSpawner ? { threadSpawner } : {}),
+    ...(threadCloser ? { threadCloser } : {}),
+    ...(humanAsker ? { humanAsker } : {}),
+    ...(childInboxReader ? { childInboxReader } : {}),
+  };
+}
+
+/** Persists the Core session binding; Core keeps the run history, not a native transcript. */
+function coreRuntimePorts(
+  providerId: ProviderId,
+  sessionId: () => string | null,
+): ProviderRuntimePorts {
+  return {
+    providerId,
+    history: {
+      hydrate: async () => ({ outcome: 'absent' }),
+      deleteSession: async () => {},
+      resolveSessionId: () => sessionId(),
+      isPendingFork: () => false,
+      buildSessionPatch: ({ nativeSessionRef }) => ({
+        sessionId: nativeSessionRef,
+        providerState: { grimoireCore: true },
+      }),
+    },
+  };
+}
+
+class CoreRuntimeAdapter extends ExecutionChatRuntimeAdapter {
+  constructor(
+    context: ExecutionChatRuntimeAdapterContext,
+    ports: ExecutionChatRuntimeHostPorts,
+    features: ProviderRuntimePorts,
+    private readonly releaseTab: () => void,
+  ) { super(context, ports, features); }
+
+  override async cleanup(): Promise<void> {
+    try { await super.cleanup(); }
+    finally { this.releaseTab(); }
+  }
+}
+
+/** Draws a Core inbox question with the chat's own approval and question prompts. */
+class CoreInteractionPresenter implements ExecutionInteractionPresenter {
+  private readonly open = new Map<string, AbortController>();
+
+  constructor(
+    private readonly backend: CoreExecutionBackend,
+    private readonly callbacks: () => Readonly<ExecutionInteractionCallbacks>,
+  ) {}
+
+  async present(request: InteractionRequest) {
+    const entry = this.backend.presentation(request.presentationRef);
+    if (!entry) return null;
+    const { question } = entry;
+    const abort = new AbortController();
+    this.open.set(request.presentationRef, abort);
+    try {
+      if (question.kind === 'approval') {
+        const approval = this.callbacks().approval;
+        // Left open: it can still be answered in the Core workspace.
+        if (!approval) return null;
+        const decision = await approval('Grimoire Core', {}, question.question, {
+          decisionOptions: (question.options ?? []).map(option => ({
+            label: option.label,
+            value: option.id,
+          })),
+        });
+        return !abort.signal.aborted && typeof decision === 'object'
+          && request.responseIds.includes(decision.value)
+          ? decision.value
+          : null;
+      }
+      const ask = this.callbacks().question;
+      if (!ask) return null;
+      const answers = await ask({
+        questions: [{
+          id: question.externalId,
+          question: question.question,
+          header: 'Core',
+          options: (question.options ?? []).map(option => ({ label: option.label, description: '' })),
+          multiSelect: false,
+        }],
+      }, abort.signal);
+      const value = answers ? Object.values(answers)[0] : undefined;
+      const text = Array.isArray(value) ? value.join(', ') : value;
+      return !abort.signal.aborted && text ? { responseId: 'answered', payload: text } : null;
+    } finally {
+      this.open.delete(request.presentationRef);
+    }
+  }
+
+  dismiss(presentationRef: string): void {
+    const abort = this.open.get(presentationRef);
+    if (!abort) return;
+    this.open.delete(presentationRef);
+    abort.abort();
+    this.callbacks().approvalDismisser?.();
+  }
+
+  dismissAll(): void {
+    for (const presentationRef of [...this.open.keys()]) this.dismiss(presentationRef);
+  }
+}
+
+function corePermissionMode(plugin: GrimoirePlugin, providerId: ProviderId): CorePermissionMode {
+  const mode = ProviderSettingsCoordinator
+    .getProviderSettingsSnapshot(plugin.settings, providerId)
+    .permissionMode;
+  if (mode === 'plan') return 'read_only';
+  // Core never grants full access: auto-approve becomes edits inside the workspace.
+  return mode === 'full_access' ? 'workspace_write' : 'approval_required';
+}
+
+/** The turn's text with every context surface the request carried appended. */
+function buildPrompt(request: ChatTurnRequest): string {
+  let prompt = request.text;
+  if (request.excludedFolders?.length) {
+    prompt = appendExcludedFoldersContext(prompt, request.excludedFolders);
+  }
+  if (request.currentNotePath) prompt = appendCurrentNote(prompt, request.currentNotePath);
+  if (request.vaultSearchContext) prompt = appendVaultSearchContext(prompt, request.vaultSearchContext);
+  if (request.contextFiles?.length) prompt = appendContextFiles(prompt, request.contextFiles);
+  if (request.projectWorkspaceContext) {
+    prompt = appendProjectWorkspaceContext(prompt, request.projectWorkspaceContext);
+  }
+  if (request.threadRoleContext) prompt = appendThreadRoleContext(prompt, request.threadRoleContext);
+  if (request.editorSelection) prompt = appendEditorContext(prompt, request.editorSelection);
+  if (request.browserSelection) prompt = appendBrowserContext(prompt, request.browserSelection);
+  if (request.canvasSelection) prompt = appendCanvasContext(prompt, request.canvasSelection);
+  return prompt;
+}
+
+function withHistory(prompt: string, history?: ChatMessage[]): string {
+  const earlier = (history ?? [])
+    .filter(message => !message.isRebuiltContext && message.content.trim())
+    .slice(-HISTORY_WINDOW)
+    .map(message => `${message.role === 'assistant' ? 'Assistant' : 'User'}: ${message.content.trim()}`)
+    .join('\n\n');
+  return earlier ? `${earlier}\n\nUser: ${prompt}` : prompt;
+}
+
+function opaqueId(prefix: string): string {
+  return `${prefix}-${randomUUID().replaceAll('-', '')}`;
+}

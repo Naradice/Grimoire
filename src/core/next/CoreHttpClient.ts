@@ -136,13 +136,27 @@ export interface CoreEventWindow {
   minRetainedSeq: number;
 }
 
+/** A stdio MCP server offered to one run. Core passes it to the provider and keeps nothing. */
+export interface CoreMcpServer {
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 export interface CoreInboxQuestion {
   externalId: string;
   threadId: string;
   question: string;
   answer: string | null;
   revision: number;
+  /** `open`, `answered`, or `closed` once the run that asked can no longer receive an answer. */
   status: string;
+  /** Set on questions a live provider session asked. */
+  runId?: string;
+  kind?: 'approval' | 'question';
+  options?: { id: string; label: string }[];
+  delivery?: 'delivered' | 'undeliverable';
 }
 
 export interface CoreDeliveryIntent {
@@ -269,8 +283,6 @@ export interface IsolationBoundary {
   processOwnership: string;
   summary: string;
 }
-
-export type CoreIsolationBoundary = IsolationBoundary;
 
 export interface CoreProject {
   id: string;
@@ -406,6 +418,7 @@ export interface CoreCreateThreadInput {
 }
 
 export interface CoreStartRunInput {
+  mcpServers?: CoreMcpServer[];
   operationId: string;
   providerId?: string;
   roleId?: string;
@@ -609,13 +622,6 @@ function createNodeLoopbackFetch(): typeof fetch {
   };
 }
 
-function resolveDefaultFetch(): typeof fetch {
-  if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
-    return window.fetch.bind(window);
-  }
-  return createNodeLoopbackFetch();
-}
-
 export class CoreHttpClient {
   readonly baseUrl: string;
   private readonly token: string;
@@ -625,7 +631,7 @@ export class CoreHttpClient {
   constructor(options: CoreHttpClientOptions) {
     this.baseUrl = validateLoopbackBaseUrl(options.baseUrl);
     this.token = validateCoreToken(options.token);
-    this.fetchImpl = options.fetchImpl ?? resolveDefaultFetch();
+    this.fetchImpl = options.fetchImpl ?? createNodeLoopbackFetch();
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
@@ -725,6 +731,9 @@ export class CoreHttpClient {
       operationId: input.operationId,
       prompt: input.prompt,
     };
+    if (input.mcpServers?.length) {
+      payload.mcpServers = input.mcpServers;
+    }
     if (input.providerId !== undefined) {
       payload.providerId = input.providerId;
     }

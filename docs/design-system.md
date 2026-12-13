@@ -759,6 +759,11 @@ redrawing its screens; this section is its description until they are.
 
 ---
 
+The isolated Core workspace opens in an Obsidian tab. It uses the host's settings rows,
+form controls and tab chrome, with run output and configuration rendered as plain text.
+It has a dedicated entry point in the development vault and is outside the Nordic
+production shell drawing.
+
 ## 12 · Responsive
 
 520px is the reference width — a typical Obsidian right sidebar — and every surface must survive

@@ -40,26 +40,48 @@ pub(crate) fn fixture_path() -> Option<PathBuf> {
 }
 
 pub(crate) fn validate_isolated_work_dir(path: &Path) -> Option<PathBuf> {
+    validate_isolated_dir(path, "vault")
+}
+
+/// Where providers may work: the isolated vault, or a development checkout under `workspaces`.
+pub(crate) fn validate_provider_work_dir(path: &Path) -> Option<PathBuf> {
+    if let Some(directory) = validate_isolated_dir(path, "vault") {
+        return Some(directory);
+    }
+    let directory = validate_isolated_dir(path, "workspaces")?;
+    let workspaces = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+        .join("Grimoire-next-dev").join("workspaces");
+    (directory != workspaces).then_some(directory)
+}
+
+pub(crate) fn validate_isolated_provider_home(path: &Path) -> Option<PathBuf> {
+    let directory = validate_isolated_dir(path, "config")?;
+    let config = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+        .join("Grimoire-next-dev").join("config");
+    (directory != config).then_some(directory)
+}
+
+fn validate_isolated_dir(path: &Path, area: &str) -> Option<PathBuf> {
     let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA")?);
     if !is_local_absolute(path) || !is_local_absolute(&local_app_data) {
         return None;
     }
 
-    let vault_root = local_app_data.join("Grimoire-next-dev").join("vault");
-    let within_vault = path.ancestors().any(|ancestor| {
+    let root = local_app_data.join("Grimoire-next-dev").join(area);
+    let within_root = path.ancestors().any(|ancestor| {
         #[cfg(windows)]
         {
             ancestor
                 .to_str()
-                .zip(vault_root.to_str())
+                .zip(root.to_str())
                 .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
         }
         #[cfg(not(windows))]
         {
-            ancestor.as_os_str() == vault_root.as_os_str()
+            ancestor.as_os_str() == root.as_os_str()
         }
     });
-    if !within_vault {
+    if !within_root {
         return None;
     }
 

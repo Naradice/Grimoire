@@ -289,7 +289,7 @@ export class CoreClientSession {
       resumeSessionId: input.resumeSessionId,
       permissionMode: input.permissionMode,
     });
-    this.projectThreadRun(threadRun);
+    this.projectThreadRun(threadRun, true);
     return threadRun;
   }
 
@@ -662,6 +662,16 @@ export class CoreClientSession {
         outputText: nextOutput,
       };
       nextRuns = { ...this.state.runs, [event.runId]: updatedRun };
+      if (status === 'completed' || status === 'cancelled' || status === 'failed') {
+        const open = Object.values(this.state.inbox)
+          .filter(item => item.runId === event.runId && item.status === 'open');
+        if (open.length) {
+          nextInbox = {
+            ...this.state.inbox,
+            ...Object.fromEntries(open.map(item => [item.externalId, { ...item, status: 'closed' }])),
+          };
+        }
+      }
     } else if (event.eventType === 'inbox_question_created') {
       const externalId = typeof payload.externalId === 'string' ? payload.externalId : undefined;
       if (externalId) {
@@ -673,6 +683,11 @@ export class CoreClientSession {
           answer: prior?.answer ?? null,
           revision: typeof payload.revision === 'number' ? payload.revision : (prior?.revision ?? 1),
           status: typeof payload.status === 'string' ? payload.status : (prior?.status ?? 'open'),
+          ...(typeof payload.runId === 'string' ? { runId: payload.runId } : {}),
+          ...(payload.kind === 'approval' || payload.kind === 'question' ? { kind: payload.kind } : {}),
+          ...(Array.isArray(payload.options)
+            ? { options: payload.options as CoreInboxQuestion['options'] }
+            : {}),
         };
         nextInbox = { ...this.state.inbox, [externalId]: questionItem };
       }
@@ -681,6 +696,7 @@ export class CoreClientSession {
       if (externalId) {
         const prior = this.state.inbox[externalId];
         const questionItem: CoreInboxQuestion = {
+          ...prior,
           externalId,
           threadId: event.threadId,
           question: prior?.question ?? '',
@@ -689,6 +705,12 @@ export class CoreClientSession {
           status: typeof payload.status === 'string' ? payload.status : 'answered',
         };
         nextInbox = { ...this.state.inbox, [externalId]: questionItem };
+      }
+    } else if (event.eventType === 'inbox_answer_delivered') {
+      const externalId = typeof payload.externalId === 'string' ? payload.externalId : undefined;
+      const prior = externalId ? this.state.inbox[externalId] : undefined;
+      if (externalId && prior && (payload.delivery === 'delivered' || payload.delivery === 'undeliverable')) {
+        nextInbox = { ...this.state.inbox, [externalId]: { ...prior, delivery: payload.delivery } };
       }
     } else if (event.eventType === 'thread_delivery_received') {
       const deliveryId = typeof payload.deliveryId === 'number' ? payload.deliveryId : undefined;
@@ -736,7 +758,7 @@ export class CoreClientSession {
     });
   }
 
-  private projectThreadRun(threadRun: CoreThreadRun): void {
+  private projectThreadRun(threadRun: CoreThreadRun, fromStart = false): void {
     const existingRun = this.state.runs[threadRun.run.id];
     const existingOutput = this.state.outputByRunId[threadRun.run.id];
     const resolvedOutput = existingOutput !== undefined && existingOutput.length > (threadRun.run.outputText?.length ?? 0)
@@ -746,7 +768,9 @@ export class CoreClientSession {
     const runState: CoreRunState = {
       ...existingRun,
       ...threadRun.run,
-      status: threadRun.status ?? existingRun?.status ?? 'queued',
+      // An event can reach the stream while the start response is still in flight.
+      ...(fromStart ? existingRun : undefined),
+      status: (fromStart ? existingRun?.status : undefined) ?? threadRun.status ?? existingRun?.status ?? 'queued',
       outputText: resolvedOutput.length > 0 ? resolvedOutput : threadRun.run.outputText,
     };
 

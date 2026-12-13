@@ -1,4 +1,5 @@
 // Must run before any SDK imports to patch Electron/Node.js realm incompatibility
+import type { CoreConnection } from './app/execution/core/CoreChatExecution';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
 
@@ -109,6 +110,7 @@ import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
 import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
+import { CORE_WORKSPACE_VIEW, CoreWorkspaceView } from './features/core-workspace/CoreWorkspaceView';
 import { type InlineEditContext, InlineEditModal } from './features/inline-edit/ui/InlineEditModal';
 import { GrimoireSettingTab } from './features/settings/GrimoireSettings';
 import { setLocale, t } from './i18n/i18n';
@@ -307,6 +309,18 @@ export default class GrimoirePlugin extends Plugin {
         },
       });
 
+      if (this.manifest.dir) {
+        const coreConfigPath = `${this.manifest.dir}/core-connection.json`;
+        if (await this.app.vault.adapter.exists(coreConfigPath)) {
+          this.registerView(CORE_WORKSPACE_VIEW, leaf => new CoreWorkspaceView(leaf, coreConfigPath));
+          this.registerShellCommand({
+            id: 'open-core-workspace',
+            name: 'Open Core workspace',
+            callback: () => { void this.activateCoreWorkspace(); },
+          });
+        }
+      }
+
       this.registerShellCommand({
         id: 'open-threads-view',
         name: t('plugin.openThreadsView'),
@@ -490,6 +504,31 @@ export default class GrimoirePlugin extends Plugin {
       });
       throw error;
     }
+  }
+
+  /** Reads the Core connection file afresh, since a restarted Core has a new token. */
+  private async coreConnectionReader(): Promise<(() => Promise<CoreConnection>) | null> {
+    if (!this.manifest?.dir) return null;
+    const path = `${this.manifest.dir}/core-connection.json`;
+    // A vault that cannot be asked has no Core: the local providers stay in charge.
+    const connected = await this.app.vault.adapter.exists?.(path).catch(() => false);
+    if (!connected) return null;
+    return async () => {
+      const config: unknown = JSON.parse(await this.app.vault.adapter.read(path));
+      if (!config || typeof config !== 'object' || !('baseUrl' in config) || !('token' in config)
+        || typeof config.baseUrl !== 'string' || typeof config.token !== 'string') {
+        throw new Error('Invalid Core connection file.');
+      }
+      return { baseUrl: config.baseUrl, token: config.token };
+    };
+  }
+
+  private async activateCoreWorkspace(): Promise<void> {
+    const workspace = this.app.workspace;
+    const existing = workspace.getLeavesOfType(CORE_WORKSPACE_VIEW)[0];
+    const leaf = existing ?? workspace.getLeaf('tab');
+    if (!existing) await leaf.setViewState({ type: CORE_WORKSPACE_VIEW, active: true });
+    await workspace.revealLeaf(leaf);
   }
 
   private registerShellCommand(command: Command): void {
@@ -796,7 +835,9 @@ export default class GrimoirePlugin extends Plugin {
       // open a gate that the shutdown which already ran can no longer close.
       return;
     }
+    const coreConnection = await this.coreConnectionReader();
     this.applicationRuntime = new ApplicationRuntime({
+      ...(coreConnection ? { coreConnection } : {}),
       plugin: this,
       adapter: this.storage.getAdapter(),
       sessions: this.storage.sessions,

@@ -2,7 +2,7 @@ use crate::agents_http::check_memory_ref_list;
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::profiles::ResolveRunInput;
 use crate::profiles_http::map_profile_error;
-use crate::provider::{ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider::{Answer, Decision, McpServer, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, workflow};
 use axum::extract::rejection::JsonRejection;
@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -92,6 +93,8 @@ struct StartRunRequest {
     prompt: String,
     resume_session_id: Option<String>,
     permission_mode: Option<String>,
+    #[serde(default)]
+    mcp_servers: Vec<McpServer>,
 }
 
 async fn create_thread(
@@ -177,6 +180,15 @@ async fn start_run(
         check_identifier(&state, spawn_source).map_err(IntoResponse::into_response)?;
     }
     check_prompt(&state, &req.prompt).map_err(IntoResponse::into_response)?;
+    if req.mcp_servers.len() > 32
+        || req.mcp_servers.iter().any(|server| {
+            server.name.is_empty() || server.command.is_empty()
+                || server.command.contains(&state.token)
+                || server.args.iter().any(|arg| arg.contains(&state.token))
+        })
+    {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256
@@ -243,6 +255,7 @@ async fn start_run(
         prompt: req.prompt,
         resume_session_id: req.resume_session_id,
         permission_mode: resolved.permission_mode,
+        mcp_servers: req.mcp_servers,
     };
 
     std::thread::spawn(move || {
@@ -333,6 +346,7 @@ impl ProviderSink for CoreProviderSink {
                     &self.run_id,
                     session_id.as_deref(),
                     &safe_output,
+                    self.state.delivery_backend,
                 );
             }
             ProviderEvent::Failed { kind, message } => {
@@ -352,6 +366,36 @@ impl ProviderSink for CoreProviderSink {
     fn is_cancelled(&self) -> bool {
         self.cancel_flag.load(Ordering::Acquire)
     }
+
+    fn request_decision(&self, decision: Decision) -> Option<Answer> {
+        let mut text: String = decision.question.chars().take(4000).collect();
+        if text.contains(&self.state.token) {
+            text = "[redacted]".to_owned();
+        }
+        let options = serde_json::to_value(&decision.options).ok()?;
+        let id = self
+            .state
+            .runs
+            .open_provider_question(&self.run_id, decision.kind, &text, &options)
+            .ok()??;
+        loop {
+            if self.is_cancelled() || *self.state.shutdown.borrow() {
+                return None;
+            }
+            match self.state.runs.provider_answer(&id) {
+                Ok(Some(value)) => return Some(Answer { inbox_id: id, value }),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn answer_delivered(&self, answer: &Answer, delivered: bool) {
+        let _ = self
+            .state
+            .runs
+            .mark_answer_delivered(&answer.inbox_id, delivered);
+    }
 }
 
 fn check_identifier(state: &AppState, value: &str) -> Result<(), StatusCode> {
@@ -367,8 +411,11 @@ fn check_identifier(state: &AppState, value: &str) -> Result<(), StatusCode> {
     Ok(())
 }
 
+/// A chat turn carries note context and, for a new session, earlier messages.
+const MAX_PROMPT_BYTES: usize = 512 * 1024;
+
 fn check_prompt(state: &AppState, text: &str) -> Result<(), StatusCode> {
-    if text.trim().is_empty() || text.len() > 16384 || text.contains(&state.token) {
+    if text.trim().is_empty() || text.len() > MAX_PROMPT_BYTES || text.contains(&state.token) {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(())

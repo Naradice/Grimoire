@@ -748,6 +748,7 @@ impl Runs {
         run_id: &str,
         session_id: Option<&str>,
         output: &str,
+        delivery_backend: &str,
     ) -> rusqlite::Result<bool> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -768,6 +769,15 @@ impl Runs {
             params![session_id, output, run_id],
         )?;
         agents::release_session_lease_tx(&transaction, run_id)?;
+        workflow::close_run_questions(&transaction, run_id)?;
+        let parent: Option<String> = transaction.query_row(
+            "SELECT parent_thread_id FROM threads WHERE id = ?1",
+            [&thread_id],
+            |row| row.get(0),
+        )?;
+        if let Some(parent) = parent {
+            delivery::enqueue(&transaction, &parent, "child_completed", &thread_id, delivery_backend)?;
+        }
         let event = events::append(
             &transaction,
             "run_status_changed",
@@ -808,6 +818,7 @@ impl Runs {
             params![message, run_id],
         )?;
         agents::release_session_lease_tx(&transaction, run_id)?;
+        workflow::close_run_questions(&transaction, run_id)?;
         let event = events::append(
             &transaction,
             "run_status_changed",
@@ -850,6 +861,7 @@ impl Runs {
             [run_id],
         )?;
         agents::release_session_lease_tx(&transaction, run_id)?;
+        workflow::close_run_questions(&transaction, run_id)?;
         state.status = "cancelled".to_owned();
         let event = events::append(
             &transaction,
@@ -891,6 +903,7 @@ impl Runs {
                 params![REASON, run_id],
             )?;
             agents::release_session_lease_tx(&transaction, run_id)?;
+            workflow::close_run_questions(&transaction, run_id)?;
             events::append(
                 &transaction,
                 "run_failed",
