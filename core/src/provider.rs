@@ -25,6 +25,8 @@ pub(crate) enum PermissionMode {
     ReadOnly,
     WorkspaceWrite,
     ApprovalRequired,
+    /// Nothing is confirmed. Only for a person who chose auto-approve.
+    FullAccess,
 }
 
 impl PermissionMode {
@@ -33,6 +35,7 @@ impl PermissionMode {
             "read_only" => Ok(Self::ReadOnly),
             "workspace_write" => Ok(Self::WorkspaceWrite),
             "approval_required" => Ok(Self::ApprovalRequired),
+            "full_access" => Ok(Self::FullAccess),
             _ => Err(ProviderRejection {
                 code: "unsupported_permission_mode",
                 message: format!("Permission mode '{value}' is not allowed."),
@@ -45,6 +48,7 @@ impl PermissionMode {
             Self::ReadOnly => "read_only",
             Self::WorkspaceWrite => "workspace_write",
             Self::ApprovalRequired => "approval_required",
+            Self::FullAccess => "full_access",
         }
     }
 }

@@ -11,7 +11,7 @@ export type CoreRunStatus =
   | 'cancelled'
   | 'failed';
 
-export type CorePermissionMode = 'read_only' | 'workspace_write' | 'approval_required';
+export type CorePermissionMode = 'read_only' | 'workspace_write' | 'approval_required' | 'full_access';
 
 export type CoreProtocolFamily = 'acp' | 'sdk_stream' | 'app_server' | 'cli_ndjson';
 

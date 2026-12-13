@@ -352,8 +352,8 @@ function corePermissionMode(plugin: GrimoirePlugin, providerId: ProviderId): Cor
     .getProviderSettingsSnapshot(plugin.settings, providerId)
     .permissionMode;
   if (mode === 'plan') return 'read_only';
-  // Core never grants full access: auto-approve becomes edits inside the workspace.
-  return mode === 'full_access' ? 'workspace_write' : 'approval_required';
+  // Auto-approve means what it does locally: nothing is confirmed.
+  return mode === 'full_access' ? 'full_access' : 'approval_required';
 }
 
 /** The turn's text with every context surface the request carried appended. */

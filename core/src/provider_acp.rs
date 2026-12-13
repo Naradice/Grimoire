@@ -63,6 +63,7 @@ impl AcpAdapter {
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
                     PermissionMode::ApprovalRequired,
+                    PermissionMode::FullAccess,
                 ],
             },
         }
@@ -280,8 +281,12 @@ fn handle_server_message(
             let ask = match request.permission_mode {
                 PermissionMode::ApprovalRequired => true,
                 PermissionMode::WorkspaceWrite => is_real_cli,
-                PermissionMode::ReadOnly => false,
+                PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
             };
+            if is_real_cli && request.permission_mode == PermissionMode::FullAccess {
+                allow_permission(msg, writer, sink)?;
+                return Ok(true);
+            }
             if ask {
                 relay_permission(msg, writer, sink)?;
                 return Ok(true);
@@ -337,6 +342,27 @@ fn handle_server_message(
 
 /// Puts an ACP permission request in the Human Inbox and returns the chosen option
 /// to the session that asked.
+/// Answers a permission request without asking, for full access.
+fn allow_permission(
+    msg: &Value,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+) -> Result<(), AcpError> {
+    let option = msg["params"]["options"].as_array().into_iter().flatten()
+        .find(|option| option["kind"].as_str().is_some_and(|kind| kind.starts_with("allow")))
+        .and_then(|option| option["optionId"].as_str())
+        .unwrap_or("allow");
+    send_json_line(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": { "outcome": { "outcome": "selected", "optionId": option } }
+        }),
+        sink,
+    )
+}
+
 fn relay_permission(
     msg: &Value,
     writer: &mut impl Write,

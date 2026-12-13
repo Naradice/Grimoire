@@ -58,6 +58,7 @@ impl SdkWorkerAdapter {
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
                     PermissionMode::ApprovalRequired,
+                    PermissionMode::FullAccess,
                 ],
             },
         }

@@ -645,6 +645,7 @@ fn permission_rank(mode: PermissionMode) -> u8 {
         PermissionMode::ReadOnly => 0,
         PermissionMode::ApprovalRequired => 1,
         PermissionMode::WorkspaceWrite => 2,
+        PermissionMode::FullAccess => 3,
     }
 }
 

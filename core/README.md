@@ -18,7 +18,8 @@ and Codex tabs use it instead of their local backends, and a turn fails rather t
 falling back when Core is unreachable. Approvals and questions raised by a provider
 open in Core's inbox, appear in the chat and in the Core workspace, and the answer is
 delivered to the live session. The permission mode is read-only, workspace write or
-approval required. Core takes an exclusive lock beside its database, so a second Core
+approval required, or full access. Chat uses full access for auto-approve: commands
+then run without confirmation, anywhere on the machine. Core takes an exclusive lock beside its database, so a second Core
 cannot use it.
 
 Providers work in the development vault. To work on a repository instead, clone it

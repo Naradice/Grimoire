@@ -50,14 +50,14 @@ function fakeCore() {
   return { client, started };
 }
 
-async function createRuntime(client: CoreBackendClient) {
+async function createRuntime(client: CoreBackendClient, permissionMode = 'normal') {
   const host = new ExecutionKernelHost({
     storage: new TestDurableStorage(),
     scheduler: { setTimeout: () => undefined, clearTimeout: () => undefined },
     reportShutdownFailure: () => {},
   });
   const chat = new CoreChatExecution({
-    plugin: { settings: { permissionMode: 'normal' }, recordDebugLog: () => {} } as never,
+    plugin: { settings: { permissionMode }, recordDebugLog: () => {} } as never,
     registry: host.registry,
     providerId: 'claude',
     descriptor: claudeProviderModule.execution.descriptor,
@@ -89,6 +89,18 @@ describe('chat over Grimoire Core', () => {
     expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:allow' }));
     expect(core.started[0][1]).toMatchObject({ providerId: 'claude', permissionMode: 'approval_required', model: 'opus' });
     expect(runtime.getSessionId()).toBe('native-1');
+    await runtime.cleanup();
+    await host.dispose();
+  });
+
+  it('asks Core to confirm nothing only when the chat is on auto-approve', async () => {
+    const core = fakeCore();
+    const { host, runtime } = await createRuntime(core.client, 'full_access');
+    runtime.installInteractions({ approval: async () => ({ type: 'select-option', value: 'allow' }) });
+
+    await collect(runtime.query(runtime.prepareTurn({ text: 'run it' })));
+
+    expect(core.started[0][1]).toMatchObject({ permissionMode: 'full_access' });
     await runtime.cleanup();
     await host.dispose();
   });

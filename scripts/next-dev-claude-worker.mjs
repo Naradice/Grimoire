@@ -10,7 +10,7 @@ const send = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const read = async () => JSON.parse((await input.next()).value);
 
 const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
-const SDK_MODES = { read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default' };
+const SDK_MODES = { read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default', full_access: 'default' };
 
 // Core answers one request at a time, so concurrent tool checks wait their turn.
 let turn = Promise.resolve();
@@ -38,6 +38,8 @@ async function decide(permissionMode, toolName, toolInput) {
     });
     return { behavior: 'allow', updatedInput: { ...toolInput, answers: decision.answers } };
   }
+  // Every other tool runs unasked here; questions above still reach the person.
+  if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
   // Grimoire's own tools only talk to the person and the plugin, which asks for itself.
   if (toolName.startsWith('mcp__grimoire__')) return { behavior: 'allow', updatedInput: toolInput };
   if (permissionMode !== 'read_only') {

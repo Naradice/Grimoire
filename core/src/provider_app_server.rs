@@ -59,6 +59,7 @@ impl AppServerAdapter {
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
                     PermissionMode::ApprovalRequired,
+                    PermissionMode::FullAccess,
                 ],
             },
         }
@@ -275,6 +276,7 @@ fn run_codex_session(
         PermissionMode::ReadOnly => ("read-only", "never"),
         PermissionMode::WorkspaceWrite => ("workspace-write", "on-request"),
         PermissionMode::ApprovalRequired => ("workspace-write", "untrusted"),
+        PermissionMode::FullAccess => ("danger-full-access", "never"),
     };
     let mut params = json!({ "cwd": cwd, "sandbox": sandbox, "approvalPolicy": approval_policy });
     if let Some(model) = &request.model {
@@ -408,7 +410,7 @@ fn answer_codex_request(
             let mut answer = None;
             let accept = if !empty_form {
                 false
-            } else if server == "grimoire" {
+            } else if server == "grimoire" || request.permission_mode == PermissionMode::FullAccess {
                 // Grimoire's own tools reach the person through the inbox already.
                 true
             } else if request.permission_mode == PermissionMode::ReadOnly {
@@ -439,6 +441,11 @@ fn answer_codex_request(
             }), sink);
         }
     };
+    if request.permission_mode == PermissionMode::FullAccess {
+        return send_rpc_line(
+            writer, &json!({ "id": msg["id"], "result": { "decision": "accept" } }), sink,
+        );
+    }
     if request.permission_mode == PermissionMode::ReadOnly {
         return Err(AppServerError::PermissionDenied(format!(
             "Codex asked for '{method}' under read_only permission mode."
