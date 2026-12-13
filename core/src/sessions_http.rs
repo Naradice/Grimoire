@@ -54,6 +54,10 @@ impl Host {
 }
 
 impl SessionHost for Host {
+    fn claim_idle(&self) -> bool {
+        matches!(self.state.runs.claim_waiting_session(&self.session_id), Ok(true))
+    }
+
     fn start_woken(&self) -> Option<(String, Box<dyn ProviderSink>)> {
         let session = self.state.sessions.get(&self.session_id)?;
         let run_id = self.state.runs.create_woken_run(&self.session_id).ok()??;
@@ -173,7 +177,6 @@ pub(crate) fn run_turn(
         Some(session) => session,
         None => match adapter.open_session() {
             Some(Ok(session)) => {
-                let session = Arc::new(session);
                 state.sessions.insert(session_id, session.clone());
                 listen(host());
                 session

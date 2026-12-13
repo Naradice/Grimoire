@@ -35,6 +35,34 @@ pub(crate) struct TurnOutcome {
     pub live_tasks: Vec<String>,
 }
 
+/// A live provider process, whatever it speaks.
+pub(crate) trait LiveSession: Send + Sync {
+    fn pid(&self) -> u32;
+    fn exited(&self) -> bool;
+    /// Asks an idle process to end, so that it finishes writing its session.
+    fn close(&self);
+    fn terminate(&self);
+    /// Whether a person's turn has been sent and not yet answered.
+    fn has_sent_turn(&self) -> bool;
+    /// Whether the process is still working on the run.
+    fn is_working_on(&self, run_id: &str) -> bool;
+    /// Runs one person's turn; `None` when the run was cancelled before it could be
+    /// sent. An error means the process can no longer be used.
+    fn turn(
+        &self,
+        request: &ProviderRunRequest,
+        sink: &dyn ProviderSink,
+        host: &dyn SessionHost,
+    ) -> io::Result<Option<TurnOutcome>>;
+    /// Handles whatever the process said unasked. Does nothing while a turn or a
+    /// task stop is reading.
+    fn listen(&self, host: &dyn SessionHost, wait: Duration) -> io::Result<()>;
+    /// Asks the process to stop a run's turn; its reader sees the turn end as usual.
+    fn interrupt(&self, run_id: &str);
+    /// Stops one task between turns and returns the ones still running.
+    fn stop_task(&self, task_id: &str, host: &dyn SessionHost) -> io::Result<Vec<String>>;
+}
+
 /// What a session asks of Core for the things its process does unasked.
 pub(crate) trait SessionHost {
     /// Opens a run for a turn the process began, and the sink that records it.
@@ -42,6 +70,8 @@ pub(crate) trait SessionHost {
     /// `None` when the process stopped answering during the turn.
     fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Option<TurnOutcome>);
     fn task_status(&self, task_id: &str, status: &str);
+    /// Takes an idle session for a turn Core starts; `false` when it is in use.
+    fn claim_idle(&self) -> bool;
 }
 
 /// Which runs the process is working on: the turn now speaking, and a person's turn
@@ -52,17 +82,23 @@ struct Turns {
     sent: Option<String>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// Writes whole frames, holding the pipe only while one is written.
-struct FrameWriter<'a> {
-    pipe: &'a Mutex<File>,
+pub(crate) struct FrameWriter<'a, W: Write> {
+    pipe: &'a Mutex<W>,
     frame: Vec<u8>,
 }
 
-impl Write for FrameWriter<'_> {
+impl<'a, W: Write> FrameWriter<'a, W> {
+    pub(crate) fn new(pipe: &'a Mutex<W>) -> Self {
+        Self { pipe, frame: Vec::new() }
+    }
+}
+
+impl<W: Write> Write for FrameWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.frame.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -114,37 +150,6 @@ impl ProviderSession {
         }
     }
 
-    pub(crate) fn pid(&self) -> u32 {
-        self.control.pid()
-    }
-
-    pub(crate) fn exited(&self) -> bool {
-        matches!(self.control.wait_for_exit(Duration::ZERO), Ok(Some(_)))
-    }
-
-    /// Asks an idle process to end, so that it finishes writing its session.
-    pub(crate) fn close(&self) {
-        if self.send(&json!({ "type": "close" })).is_ok() {
-            let _ = self.control.wait_for_exit(CLOSE_TIMEOUT);
-        }
-        self.terminate();
-    }
-
-    pub(crate) fn terminate(&self) {
-        self.control.terminate_and_reap(TERMINATE_TIMEOUT);
-    }
-
-    /// Whether a person's turn has been sent and not yet answered.
-    pub(crate) fn has_sent_turn(&self) -> bool {
-        lock(&self.turns).sent.is_some()
-    }
-
-    /// Whether the process is still working on the run.
-    pub(crate) fn is_working_on(&self, run_id: &str) -> bool {
-        let turns = lock(&self.turns);
-        [&turns.speaking, &turns.sent].iter().any(|turn| turn.as_deref() == Some(run_id))
-    }
-
     fn send(&self, frame: &Value) -> io::Result<()> {
         write_frame(&mut lock(&self.writer), frame)
     }
@@ -164,49 +169,6 @@ impl ProviderSession {
                 control.terminate_and_reap(TERMINATE_TIMEOUT);
             }
         });
-    }
-
-    /// Runs one person's turn; `None` when the run was cancelled before it could be
-    /// sent. An error means the process can no longer be used.
-    pub(crate) fn turn(
-        &self,
-        request: &ProviderRunRequest,
-        sink: &dyn ProviderSink,
-        host: &dyn SessionHost,
-    ) -> io::Result<Option<TurnOutcome>> {
-        let frames = lock(&self.frames);
-        {
-            // Held across the check: a cancel either stops the send or follows it.
-            let mut turns = lock(&self.turns);
-            if sink.is_cancelled() {
-                return Ok(None);
-            }
-            *lock(&self.permission_mode) = request.permission_mode;
-            self.send(&json!({
-                "type": "turn",
-                "turnId": request.run_id,
-                "threadId": request.thread_id,
-                "prompt": request.prompt,
-                "resumeSessionId": request.resume_session_id,
-                "permissionMode": request.permission_mode.as_str(),
-                "model": request.model,
-                "mcpServers": request.mcp_servers.iter()
-                    .map(|server| (server.name.clone(), json!({
-                        "type": "stdio", "command": server.command,
-                        "args": server.args, "env": server.env,
-                    })))
-                    .collect::<serde_json::Map<String, Value>>(),
-            }))?;
-            turns.sent = Some(request.run_id.clone());
-        }
-        let outcome = loop {
-            match self.read_turn(&frames, &request.run_id, sink, host)? {
-                Some(outcome) => break outcome,
-                None => self.woken(&frames, host)?,
-            }
-        };
-        lock(&self.turns).sent = None;
-        Ok(Some(outcome))
     }
 
     /// Reads one turn's frames to its end. `None` when a woken turn begins first.
@@ -257,7 +219,7 @@ impl ProviderSession {
 
     fn answer_tool(&self, frame: &Value, sink: &dyn ProviderSink) -> io::Result<()> {
         let mode = *lock(&self.permission_mode);
-        let mut writer = FrameWriter { pipe: &self.writer, frame: Vec::new() };
+        let mut writer = FrameWriter::new(&self.writer);
         match provider_sdk_worker::answer_tool_frame(frame, mode, &mut writer, sink) {
             Ok(()) => Ok(()),
             // The turn is being cancelled: refuse the tool and keep the session.
@@ -294,10 +256,79 @@ impl ProviderSession {
             }
         }
     }
+}
 
-    /// Handles whatever the process said unasked. Does nothing while a turn or a
-    /// task stop is reading.
-    pub(crate) fn listen(&self, host: &dyn SessionHost, wait: Duration) -> io::Result<()> {
+impl LiveSession for ProviderSession {
+    fn pid(&self) -> u32 {
+        self.control.pid()
+    }
+
+    fn exited(&self) -> bool {
+        matches!(self.control.wait_for_exit(Duration::ZERO), Ok(Some(_)))
+    }
+
+    fn close(&self) {
+        if self.send(&json!({ "type": "close" })).is_ok() {
+            let _ = self.control.wait_for_exit(CLOSE_TIMEOUT);
+        }
+        self.terminate();
+    }
+
+    fn terminate(&self) {
+        self.control.terminate_and_reap(TERMINATE_TIMEOUT);
+    }
+
+    fn has_sent_turn(&self) -> bool {
+        lock(&self.turns).sent.is_some()
+    }
+
+    fn is_working_on(&self, run_id: &str) -> bool {
+        let turns = lock(&self.turns);
+        [&turns.speaking, &turns.sent].iter().any(|turn| turn.as_deref() == Some(run_id))
+    }
+
+    fn turn(
+        &self,
+        request: &ProviderRunRequest,
+        sink: &dyn ProviderSink,
+        host: &dyn SessionHost,
+    ) -> io::Result<Option<TurnOutcome>> {
+        let frames = lock(&self.frames);
+        {
+            // Held across the check: a cancel either stops the send or follows it.
+            let mut turns = lock(&self.turns);
+            if sink.is_cancelled() {
+                return Ok(None);
+            }
+            *lock(&self.permission_mode) = request.permission_mode;
+            self.send(&json!({
+                "type": "turn",
+                "turnId": request.run_id,
+                "threadId": request.thread_id,
+                "prompt": request.prompt,
+                "resumeSessionId": request.resume_session_id,
+                "permissionMode": request.permission_mode.as_str(),
+                "model": request.model,
+                "mcpServers": request.mcp_servers.iter()
+                    .map(|server| (server.name.clone(), json!({
+                        "type": "stdio", "command": server.command,
+                        "args": server.args, "env": server.env,
+                    })))
+                    .collect::<serde_json::Map<String, Value>>(),
+            }))?;
+            turns.sent = Some(request.run_id.clone());
+        }
+        let outcome = loop {
+            match self.read_turn(&frames, &request.run_id, sink, host)? {
+                Some(outcome) => break outcome,
+                None => self.woken(&frames, host)?,
+            }
+        };
+        lock(&self.turns).sent = None;
+        Ok(Some(outcome))
+    }
+
+    fn listen(&self, host: &dyn SessionHost, wait: Duration) -> io::Result<()> {
         let frames = match self.frames.try_lock() {
             Ok(frames) => frames,
             Err(TryLockError::Poisoned(poison)) => poison.into_inner(),
@@ -317,8 +348,7 @@ impl ProviderSession {
         }
     }
 
-    /// Asks the process to stop a run's turn; its reader sees the turn end as usual.
-    pub(crate) fn interrupt(&self, run_id: &str) {
+    fn interrupt(&self, run_id: &str) {
         let turns = lock(&self.turns);
         if turns.speaking.as_deref() == Some(run_id) {
             self.watch_answer();
@@ -328,8 +358,7 @@ impl ProviderSession {
         let _ = self.send(&json!({ "type": "interrupt", "turnId": run_id }));
     }
 
-    /// Stops one task between turns and returns the ones still running.
-    pub(crate) fn stop_task(&self, task_id: &str, host: &dyn SessionHost) -> io::Result<Vec<String>> {
+    fn stop_task(&self, task_id: &str, host: &dyn SessionHost) -> io::Result<Vec<String>> {
         let frames = lock(&self.frames);
         self.watch_answer();
         self.send(&json!({ "type": "stop_task", "taskId": task_id }))?;
@@ -365,19 +394,19 @@ fn task_ids(frame: &Value) -> Vec<String> {
 /// The processes of live sessions, by Core's session id.
 #[derive(Default)]
 pub(crate) struct LiveSessions {
-    sessions: Mutex<BTreeMap<String, Arc<ProviderSession>>>,
+    sessions: Mutex<BTreeMap<String, Arc<dyn LiveSession>>>,
 }
 
 impl LiveSessions {
-    pub(crate) fn get(&self, id: &str) -> Option<Arc<ProviderSession>> {
+    pub(crate) fn get(&self, id: &str) -> Option<Arc<dyn LiveSession>> {
         lock(&self.sessions).get(id).cloned()
     }
 
-    pub(crate) fn insert(&self, id: &str, session: Arc<ProviderSession>) {
+    pub(crate) fn insert(&self, id: &str, session: Arc<dyn LiveSession>) {
         lock(&self.sessions).insert(id.to_owned(), session);
     }
 
-    pub(crate) fn remove(&self, id: &str) -> Option<Arc<ProviderSession>> {
+    pub(crate) fn remove(&self, id: &str) -> Option<Arc<dyn LiveSession>> {
         lock(&self.sessions).remove(id)
     }
 
@@ -385,7 +414,7 @@ impl LiveSessions {
         lock(&self.sessions).len()
     }
 
-    pub(crate) fn entries(&self) -> Vec<(String, Arc<ProviderSession>)> {
+    pub(crate) fn entries(&self) -> Vec<(String, Arc<dyn LiveSession>)> {
         lock(&self.sessions)
             .iter()
             .map(|(id, session)| (id.clone(), session.clone()))
@@ -426,11 +455,14 @@ impl ProviderAdapter for SyntheticSessionAdapter {
         &self.capabilities
     }
 
-    fn open_session(&self) -> Option<io::Result<ProviderSession>> {
+    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let spawned = env::current_exe().and_then(|exe| {
             process_ownership::spawn_owned_stdio_process(&exe, &[SYNTHETIC_SESSION_ARG.to_owned()], None)
         });
-        Some(spawned.map(|process| ProviderSession::new(process.control, process.stdin, process.stdout)))
+        Some(spawned.map(|process| {
+            let session = ProviderSession::new(process.control, process.stdin, process.stdout);
+            Arc::new(session) as Arc<dyn LiveSession>
+        }))
     }
 
     /// Every run of a session provider goes through a session.

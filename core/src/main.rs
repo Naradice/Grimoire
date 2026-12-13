@@ -15,6 +15,7 @@ mod provider;
 mod provider_acp;
 mod provider_app_server;
 mod provider_cli_ndjson;
+mod provider_codex_session;
 mod provider_http;
 mod provider_sdk_worker;
 mod provider_session;
@@ -78,6 +79,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = provider_sdk_worker::maybe_run_synthetic_sdk_worker() {
+        return code;
+    }
+    if let Some(code) = provider_codex_session::maybe_run_synthetic_codex_session() {
         return code;
     }
     if let Some(code) = provider_session::maybe_run_synthetic_session_provider() {

@@ -1,4 +1,4 @@
-use crate::provider_session::{ProviderSession, SyntheticSessionAdapter};
+use crate::provider_session::{LiveSession, SyntheticSessionAdapter};
 use std::io;
 use crate::database_path;
 use crate::process_ownership::OwnedProcessControl;
@@ -221,7 +221,7 @@ pub(crate) trait ProviderAdapter: Send + Sync {
     fn capabilities(&self) -> &ProviderCapabilities;
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink);
     /// A process that takes several turns. `None` for one process per run.
-    fn open_session(&self) -> Option<io::Result<ProviderSession>> {
+    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
         None
     }
 }
@@ -323,6 +323,7 @@ impl ProviderRegistry {
         registry.register(Arc::new(AcpAdapter::synthetic()));
         registry.register(Arc::new(CliNdjsonAdapter::synthetic()));
         registry.register(Arc::new(AppServerAdapter::synthetic()));
+        registry.register(Arc::new(AppServerAdapter::synthetic_session()));
         registry.register(Arc::new(SdkWorkerAdapter::synthetic()));
         registry.register(Arc::new(SyntheticSessionAdapter::new()));
         registry.register(Arc::new(StubUnsupportedAdapter {

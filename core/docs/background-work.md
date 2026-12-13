@@ -1,7 +1,7 @@
 # Background work in Grimoire Core
 
-Status: design accepted; phases 0, 0.5, 2, 3 and 4 done. Phase 1 was dropped. Phase 5 is
-not implemented.
+Status: design accepted; phases 0, 0.5, 2, 3 and 4 done, and phase 5 for Codex. Phase 1
+was dropped. Phase 5 for Antigravity is not implemented.
 
 ## Problem
 
@@ -208,6 +208,57 @@ Known gaps:
 - The chat cannot cancel a woken turn, and tasks can be stopped only between turns.
 - Reloading the plugin changes the Grimoire MCP address. While a task is running, the next
   message is then refused until the task is stopped.
+
+## Phase 5 facts (2026-12-13)
+
+Core routes three providers from the plugin: Claude, Codex (`codex app-server`) and
+Antigravity (`agy acp`). The two others were probed directly, outside Core, with a 45 s
+PowerShell command left in the background. One run each unless noted.
+
+| | Codex 0.166.0 | Antigravity |
+|---|---|---|
+| Turn ends while the command runs | Yes, `turn/completed` | Yes, `stopReason: end_turn` |
+| What is still listed | `thread/backgroundTerminals/list` | The `execute` tool call is still `in_progress` |
+| Completion | `item/completed` with the exit code | `tool_call_update` `completed` |
+| Model wakes by itself | **No**. It learned the result only when asked | **Yes**, it sent a message with no prompt |
+| End of a woken turn | Not applicable | **No marker**: no prompt response follows |
+| Stop one task | `thread/backgroundTerminals/terminate` | ACP has no operation; only the session |
+
+Today Core ends both processes when the turn ends, so neither completion can arrive. In a
+separate Codex run the model detached the command with `Start-Process` instead: the
+terminal list was empty, so no adapter can report such a process.
+
+## Phase 5 design (proposed)
+
+- **Codex first.** A session per thread, kept while the terminal list is not empty. Each
+  terminal is a task; `item/completed` ends it; stop uses `terminate`. Because Codex does
+  not wake itself, Core starts a turn that names the finished command and its exit code, as
+  a woken run under the previous run's settings.
+- **Antigravity second.** A session kept while an `execute` tool call is unfinished. Text
+  outside a prompt opens a woken run, closed after a quiet period (a heuristic, to be
+  measured first). Stopping a task closes the session, and the UI says so.
+
+## Phase 5 as built: Codex
+
+- `provider_codex_session.rs` keeps one `app-server` per thread. At the end of a turn it
+  asks `thread/backgroundTerminals/list`; each terminal is a task. Under approval the
+  `item/started` event has no process id yet, so the list is what is trusted.
+- When a tracked terminal's item completes and the session is idle, Core starts a turn
+  naming the command, its exit code and the end of its output. Decided: it starts
+  automatically, under the settings of the thread.
+- Cancelling a turn sends `turn/interrupt`; the terminal keeps running. Stopping a task
+  sends `thread/backgroundTerminals/terminate`.
+- Checked with Codex 0.166.0 through an isolated Core under approval: the report, the
+  cancel and the stop.
+
+Known gaps:
+
+- A command that ends before its own turn does is not reported, even if the model did not
+  see the result.
+- A command that ends during a later turn is reported after it, even if the model already
+  read the result there.
+- A process the model detaches (`Start-Process`) is not a terminal and ends with the session.
+- A turn that fails ends the process, and with it the session's tasks (recorded `lost`).
 
 ## Open questions
 

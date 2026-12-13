@@ -1,3 +1,5 @@
+use crate::provider_codex_session::{CodexSession, SYNTHETIC_CODEX_SESSION_ARG};
+use crate::provider_session::LiveSession;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -9,6 +11,7 @@ use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const SYNTHETIC_APP_SERVER_PROVIDER_ARG: &str = "--synthetic-app-server-provider";
@@ -56,7 +59,7 @@ impl AppServerAdapter {
                 supports_cancel: true,
                 session_isolation: true,
                 supports_resume: true,
-                supports_background_tasks: false,
+                supports_background_tasks: true,
                 allowed_permission_modes: vec![
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
@@ -65,6 +68,15 @@ impl AppServerAdapter {
                 ],
             },
         }
+    }
+
+    /// A synthetic Codex that keeps its session while a command runs.
+    pub(crate) fn synthetic_session() -> Self {
+        let mut adapter = Self::synthetic();
+        adapter.id = "codex-session-synthetic".to_owned();
+        adapter.args = vec![SYNTHETIC_CODEX_SESSION_ARG.to_owned()];
+        adapter.capabilities.supports_background_tasks = true;
+        adapter
     }
 
     fn resolve_executable(&self) -> io::Result<PathBuf> {
@@ -82,6 +94,16 @@ impl ProviderAdapter for AppServerAdapter {
 
     fn capabilities(&self) -> &ProviderCapabilities {
         &self.capabilities
+    }
+
+    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+        if !self.capabilities.supports_background_tasks {
+            return None;
+        }
+        let opened = self.resolve_executable().and_then(|exe| {
+            CodexSession::open(&exe, &self.args, self.working_dir.clone())
+        });
+        Some(opened.map(|session| Arc::new(session) as Arc<dyn LiveSession>))
     }
 
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink) {
@@ -182,7 +204,7 @@ impl ProviderAdapter for AppServerAdapter {
     }
 }
 
-enum AppServerError {
+pub(crate) enum AppServerError {
     Cancelled,
     PermissionDenied(String),
     UnexpectedEof,
@@ -261,19 +283,11 @@ fn codex_response(
     }
 }
 
-fn run_codex_session(
+/// The request that opens or resumes the Codex thread a run belongs to.
+pub(crate) fn codex_thread_request(
     request: &ProviderRunRequest,
-    cwd: &Path,
-    writer: &mut impl Write,
-    reader: &mut impl BufRead,
-    sink: &dyn ProviderSink,
-) -> Result<(String, String), AppServerError> {
-    send_rpc_line(writer, &json!({
-        "id": 1, "method": "initialize",
-        "params": { "clientInfo": { "name": "grimoire-core", "version": "0.1.0" } }
-    }), sink)?;
-    codex_response(1, reader, sink)?;
-    send_rpc_line(writer, &json!({"method": "initialized"}), sink)?;
+    cwd: Option<&Path>,
+) -> (&'static str, Value) {
     let (sandbox, approval_policy) = match request.permission_mode {
         PermissionMode::ReadOnly => ("read-only", "never"),
         PermissionMode::WorkspaceWrite => ("workspace-write", "on-request"),
@@ -298,6 +312,23 @@ fn run_codex_session(
     } else {
         "thread/start"
     };
+    (method, params)
+}
+
+fn run_codex_session(
+    request: &ProviderRunRequest,
+    cwd: &Path,
+    writer: &mut impl Write,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<(String, String), AppServerError> {
+    send_rpc_line(writer, &json!({
+        "id": 1, "method": "initialize",
+        "params": { "clientInfo": { "name": "grimoire-core", "version": "0.1.0" } }
+    }), sink)?;
+    codex_response(1, reader, sink)?;
+    send_rpc_line(writer, &json!({"method": "initialized"}), sink)?;
+    let (method, params) = codex_thread_request(request, Some(cwd));
     send_rpc_line(writer, &json!({"id": 2, "method": method, "params": params}), sink)?;
     let result = codex_response(2, reader, sink)?;
     let session = result["thread"]["id"].as_str()
@@ -358,7 +389,7 @@ fn run_codex_session(
 }
 
 /// Relays a Codex server request to the Human Inbox and answers it on the same session.
-fn answer_codex_request(
+pub(crate) fn answer_codex_request(
     request: &ProviderRunRequest,
     msg: &Value,
     file_changes: &BTreeMap<String, String>,

@@ -1,4 +1,5 @@
-use crate::provider_session::ProviderSession;
+use std::sync::Arc;
+use crate::provider_session::{LiveSession, ProviderSession};
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -85,12 +86,12 @@ impl ProviderAdapter for SdkWorkerAdapter {
     }
 
     /// Claude's worker keeps its session; the synthetic one runs once per run.
-    fn open_session(&self) -> Option<io::Result<ProviderSession>> {
+    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let node = self.executable.as_ref()?;
         let spawned = process_ownership::spawn_owned_stdio_process(
             node, &self.args, self.working_dir.as_deref(),
         );
-        Some(spawned.map(|process| ProviderSession::new(process.control, process.stdin, process.stdout)))
+        Some(spawned.map(|process| Arc::new(ProviderSession::new(process.control, process.stdin, process.stdout)) as Arc<dyn LiveSession>))
     }
 
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink) {

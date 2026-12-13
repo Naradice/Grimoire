@@ -4562,3 +4562,92 @@ fn a_woken_run_can_be_cancelled_like_any_other() {
     assert_eq!(woken_runs(&db)[0].1, "cancelled");
     stop_core(&mut core, address);
 }
+
+#[cfg(windows)]
+fn codex_run(address: SocketAddr, thread: &str, operation: &str, prompt: &str) -> String {
+    let mut body = json!({ "operationId": operation, "providerId": "codex-session-synthetic", "prompt": prompt });
+    if let Some(session) = sessions(address)
+        .iter()
+        .find(|session| session["threadId"] == thread && session["state"] != "closed")
+    {
+        body["resumeSessionId"] = session["nativeSessionId"].clone();
+    }
+    let (status, created) = post(address, &format!("/threads/{thread}/runs"), body);
+    assert_eq!(status, 201, "{created}");
+    created["run"]["id"].as_str().unwrap().to_owned()
+}
+
+#[cfg(windows)]
+fn codex_turn(address: SocketAddr, thread: &str, operation: &str, prompt: &str) -> Value {
+    let run = codex_run(address, thread, operation, prompt);
+    wait_for_run_status(address, &run, "completed")
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_codex_command_starts_a_turn_that_reports_it() {
+    let (directory, db) = session_fixture("codex-woken");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    let first = codex_turn(address, "codex", "cx-1", "[task] [wake-fail] go");
+    wait_for_sessions_closed(address);
+
+    let woken = woken_runs(&db);
+    assert_eq!(woken.len(), 1);
+    wait_for_run_status(address, &woken[0].0, "completed");
+    let answer = woken_runs(&db)[0].2.clone();
+    assert!(answer.starts_with(&format!("pid={} ", answering_pid(&first))), "{answer}");
+    assert!(answer.contains("Command: command-1") && answer.contains("Exit code: 3"), "{answer}");
+    assert_eq!(sessions(address)[0]["tasks"][0]["status"], "failed");
+    assert_eq!(lease_count(address), 0);
+    wait_until_process_exits(answering_pid(&first));
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_running_codex_command_keeps_its_process_until_it_is_stopped() {
+    let (directory, db) = session_fixture("codex-stop");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    let first = codex_turn(address, "codex", "cx-stop-1", "[task] one");
+    let second = codex_turn(address, "codex", "cx-stop-2", "two");
+    assert_eq!(answering_pid(&first), answering_pid(&second));
+
+    let session = sessions(address)[0].clone();
+    assert_eq!(session["state"], "waiting");
+    let route = format!(
+        "/provider-sessions/{}/tasks/{}/stop",
+        session["id"].as_str().unwrap(),
+        session["tasks"][0]["taskId"].as_str().unwrap(),
+    );
+    let (status, stopped) = call(address, "POST", &route);
+    assert_eq!((status, stopped["state"].as_str()), (200, Some("closed")), "{stopped}");
+    assert_eq!(stopped["tasks"][0]["status"], "stopped");
+    assert!(woken_runs(&db).is_empty());
+    wait_until_process_exits(answering_pid(&first));
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn cancelling_a_codex_turn_leaves_the_session_and_its_command() {
+    let (directory, db) = session_fixture("codex-cancel");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    codex_turn(address, "codex", "cx-cancel-1", "[task] one");
+    let run = codex_run(address, "codex", "cx-cancel-2", "[slow] two");
+    wait_for_run_status(address, &run, "running");
+    std::thread::sleep(Duration::from_millis(200));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{run}/cancel"));
+    assert_eq!((status, cancelled["status"].as_str()), (200, Some("cancelled")));
+
+    let session = sessions(address)[0].clone();
+    assert_eq!(session["state"], "waiting", "{session}");
+    assert_eq!(session["tasks"][0]["status"], "running");
+    codex_turn(address, "codex", "cx-cancel-3", "three");
+    stop_core(&mut core, address);
+}
