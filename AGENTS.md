@@ -4,6 +4,14 @@ Grimoire is a private, pre-release Obsidian plugin that embeds agentic CLI assis
 
 Repository documentation and user-facing product copy should be in English unless the task explicitly targets localized UI text.
 
+## Branches
+
+- `main` is the current stable version. Merge into it only after a person explicitly approves that merge.
+- `next` is the integration branch for the version built on Grimoire Core.
+- Start bug fixes, improvements and milestone work on a work branch from `next`, and merge it into `next` after verifying it.
+- Record a stable state or a major milestone of `next` with an annotated tag named `next/<what>-<date>`, saying what was checked and what was not, so that the state can be restored. The `next/` prefix keeps these tags out of the Release workflow.
+- While Core is in trial use, bugs and usability problems found in real use come first.
+
 ## Instruction Layout
 
 - `AGENTS.md` is the canonical shared instruction file for coding agents.
