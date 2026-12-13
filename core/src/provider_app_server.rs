@@ -863,3 +863,54 @@ fn write_rpc(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
     writeln!(stdout, "{payload}")?;
     stdout.flush()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::NeverAsked;
+
+    #[test]
+    fn full_access_accepts_codex_requests_without_asking() {
+        let request = ProviderRunRequest::full_access();
+        for (method, params, expected) in [
+            ("item/commandExecution/requestApproval", json!({ "command": "rm x" }), json!({ "decision": "accept" })),
+            ("item/fileChange/requestApproval", json!({ "itemId": "1" }), json!({ "decision": "accept" })),
+            (
+                "mcpServer/elicitation/request",
+                json!({ "serverName": "other", "mode": "form", "requestedSchema": { "properties": {} } }),
+                json!({ "action": "accept", "content": {} }),
+            ),
+        ] {
+            let msg = json!({ "id": 3, "method": method, "params": params });
+            let mut written = Vec::new();
+
+            let answered = answer_codex_request(&request, &msg, &BTreeMap::new(), &mut written, &NeverAsked);
+
+            assert!(answered.is_ok(), "{method}");
+            let reply: Value = serde_json::from_slice(&written).unwrap();
+            assert_eq!(reply, json!({ "id": 3, "result": expected }), "{method}");
+        }
+    }
+
+    #[test]
+    fn full_access_starts_codex_unsandboxed_and_never_asking() {
+        let responses = "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{}}\n";
+        let mut written = Vec::new();
+
+        // The replies stop after the thread starts, so the session itself ends in an error.
+        let _ = run_codex_session(
+            &ProviderRunRequest::full_access(),
+            Path::new("."),
+            &mut written,
+            &mut responses.as_bytes(),
+            &NeverAsked,
+        );
+
+        let start = String::from_utf8(written).unwrap().lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["method"] == "thread/start")
+            .expect("thread/start was sent");
+        assert_eq!(start["params"]["sandbox"], "danger-full-access");
+        assert_eq!(start["params"]["approvalPolicy"], "never");
+    }
+}

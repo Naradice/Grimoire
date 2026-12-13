@@ -963,3 +963,30 @@ fn write_rpc(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
     writeln!(stdout, "{payload}")?;
     stdout.flush()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::NeverAsked;
+
+    #[test]
+    fn full_access_allows_a_real_cli_permission_request_without_asking() {
+        let request = ProviderRunRequest::full_access();
+        let msg = json!({
+            "id": 7,
+            "method": "session/request_permission",
+            "params": { "options": [
+                { "optionId": "no", "kind": "reject_once" },
+                { "optionId": "yes-once", "kind": "allow_once" },
+            ] }
+        });
+        let mut written = Vec::new();
+
+        let handled = handle_server_message(&msg, &request, true, &mut written, &NeverAsked, None);
+
+        assert!(matches!(handled, Ok(true)));
+        let reply: Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["result"]["outcome"], json!({ "outcome": "selected", "optionId": "yes-once" }));
+    }
+}

@@ -418,3 +418,35 @@ fn validate_provider_home(name: &str) -> Result<(), &'static str> {
         .map(|_| ())
         .ok_or("Native providers require a dedicated home below Grimoire-next-dev/config.")
 }
+
+/// A sink for a run nobody may be asked about: asking fails the test.
+#[cfg(test)]
+pub(crate) struct NeverAsked;
+
+#[cfg(test)]
+impl ProviderSink for NeverAsked {
+    fn on_process_started(&self, _control: Arc<OwnedProcessControl>) {}
+    fn on_event(&self, _event: ProviderEvent) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn request_decision(&self, decision: Decision) -> Option<Answer> {
+        panic!("full access asked the person: {}", decision.question)
+    }
+    fn answer_delivered(&self, _answer: &Answer, _delivered: bool) {}
+}
+
+#[cfg(test)]
+impl ProviderRunRequest {
+    pub(crate) fn full_access() -> Self {
+        Self {
+            run_id: "run".into(),
+            thread_id: "thread".into(),
+            prompt: "prompt".into(),
+            resume_session_id: None,
+            permission_mode: PermissionMode::FullAccess,
+            mcp_servers: Vec::new(),
+            model: None,
+        }
+    }
+}
