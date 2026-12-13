@@ -1,4 +1,6 @@
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
+use crate::profiles::ResolveRunInput;
+use crate::profiles_http::map_profile_error;
 use crate::provider::{ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, workflow};
@@ -9,7 +11,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -69,13 +70,19 @@ async fn list_providers(State(state): State<Arc<AppState>>) -> Json<ProvidersRes
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateThreadRequest {
     thread_id: Option<String>,
+    parent_thread_id: Option<String>,
+    role_id: Option<String>,
+    profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartRunRequest {
     operation_id: String,
-    provider_id: String,
+    provider_id: Option<String>,
+    role_id: Option<String>,
+    profile_id: Option<String>,
+    spawn_source: Option<String>,
     prompt: String,
     resume_session_id: Option<String>,
     permission_mode: Option<String>,
@@ -84,21 +91,41 @@ struct StartRunRequest {
 async fn create_thread(
     State(state): State<Arc<AppState>>,
     body: String,
-) -> Result<(StatusCode, Json<Thread>), StatusCode> {
-    let thread_id = if body.trim().is_empty() {
-        None
+) -> Result<(StatusCode, Json<Thread>), Response> {
+    let req = if body.trim().is_empty() {
+        CreateThreadRequest {
+            thread_id: None,
+            parent_thread_id: None,
+            role_id: None,
+            profile_id: None,
+        }
     } else {
-        let req: CreateThreadRequest =
-            serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-        req.thread_id
+        serde_json::from_str::<CreateThreadRequest>(&body)
+            .map_err(|_| StatusCode::BAD_REQUEST.into_response())?
     };
-    if let Some(ref id) = thread_id {
-        check_identifier(&state, id)?;
+    if let Some(ref id) = req.thread_id {
+        check_identifier(&state, id).map_err(IntoResponse::into_response)?;
     }
-    let thread = tokio::task::spawn_blocking(move || state.runs.create_thread(thread_id.as_deref()))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(map_workflow_error)?;
+    if let Some(ref parent) = req.parent_thread_id {
+        check_identifier(&state, parent).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref role) = req.role_id {
+        check_identifier(&state, role).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref profile) = req.profile_id {
+        check_identifier(&state, profile).map_err(IntoResponse::into_response)?;
+    }
+    let thread = tokio::task::spawn_blocking(move || {
+        state.runs.create_thread_with_options(
+            req.thread_id.as_deref(),
+            req.parent_thread_id.as_deref(),
+            req.role_id.as_deref(),
+            req.profile_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map_err(map_profile_error)?;
     Ok((StatusCode::CREATED, Json(thread)))
 }
 
@@ -113,7 +140,18 @@ async fn start_run(
     };
 
     check_identifier(&state, &req.operation_id).map_err(IntoResponse::into_response)?;
-    check_identifier(&state, &req.provider_id).map_err(IntoResponse::into_response)?;
+    if let Some(ref provider_id) = req.provider_id {
+        check_identifier(&state, provider_id).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref role_id) = req.role_id {
+        check_identifier(&state, role_id).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref profile_id) = req.profile_id {
+        check_identifier(&state, profile_id).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref spawn_source) = req.spawn_source {
+        check_identifier(&state, spawn_source).map_err(IntoResponse::into_response)?;
+    }
     check_prompt(&state, &req.prompt).map_err(IntoResponse::into_response)?;
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
@@ -127,55 +165,54 @@ async fn start_run(
         }
     }
 
-    let (adapter, permission_mode) = state
-        .providers
-        .resolve_and_validate(
-            &req.provider_id,
-            req.permission_mode.as_deref(),
-            req.resume_session_id.as_deref(),
-        )
-        .map_err(|rejection| {
-            (
-                StatusCode::FORBIDDEN,
-                Json(json!({
-                    "error": rejection.code,
-                    "message": rejection.message,
-                })),
-            )
-                .into_response()
-        })?;
-
     let db_state = state.clone();
     let db_thread_id = thread_id.clone();
     let db_operation_id = req.operation_id.clone();
     let db_provider_id = req.provider_id.clone();
-    let mode_str = permission_mode.as_str();
-    let (created, thread_run) = tokio::task::spawn_blocking(move || {
-        db_state.runs.create_provider_run(
-            &db_thread_id,
+    let db_role_id = req.role_id.clone();
+    let db_profile_id = req.profile_id.clone();
+    let db_permission_mode = req.permission_mode.clone();
+    let db_resume_session_id = req.resume_session_id.clone();
+    let db_spawn_source = req.spawn_source.clone();
+
+    let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
+        let resolve_input = ResolveRunInput {
+            thread_id: &db_thread_id,
+            provider_id: db_provider_id.as_deref(),
+            role_id: db_role_id.as_deref(),
+            profile_id: db_profile_id.as_deref(),
+            permission_mode: db_permission_mode.as_deref(),
+            resume_session_id: db_resume_session_id.as_deref(),
+            spawn_source: db_spawn_source.as_deref(),
+        };
+        db_state.runs.create_resolved_provider_run(
+            &db_state.providers,
             &db_operation_id,
-            &db_provider_id,
-            mode_str,
+            &resolve_input,
         )
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
-    .map_err(|err| map_workflow_error(err).into_response())?;
+    .map_err(map_profile_error)?;
 
     if !created {
         return Ok((StatusCode::OK, Json(thread_run)));
     }
+    let Some(resolved) = resolved_opt else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    };
 
     let run_id = thread_run.run.id.clone();
     let cancel_flag = state.run_cancels.register(&run_id);
     let exec_state = state.clone();
-    let provider_id = req.provider_id.clone();
+    let adapter = resolved.adapter;
+    let provider_id = resolved.provider_id;
     let provider_request = ProviderRunRequest {
         run_id: run_id.clone(),
         thread_id,
         prompt: req.prompt,
         resume_session_id: req.resume_session_id,
-        permission_mode,
+        permission_mode: resolved.permission_mode,
     };
 
     std::thread::spawn(move || {

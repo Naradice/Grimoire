@@ -5,6 +5,8 @@ mod knowledge;
 mod knowledge_http;
 mod migration;
 mod process_ownership;
+mod profiles;
+mod profiles_http;
 mod provider;
 mod provider_acp;
 mod provider_app_server;
@@ -162,6 +164,7 @@ async fn serve() -> Result<(), &'static str> {
         .route("/events/stream", get(stream_events))
         .route("/admin/shutdown", post(shutdown))
         .merge(provider_http::routes())
+        .merge(profiles_http::routes())
         .merge(workflow_http::routes())
         .merge(knowledge_http::routes())
         .merge(migration::routes())

@@ -1,5 +1,7 @@
 use crate::delivery::{self, Backend, Backends, Intent, Lookup, SendResult};
 use crate::events;
+use crate::profiles::{self, ProfileError, ResolveRunInput};
+use crate::provider::ProviderRegistry;
 use crate::runs::{self, RunState, Runs, ThreadRun};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -67,11 +69,32 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 impl Runs {
-    pub(crate) fn spawn_child(&self, parent: &str, operation_id: &str) -> Result<(bool, ThreadRun)> {
+    pub(crate) fn spawn_child_with_options(
+        &self,
+        providers: &ProviderRegistry,
+        parent: &str,
+        operation_id: &str,
+        role_id: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> profiles::Result<(bool, ThreadRun)> {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let parent_run = thread_run(&tx, parent)?;
-        if let Some(id) = operation(&tx, operation_id, "spawn", parent)? {
+        let parent_run = thread_run(&tx, parent).map_err(|err| match err {
+            Error::NotFound => ProfileError::NotFound(
+                "thread_not_found",
+                format!("Parent thread '{parent}' was not found."),
+            ),
+            Error::Conflict => ProfileError::Conflict("conflict", "Conflict.".to_owned()),
+            Error::Database => ProfileError::Database,
+        })?;
+        if let Some(id) = operation(&tx, operation_id, "spawn", parent).map_err(|err| match err {
+            Error::Conflict => ProfileError::Conflict(
+                "operation_conflict",
+                format!("Operation '{operation_id}' was already used."),
+            ),
+            Error::NotFound => ProfileError::NotFound("not_found", "Not found.".to_owned()),
+            Error::Database => ProfileError::Database,
+        })? {
             return Ok((false, runs::read_run(&tx, &id)?));
         }
         let (depth, children): (i64, i64) = tx.query_row(
@@ -86,9 +109,27 @@ impl Runs {
             [parent],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if parent_run.status == "completed" || depth >= MAX_DEPTH || children >= MAX_CHILDREN {
-            return Err(Error::Conflict);
+        let (parent_max_children, parent_max_depth) =
+            profiles::read_thread_latest_limits(&tx, parent)?;
+
+        let has_policy = role_id.is_some()
+            || profile_id.is_some()
+            || parent_max_children.is_some()
+            || parent_max_depth.is_some();
+
+        if parent_run.status == "completed" {
+            return Err(ProfileError::Conflict(
+                "parent_completed",
+                "Cannot spawn child under a completed parent run.".to_owned(),
+            ));
         }
+        if !has_policy && (depth >= MAX_DEPTH || children >= MAX_CHILDREN) {
+            return Err(ProfileError::Conflict(
+                "spawn_limit_conflict",
+                "Spawn depth or child count limit reached.".to_owned(),
+            ));
+        }
+
         let child: String = tx.query_row(
             "INSERT INTO threads (id, parent_thread_id)
              VALUES ('child-' || lower(hex(randomblob(16))), ?1) RETURNING id",
@@ -96,11 +137,45 @@ impl Runs {
             |row| row.get(0),
         )?;
         let id = format!("{child}-run");
-        tx.execute("INSERT INTO runs (id, thread_id) VALUES (?1, ?2)", params![id, child])?;
+
+        if has_policy {
+            let effective_max_depth =
+                profiles::min_opt(Some(MAX_DEPTH), parent_max_depth).unwrap_or(MAX_DEPTH);
+            let effective_max_children =
+                profiles::min_opt(Some(MAX_CHILDREN), parent_max_children).unwrap_or(MAX_CHILDREN);
+            if depth >= effective_max_depth || children >= effective_max_children {
+                return Err(ProfileError::Forbidden(
+                    "limit_exceeded",
+                    "Child spawn exceeds maxChildren or maxSpawnDepth.".to_owned(),
+                ));
+            }
+        }
+
+        if role_id.is_some() || profile_id.is_some() {
+            let resolve_input = ResolveRunInput {
+                thread_id: &child,
+                provider_id: None,
+                role_id,
+                profile_id,
+                permission_mode: None,
+                resume_session_id: None,
+                spawn_source: Some("child_spawn"),
+            };
+            let resolved = profiles::resolve_execution_tx(&tx, providers, &resolve_input)?;
+            tx.execute("INSERT INTO runs (id, thread_id) VALUES (?1, ?2)", params![id, child])?;
+            profiles::insert_run_snapshot_tx(&tx, &id, &child, &resolved)?;
+        } else {
+            tx.execute("INSERT INTO runs (id, thread_id) VALUES (?1, ?2)", params![id, child])?;
+        }
+
         remember(&tx, operation_id, "spawn", parent, &id)?;
         let result = runs::read_run(&tx, &id)?;
         let event = events::append(
-            &tx, "thread_run_created", &child, &id, json!({ "status": "queued", "parentThreadId": parent }),
+            &tx,
+            "thread_run_created",
+            &child,
+            &id,
+            json!({ "status": "queued", "parentThreadId": parent }),
         )?;
         self.commit_with_event(tx, event)?;
         Ok((true, result))

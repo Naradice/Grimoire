@@ -2784,3 +2784,671 @@ fn migration_import_is_idempotent_across_repeated_runs_and_requires_auth() {
 
     stop_core(&mut core, address);
 }
+
+fn wait_for_run_status(address: SocketAddr, run_id: &str, expected: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline {
+        let (status, body) = request(address, "GET", &format!("/runs/{run_id}"), Some(TOKEN));
+        if status == 200 && body["status"] == expected {
+            return body;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let (_, last) = request(address, "GET", &format!("/runs/{run_id}"), Some(TOKEN));
+    panic!("run '{run_id}' did not reach status '{expected}'; last response: {last}");
+}
+
+#[test]
+fn profiles_roles_crud_and_same_role_across_two_providers_records_immutable_snapshots() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m1-two-providers.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    // Bearer auth is required on all Profile, Role, and Run Snapshot endpoints.
+    assert_eq!(request(address, "GET", "/profiles", None).0, 401);
+    assert_eq!(request(address, "GET", "/roles", None).0, 401);
+    assert_eq!(request(address, "GET", "/runs/nonexistent/snapshot", None).0, 401);
+    assert_eq!(request(address, "GET", "/runs/nonexistent/snapshot", Some(TOKEN)).0, 404);
+
+    // Create two profiles backed by two distinct providers.
+    let (s1, prof_acp) = post(
+        address,
+        "/profiles",
+        json!({
+            "id": "prof-acp",
+            "name": "ACP Developer",
+            "providerId": "acp-synthetic",
+            "model": "acp-model-1",
+            "reasoning": "high",
+            "permissionMode": "workspace_write",
+            "requiredCapabilities": ["supportsCancel", "sessionIsolation"]
+        }),
+    );
+    assert_eq!(s1, 201);
+    assert_eq!(prof_acp["version"], 1);
+    assert_eq!(prof_acp["status"], "active");
+
+    let (s2, prof_cli) = post(
+        address,
+        "/profiles",
+        json!({
+            "id": "prof-cli",
+            "name": "CLI Developer",
+            "providerId": "cli-ndjson-synthetic",
+            "model": "cli-model-1",
+            "reasoning": "medium",
+            "permissionMode": "workspace_write",
+            "requiredCapabilities": ["supportsCancel", "supportsResume"]
+        }),
+    );
+    assert_eq!(s2, 201);
+    assert_eq!(prof_cli["version"], 1);
+
+    let (list_status, list_body) = request(address, "GET", "/profiles", Some(TOKEN));
+    assert_eq!(list_status, 200);
+    assert_eq!(list_body["profiles"].as_array().unwrap().len(), 2);
+
+    // Create a Role allowing both profiles with prof-acp as default, then update it to bump version.
+    let (rs1, role_v1) = post(
+        address,
+        "/roles",
+        json!({
+            "id": "role-dev",
+            "name": "Developer",
+            "knowledgeRefPath": "Development/policies/Role Developer.md",
+            "defaultProfileId": "prof-acp",
+            "allowedProfileIds": ["prof-acp", "prof-cli"],
+            "maxSpawnDepth": 2,
+            "maxChildren": 3
+        }),
+    );
+    assert_eq!(rs1, 201);
+    assert_eq!(role_v1["version"], 1);
+
+    let (rs2, role_v2) = request_with_body(
+        address,
+        "PUT",
+        "/roles/role-dev",
+        Some(TOKEN),
+        Some(json!({ "name": "Developer v2" })),
+    );
+    assert_eq!(rs2, 200);
+    assert_eq!(role_v2["version"], 2);
+    assert_eq!(role_v2["name"], "Developer v2");
+
+    // Run 1: same role using default profile (acp-synthetic).
+    let (ts1, t1) = post(address, "/threads", json!({ "threadId": "thread-role-acp" }));
+    assert_eq!(ts1, 201);
+    let (run1_status, run1) = post(
+        address,
+        &format!("/threads/{}/runs", t1["id"].as_str().unwrap()),
+        json!({
+            "operationId": "op-m1-acp",
+            "roleId": "role-dev",
+            "prompt": "hello from acp profile"
+        }),
+    );
+    assert_eq!(run1_status, 201);
+    let run1_id = run1["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(run1["run"]["providerId"], "acp-synthetic");
+    let final1 = wait_for_run_status(address, &run1_id, "completed");
+    assert!(final1["run"]["outputText"].as_str().unwrap().contains("hello from acp profile"));
+
+    let (snap1_status, snap1) = request(
+        address,
+        "GET",
+        &format!("/runs/{run1_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(snap1_status, 200);
+    assert_eq!(snap1["runId"], run1_id);
+    assert_eq!(snap1["threadId"], "thread-role-acp");
+    assert_eq!(snap1["providerId"], "acp-synthetic");
+    assert_eq!(snap1["profileId"], "prof-acp");
+    assert_eq!(snap1["profileVersion"], 1);
+    assert_eq!(snap1["roleId"], "role-dev");
+    assert_eq!(snap1["roleVersion"], 2);
+    assert_eq!(snap1["model"], "acp-model-1");
+    assert_eq!(snap1["reasoning"], "high");
+    assert_eq!(snap1["knowledgeRefPath"], "Development/policies/Role Developer.md");
+
+    // Run 2: same role overridden with explicit profileId (cli-ndjson-synthetic).
+    let (ts2, t2) = post(address, "/threads", json!({ "threadId": "thread-role-cli" }));
+    assert_eq!(ts2, 201);
+    let (run2_status, run2) = post(
+        address,
+        &format!("/threads/{}/runs", t2["id"].as_str().unwrap()),
+        json!({
+            "operationId": "op-m1-cli",
+            "roleId": "role-dev",
+            "profileId": "prof-cli",
+            "prompt": "hello from cli profile"
+        }),
+    );
+    assert_eq!(run2_status, 201);
+    let run2_id = run2["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(run2["run"]["providerId"], "cli-ndjson-synthetic");
+    let final2 = wait_for_run_status(address, &run2_id, "completed");
+    assert!(final2["run"]["outputText"].as_str().unwrap().contains("hello from cli profile"));
+
+    let (snap2_status, snap2) = request(
+        address,
+        "GET",
+        &format!("/runs/{run2_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(snap2_status, 200);
+    assert_eq!(snap2["providerId"], "cli-ndjson-synthetic");
+    assert_eq!(snap2["profileId"], "prof-cli");
+    assert_eq!(snap2["profileVersion"], 1);
+    assert_eq!(snap2["roleId"], "role-dev");
+    assert_eq!(snap2["roleVersion"], 2);
+    assert_eq!(snap2["model"], "cli-model-1");
+    assert_eq!(snap2["reasoning"], "medium");
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn child_thread_explicit_profile_override_and_legacy_fallback() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m1-child-override.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-parent",
+                "name": "Parent ACP",
+                "providerId": "acp-synthetic",
+                "model": "parent-m"
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-child",
+                "name": "Child CLI",
+                "providerId": "cli-ndjson-synthetic",
+                "model": "child-m"
+            }),
+        )
+        .0,
+        201
+    );
+
+    // Parent thread runs with prof-parent.
+    let (ps, parent) = post(address, "/threads", json!({ "threadId": "parent-m1" }));
+    assert_eq!(ps, 201);
+    let parent_id = parent["id"].as_str().unwrap();
+    let (prs, parent_run) = post(
+        address,
+        &format!("/threads/{parent_id}/runs"),
+        json!({
+            "operationId": "op-parent-run",
+            "profileId": "prof-parent",
+            "prompt": "parent work"
+        }),
+    );
+    assert_eq!(prs, 201);
+    wait_for_run_status(address, parent_run["run"]["id"].as_str().unwrap(), "completed");
+
+    // Child thread created with parentThreadId and explicit different profileId.
+    let (cs, child) = post(
+        address,
+        "/threads",
+        json!({ "threadId": "child-m1", "parentThreadId": parent_id }),
+    );
+    assert_eq!(cs, 201);
+    assert_eq!(child["parentThreadId"], parent_id);
+    let (crs, child_run) = post(
+        address,
+        "/threads/child-m1/runs",
+        json!({
+            "operationId": "op-child-run",
+            "profileId": "prof-child",
+            "prompt": "child work"
+        }),
+    );
+    assert_eq!(crs, 201);
+    let child_run_id = child_run["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &child_run_id, "completed");
+
+    let (snap_s, child_snap) = request(
+        address,
+        "GET",
+        &format!("/runs/{child_run_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(snap_s, 200);
+    assert_eq!(child_snap["profileId"], "prof-child");
+    assert_eq!(child_snap["providerId"], "cli-ndjson-synthetic");
+    assert_eq!(child_snap["spawnSource"], "child_spawn");
+
+    // Legacy direct providerId without profile/role still works identically.
+    let (ls, legacy_thread) = post(address, "/threads", json!({ "threadId": "legacy-direct" }));
+    assert_eq!(ls, 201);
+    let (lrs, legacy_run) = post(
+        address,
+        &format!("/threads/{}/runs", legacy_thread["id"].as_str().unwrap()),
+        json!({
+            "operationId": "op-legacy-direct",
+            "providerId": "acp-synthetic",
+            "prompt": "legacy direct run"
+        }),
+    );
+    assert_eq!(lrs, 201);
+    let legacy_run_id = legacy_run["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &legacy_run_id, "completed");
+    let (lsnap_s, lsnap) = request(
+        address,
+        "GET",
+        &format!("/runs/{legacy_run_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(lsnap_s, 200);
+    assert!(lsnap["profileId"].is_null());
+    assert!(lsnap["roleId"].is_null());
+    assert_eq!(lsnap["providerId"], "acp-synthetic");
+    assert_eq!(lsnap["spawnSource"], "direct");
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn resolver_rejects_limit_exceeded_unsupported_constraints_disallowed_and_deprecated_fail_closed() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m1-fail-closed.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    // Active valid profile with maxChildren = 1.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-ok",
+                "name": "OK Profile",
+                "providerId": "acp-synthetic",
+                "permissionMode": "read_only",
+                "maxChildren": 1
+            }),
+        )
+        .0,
+        201
+    );
+    // Active profile not listed in role's allowedProfileIds.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-other",
+                "name": "Other Profile",
+                "providerId": "cli-ndjson-synthetic"
+            }),
+        )
+        .0,
+        201
+    );
+    // Profile with unsupported capability.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-bad-cap",
+                "name": "Unsupported Cap",
+                "providerId": "acp-synthetic",
+                "requiredCapabilities": ["nonexistent_hardware_isolation"]
+            }),
+        )
+        .0,
+        201
+    );
+    // Profile targeting cli-unsupported with workspace_write permissionMode.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-bad-perm",
+                "name": "Unsupported Perm",
+                "providerId": "cli-unsupported",
+                "permissionMode": "workspace_write"
+            }),
+        )
+        .0,
+        201
+    );
+    // Deprecated profile.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-dep",
+                "name": "Deprecated Profile",
+                "providerId": "acp-synthetic"
+            }),
+        )
+        .0,
+        201
+    );
+    let (dep_s, dep_body) = request(address, "POST", "/profiles/prof-dep/deprecate", Some(TOKEN));
+    assert_eq!(dep_s, 200);
+    assert_eq!(dep_body["status"], "deprecated");
+
+    // Role restricting allowedProfileIds to ["prof-ok"] and maxSpawnDepth = 1, maxChildren = 1.
+    assert_eq!(
+        post(
+            address,
+            "/roles",
+            json!({
+                "id": "role-strict",
+                "name": "Strict Role",
+                "defaultProfileId": "prof-ok",
+                "allowedProfileIds": ["prof-ok"],
+                "maxSpawnDepth": 1,
+                "maxChildren": 1
+            }),
+        )
+        .0,
+        201
+    );
+
+    let (_, root) = post(address, "/threads", json!({ "threadId": "root-strict" }));
+    let root_id = root["id"].as_str().unwrap();
+
+    // 1. Disallowed profile for role -> 403 profile_not_allowed.
+    let (s, body) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-disallowed",
+            "roleId": "role-strict",
+            "profileId": "prof-other",
+            "prompt": "should fail"
+        }),
+    );
+    assert_eq!(s, 403);
+    assert_eq!(body["error"], "profile_not_allowed");
+
+    // 2. Deprecated profile -> 409 profile_deprecated.
+    let (s, body) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-deprecated",
+            "profileId": "prof-dep",
+            "prompt": "should fail"
+        }),
+    );
+    assert_eq!(s, 409);
+    assert_eq!(body["error"], "profile_deprecated");
+
+    // 3. Unsupported required capability -> 403 unsupported_required_constraint.
+    let (s, body) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-bad-cap",
+            "profileId": "prof-bad-cap",
+            "prompt": "should fail"
+        }),
+    );
+    assert_eq!(s, 403);
+    assert_eq!(body["error"], "unsupported_required_constraint");
+
+    // 4. Unsupported provider / permissionMode -> 403 unsupported_required_constraint.
+    let (s, body) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-bad-perm",
+            "profileId": "prof-bad-perm",
+            "prompt": "should fail"
+        }),
+    );
+    assert_eq!(s, 403);
+    assert_eq!(body["error"], "unsupported_required_constraint");
+
+    // 5. Permission escalation above profile read_only -> 403 unsupported_required_constraint.
+    let (s, body) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-escalate",
+            "profileId": "prof-ok",
+            "permissionMode": "workspace_write",
+            "prompt": "should fail"
+        }),
+    );
+    assert_eq!(s, 403);
+    assert_eq!(body["error"], "unsupported_required_constraint");
+
+    // Verify none of the rejected attempts created a run.
+    let (_, snap_before) = request(address, "GET", "/snapshot", Some(TOKEN));
+    assert_eq!(snap_before["runs"].as_array().unwrap().len(), 0);
+
+    // Now run root-strict with role-strict (succeeds, records maxChildren=1, maxSpawnDepth=1).
+    let (rs, root_run) = post(
+        address,
+        &format!("/threads/{root_id}/runs"),
+        json!({
+            "operationId": "op-root-ok",
+            "roleId": "role-strict",
+            "prompt": "root ok"
+        }),
+    );
+    assert_eq!(rs, 201);
+    wait_for_run_status(address, root_run["run"]["id"].as_str().unwrap(), "completed");
+
+    // First child succeeds (depth = 1, children = 1).
+    let (c1s, _) = post(
+        address,
+        "/threads",
+        json!({ "threadId": "child-strict-1", "parentThreadId": root_id }),
+    );
+    assert_eq!(c1s, 201);
+
+    // Second child exceeds maxChildren = 1 -> 403 limit_exceeded.
+    let (c2s, c2_body) = post(
+        address,
+        "/threads",
+        json!({ "threadId": "child-strict-2", "parentThreadId": root_id }),
+    );
+    assert_eq!(c2s, 403);
+    assert_eq!(c2_body["error"], "limit_exceeded");
+
+    // Grandchild under child-strict-1 exceeds maxSpawnDepth = 1 -> 403 limit_exceeded.
+    let (c1rs, c1_run) = post(
+        address,
+        "/threads/child-strict-1/runs",
+        json!({
+            "operationId": "op-child1-ok",
+            "roleId": "role-strict",
+            "prompt": "child 1 ok"
+        }),
+    );
+    assert_eq!(c1rs, 201);
+    wait_for_run_status(address, c1_run["run"]["id"].as_str().unwrap(), "completed");
+
+    let (gc_s, gc_body) = post(
+        address,
+        "/threads",
+        json!({ "threadId": "grandchild-strict", "parentThreadId": "child-strict-1" }),
+    );
+    assert_eq!(gc_s, 403);
+    assert_eq!(gc_body["error"], "limit_exceeded");
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn profile_update_deprecate_and_core_restart_preserve_snapshots_threads_and_inbox() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m1-nondestructive.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "prof-mutable",
+                "name": "Mutable Profile v1",
+                "providerId": "acp-synthetic",
+                "model": "model-v1",
+                "reasoning": "low",
+                "permissionMode": "workspace_write"
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/roles",
+            json!({
+                "id": "role-stable",
+                "name": "Stable Role",
+                "knowledgeRefPath": "roles/stable.md",
+                "defaultProfileId": "prof-mutable"
+            }),
+        )
+        .0,
+        201
+    );
+
+    let (_, thread) = post(address, "/threads", json!({ "threadId": "thread-keep" }));
+    let thread_id = thread["id"].as_str().unwrap().to_owned();
+    let (rs, run) = post(
+        address,
+        &format!("/threads/{thread_id}/runs"),
+        json!({
+            "operationId": "op-keep-1",
+            "roleId": "role-stable",
+            "prompt": "preserve me"
+        }),
+    );
+    assert_eq!(rs, 201);
+    let run_id = run["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &run_id, "completed");
+
+    // Add and answer an inbox question on this thread.
+    let (qs, q) = post(
+        address,
+        &format!("/fixtures/threads/{thread_id}/inbox"),
+        json!({ "operationId": "op-ask-keep", "question": "Keep this inbox item?" }),
+    );
+    assert_eq!(qs, 201);
+    let ext_id = q["externalId"].as_str().unwrap().to_owned();
+    let (as_, ans) = post(
+        address,
+        &format!("/fixtures/threads/{thread_id}/inbox/{ext_id}/answer"),
+        json!({ "operationId": "op-ans-keep", "expectedRevision": 1, "answer": "Yes keep it" }),
+    );
+    assert_eq!(as_, 200);
+    assert_eq!(ans["status"], "answered");
+
+    // Capture immutable snapshot before profile update & deprecation.
+    let (s_before, snap_before) = request(
+        address,
+        "GET",
+        &format!("/runs/{run_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(s_before, 200);
+    assert_eq!(snap_before["profileVersion"], 1);
+    assert_eq!(snap_before["providerId"], "acp-synthetic");
+    assert_eq!(snap_before["model"], "model-v1");
+
+    // Update profile to a different provider and model, then deprecate it.
+    let (us, updated_prof) = request_with_body(
+        address,
+        "PUT",
+        "/profiles/prof-mutable",
+        Some(TOKEN),
+        Some(json!({
+            "name": "Mutable Profile v2",
+            "providerId": "cli-ndjson-synthetic",
+            "model": "model-v2",
+            "reasoning": "high"
+        })),
+    );
+    assert_eq!(us, 200);
+    assert_eq!(updated_prof["version"], 2);
+    assert_eq!(updated_prof["providerId"], "cli-ndjson-synthetic");
+
+    let (ds, deprecated_prof) = request(
+        address,
+        "POST",
+        "/profiles/prof-mutable/deprecate",
+        Some(TOKEN),
+    );
+    assert_eq!(ds, 200);
+    assert_eq!(deprecated_prof["status"], "deprecated");
+    assert_eq!(deprecated_prof["version"], 3);
+
+    // Restart Core cleanly against the same SQLite DB.
+    stop_core(&mut core, address);
+    let (mut core2, address2) = start_core(&dir, &db_path);
+
+    // Snapshot is unchanged after profile update, deprecation, and restart.
+    let (s_after, snap_after) = request(
+        address2,
+        "GET",
+        &format!("/runs/{run_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(s_after, 200);
+    assert_eq!(snap_after, snap_before);
+
+    // Thread, run, and inbox item remain intact after restart.
+    let (gs, full_snap) = request(address2, "GET", "/snapshot", Some(TOKEN));
+    assert_eq!(gs, 200);
+    assert!(
+        full_snap["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == thread_id)
+    );
+    assert!(
+        full_snap["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == run_id && r["status"] == "completed")
+    );
+    assert!(
+        full_snap["inbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["externalId"] == ext_id && item["answer"] == "Yes keep it")
+    );
+
+    stop_core(&mut core2, address2);
+
+    // Verify SQLite immutability trigger blocks direct mutation of run_snapshots.
+    let db = Connection::open(&db_path).unwrap();
+    let update_err = db.execute(
+        "UPDATE run_snapshots SET provider_id = 'tampered' WHERE run_id = ?1",
+        [&run_id],
+    );
+    assert!(update_err.is_err());
+}

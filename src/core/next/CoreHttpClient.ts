@@ -177,16 +177,120 @@ export interface CoreResyncRequired extends CoreEventWindow {
   reason: string;
 }
 
+export type CoreProfileStatus = 'active' | 'deprecated';
+
+export interface CoreProfile {
+  id: string;
+  name: string;
+  providerId: string;
+  model: string | null;
+  reasoning: string | null;
+  permissionMode: string | null;
+  maxChildren: number | null;
+  requiredCapabilities: string[];
+  status: CoreProfileStatus;
+  version: number;
+  updatedAtMs: number;
+}
+
+export interface CoreCreateProfileInput {
+  id?: string;
+  name: string;
+  providerId: string;
+  model?: string | null;
+  reasoning?: string | null;
+  permissionMode?: CorePermissionMode | null;
+  maxChildren?: number | null;
+  requiredCapabilities?: string[];
+}
+
+export interface CoreUpdateProfileInput {
+  name?: string;
+  providerId?: string;
+  model?: string | null;
+  reasoning?: string | null;
+  permissionMode?: CorePermissionMode | null;
+  maxChildren?: number | null;
+  requiredCapabilities?: string[];
+}
+
+export interface CoreProfilesResponse {
+  profiles: CoreProfile[];
+}
+
+export interface CoreRole {
+  id: string;
+  name: string;
+  knowledgeRefPath: string | null;
+  defaultProfileId: string | null;
+  allowedProfileIds: string[];
+  maxSpawnDepth: number | null;
+  maxChildren: number | null;
+  version: number;
+  updatedAtMs: number;
+}
+
+export interface CoreCreateRoleInput {
+  id?: string;
+  name: string;
+  knowledgeRefPath?: string | null;
+  defaultProfileId?: string | null;
+  allowedProfileIds?: string[];
+  maxSpawnDepth?: number | null;
+  maxChildren?: number | null;
+}
+
+export interface CoreUpdateRoleInput {
+  name?: string;
+  knowledgeRefPath?: string | null;
+  defaultProfileId?: string | null;
+  allowedProfileIds?: string[];
+  maxSpawnDepth?: number | null;
+  maxChildren?: number | null;
+}
+
+export interface CoreRolesResponse {
+  roles: CoreRole[];
+}
+
+export interface CoreRunSnapshot {
+  runId: string;
+  threadId: string;
+  profileId: string | null;
+  profileVersion: number | null;
+  roleId: string | null;
+  roleVersion: number | null;
+  providerId: string;
+  model: string | null;
+  reasoning: string | null;
+  permissionMode: string;
+  knowledgeRefPath: string | null;
+  spawnSource: string;
+  resolved: Record<string, unknown>;
+  createdAtMs: number;
+}
+
 export interface CoreCreateThreadInput {
   threadId?: string;
+  parentThreadId?: string;
+  roleId?: string;
+  profileId?: string;
 }
 
 export interface CoreStartRunInput {
   operationId: string;
-  providerId: string;
+  providerId?: string;
+  roleId?: string;
+  profileId?: string;
+  spawnSource?: string;
   prompt: string;
   resumeSessionId?: string;
   permissionMode?: CorePermissionMode;
+}
+
+export interface CoreSpawnChildOptions {
+  roleId?: string;
+  profileId?: string;
 }
 
 export interface CoreHttpClientOptions {
@@ -452,7 +556,25 @@ export class CoreHttpClient {
   }
 
   async createThread(input?: CoreCreateThreadInput): Promise<CoreThread> {
-    const body = input?.threadId !== undefined ? { threadId: input.threadId } : undefined;
+    let body: Record<string, unknown> | undefined;
+    if (input) {
+      const payload: Record<string, unknown> = {};
+      if (input.threadId !== undefined) {
+        payload.threadId = input.threadId;
+      }
+      if (input.parentThreadId !== undefined) {
+        payload.parentThreadId = input.parentThreadId;
+      }
+      if (input.roleId !== undefined) {
+        payload.roleId = input.roleId;
+      }
+      if (input.profileId !== undefined) {
+        payload.profileId = input.profileId;
+      }
+      if (Object.keys(payload).length > 0) {
+        body = payload;
+      }
+    }
     return this.requestJson<CoreThread>('POST', '/threads', body);
   }
 
@@ -460,9 +582,20 @@ export class CoreHttpClient {
     const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
     const payload: Record<string, unknown> = {
       operationId: input.operationId,
-      providerId: input.providerId,
       prompt: input.prompt,
     };
+    if (input.providerId !== undefined) {
+      payload.providerId = input.providerId;
+    }
+    if (input.roleId !== undefined) {
+      payload.roleId = input.roleId;
+    }
+    if (input.profileId !== undefined) {
+      payload.profileId = input.profileId;
+    }
+    if (input.spawnSource !== undefined) {
+      payload.spawnSource = input.spawnSource;
+    }
     if (input.resumeSessionId !== undefined) {
       payload.resumeSessionId = input.resumeSessionId;
     }
@@ -477,9 +610,57 @@ export class CoreHttpClient {
     return this.requestJson<CoreThreadRun>('GET', `/runs/${encodedRunId}`);
   }
 
+  async getRunSnapshot(runId: string): Promise<CoreRunSnapshot> {
+    const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
+    return this.requestJson<CoreRunSnapshot>('GET', `/runs/${encodedRunId}/snapshot`);
+  }
+
   async cancelRun(runId: string): Promise<CoreRunState> {
     const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
     return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel`);
+  }
+
+  async createProfile(input: CoreCreateProfileInput): Promise<CoreProfile> {
+    return this.requestJson<CoreProfile>('POST', '/profiles', input);
+  }
+
+  async listProfiles(): Promise<CoreProfile[]> {
+    const response = await this.requestJson<CoreProfilesResponse>('GET', '/profiles');
+    return response.profiles;
+  }
+
+  async getProfile(profileId: string): Promise<CoreProfile> {
+    const encodedId = assertNonEmptyPathSegment(profileId, 'profileId');
+    return this.requestJson<CoreProfile>('GET', `/profiles/${encodedId}`);
+  }
+
+  async updateProfile(profileId: string, input: CoreUpdateProfileInput): Promise<CoreProfile> {
+    const encodedId = assertNonEmptyPathSegment(profileId, 'profileId');
+    return this.requestJson<CoreProfile>('PUT', `/profiles/${encodedId}`, input);
+  }
+
+  async deprecateProfile(profileId: string): Promise<CoreProfile> {
+    const encodedId = assertNonEmptyPathSegment(profileId, 'profileId');
+    return this.requestJson<CoreProfile>('POST', `/profiles/${encodedId}/deprecate`);
+  }
+
+  async createRole(input: CoreCreateRoleInput): Promise<CoreRole> {
+    return this.requestJson<CoreRole>('POST', '/roles', input);
+  }
+
+  async listRoles(): Promise<CoreRole[]> {
+    const response = await this.requestJson<CoreRolesResponse>('GET', '/roles');
+    return response.roles;
+  }
+
+  async getRole(roleId: string): Promise<CoreRole> {
+    const encodedId = assertNonEmptyPathSegment(roleId, 'roleId');
+    return this.requestJson<CoreRole>('GET', `/roles/${encodedId}`);
+  }
+
+  async updateRole(roleId: string, input: CoreUpdateRoleInput): Promise<CoreRole> {
+    const encodedId = assertNonEmptyPathSegment(roleId, 'roleId');
+    return this.requestJson<CoreRole>('PUT', `/roles/${encodedId}`, input);
   }
 
   async getEvents(cursor = 0): Promise<CoreCatchUpResponse> {
@@ -489,12 +670,23 @@ export class CoreHttpClient {
     return this.requestJson<CoreCatchUpResponse>('GET', `/events?cursor=${cursor}`);
   }
 
-  async spawnChild(parentThreadId: string, operationId: string): Promise<CoreThreadRun> {
+  async spawnChild(
+    parentThreadId: string,
+    operationId: string,
+    options?: CoreSpawnChildOptions,
+  ): Promise<CoreThreadRun> {
     const encodedParent = assertNonEmptyPathSegment(parentThreadId, 'parentThreadId');
+    const payload: Record<string, unknown> = { operationId };
+    if (options?.roleId !== undefined) {
+      payload.roleId = options.roleId;
+    }
+    if (options?.profileId !== undefined) {
+      payload.profileId = options.profileId;
+    }
     return this.requestJson<CoreThreadRun>(
       'POST',
       `/fixtures/threads/${encodedParent}/children`,
-      { operationId },
+      payload,
     );
   }
 

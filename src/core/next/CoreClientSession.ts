@@ -3,6 +3,9 @@ import { CoreEventStreamClient } from './CoreEventStreamClient';
 import type {
   CoreAnswerInboxInput,
   CoreAskInboxInput,
+  CoreCreateProfileInput,
+  CoreCreateRoleInput,
+  CoreCreateThreadInput,
   CoreDeliveryIntent,
   CoreDurableEvent,
   CoreHealthResponse,
@@ -12,12 +15,18 @@ import type {
   CoreMigrationImportInput,
   CoreMigrationImportSummary,
   CorePermissionMode,
+  CoreProfile,
   CoreProviderDescriptor,
+  CoreRole,
+  CoreRunSnapshot,
   CoreRunState,
   CoreRunStatus,
   CoreSnapshot,
+  CoreSpawnChildOptions,
   CoreThread,
   CoreThreadRun,
+  CoreUpdateProfileInput,
+  CoreUpdateRoleInput,
   CoreWriteKnowledgeNoteInput,
 } from './CoreHttpClient';
 import { CoreHttpClient, CoreHttpError } from './CoreHttpClient';
@@ -49,7 +58,10 @@ export interface CoreSessionStartRunInput {
   threadId?: string;
   createThreadIfMissing?: boolean;
   operationId?: string;
-  providerId: string;
+  providerId?: string;
+  roleId?: string;
+  profileId?: string;
+  spawnSource?: string;
   prompt: string;
   resumeSessionId?: string;
   permissionMode?: CorePermissionMode;
@@ -220,8 +232,9 @@ export class CoreClientSession {
     }
   }
 
-  async createThread(threadId?: string): Promise<CoreThread> {
-    const thread = await this.http.createThread(threadId !== undefined ? { threadId } : undefined);
+  async createThread(input?: string | CoreCreateThreadInput): Promise<CoreThread> {
+    const request = typeof input === 'string' ? { threadId: input } : input;
+    const thread = await this.http.createThread(request);
     this.upsertThread(thread);
     return thread;
   }
@@ -245,6 +258,9 @@ export class CoreClientSession {
     const threadRun = await this.http.startRun(threadId, {
       operationId,
       providerId: input.providerId,
+      roleId: input.roleId,
+      profileId: input.profileId,
+      spawnSource: input.spawnSource,
       prompt: input.prompt,
       resumeSessionId: input.resumeSessionId,
       permissionMode: input.permissionMode,
@@ -259,18 +275,66 @@ export class CoreClientSession {
     return threadRun;
   }
 
+  async getRunSnapshot(runId: string): Promise<CoreRunSnapshot> {
+    return this.http.getRunSnapshot(runId);
+  }
+
   async cancelRun(runId: string): Promise<CoreRunState> {
     const runState = await this.http.cancelRun(runId);
     this.projectRunState(runState);
     return runState;
   }
 
+  async createProfile(input: CoreCreateProfileInput): Promise<CoreProfile> {
+    return this.http.createProfile(input);
+  }
+
+  async listProfiles(): Promise<CoreProfile[]> {
+    return this.http.listProfiles();
+  }
+
+  async getProfile(profileId: string): Promise<CoreProfile> {
+    return this.http.getProfile(profileId);
+  }
+
+  async updateProfile(profileId: string, input: CoreUpdateProfileInput): Promise<CoreProfile> {
+    return this.http.updateProfile(profileId, input);
+  }
+
+  async deprecateProfile(profileId: string): Promise<CoreProfile> {
+    return this.http.deprecateProfile(profileId);
+  }
+
+  async createRole(input: CoreCreateRoleInput): Promise<CoreRole> {
+    return this.http.createRole(input);
+  }
+
+  async listRoles(): Promise<CoreRole[]> {
+    return this.http.listRoles();
+  }
+
+  async getRole(roleId: string): Promise<CoreRole> {
+    return this.http.getRole(roleId);
+  }
+
+  async updateRole(roleId: string, input: CoreUpdateRoleInput): Promise<CoreRole> {
+    return this.http.updateRole(roleId, input);
+  }
+
   async listProviders(): Promise<CoreProviderDescriptor[]> {
     return this.http.listProviders();
   }
 
-  async spawnChild(parentThreadId: string, operationId?: string): Promise<CoreThreadRun> {
-    const child = await this.http.spawnChild(parentThreadId, operationId ?? generateOperationId());
+  async spawnChild(
+    parentThreadId: string,
+    operationId?: string,
+    options?: CoreSpawnChildOptions,
+  ): Promise<CoreThreadRun> {
+    const child = await this.http.spawnChild(
+      parentThreadId,
+      operationId ?? generateOperationId(),
+      options,
+    );
     this.projectThreadRun(child);
     return child;
   }

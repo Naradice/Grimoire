@@ -1,4 +1,6 @@
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
+use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
+use crate::provider::ProviderRegistry;
 use crate::{delivery, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -112,6 +114,7 @@ impl Runs {
             }
         }
         workflow::initialize(&transaction)?;
+        profiles::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
@@ -259,49 +262,168 @@ impl Runs {
         read_run(&connection, id).optional()
     }
 
-    pub(crate) fn create_thread(&self, requested_id: Option<&str>) -> workflow::Result<Thread> {
+    pub(crate) fn create_thread_with_options(
+        &self,
+        requested_id: Option<&str>,
+        parent_thread_id: Option<&str>,
+        role_id: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> profiles::Result<Thread> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(parent) = parent_thread_id {
+            let parent_exists: bool = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+                [parent],
+                |row| row.get(0),
+            )?;
+            if !parent_exists {
+                return Err(profiles::ProfileError::NotFound(
+                    "thread_not_found",
+                    format!("Parent thread '{parent}' was not found."),
+                ));
+            }
+            let (_, parent_depth, _) = profiles::thread_hierarchy_stats(&transaction, parent)?;
+            let existing_children: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM threads WHERE parent_thread_id = ?1",
+                [parent],
+                |row| row.get(0),
+            )?;
+            let (parent_max_children, parent_max_depth) =
+                profiles::read_thread_latest_limits(&transaction, parent)?;
+
+            let role = match role_id {
+                Some(rid) => Some(profiles::read_role_tx(&transaction, rid)?.ok_or_else(|| {
+                    profiles::ProfileError::NotFound(
+                        "role_not_found",
+                        format!("Role '{rid}' was not found."),
+                    )
+                })?),
+                None => None,
+            };
+            let effective_pid = profile_id
+                .map(str::to_owned)
+                .or_else(|| role.as_ref().and_then(|r| r.default_profile_id.clone()));
+            let profile = match effective_pid.as_deref() {
+                Some(pid) => {
+                    let prof =
+                        profiles::read_profile_tx(&transaction, pid)?.ok_or_else(|| {
+                            profiles::ProfileError::NotFound(
+                                "profile_not_found",
+                                format!("Profile '{pid}' was not found."),
+                            )
+                        })?;
+                    if prof.status == "deprecated" {
+                        return Err(profiles::ProfileError::Conflict(
+                            "profile_deprecated",
+                            format!("Profile '{pid}' is deprecated."),
+                        ));
+                    }
+                    if let Some(ref r) = role {
+                        if !r.allowed_profile_ids.is_empty()
+                            && !r.allowed_profile_ids.iter().any(|allowed| allowed == &prof.id)
+                        {
+                            return Err(profiles::ProfileError::Forbidden(
+                                "profile_not_allowed",
+                                format!(
+                                    "Profile '{}' is not allowed by role '{}'.",
+                                    prof.id, r.id
+                                ),
+                            ));
+                        }
+                    }
+                    Some(prof)
+                }
+                None => None,
+            };
+
+            let effective_max_depth = profiles::min_opt(
+                Some(profiles::GLOBAL_MAX_SPAWN_DEPTH),
+                profiles::min_opt(
+                    parent_max_depth,
+                    role.as_ref().and_then(|r| r.max_spawn_depth),
+                ),
+            )
+            .unwrap_or(profiles::GLOBAL_MAX_SPAWN_DEPTH);
+            if parent_depth + 1 > effective_max_depth {
+                return Err(profiles::ProfileError::Forbidden(
+                    "limit_exceeded",
+                    format!(
+                        "Child depth {} exceeds maxSpawnDepth {effective_max_depth}.",
+                        parent_depth + 1
+                    ),
+                ));
+            }
+
+            let effective_max_children = profiles::min_opt(
+                Some(profiles::GLOBAL_MAX_CHILDREN),
+                profiles::min_opt(
+                    parent_max_children,
+                    profiles::min_opt(
+                        role.as_ref().and_then(|r| r.max_children),
+                        profile.as_ref().and_then(|p| p.max_children),
+                    ),
+                ),
+            )
+            .unwrap_or(profiles::GLOBAL_MAX_CHILDREN);
+            if existing_children + 1 > effective_max_children {
+                return Err(profiles::ProfileError::Forbidden(
+                    "limit_exceeded",
+                    format!(
+                        "Child count {} exceeds maxChildren {effective_max_children}.",
+                        existing_children + 1
+                    ),
+                ));
+            }
+        }
+
         let id = match requested_id {
             Some(id) => {
                 let inserted = transaction.execute(
-                    "INSERT INTO threads (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
-                    [id],
+                    "INSERT INTO threads (id, parent_thread_id) VALUES (?1, ?2)
+                     ON CONFLICT(id) DO NOTHING",
+                    params![id, parent_thread_id],
                 )?;
                 if inserted == 0 {
-                    return Err(workflow::Error::Conflict);
+                    return Err(profiles::ProfileError::Conflict(
+                        "thread_exists",
+                        format!("Thread '{id}' already exists."),
+                    ));
                 }
                 id.to_owned()
             }
             None => transaction.query_row(
-                "INSERT INTO threads (id) VALUES ('thread-' || lower(hex(randomblob(16)))) RETURNING id",
-                [],
+                "INSERT INTO threads (id, parent_thread_id)
+                 VALUES ('thread-' || lower(hex(randomblob(16))), ?1) RETURNING id",
+                params![parent_thread_id],
                 |row| row.get(0),
             )?,
         };
         transaction.commit()?;
         Ok(Thread {
             id,
-            parent_thread_id: None,
+            parent_thread_id: parent_thread_id.map(str::to_owned),
         })
     }
 
-    pub(crate) fn create_provider_run(
+    pub(crate) fn create_resolved_provider_run(
         &self,
-        thread_id: &str,
+        providers: &ProviderRegistry,
         operation_id: &str,
-        provider_id: &str,
-        permission_mode: &str,
-    ) -> workflow::Result<(bool, ThreadRun)> {
+        input: &ResolveRunInput<'_>,
+    ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let thread_exists: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
-            [thread_id],
+            [input.thread_id],
             |row| row.get(0),
         )?;
         if !thread_exists {
-            return Err(workflow::Error::NotFound);
+            return Err(profiles::ProfileError::NotFound(
+                "thread_not_found",
+                format!("Thread '{}' was not found.", input.thread_id),
+            ));
         }
 
         let existing_op: Option<(String, String, String)> = transaction
@@ -312,40 +434,57 @@ impl Runs {
             )
             .optional()?;
         if let Some((action, scope, subject_id)) = existing_op {
-            if action == "start_run" && scope == thread_id {
+            if action == "start_run" && scope == input.thread_id {
                 let existing = read_run(&transaction, &subject_id)?;
                 transaction.commit()?;
-                return Ok((false, existing));
+                return Ok((false, existing, None));
             }
-            return Err(workflow::Error::Conflict);
+            return Err(profiles::ProfileError::Conflict(
+                "operation_conflict",
+                format!("Operation '{operation_id}' was already used with a different scope."),
+            ));
         }
 
+        let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
+        let mode_str = resolved.permission_mode.as_str();
         let run_id: String = transaction.query_row(
             "INSERT INTO runs (id, thread_id, status, provider_id, permission_mode)
              VALUES ('run-' || lower(hex(randomblob(16))), ?1, 'queued', ?2, ?3)
              RETURNING id",
-            params![thread_id, provider_id, permission_mode],
+            params![input.thread_id, resolved.provider_id, mode_str],
             |row| row.get(0),
         )?;
         transaction.execute(
             "INSERT INTO workflow_operations (operation_id, action, scope, subject_id)
              VALUES (?1, 'start_run', ?2, ?3)",
-            params![operation_id, thread_id, run_id],
+            params![operation_id, input.thread_id, run_id],
         )?;
+        let snapshot =
+            profiles::insert_run_snapshot_tx(&transaction, &run_id, input.thread_id, &resolved)?;
         let created = read_run(&transaction, &run_id)?;
-        let event = events::append(
-            &transaction,
-            "run_created",
-            thread_id,
-            &run_id,
-            json!({
-                "status": "queued",
-                "providerId": provider_id,
-                "permissionMode": permission_mode,
-            }),
-        )?;
+        let mut payload = json!({
+            "status": "queued",
+            "providerId": resolved.provider_id,
+            "permissionMode": mode_str,
+            "spawnSource": snapshot.spawn_source,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(ref pid) = snapshot.profile_id {
+                obj.insert("profileId".to_owned(), json!(pid));
+            }
+            if let Some(pv) = snapshot.profile_version {
+                obj.insert("profileVersion".to_owned(), json!(pv));
+            }
+            if let Some(ref rid) = snapshot.role_id {
+                obj.insert("roleId".to_owned(), json!(rid));
+            }
+            if let Some(rv) = snapshot.role_version {
+                obj.insert("roleVersion".to_owned(), json!(rv));
+            }
+        }
+        let event = events::append(&transaction, "run_created", input.thread_id, &run_id, payload)?;
         self.commit_with_event(transaction, event)?;
-        Ok((true, created))
+        Ok((true, created, Some(resolved)))
     }
 
     pub(crate) fn mark_run_running(

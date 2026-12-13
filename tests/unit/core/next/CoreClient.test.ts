@@ -772,4 +772,233 @@ describe('CoreClientSession projection and disconnect/reconnect', () => {
 
     session.disconnect();
   });
+
+  it('supports Profile/Role CRUD, deprecate, getRunSnapshot, and roleId/profileId startRun', async () => {
+    const sse = createControlledSseResponse();
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    const fetchMock: typeof fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+      calls.push({ url, method, body });
+
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse({ status: 'ready' });
+      }
+      if (url.endsWith('/runs/run-m1/snapshot') && method === 'GET') {
+        return jsonResponse({
+          runId: 'run-m1',
+          threadId: 'thread-m1',
+          profileId: 'prof-1',
+          profileVersion: 1,
+          roleId: 'role-1',
+          roleVersion: 2,
+          providerId: 'acp-synthetic',
+          model: 'm-1',
+          reasoning: 'high',
+          permissionMode: 'workspace_write',
+          knowledgeRefPath: 'roles/dev.md',
+          spawnSource: 'direct',
+          resolved: { providerId: 'acp-synthetic', profileVersion: 1 },
+          createdAtMs: 1500,
+        });
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({ threads: [], runs: [], watermark: 0, minRetainedSeq: 0 });
+      }
+      if (url.includes('/events/stream')) {
+        return sse.response;
+      }
+      if (url.endsWith('/profiles') && method === 'POST') {
+        return jsonResponse({
+          id: 'prof-1',
+          name: 'Dev ACP',
+          providerId: 'acp-synthetic',
+          model: 'm-1',
+          reasoning: 'high',
+          permissionMode: 'workspace_write',
+          maxChildren: 2,
+          requiredCapabilities: ['supportsCancel'],
+          status: 'active',
+          version: 1,
+          updatedAtMs: 1000,
+        }, 201);
+      }
+      if (url.endsWith('/profiles') && method === 'GET') {
+        return jsonResponse({
+          profiles: [{
+            id: 'prof-1',
+            name: 'Dev ACP',
+            providerId: 'acp-synthetic',
+            model: 'm-1',
+            reasoning: 'high',
+            permissionMode: 'workspace_write',
+            maxChildren: 2,
+            requiredCapabilities: ['supportsCancel'],
+            status: 'active',
+            version: 1,
+            updatedAtMs: 1000,
+          }],
+        });
+      }
+      if (url.endsWith('/profiles/prof-1') && method === 'PUT') {
+        return jsonResponse({
+          id: 'prof-1',
+          name: 'Dev ACP v2',
+          providerId: 'cli-ndjson-synthetic',
+          model: 'm-2',
+          reasoning: 'medium',
+          permissionMode: 'workspace_write',
+          maxChildren: 2,
+          requiredCapabilities: ['supportsCancel'],
+          status: 'active',
+          version: 2,
+          updatedAtMs: 2000,
+        });
+      }
+      if (url.endsWith('/profiles/prof-1/deprecate') && method === 'POST') {
+        return jsonResponse({
+          id: 'prof-1',
+          name: 'Dev ACP v2',
+          providerId: 'cli-ndjson-synthetic',
+          model: 'm-2',
+          reasoning: 'medium',
+          permissionMode: 'workspace_write',
+          maxChildren: 2,
+          requiredCapabilities: ['supportsCancel'],
+          status: 'deprecated',
+          version: 3,
+          updatedAtMs: 3000,
+        });
+      }
+      if (url.endsWith('/roles') && method === 'POST') {
+        return jsonResponse({
+          id: 'role-1',
+          name: 'Developer',
+          knowledgeRefPath: 'roles/dev.md',
+          defaultProfileId: 'prof-1',
+          allowedProfileIds: ['prof-1'],
+          maxSpawnDepth: 2,
+          maxChildren: 2,
+          version: 1,
+          updatedAtMs: 1000,
+        }, 201);
+      }
+      if (url.endsWith('/roles/role-1') && method === 'PUT') {
+        return jsonResponse({
+          id: 'role-1',
+          name: 'Developer v2',
+          knowledgeRefPath: 'roles/dev.md',
+          defaultProfileId: 'prof-1',
+          allowedProfileIds: ['prof-1'],
+          maxSpawnDepth: 2,
+          maxChildren: 2,
+          version: 2,
+          updatedAtMs: 2000,
+        });
+      }
+      if (url.endsWith('/threads') && method === 'POST') {
+        return jsonResponse({ id: 'thread-m1' }, 201);
+      }
+      if (url.endsWith('/threads/thread-m1/runs') && method === 'POST') {
+        return jsonResponse({
+          thread: { id: 'thread-m1' },
+          run: {
+            id: 'run-m1',
+            threadId: 'thread-m1',
+            providerId: 'acp-synthetic',
+            permissionMode: 'workspace_write',
+          },
+          status: 'queued',
+        }, 201);
+      }
+      if (url.endsWith('/runs/run-m1/snapshot') && method === 'GET') {
+        return jsonResponse({
+          runId: 'run-m1',
+          threadId: 'thread-m1',
+          profileId: 'prof-1',
+          profileVersion: 1,
+          roleId: 'role-1',
+          roleVersion: 2,
+          providerId: 'acp-synthetic',
+          model: 'm-1',
+          reasoning: 'high',
+          permissionMode: 'workspace_write',
+          knowledgeRefPath: 'roles/dev.md',
+          spawnSource: 'direct',
+          resolved: { providerId: 'acp-synthetic', profileVersion: 1 },
+          createdAtMs: 1500,
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    });
+
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+    await session.connect();
+
+    const createdProfile = await session.createProfile({
+      id: 'prof-1',
+      name: 'Dev ACP',
+      providerId: 'acp-synthetic',
+      model: 'm-1',
+      reasoning: 'high',
+      permissionMode: 'workspace_write',
+      maxChildren: 2,
+      requiredCapabilities: ['supportsCancel'],
+    });
+    expect(createdProfile.version).toBe(1);
+    expect(await session.listProfiles()).toHaveLength(1);
+
+    const createdRole = await session.createRole({
+      id: 'role-1',
+      name: 'Developer',
+      knowledgeRefPath: 'roles/dev.md',
+      defaultProfileId: 'prof-1',
+      allowedProfileIds: ['prof-1'],
+      maxSpawnDepth: 2,
+      maxChildren: 2,
+    });
+    expect(createdRole.version).toBe(1);
+
+    const updatedRole = await session.updateRole('role-1', { name: 'Developer v2' });
+    expect(updatedRole.version).toBe(2);
+
+    const started = await session.startRun({
+      operationId: 'op-m1-client',
+      roleId: 'role-1',
+      profileId: 'prof-1',
+      prompt: 'Run with profile',
+    });
+    expect(started.run.id).toBe('run-m1');
+    const startCall = calls.find((c) => c.url.endsWith('/threads/thread-m1/runs'));
+    expect(startCall?.body).toMatchObject({
+      operationId: 'op-m1-client',
+      roleId: 'role-1',
+      profileId: 'prof-1',
+      prompt: 'Run with profile',
+    });
+
+    const snapshot = await session.getRunSnapshot('run-m1');
+    expect(snapshot.profileId).toBe('prof-1');
+    expect(snapshot.profileVersion).toBe(1);
+    expect(snapshot.roleId).toBe('role-1');
+    expect(snapshot.roleVersion).toBe(2);
+
+    const updatedProfile = await session.updateProfile('prof-1', {
+      name: 'Dev ACP v2',
+      providerId: 'cli-ndjson-synthetic',
+      model: 'm-2',
+    });
+    expect(updatedProfile.version).toBe(2);
+
+    const deprecatedProfile = await session.deprecateProfile('prof-1');
+    expect(deprecatedProfile.status).toBe('deprecated');
+    expect(deprecatedProfile.version).toBe(3);
+
+    session.disconnect();
+  });
 });

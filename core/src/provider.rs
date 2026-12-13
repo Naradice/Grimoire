@@ -258,6 +258,10 @@ impl ProviderRegistry {
         self.adapters.insert(adapter.id().to_owned(), adapter);
     }
 
+    pub(crate) fn get_adapter(&self, provider_id: &str) -> Option<Arc<dyn ProviderAdapter>> {
+        self.adapters.get(provider_id).cloned()
+    }
+
     pub(crate) fn list_descriptors(&self) -> Vec<ProviderDescriptor> {
         self.adapters
             .values()

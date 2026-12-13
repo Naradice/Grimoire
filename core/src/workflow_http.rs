@@ -1,6 +1,8 @@
+use crate::profiles_http::map_profile_error;
 use crate::{AppState, database_call, delivery::Intent, runs::{RunState, ThreadRun}, workflow::{self, Question}};
 use axum::extract::{Path, State, rejection::JsonRejection};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -14,6 +16,14 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/fixtures/threads/{thread}/inbox", get(inbox).post(ask))
         .route("/fixtures/threads/{thread}/inbox/{id}/answer", post(answer))
         .route("/fixtures/threads/{thread}/deliveries", get(deliveries))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpawnChildRequest {
+    operation_id: String,
+    role_id: Option<String>,
+    profile_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -40,13 +50,29 @@ struct Answer {
 async fn spawn_child(
     State(state): State<Arc<AppState>>,
     Path(thread): Path<String>,
-    input: Result<Json<Operation>, JsonRejection>,
-) -> Result<(StatusCode, Json<ThreadRun>), StatusCode> {
-    let input = payload(input)?;
-    check_operation(&state, &input.operation_id)?;
-    workflow_call(move || state.runs.spawn_child(&thread, &input.operation_id))
-        .await
-        .map(created)
+    input: Result<Json<SpawnChildRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ThreadRun>), Response> {
+    let input = payload(input).map_err(IntoResponse::into_response)?;
+    check_operation(&state, &input.operation_id).map_err(IntoResponse::into_response)?;
+    if let Some(ref role_id) = input.role_id {
+        check_operation(&state, role_id).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref profile_id) = input.profile_id {
+        check_operation(&state, profile_id).map_err(IntoResponse::into_response)?;
+    }
+    tokio::task::spawn_blocking(move || {
+        state.runs.spawn_child_with_options(
+            &state.providers,
+            &thread,
+            &input.operation_id,
+            input.role_id.as_deref(),
+            input.profile_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map(created)
+    .map_err(map_profile_error)
 }
 
 async fn advance_child(
