@@ -1,0 +1,508 @@
+import * as http from 'node:http';
+
+export type CoreRunStatus =
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'waiting_child'
+  | 'waiting_human'
+  | 'finalizing'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export type CorePermissionMode = 'read_only' | 'workspace_write' | 'approval_required';
+
+export interface CoreHealthResponse {
+  status: string;
+}
+
+export interface CoreThread {
+  id: string;
+  parentThreadId?: string;
+}
+
+export interface CoreRun {
+  id: string;
+  threadId: string;
+  providerId?: string;
+  sessionId?: string;
+  permissionMode?: string;
+  errorMessage?: string;
+  outputText?: string;
+}
+
+export interface CoreRunState extends CoreRun {
+  status: CoreRunStatus;
+}
+
+export interface CoreThreadRun {
+  thread: CoreThread;
+  run: CoreRun;
+  status?: CoreRunStatus;
+}
+
+export interface CoreEventWindow {
+  watermark: number;
+  minRetainedSeq: number;
+}
+
+export interface CoreInboxQuestion {
+  externalId: string;
+  threadId: string;
+  question: string;
+  answer: string | null;
+  revision: number;
+  status: string;
+}
+
+export interface CoreDeliveryIntent {
+  id: number;
+  threadId: string;
+  kind: string;
+  subjectId: string;
+  backend: string;
+  status: string;
+  attempts: number;
+  lastResult: string | null;
+}
+
+export interface CoreSnapshot extends CoreEventWindow {
+  threads: CoreThread[];
+  runs: CoreRunState[];
+  inbox?: CoreInboxQuestion[];
+  deliveries?: CoreDeliveryIntent[];
+}
+
+export interface CoreDurableEvent {
+  seq: number;
+  eventType: string;
+  threadId: string;
+  runId: string;
+  payload: Record<string, unknown>;
+  createdAtMs: number;
+}
+
+export interface CoreCatchUpResponse extends CoreEventWindow {
+  events: CoreDurableEvent[];
+}
+
+export interface CoreResyncRequired extends CoreEventWindow {
+  error: 'resync_required';
+  reason: string;
+}
+
+export interface CoreCreateThreadInput {
+  threadId?: string;
+}
+
+export interface CoreStartRunInput {
+  operationId: string;
+  providerId: string;
+  prompt: string;
+  resumeSessionId?: string;
+  permissionMode?: CorePermissionMode;
+}
+
+export interface CoreHttpClientOptions {
+  baseUrl: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const LOOPBACK_ORIGIN_PATTERN = /^http:\/\/(127\.0\.0\.1|\[::1\]):(\d{1,5})\/?$/;
+
+export function sanitizeSecret(text: string, token: string): string {
+  if (!token || !text) {
+    return text;
+  }
+  return text.split(token).join('[redacted]');
+}
+
+export function validateLoopbackBaseUrl(baseUrl: string): string {
+  if (typeof baseUrl !== 'string') {
+    throw new Error('Core base URL must be a string.');
+  }
+  const match = LOOPBACK_ORIGIN_PATTERN.exec(baseUrl);
+  if (!match) {
+    throw new Error(
+      'Core base URL must be an explicit loopback HTTP origin (http://127.0.0.1:<port> or http://[::1]:<port>).',
+    );
+  }
+  const host = match[1];
+  const portRaw = match[2];
+  const port = Number(portRaw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || String(port) !== portRaw) {
+    throw new Error('Core base URL port must be an integer between 1 and 65535.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error('Core base URL is malformed.');
+  }
+
+  if (
+    parsed.protocol !== 'http:'
+    || parsed.username !== ''
+    || parsed.password !== ''
+    || parsed.search !== ''
+    || parsed.hash !== ''
+    || parsed.pathname !== '/'
+    || (parsed.hostname !== '127.0.0.1' && parsed.hostname !== '[::1]')
+  ) {
+    throw new Error(
+      'Core base URL must be an explicit loopback HTTP origin without credentials, path, query, or fragment.',
+    );
+  }
+
+  return `http://${host}:${portRaw}`;
+}
+
+export function validateCoreToken(token: string): string {
+  if (typeof token !== 'string' || token.length === 0 || /[\s\r\n]/.test(token)) {
+    throw new Error('Core authentication token must be a non-empty string without whitespace.');
+  }
+  return token;
+}
+
+export class CoreHttpError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly resync?: CoreResyncRequired;
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { code?: string; resync?: CoreResyncRequired },
+  ) {
+    super(message);
+    this.name = 'CoreHttpError';
+    this.status = status;
+    this.code = options?.code;
+    this.resync = options?.resync;
+  }
+}
+
+export function isResyncRequiredBody(value: unknown): value is CoreResyncRequired {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record.error === 'resync_required'
+    && typeof record.reason === 'string'
+    && typeof record.watermark === 'number'
+    && typeof record.minRetainedSeq === 'number'
+  );
+}
+
+function assertNonEmptyPathSegment(value: string, name: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${name} must be a non-empty string.`);
+  }
+  return encodeURIComponent(value);
+}
+
+function createNodeLoopbackFetch(): typeof fetch {
+  return (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const rawUrl = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+    const target = new URL(rawUrl);
+    const method = init?.method ?? 'GET';
+    const headers: Record<string, string> = {};
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers[key] = value;
+      });
+    }
+    const bodyText = typeof init?.body === 'string' ? init.body : undefined;
+    if (bodyText !== undefined && !headers['content-length']) {
+      headers['content-length'] = String(Buffer.byteLength(bodyText, 'utf8'));
+    }
+
+    return new Promise<Response>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: target.hostname.replace(/^\[|\]$/g, ''),
+          port: Number(target.port),
+          path: `${target.pathname}${target.search}`,
+          method,
+          headers,
+          signal: init?.signal ?? undefined,
+        },
+        (res) => {
+          const status = res.statusCode ?? 500;
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) {
+              for (const item of value) {
+                responseHeaders.append(key, item);
+              }
+            } else if (value !== undefined) {
+              responseHeaders.set(key, value);
+            }
+          }
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              res.on('data', (chunk: Buffer | string) => {
+                const bytes = typeof chunk === 'string'
+                  ? Buffer.from(chunk, 'utf8')
+                  : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                controller.enqueue(bytes);
+              });
+              res.on('end', () => {
+                try {
+                  controller.close();
+                } catch {
+                  // Ignore if already closed/cancelled.
+                }
+              });
+              res.on('error', (error) => {
+                try {
+                  controller.error(error);
+                } catch {
+                  // Ignore if already closed/cancelled.
+                }
+              });
+            },
+            cancel() {
+              res.destroy();
+              req.destroy();
+            },
+          });
+          resolve(new Response(stream, { status, headers: responseHeaders }));
+        },
+      );
+      req.once('error', (error) => reject(error));
+      if (bodyText !== undefined) {
+        req.write(bodyText, 'utf8');
+      }
+      req.end();
+    });
+  };
+}
+
+function resolveDefaultFetch(): typeof fetch {
+  if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+    return window.fetch.bind(window);
+  }
+  return createNodeLoopbackFetch();
+}
+
+export class CoreHttpClient {
+  readonly baseUrl: string;
+  private readonly token: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(options: CoreHttpClientOptions) {
+    this.baseUrl = validateLoopbackBaseUrl(options.baseUrl);
+    this.token = validateCoreToken(options.token);
+    this.fetchImpl = options.fetchImpl ?? resolveDefaultFetch();
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  buildUrl(route: string): string {
+    if (!route.startsWith('/')) {
+      throw new Error('Core route must start with "/".');
+    }
+    return `${this.baseUrl}${route}`;
+  }
+
+  createAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      ...extra,
+    };
+  }
+
+  sanitizeMessage(message: string): string {
+    return sanitizeSecret(message, this.token);
+  }
+
+  async openStream(route: string, options?: { signal?: AbortSignal; lastEventId?: number }): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+    };
+    if (options?.lastEventId !== undefined) {
+      headers['Last-Event-ID'] = String(options.lastEventId);
+    }
+    try {
+      return await this.fetchImpl(this.buildUrl(route), {
+        method: 'GET',
+        headers: this.createAuthHeaders(headers),
+        signal: options?.signal,
+      });
+    } catch (error) {
+      if (options?.signal?.aborted) {
+        throw error;
+      }
+      const detail = error instanceof Error ? this.sanitizeMessage(error.message) : 'Unknown network error';
+      throw new Error(`Core stream request failed: ${detail}`);
+    }
+  }
+
+  async healthLive(): Promise<CoreHealthResponse> {
+    return this.requestJson<CoreHealthResponse>('GET', '/health/live');
+  }
+
+  async healthReady(): Promise<CoreHealthResponse> {
+    return this.requestJson<CoreHealthResponse>('GET', '/health/ready');
+  }
+
+  async getSnapshot(): Promise<CoreSnapshot> {
+    return this.requestJson<CoreSnapshot>('GET', '/snapshot');
+  }
+
+  async createThread(input?: CoreCreateThreadInput): Promise<CoreThread> {
+    const body = input?.threadId !== undefined ? { threadId: input.threadId } : undefined;
+    return this.requestJson<CoreThread>('POST', '/threads', body);
+  }
+
+  async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {
+    const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
+    const payload: Record<string, unknown> = {
+      operationId: input.operationId,
+      providerId: input.providerId,
+      prompt: input.prompt,
+    };
+    if (input.resumeSessionId !== undefined) {
+      payload.resumeSessionId = input.resumeSessionId;
+    }
+    if (input.permissionMode !== undefined) {
+      payload.permissionMode = input.permissionMode;
+    }
+    return this.requestJson<CoreThreadRun>('POST', `/threads/${encodedThreadId}/runs`, payload);
+  }
+
+  async getRun(runId: string): Promise<CoreThreadRun> {
+    const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
+    return this.requestJson<CoreThreadRun>('GET', `/runs/${encodedRunId}`);
+  }
+
+  async cancelRun(runId: string): Promise<CoreRunState> {
+    const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
+    return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel`);
+  }
+
+  async getEvents(cursor = 0): Promise<CoreCatchUpResponse> {
+    if (!Number.isInteger(cursor) || cursor < 0) {
+      throw new Error('Event cursor must be a non-negative integer.');
+    }
+    return this.requestJson<CoreCatchUpResponse>('GET', `/events?cursor=${cursor}`);
+  }
+
+  async shutdown(): Promise<CoreHealthResponse> {
+    return this.requestJson<CoreHealthResponse>('POST', '/admin/shutdown');
+  }
+
+  private async requestJson<T>(
+    method: 'GET' | 'POST',
+    route: string,
+    body?: unknown,
+  ): Promise<T> {
+    const headers = this.createAuthHeaders(
+      body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    );
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(this.timeoutMs)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.buildUrl(route), {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? this.sanitizeMessage(error.message) : 'Unknown network error';
+      throw new Error(`Core HTTP ${method} ${route} failed: ${detail}`);
+    }
+
+    const rawText = await response.text();
+    let parsed: unknown = null;
+    if (rawText.length > 0) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!response.ok) {
+      throw this.createHttpError(method, route, response.status, parsed, rawText);
+    }
+
+    if (parsed === null) {
+      throw new CoreHttpError(
+        `Core HTTP ${method} ${route} returned an empty or invalid JSON body.`,
+        response.status,
+      );
+    }
+
+    return parsed as T;
+  }
+
+  private createHttpError(
+    method: string,
+    route: string,
+    status: number,
+    parsed: unknown,
+    rawText: string,
+  ): CoreHttpError {
+    if (status === 410 && isResyncRequiredBody(parsed)) {
+      return new CoreHttpError(
+        `Core event cursor requires resync (${parsed.reason}).`,
+        status,
+        { code: parsed.error, resync: parsed },
+      );
+    }
+
+    if (status === 401) {
+      return new CoreHttpError(
+        `Core HTTP ${method} ${route} rejected authentication (401).`,
+        status,
+        { code: 'unauthorized' },
+      );
+    }
+
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      const code = typeof record.error === 'string' ? this.sanitizeMessage(record.error) : undefined;
+      const serverMessage = typeof record.message === 'string'
+        ? this.sanitizeMessage(record.message)
+        : undefined;
+      if (serverMessage) {
+        return new CoreHttpError(
+          `Core HTTP ${method} ${route} failed (${status}): ${serverMessage}`,
+          status,
+          { code },
+        );
+      }
+      if (code) {
+        return new CoreHttpError(
+          `Core HTTP ${method} ${route} failed (${status}): ${code}`,
+          status,
+          { code },
+        );
+      }
+    }
+
+    const safeSnippet = rawText.trim().length > 0
+      ? `: ${this.sanitizeMessage(rawText.trim().slice(0, 200))}`
+      : '';
+    return new CoreHttpError(
+      `Core HTTP ${method} ${route} failed (${status})${safeSnippet}`,
+      status,
+    );
+  }
+}

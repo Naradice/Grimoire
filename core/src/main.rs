@@ -1,0 +1,430 @@
+mod database_path;
+mod delivery;
+mod events;
+mod process_ownership;
+mod provider;
+mod provider_acp;
+mod provider_http;
+mod runs;
+mod workflow;
+mod workflow_http;
+
+use axum::extract::{Path, RawQuery, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use std::convert::Infallible;
+use std::env;
+use std::hint::black_box;
+use std::io;
+use std::net::SocketAddr;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+use events::CatchUp;
+use process_ownership::{CancelledProcess, HandleDiagnostics, ProcessRegistry, SpawnedProcess};
+use runs::{RunState, Runs, Snapshot, ThreadRun};
+
+struct AppState {
+    token: String,
+    runs: Runs,
+    processes: ProcessRegistry,
+    providers: provider::ProviderRegistry,
+    run_cancels: provider_http::ActiveRunCancels,
+    delivery_backend: &'static str,
+    shutdown: watch::Sender<bool>,
+}
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+}
+
+fn main() -> ExitCode {
+    if let Some(code) = process_ownership::maybe_run_synthetic_mode() {
+        return code;
+    }
+    if let Some(code) = provider_acp::maybe_run_synthetic_acp_provider() {
+        return code;
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("Could not initialize the Core runtime.");
+        return ExitCode::FAILURE;
+    };
+    match runtime.block_on(serve()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve() -> Result<(), &'static str> {
+    const ADDRESS_ERROR: &str =
+        "Provide an explicit loopback address and port (127.0.0.1 or [::1]).";
+    let mut args = env::args_os().skip(1);
+    let address: SocketAddr = args
+        .next()
+        .and_then(|arg| arg.into_string().ok())
+        .filter(|arg| {
+            matches!(arg.rsplit_once(':'), Some(("127.0.0.1" | "[::1]", _)))
+        })
+        .and_then(|arg| arg.parse().ok())
+        .ok_or(ADDRESS_ERROR)?;
+    if args.next().is_some() {
+        return Err(ADDRESS_ERROR);
+    }
+
+    let token = env::var("GRIMOIRE_CORE_TOKEN")
+        .ok()
+        .filter(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("Set GRIMOIRE_CORE_TOKEN to a 64-digit hexadecimal token.")?;
+    let retention = match env::var("GRIMOIRE_CORE_EVENT_RETENTION") {
+        Err(env::VarError::NotPresent) => Some(1024),
+        value => value
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value > 0),
+    }
+    .ok_or("Set GRIMOIRE_CORE_EVENT_RETENTION to a positive integer.")?;
+    let backend_mode = optional_env("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND")?;
+    let delivery_faults = optional_env("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS")?;
+    let backends = delivery::Backends::configure(backend_mode.as_deref(), delivery_faults.as_deref())
+        .ok_or("Invalid fixture delivery backend configuration.")?;
+    let db_path = database_path::fixture_path().ok_or(
+        "Set GRIMOIRE_CORE_DB_PATH to a safe absolute file path directly in LOCALAPPDATA/Grimoire-next-dev/db.",
+    )?;
+    let listener = bind_loopback(address)
+        .await
+        .map_err(|_| "Could not bind the loopback listener.")?;
+    let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
+    let (shutdown_signal, mut shutdown_listener) = watch::channel(false);
+    let state = Arc::new(AppState {
+        token,
+        runs,
+        processes: ProcessRegistry::new(),
+        providers: provider::ProviderRegistry::with_defaults(),
+        run_cancels: provider_http::ActiveRunCancels::new(),
+        delivery_backend: backends.selected(),
+        shutdown: shutdown_signal,
+    });
+    let app = Router::new()
+        .route(
+            "/health/live",
+            get(|| async { Json(Health { status: "live" }) }),
+        )
+        .route(
+            "/health/ready",
+            get(|| async { Json(Health { status: "ready" }) }),
+        )
+        .route("/fixtures/thread-run", post(create_thread_run))
+        .route("/fixtures/runs/{id}/advance", post(advance_run))
+        .route("/fixtures/processes", post(spawn_synthetic_process))
+        .route(
+            "/fixtures/processes/{id}/cancel",
+            post(cancel_synthetic_process),
+        )
+        .route("/fixtures/diagnostics/handles", get(handle_diagnostics))
+        .route("/runs/{id}", get(read_run))
+        .route("/snapshot", get(snapshot))
+        .route("/events", get(catch_up))
+        .route("/events/stream", get(stream_events))
+        .route("/admin/shutdown", post(shutdown))
+        .merge(provider_http::routes())
+        .merge(workflow_http::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .with_state(state.clone());
+
+    let bound = listener
+        .local_addr()
+        .map_err(|_| "Could not read the listener address.")?;
+    println!("{bound}");
+    let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
+        })
+        .await;
+    state.shutdown.send_replace(true);
+    let worker_result = worker.await;
+    let shutdown_state = state.clone();
+    let _ = tokio::task::spawn_blocking(move || shutdown_state.processes.shutdown_all()).await;
+    worker_result.map_err(|_| "Core delivery worker failed.")??;
+    result.map_err(|_| "Core listener failed.")
+}
+
+fn optional_env(name: &str) -> Result<Option<String>, &'static str> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("Invalid fixture delivery backend configuration."),
+    }
+}
+
+async fn reconcile_deliveries(
+    state: Arc<AppState>,
+    mut backends: delivery::Backends,
+) -> Result<(), &'static str> {
+    let mut stopping = state.shutdown.subscribe();
+    let mut interval = tokio::time::interval(Duration::from_millis(250));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => return Ok(()),
+            _ = interval.tick() => {}
+        }
+        let worker_state = state.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let outcome = worker_state.runs.reconcile(&mut backends);
+            (backends, outcome)
+        }).await;
+        let Ok((returned, outcome)) = result else {
+            state.shutdown.send_replace(true);
+            return Err("Core delivery worker failed.");
+        };
+        backends = returned;
+        if outcome.is_err() {
+            eprintln!("Could not reconcile fixture deliveries. Retrying.");
+        }
+    }
+}
+
+async fn bind_loopback(address: SocketAddr) -> io::Result<TcpListener> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use tokio::net::TcpSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            SO_EXCLUSIVEADDRUSE, SOCKET_ERROR, SOL_SOCKET, WSAGetLastError, setsockopt,
+        };
+
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        let enabled = 1i32;
+        // Windows permits overlapping binds with address reuse unless this socket is exclusive.
+        // The socket and the integer option value stay live for the duration of setsockopt.
+        let result = unsafe {
+            setsockopt(
+                socket.as_raw_socket() as usize,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                (&enabled as *const i32).cast(),
+                size_of::<i32>() as i32,
+            )
+        };
+        if result == SOCKET_ERROR {
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        socket.bind(address)?;
+        socket.listen(1024)
+    }
+    #[cfg(not(windows))]
+    TcpListener::bind(address).await
+}
+
+async fn shutdown(State(state): State<Arc<AppState>>) -> Json<Health> {
+    state.shutdown.send_replace(true);
+    Json(Health {
+        status: "shutting_down",
+    })
+}
+
+async fn authenticate(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !has_token(request.headers(), &state.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(next.run(request).await)
+}
+
+fn has_token(headers: &HeaderMap, expected: &str) -> bool {
+    let values = headers.get_all(header::AUTHORIZATION);
+    let mut values = values.iter();
+    let Some((scheme, token)) = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+    else {
+        return false;
+    };
+    if values.next().is_some()
+        || !scheme.eq_ignore_ascii_case("Bearer")
+        || token.len() != expected.len()
+    {
+        return false;
+    }
+    // Compare all bytes of a same-length token before deciding whether it matches.
+    let mut difference = 0;
+    for (actual, expected) in token.bytes().zip(expected.bytes()) {
+        difference |= black_box(actual ^ expected);
+    }
+    difference == 0
+}
+
+async fn create_thread_run(
+    State(state): State<Arc<AppState>>,
+) -> Result<(StatusCode, Json<ThreadRun>), StatusCode> {
+    let (created, fixture) = database_call(move || state.runs.create_fixture()).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(fixture)))
+}
+
+async fn read_run(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ThreadRun>, StatusCode> {
+    database_call(move || state.runs.get(&id))
+        .await?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn advance_run(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<RunState>, StatusCode> {
+    database_call(move || state.runs.advance(&id))
+        .await?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn spawn_synthetic_process(
+    State(state): State<Arc<AppState>>,
+) -> Result<(StatusCode, Json<SpawnedProcess>), StatusCode> {
+    let spawned = tokio::task::spawn_blocking(move || state.processes.spawn_synthetic())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(spawned)))
+}
+
+async fn cancel_synthetic_process(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<CancelledProcess>, StatusCode> {
+    tokio::task::spawn_blocking(move || state.processes.cancel(&id))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn handle_diagnostics(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<HandleDiagnostics>, StatusCode> {
+    state
+        .processes
+        .diagnostics()
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn snapshot(State(state): State<Arc<AppState>>) -> Result<Json<Snapshot>, StatusCode> {
+    database_call(move || state.runs.snapshot()).await.map(Json)
+}
+
+async fn catch_up(
+    State(state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<CatchUp>, Response> {
+    let cursor = query_cursor(query.as_deref()).map_err(IntoResponse::into_response)?;
+    replay(state, cursor).await.map(Json)
+}
+
+async fn stream_events(
+    State(state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    // Browsers keep the original URL on reconnect and send their newer cursor as a header.
+    let cursor = match headers.get("last-event-id") {
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .ok_or(StatusCode::BAD_REQUEST),
+        None => query_cursor(query.as_deref()),
+    }
+    .map_err(IntoResponse::into_response)?;
+
+    // Register first, so commits concurrent with the replay query are visible in one or both sources.
+    let live = state.runs.subscribe();
+    let stopping = state.shutdown.subscribe();
+    let replay = replay(state, cursor).await?.events.into_iter();
+    let stream = futures_util::stream::unfold(
+        (replay, live, stopping, cursor),
+        |(mut replay, mut live, mut stopping, last_sent_seq)| async move {
+            let event = match replay.next() {
+                Some(event) => event,
+                None => loop {
+                    let event = tokio::select! {
+                        biased;
+                        _ = stopping.wait_for(|stopping| *stopping) => return None,
+                        event = live.recv() => event.ok()?,
+                    };
+                    if event.seq > last_sent_seq {
+                        break event;
+                    }
+                },
+            };
+            let frame = Event::default()
+                .id(event.seq.to_string())
+                .event(&event.event_type)
+                .json_data(&event)
+                .ok()?;
+            Some((Ok::<_, Infallible>(frame), (replay, live, stopping, event.seq)))
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+}
+
+fn query_cursor(query: Option<&str>) -> Result<u64, StatusCode> {
+    let mut cursors = query.unwrap_or_default().split('&').filter_map(|part| {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        (key == "cursor").then_some(value)
+    });
+    let cursor = cursors.next().unwrap_or("0");
+    if cursors.next().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    cursor.parse().map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn replay(state: Arc<AppState>, cursor: u64) -> Result<CatchUp, Response> {
+    database_call(move || state.runs.catch_up(cursor))
+        .await
+        .map_err(IntoResponse::into_response)?
+        .map_err(|error| (StatusCode::GONE, Json(error)).into_response())
+}
+
+async fn database_call<T: Send + 'static>(
+    call: impl FnOnce() -> rusqlite::Result<T> + Send + 'static,
+) -> Result<T, StatusCode> {
+    tokio::task::spawn_blocking(call)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}

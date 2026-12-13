@@ -1,0 +1,302 @@
+use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
+use crate::provider::{ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::runs::{RunState, Thread, ThreadRun};
+use crate::{AppState, workflow};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub(crate) struct ActiveRunCancels {
+    flags: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+}
+
+impl ActiveRunCancels {
+    pub(crate) fn new() -> Self {
+        Self {
+            flags: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn register(&self, run_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut flags = self.flags.lock().unwrap_or_else(|poison| poison.into_inner());
+        flags.insert(run_id.to_owned(), flag.clone());
+        flag
+    }
+
+    fn mark_cancelled(&self, run_id: &str) {
+        let flags = self.flags.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(flag) = flags.get(run_id) {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    fn unregister(&self, run_id: &str) {
+        let mut flags = self.flags.lock().unwrap_or_else(|poison| poison.into_inner());
+        flags.remove(run_id);
+    }
+}
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/threads", post(create_thread))
+        .route("/threads/{id}/runs", post(start_run))
+        .route("/runs/{id}/cancel", post(cancel_run))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateThreadRequest {
+    thread_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartRunRequest {
+    operation_id: String,
+    provider_id: String,
+    prompt: String,
+    resume_session_id: Option<String>,
+    permission_mode: Option<String>,
+}
+
+async fn create_thread(
+    State(state): State<Arc<AppState>>,
+    body: String,
+) -> Result<(StatusCode, Json<Thread>), StatusCode> {
+    let thread_id = if body.trim().is_empty() {
+        None
+    } else {
+        let req: CreateThreadRequest =
+            serde_json::from_str(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+        req.thread_id
+    };
+    if let Some(ref id) = thread_id {
+        check_identifier(&state, id)?;
+    }
+    let thread = tokio::task::spawn_blocking(move || state.runs.create_thread(thread_id.as_deref()))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(map_workflow_error)?;
+    Ok((StatusCode::CREATED, Json(thread)))
+}
+
+async fn start_run(
+    State(state): State<Arc<AppState>>,
+    Path(thread_id): Path<String>,
+    input: Result<Json<StartRunRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ThreadRun>), Response> {
+    let req = match input {
+        Ok(Json(req)) => req,
+        Err(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
+    };
+
+    check_identifier(&state, &req.operation_id).map_err(IntoResponse::into_response)?;
+    check_identifier(&state, &req.provider_id).map_err(IntoResponse::into_response)?;
+    check_prompt(&state, &req.prompt).map_err(IntoResponse::into_response)?;
+    if let Some(ref session_id) = req.resume_session_id {
+        if session_id.is_empty()
+            || session_id.len() > 256
+            || session_id.contains(&state.token)
+            || !session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        }
+    }
+
+    let (adapter, permission_mode) = state
+        .providers
+        .resolve_and_validate(
+            &req.provider_id,
+            req.permission_mode.as_deref(),
+            req.resume_session_id.as_deref(),
+        )
+        .map_err(|rejection| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": rejection.code,
+                    "message": rejection.message,
+                })),
+            )
+                .into_response()
+        })?;
+
+    let db_state = state.clone();
+    let db_thread_id = thread_id.clone();
+    let db_operation_id = req.operation_id.clone();
+    let db_provider_id = req.provider_id.clone();
+    let mode_str = permission_mode.as_str();
+    let (created, thread_run) = tokio::task::spawn_blocking(move || {
+        db_state.runs.create_provider_run(
+            &db_thread_id,
+            &db_operation_id,
+            &db_provider_id,
+            mode_str,
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map_err(|err| map_workflow_error(err).into_response())?;
+
+    if !created {
+        return Ok((StatusCode::OK, Json(thread_run)));
+    }
+
+    let run_id = thread_run.run.id.clone();
+    let cancel_flag = state.run_cancels.register(&run_id);
+    let exec_state = state.clone();
+    let provider_id = req.provider_id.clone();
+    let provider_request = ProviderRunRequest {
+        run_id: run_id.clone(),
+        thread_id,
+        prompt: req.prompt,
+        resume_session_id: req.resume_session_id,
+        permission_mode,
+    };
+
+    std::thread::spawn(move || {
+        let sink = CoreProviderSink {
+            state: exec_state.clone(),
+            run_id: run_id.clone(),
+            provider_id,
+            cancel_flag,
+        };
+        adapter.execute(provider_request, &sink);
+        exec_state.processes.unregister_run_process(&run_id);
+        exec_state.run_cancels.unregister(&run_id);
+    });
+
+    Ok((StatusCode::CREATED, Json(thread_run)))
+}
+
+async fn cancel_run(
+    State(state): State<Arc<AppState>>,
+    Path(run_id): Path<String>,
+) -> Result<Json<RunState>, StatusCode> {
+    state.run_cancels.mark_cancelled(&run_id);
+    let cancel_state = state.clone();
+    let id = run_id.clone();
+    let run_state = tokio::task::spawn_blocking(move || {
+        cancel_state.processes.cancel_run_process(&id);
+        cancel_state.runs.cancel_run(&id)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(map_workflow_error)?;
+    Ok(Json(run_state))
+}
+
+struct CoreProviderSink {
+    state: Arc<AppState>,
+    run_id: String,
+    provider_id: String,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl ProviderSink for CoreProviderSink {
+    fn on_process_started(&self, control: Arc<OwnedProcessControl>) {
+        if self.is_cancelled() {
+            control.terminate_and_reap(TERMINATE_TIMEOUT);
+            return;
+        }
+        let pid = control.pid();
+        self.state
+            .processes
+            .register_run_process(&self.run_id, control.clone());
+        // Re-check after registration in case cancel raced right before register_run_process.
+        if self.is_cancelled() {
+            self.state.processes.unregister_run_process(&self.run_id);
+            control.terminate_and_reap(TERMINATE_TIMEOUT);
+            return;
+        }
+        let _ = self
+            .state
+            .runs
+            .mark_run_running(&self.run_id, &self.provider_id, pid);
+    }
+
+    fn on_event(&self, event: ProviderEvent) {
+        if self.is_cancelled() {
+            return;
+        }
+        match event {
+            ProviderEvent::SessionBound { session_id } => {
+                let _ = self
+                    .state
+                    .runs
+                    .bind_run_session(&self.run_id, &self.provider_id, &session_id);
+            }
+            ProviderEvent::Delta { text } => {
+                if !text.contains(&self.state.token) {
+                    let _ = self.state.runs.append_run_delta(&self.run_id, &text);
+                }
+            }
+            ProviderEvent::Completed { session_id, output } => {
+                let safe_output = if output.contains(&self.state.token) {
+                    "[redacted]".to_owned()
+                } else {
+                    output
+                };
+                let _ = self.state.runs.complete_provider_run(
+                    &self.run_id,
+                    session_id.as_deref(),
+                    &safe_output,
+                );
+            }
+            ProviderEvent::Failed { kind, message } => {
+                let safe_message = if message.contains(&self.state.token) {
+                    "Provider run failed.".to_owned()
+                } else {
+                    message
+                };
+                let _ = self
+                    .state
+                    .runs
+                    .fail_provider_run(&self.run_id, kind.as_str(), &safe_message);
+            }
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::Acquire)
+    }
+}
+
+fn check_identifier(state: &AppState, value: &str) -> Result<(), StatusCode> {
+    if value.is_empty()
+        || value.len() > 128
+        || value.contains(&state.token)
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn check_prompt(state: &AppState, text: &str) -> Result<(), StatusCode> {
+    if text.trim().is_empty() || text.len() > 16384 || text.contains(&state.token) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+fn map_workflow_error(error: workflow::Error) -> StatusCode {
+    match error {
+        workflow::Error::NotFound => StatusCode::NOT_FOUND,
+        workflow::Error::Conflict => StatusCode::CONFLICT,
+        workflow::Error::Database => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}

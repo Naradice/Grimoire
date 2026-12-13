@@ -1,0 +1,879 @@
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::env;
+use std::io::{self, Write};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const SYNTHETIC_WORKER_ARG: &str = "--synthetic-worker";
+const SYNTHETIC_LEAF_ARG: &str = "--synthetic-leaf";
+pub(crate) const TERMINATE_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SpawnedProcess {
+    pub id: String,
+    pub child_pid: u32,
+    pub grandchild_pid: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CancelledProcess {
+    pub id: String,
+    pub status: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HandleDiagnostics {
+    pub handle_count: u32,
+    pub active_jobs: usize,
+}
+
+pub(crate) fn maybe_run_synthetic_mode() -> Option<ExitCode> {
+    let mut args = env::args_os().skip(1);
+    let first = args.next()?.into_string().ok()?;
+    if args.next().is_some() {
+        return None;
+    }
+    match first.as_str() {
+        SYNTHETIC_WORKER_ARG => Some(run_synthetic_worker()),
+        SYNTHETIC_LEAF_ARG => Some(run_synthetic_leaf()),
+        _ => None,
+    }
+}
+
+fn run_synthetic_worker() -> ExitCode {
+    if has_sensitive_core_env() {
+        eprintln!("Synthetic worker refused to run with Core secret environment variables.");
+        return ExitCode::FAILURE;
+    }
+    let Ok(exe) = env::current_exe() else {
+        return ExitCode::FAILURE;
+    };
+    let mut command = Command::new(exe);
+    command
+        .arg(SYNTHETIC_LEAF_ARG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    strip_core_env(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(mut leaf) = command.spawn() else {
+        return ExitCode::FAILURE;
+    };
+    let mut stdout = io::stdout().lock();
+    if writeln!(stdout, "{} {}", std::process::id(), leaf.id()).is_err() || stdout.flush().is_err() {
+        let _ = leaf.kill();
+        let _ = leaf.wait();
+        return ExitCode::FAILURE;
+    }
+    drop(stdout);
+    let _ = leaf.wait();
+    ExitCode::SUCCESS
+}
+
+fn run_synthetic_leaf() -> ExitCode {
+    if has_sensitive_core_env() {
+        return ExitCode::FAILURE;
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+pub(crate) fn has_sensitive_core_env() -> bool {
+    env::vars_os().any(|(key, _)| is_core_env_key(&key))
+}
+
+fn is_core_env_key(key: &std::ffi::OsStr) -> bool {
+    key.to_string_lossy()
+        .to_ascii_uppercase()
+        .starts_with("GRIMOIRE_CORE_")
+}
+
+fn strip_core_env(command: &mut Command) {
+    for (key, _) in env::vars_os() {
+        if is_core_env_key(&key) {
+            command.env_remove(&key);
+        }
+    }
+}
+
+pub(crate) struct ProcessRegistry {
+    inner: Mutex<RegistryState>,
+}
+
+struct RegistryState {
+    next_id: u64,
+    workers: BTreeMap<String, OwnedWorker>,
+    run_controls: BTreeMap<String, Arc<OwnedProcessControl>>,
+}
+
+impl ProcessRegistry {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Mutex::new(RegistryState {
+                next_id: 1,
+                workers: BTreeMap::new(),
+                run_controls: BTreeMap::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn register_run_process(&self, run_id: &str, control: Arc<OwnedProcessControl>) {
+        let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        state.run_controls.insert(run_id.to_owned(), control);
+    }
+
+    pub(crate) fn unregister_run_process(&self, run_id: &str) {
+        let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        state.run_controls.remove(run_id);
+    }
+
+    pub(crate) fn cancel_run_process(&self, run_id: &str) -> bool {
+        let control = {
+            let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+            state.run_controls.remove(run_id)
+        };
+        if let Some(control) = control {
+            control.terminate_and_reap(TERMINATE_TIMEOUT);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn spawn_synthetic(&self) -> io::Result<SpawnedProcess> {
+        let worker = OwnedWorker::spawn_synthetic()?;
+        let child_pid = worker.child_pid;
+        let grandchild_pid = worker.grandchild_pid;
+        let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        let id = format!("proc-{}", state.next_id);
+        state.next_id += 1;
+        state.workers.insert(id.clone(), worker);
+        Ok(SpawnedProcess {
+            id,
+            child_pid,
+            grandchild_pid,
+        })
+    }
+
+    pub(crate) fn cancel(&self, id: &str) -> Option<CancelledProcess> {
+        let mut worker = {
+            let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+            state.workers.remove(id)?
+        };
+        worker.terminate_and_reap(TERMINATE_TIMEOUT);
+        drop(worker);
+        Some(CancelledProcess {
+            id: id.to_owned(),
+            status: "cancelled",
+        })
+    }
+
+    pub(crate) fn shutdown_all(&self) {
+        let (workers, run_controls): (Vec<OwnedWorker>, Vec<Arc<OwnedProcessControl>>) = {
+            let mut state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+            (
+                std::mem::take(&mut state.workers).into_values().collect(),
+                std::mem::take(&mut state.run_controls).into_values().collect(),
+            )
+        };
+        for mut worker in workers {
+            worker.terminate_and_reap(TERMINATE_TIMEOUT);
+        }
+        for control in run_controls {
+            control.terminate_and_reap(TERMINATE_TIMEOUT);
+        }
+    }
+
+    pub(crate) fn diagnostics(&self) -> io::Result<HandleDiagnostics> {
+        let active_jobs = {
+            let state = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+            state.workers.len() + state.run_controls.len()
+        };
+        Ok(HandleDiagnostics {
+            handle_count: current_process_handle_count()?,
+            active_jobs,
+        })
+    }
+}
+
+impl Drop for ProcessRegistry {
+    fn drop(&mut self) {
+        self.shutdown_all();
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{SYNTHETIC_WORKER_ARG, TERMINATE_TIMEOUT, is_core_env_key};
+    use std::env;
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::io::{self, BufRead, BufReader};
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+        SetHandleInformation, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+        GetExitCodeProcess, GetProcessHandleCount, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+        ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+
+    struct OwnedHandle(HANDLE);
+
+    // SAFETY: Win32 kernel handles (Job, Process, Thread, Pipe) are process-wide and safe to move or close across threads.
+    unsafe impl Send for OwnedHandle {}
+    unsafe impl Sync for OwnedHandle {}
+
+    impl OwnedHandle {
+        fn new(raw: HANDLE) -> io::Result<Self> {
+            if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self(raw))
+            }
+        }
+
+        fn raw(&self) -> HANDLE {
+            self.0
+        }
+
+        fn into_raw(mut self) -> HANDLE {
+            let raw = self.0;
+            self.0 = null_mut();
+            raw
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = null_mut();
+            }
+        }
+    }
+
+    struct ProcThreadAttrList {
+        _storage: Vec<usize>,
+        ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+    }
+
+    impl ProcThreadAttrList {
+        fn with_handle_list(handles: &[HANDLE]) -> io::Result<Self> {
+            let mut size = 0usize;
+            unsafe {
+                InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+            }
+            if size == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let word_len = size.div_ceil(size_of::<usize>());
+            let mut storage = vec![0usize; word_len];
+            let ptr = storage.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+            let ok = unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &mut size) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let list = Self {
+                _storage: storage,
+                ptr,
+            };
+            let updated = unsafe {
+                UpdateProcThreadAttribute(
+                    list.ptr,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    handles.as_ptr().cast(),
+                    handles.len() * size_of::<HANDLE>(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if updated == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(list)
+        }
+
+        fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+            self.ptr
+        }
+    }
+
+    impl Drop for ProcThreadAttrList {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteProcThreadAttributeList(self.ptr);
+            }
+        }
+    }
+
+    struct OwnedJob {
+        handle: OwnedHandle,
+    }
+
+    impl OwnedJob {
+        fn new() -> io::Result<Self> {
+            let handle = OwnedHandle::new(unsafe { CreateJobObjectW(null(), null()) })?;
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    handle.raw(),
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { handle })
+        }
+
+        fn assign_process(&self, process: &OwnedHandle) -> io::Result<()> {
+            let ok = unsafe { AssignProcessToJobObject(self.handle.raw(), process.raw()) };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn active_processes(&self) -> Option<u32> {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle.raw(),
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    null_mut(),
+                )
+            };
+            (ok != 0).then_some(info.ActiveProcesses)
+        }
+
+        fn terminate_and_wait(&self, process: &OwnedHandle, timeout: Duration) {
+            unsafe {
+                TerminateJobObject(self.handle.raw(), 1);
+            }
+            let deadline = Instant::now() + timeout;
+            let wait_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            unsafe {
+                WaitForSingleObject(process.raw(), wait_ms);
+            }
+            while Instant::now() < deadline {
+                match self.active_processes() {
+                    Some(0) | None => break,
+                    Some(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        }
+    }
+
+    pub(crate) struct OwnedProcessControl {
+        child_pid: u32,
+        job: OwnedJob,
+        process: OwnedHandle,
+        terminated: AtomicBool,
+    }
+
+    impl OwnedProcessControl {
+        pub(crate) fn pid(&self) -> u32 {
+            self.child_pid
+        }
+
+        pub(crate) fn terminate_and_reap(&self, timeout: Duration) {
+            if !self.terminated.swap(true, Ordering::AcqRel) {
+                self.job.terminate_and_wait(&self.process, timeout);
+            }
+        }
+
+        pub(crate) fn wait_for_exit(&self, timeout: Duration) -> io::Result<Option<u32>> {
+            let wait_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            let waited = unsafe { WaitForSingleObject(self.process.raw(), wait_ms) };
+            if waited != WAIT_OBJECT_0 {
+                return Ok(None);
+            }
+            let mut exit_code = 0u32;
+            let ok = unsafe { GetExitCodeProcess(self.process.raw(), &mut exit_code) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if exit_code == STILL_ACTIVE as u32 {
+                Ok(None)
+            } else {
+                Ok(Some(exit_code))
+            }
+        }
+    }
+
+    impl Drop for OwnedProcessControl {
+        fn drop(&mut self) {
+            self.terminate_and_reap(TERMINATE_TIMEOUT);
+        }
+    }
+
+    pub(crate) struct OwnedStdioProcess {
+        pub(crate) control: Arc<OwnedProcessControl>,
+        pub(crate) stdin: File,
+        pub(crate) stdout: File,
+    }
+
+    pub(crate) fn spawn_owned_stdio_process(
+        exe: &Path,
+        args: &[String],
+    ) -> io::Result<OwnedStdioProcess> {
+        let job = OwnedJob::new()?;
+        let (stdin_read, stdin_write) = create_pipe_child_reads()?;
+        let (stdout_read, stdout_write) = create_pipe_child_writes()?;
+
+        let exe_wide = to_wide_null(exe.as_os_str());
+        let mut cmdline_wide = build_command_line_args(exe.as_os_str(), args);
+        let env_block = build_sanitized_env_block();
+
+        let inherit_handles = [stdin_read.raw(), stdout_write.raw()];
+        let attr_list = ProcThreadAttrList::with_handle_list(&inherit_handles)?;
+
+        let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
+        startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup_ex.StartupInfo.hStdInput = stdin_read.raw();
+        startup_ex.StartupInfo.hStdOutput = stdout_write.raw();
+        startup_ex.StartupInfo.hStdError = null_mut();
+        startup_ex.lpAttributeList = attr_list.as_ptr();
+
+        let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
+        let created = unsafe {
+            CreateProcessW(
+                exe_wide.as_ptr(),
+                cmdline_wide.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                env_block.as_ptr().cast(),
+                null(),
+                &startup_ex.StartupInfo,
+                &mut proc_info,
+            )
+        };
+        drop(attr_list);
+        // Close child-side pipe ends in parent immediately so EOF is observed if child exits early.
+        drop(stdin_read);
+        drop(stdout_write);
+        if created == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let process = OwnedHandle::new(proc_info.hProcess)?;
+        let thread = OwnedHandle::new(proc_info.hThread)?;
+        let child_pid = proc_info.dwProcessId;
+
+        if let Err(err) = job.assign_process(&process) {
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+                WaitForSingleObject(process.raw(), 2000);
+            }
+            return Err(err);
+        }
+
+        let prev_suspend = unsafe { ResumeThread(thread.raw()) };
+        drop(thread);
+        if prev_suspend == u32::MAX {
+            let err = io::Error::last_os_error();
+            job.terminate_and_wait(&process, TERMINATE_TIMEOUT);
+            return Err(err);
+        }
+
+        let stdin = unsafe { File::from_raw_handle(stdin_write.into_raw().cast()) };
+        let stdout = unsafe { File::from_raw_handle(stdout_read.into_raw().cast()) };
+        let control = Arc::new(OwnedProcessControl {
+            child_pid,
+            job,
+            process,
+            terminated: AtomicBool::new(false),
+        });
+        Ok(OwnedStdioProcess {
+            control,
+            stdin,
+            stdout,
+        })
+    }
+
+    pub(super) struct OwnedWorker {
+        pub(super) child_pid: u32,
+        pub(super) grandchild_pid: u32,
+        job: OwnedJob,
+        process: OwnedHandle,
+        terminated: bool,
+    }
+
+    impl OwnedWorker {
+        pub(super) fn spawn_synthetic() -> io::Result<Self> {
+            let job = OwnedJob::new()?;
+            let exe = env::current_exe()?;
+            let (read_pipe, write_pipe) = create_pipe_child_writes()?;
+
+            let exe_wide = to_wide_null(exe.as_os_str());
+            let mut cmdline_wide = build_command_line(exe.as_os_str(), SYNTHETIC_WORKER_ARG);
+            let env_block = build_sanitized_env_block();
+
+            let inherit_handles = [write_pipe.raw()];
+            let attr_list = ProcThreadAttrList::with_handle_list(&inherit_handles)?;
+
+            let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
+            startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup_ex.StartupInfo.hStdOutput = write_pipe.raw();
+            startup_ex.StartupInfo.hStdInput = null_mut();
+            startup_ex.StartupInfo.hStdError = null_mut();
+            startup_ex.lpAttributeList = attr_list.as_ptr();
+
+            let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
+            let created = unsafe {
+                CreateProcessW(
+                    exe_wide.as_ptr(),
+                    cmdline_wide.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    CREATE_SUSPENDED
+                        | CREATE_NO_WINDOW
+                        | CREATE_UNICODE_ENVIRONMENT
+                        | EXTENDED_STARTUPINFO_PRESENT,
+                    env_block.as_ptr().cast(),
+                    null(),
+                    &startup_ex.StartupInfo,
+                    &mut proc_info,
+                )
+            };
+            drop(attr_list);
+            // Close the parent's copy of the write end immediately so EOF is observed if the child exits early.
+            drop(write_pipe);
+            if created == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let process = OwnedHandle::new(proc_info.hProcess)?;
+            let thread = OwnedHandle::new(proc_info.hThread)?;
+            let child_pid = proc_info.dwProcessId;
+
+            if let Err(err) = job.assign_process(&process) {
+                unsafe {
+                    TerminateProcess(process.raw(), 1);
+                    WaitForSingleObject(process.raw(), 2000);
+                }
+                return Err(err);
+            }
+
+            let prev_suspend = unsafe { ResumeThread(thread.raw()) };
+            // Primary thread handle is no longer needed once resumed.
+            drop(thread);
+            if prev_suspend == u32::MAX {
+                let err = io::Error::last_os_error();
+                job.terminate_and_wait(&process, TERMINATE_TIMEOUT);
+                return Err(err);
+            }
+
+            // Ownership of read_pipe transfers to File, which closes the handle on drop.
+            let pipe_file = unsafe { File::from_raw_handle(read_pipe.into_raw().cast()) };
+            let mut line = String::new();
+            let read_result = BufReader::new(pipe_file).read_line(&mut line);
+            let grandchild_pid = match read_result.and_then(|_| parse_handshake(&line, child_pid)) {
+                Ok(pid) => pid,
+                Err(err) => {
+                    job.terminate_and_wait(&process, TERMINATE_TIMEOUT);
+                    return Err(err);
+                }
+            };
+
+            Ok(Self {
+                child_pid,
+                grandchild_pid,
+                job,
+                process,
+                terminated: false,
+            })
+        }
+
+        pub(super) fn terminate_and_reap(&mut self, timeout: Duration) {
+            if !self.terminated {
+                self.job.terminate_and_wait(&self.process, timeout);
+                self.terminated = true;
+            }
+        }
+    }
+
+    impl Drop for OwnedWorker {
+        fn drop(&mut self) {
+            self.terminate_and_reap(TERMINATE_TIMEOUT);
+        }
+    }
+
+    pub(super) fn current_process_handle_count() -> io::Result<u32> {
+        let mut count = 0u32;
+        let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(count)
+        }
+    }
+
+    fn create_pipe_child_writes() -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(),
+            bInheritHandle: 1,
+        };
+        let mut read_raw: HANDLE = null_mut();
+        let mut write_raw: HANDLE = null_mut();
+        let ok = unsafe { CreatePipe(&mut read_raw, &mut write_raw, &sa, 0) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read_handle = OwnedHandle::new(read_raw)?;
+        let write_handle = OwnedHandle::new(write_raw)?;
+        let no_inherit = unsafe {
+            SetHandleInformation(read_handle.raw(), HANDLE_FLAG_INHERIT, 0)
+        };
+        if no_inherit == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((read_handle, write_handle))
+    }
+
+    fn create_pipe_child_reads() -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(),
+            bInheritHandle: 1,
+        };
+        let mut read_raw: HANDLE = null_mut();
+        let mut write_raw: HANDLE = null_mut();
+        let ok = unsafe { CreatePipe(&mut read_raw, &mut write_raw, &sa, 0) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read_handle = OwnedHandle::new(read_raw)?;
+        let write_handle = OwnedHandle::new(write_raw)?;
+        let no_inherit = unsafe {
+            SetHandleInformation(write_handle.raw(), HANDLE_FLAG_INHERIT, 0)
+        };
+        if no_inherit == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((read_handle, write_handle))
+    }
+
+    fn to_wide_null(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(Some(0)).collect()
+    }
+
+    fn build_command_line(exe: &OsStr, arg: &str) -> Vec<u16> {
+        let mut wide = Vec::new();
+        wide.push(b'"' as u16);
+        wide.extend(exe.encode_wide());
+        wide.push(b'"' as u16);
+        wide.push(b' ' as u16);
+        wide.extend(arg.encode_utf16());
+        wide.push(0);
+        wide
+    }
+
+    fn build_command_line_args(exe: &OsStr, args: &[String]) -> Vec<u16> {
+        let mut wide = Vec::new();
+        wide.push(b'"' as u16);
+        wide.extend(exe.encode_wide());
+        wide.push(b'"' as u16);
+        for arg in args {
+            wide.push(b' ' as u16);
+            push_windows_arg(&mut wide, arg);
+        }
+        wide.push(0);
+        wide
+    }
+
+    fn push_windows_arg(buf: &mut Vec<u16>, arg: &str) {
+        let needs_quotes = arg.is_empty() || arg.chars().any(|c| c == ' ' || c == '\t' || c == '"');
+        if !needs_quotes {
+            buf.extend(arg.encode_utf16());
+            return;
+        }
+        buf.push(b'"' as u16);
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                for _ in 0..(backslashes * 2 + 1) {
+                    buf.push(b'\\' as u16);
+                }
+                buf.push(b'"' as u16);
+                backslashes = 0;
+            } else {
+                for _ in 0..backslashes {
+                    buf.push(b'\\' as u16);
+                }
+                backslashes = 0;
+                let mut tmp = [0u16; 2];
+                buf.extend_from_slice(ch.encode_utf16(&mut tmp));
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            buf.push(b'\\' as u16);
+        }
+        buf.push(b'"' as u16);
+    }
+
+    fn build_sanitized_env_block() -> Vec<u16> {
+        let mut entries: Vec<(Vec<u16>, Vec<u16>)> = env::vars_os()
+            .filter(|(key, _)| !is_core_env_key(key))
+            .map(|(key, val)| {
+                let sort_key: Vec<u16> = key
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .encode_utf16()
+                    .collect();
+                let mut pair: Vec<u16> = key.encode_wide().collect();
+                pair.push(b'=' as u16);
+                pair.extend(val.encode_wide());
+                pair.push(0);
+                (sort_key, pair)
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut block = Vec::new();
+        for (_, pair) in entries {
+            block.extend(pair);
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    fn parse_handshake(line: &str, expected_child_pid: u32) -> io::Result<u32> {
+        let mut parts = line.split_whitespace();
+        let child: u32 = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing child PID"))?;
+        let grandchild: u32 = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing grandchild PID"))?;
+        if parts.next().is_some() || child != expected_child_pid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected synthetic worker handshake",
+            ));
+        }
+        Ok(grandchild)
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    pub(crate) struct OwnedProcessControl;
+
+    impl OwnedProcessControl {
+        pub(crate) fn pid(&self) -> u32 {
+            0
+        }
+
+        pub(crate) fn terminate_and_reap(&self, _timeout: Duration) {}
+
+        pub(crate) fn wait_for_exit(&self, _timeout: Duration) -> io::Result<Option<u32>> {
+            Ok(None)
+        }
+    }
+
+    pub(crate) struct OwnedStdioProcess {
+        pub(crate) control: Arc<OwnedProcessControl>,
+        pub(crate) stdin: File,
+        pub(crate) stdout: File,
+    }
+
+    pub(crate) fn spawn_owned_stdio_process(
+        _exe: &Path,
+        _args: &[String],
+    ) -> io::Result<OwnedStdioProcess> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows Job Object ownership is only supported on Windows",
+        ))
+    }
+
+    pub(super) struct OwnedWorker {
+        pub(super) child_pid: u32,
+        pub(super) grandchild_pid: u32,
+    }
+
+    impl OwnedWorker {
+        pub(super) fn spawn_synthetic() -> io::Result<Self> {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Windows Job Object ownership is only supported on Windows",
+            ))
+        }
+
+        pub(super) fn terminate_and_reap(&mut self, _timeout: Duration) {}
+    }
+
+    pub(super) fn current_process_handle_count() -> io::Result<u32> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "GetProcessHandleCount is only supported on Windows",
+        ))
+    }
+}
+
+pub(crate) use platform::{OwnedProcessControl, spawn_owned_stdio_process};
+use platform::{OwnedWorker, current_process_handle_count};

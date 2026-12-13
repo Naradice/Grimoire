@@ -1,0 +1,144 @@
+use std::env;
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn fixture_path() -> Option<PathBuf> {
+    let path = PathBuf::from(env::var_os("GRIMOIRE_CORE_DB_PATH")?);
+    let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+    if !is_local_absolute(&path) || !is_local_absolute(&local_app_data) {
+        return None;
+    }
+
+    let directory = local_app_data.join("Grimoire-next-dev").join("db");
+    let parent = path.parent()?;
+    if parent.as_os_str() != directory.as_os_str() {
+        return None;
+    }
+
+    // Walk from the drive root so metadata lookup cannot traverse a junction or symlink.
+    let ancestors: Vec<_> = parent.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        let metadata = fs::symlink_metadata(ancestor).ok()?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return None;
+        }
+    }
+    if !matches_canonical_path(parent) || !is_safe_file(&path) {
+        return None;
+    }
+
+    // SQLite can open or remove these files during startup and recovery.
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if !is_safe_file(Path::new(&sidecar)) {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+fn is_safe_file(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            metadata.is_file()
+                && !is_link(&metadata)
+                && matches_canonical_path(path)
+                && has_one_link(path, &metadata)
+        }
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
+#[cfg(windows)]
+fn is_local_absolute(path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let [drive, b':', b'\\', ..] = path.as_bytes() else {
+        return false;
+    };
+    drive.is_ascii_alphabetic()
+        && (path.len() == 3 || path[3..].split('\\').all(is_windows_component))
+}
+
+#[cfg(windows)]
+fn is_windows_component(component: &str) -> bool {
+    if component.is_empty()
+        || component.ends_with(['.', ' '])
+        || component.chars().any(|ch| {
+            ch <= '\u{1f}' || matches!(ch, '/' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+        })
+    {
+        return false;
+    }
+    let stem = component.split('.').next().unwrap().trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(suffix.as_bytes(), [b'0'..=b'9']) || matches!(suffix, "¹" | "²" | "³")
+            })
+}
+
+#[cfg(unix)]
+fn is_local_absolute(path: &Path) -> bool {
+    path.is_absolute() && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+}
+
+fn matches_canonical_path(path: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|canonical| {
+        #[cfg(windows)]
+        return canonical
+            .to_str()
+            .and_then(|path| path.strip_prefix(r"\\?\"))
+            .zip(path.to_str())
+            .is_some_and(|(canonical, path)| canonical.eq_ignore_ascii_case(path));
+        #[cfg(unix)]
+        return canonical.as_os_str() == path.as_os_str();
+    })
+}
+
+#[cfg(windows)]
+fn is_link(metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(unix)]
+fn is_link(metadata: &Metadata) -> bool {
+    metadata.is_symlink()
+}
+
+#[cfg(windows)]
+fn has_one_link(path: &Path, _: &Metadata) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    let Ok(file) = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The live handle and initialized output buffer are valid for the duration of this call.
+    let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    result != 0 && info.nNumberOfLinks == 1 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+#[cfg(unix)]
+fn has_one_link(_: &Path, metadata: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.nlink() == 1
+}

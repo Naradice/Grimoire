@@ -1,0 +1,631 @@
+use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
+use crate::{delivery, workflow};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::json;
+use std::path::Path;
+use std::sync::Mutex;
+use tokio::sync::broadcast;
+
+const THREAD_ID: &str = "synthetic-thread";
+const RUN_ID: &str = "synthetic-run";
+const STAGES: [&str; 7] = [
+    "queued",
+    "starting",
+    "running",
+    "waiting_child",
+    "waiting_human",
+    "finalizing",
+    "completed",
+];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Thread {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_thread_id: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Run {
+    pub id: String,
+    pub thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadRun {
+    pub thread: Thread,
+    pub run: Run,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RunState {
+    #[serde(flatten)]
+    pub run: Run,
+    pub status: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Snapshot {
+    threads: Vec<Thread>,
+    runs: Vec<RunState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inbox: Vec<workflow::Question>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deliveries: Vec<delivery::Intent>,
+    #[serde(flatten)]
+    window: EventWindow,
+}
+
+pub(crate) struct Runs {
+    pub(crate) connection: Mutex<Connection>,
+    retention: i64,
+    committed: broadcast::Sender<DurableEvent>,
+}
+
+impl Runs {
+    pub(crate) fn open(path: &Path, retention: i64) -> rusqlite::Result<Self> {
+        let mut connection =
+            Connection::open_with_flags(path, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS threads (
+                id TEXT PRIMARY KEY NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY NOT NULL,
+                thread_id TEXT NOT NULL REFERENCES threads(id),
+                status TEXT NOT NULL DEFAULT 'queued'
+            );",
+        )?;
+        for (column, ddl) in [
+            ("status", "ALTER TABLE runs ADD COLUMN status TEXT NOT NULL DEFAULT 'queued'"),
+            ("provider_id", "ALTER TABLE runs ADD COLUMN provider_id TEXT"),
+            ("session_id", "ALTER TABLE runs ADD COLUMN session_id TEXT"),
+            ("permission_mode", "ALTER TABLE runs ADD COLUMN permission_mode TEXT"),
+            ("error_message", "ALTER TABLE runs ADD COLUMN error_message TEXT"),
+            ("output_text", "ALTER TABLE runs ADD COLUMN output_text TEXT"),
+        ] {
+            let exists = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !exists {
+                transaction.execute(ddl, [])?;
+            }
+        }
+        workflow::initialize(&transaction)?;
+        delivery::initialize(&transaction)?;
+        events::initialize(&transaction)?;
+        events::prune(&transaction, retention)?;
+        transaction.commit()?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            retention,
+            committed: broadcast::channel(512).0,
+        })
+    }
+
+    pub(crate) fn create_fixture(&self) -> rusqlite::Result<(bool, ThreadRun)> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO threads (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
+            [THREAD_ID],
+        )?;
+        let created = transaction.execute(
+            "INSERT INTO runs (id, thread_id) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
+            [RUN_ID, THREAD_ID],
+        )? == 1;
+        let fixture = read_run(&transaction, RUN_ID)?;
+        if created {
+            self.commit_event(transaction, "thread_run_created", &fixture.run, STAGES[0])?;
+        } else {
+            transaction.commit()?;
+        }
+        Ok((created, fixture))
+    }
+
+    pub(crate) fn advance(&self, id: &str) -> rusqlite::Result<Option<RunState>> {
+        if id != RUN_ID {
+            return Ok(None);
+        }
+        self.advance_run(id, None)
+    }
+
+    pub(crate) fn advance_child(&self, parent: &str, id: &str) -> rusqlite::Result<Option<RunState>> {
+        self.advance_run(id, Some(parent))
+    }
+
+    fn advance_run(&self, id: &str, parent: Option<&str>) -> rusqlite::Result<Option<RunState>> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = transaction
+            .query_row(
+                "SELECT runs.id, thread_id, status FROM runs JOIN threads ON threads.id = thread_id
+                 WHERE runs.id = ?1 AND parent_thread_id IS ?2",
+                params![id, parent],
+                read_run_state,
+            )
+            .optional()?;
+        let Some(mut state) = state else {
+            return Ok(None);
+        };
+        let index = STAGES
+            .iter()
+            .position(|stage| *stage == state.status)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        // The scoped completion command owns the child's final transition and notification.
+        if let Some(next) = STAGES.get(index + 1).filter(|next| parent.is_none() || **next != "completed") {
+            transaction.execute(
+                "UPDATE runs SET status = ?1 WHERE id = ?2",
+                params![next, id],
+            )?;
+            self.commit_event(transaction, "run_status_changed", &state.run, next)?;
+            state.status = (*next).to_owned();
+        } else {
+            transaction.commit()?;
+        }
+        Ok(Some(state))
+    }
+
+    pub(crate) fn commit_event(
+        &self,
+        transaction: Transaction<'_>,
+        event_type: &str,
+        run: &Run,
+        status: &str,
+    ) -> rusqlite::Result<()> {
+        let event = events::append(
+            &transaction,
+            event_type,
+            &run.thread_id,
+            &run.id,
+            json!({ "status": status }),
+        )?;
+        self.commit_with_event(transaction, event)
+    }
+
+    pub(crate) fn commit_with_event(
+        &self,
+        transaction: Transaction<'_>,
+        event: DurableEvent,
+    ) -> rusqlite::Result<()> {
+        events::prune(&transaction, self.retention)?;
+        transaction.commit()?;
+        // The connection lock is still held, so concurrent commits publish in sequence order.
+        let _ = self.committed.send(event);
+        Ok(())
+    }
+
+    pub(crate) fn snapshot(&self) -> rusqlite::Result<Snapshot> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        let threads = transaction
+            .prepare("SELECT id, parent_thread_id FROM threads ORDER BY id")?
+            .query_map([], |row| Ok(Thread { id: row.get(0)?, parent_thread_id: row.get(1)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        let runs = transaction
+            .prepare(
+                "SELECT id, thread_id, status, provider_id, session_id, permission_mode, error_message, output_text
+                FROM runs ORDER BY id",
+            )?
+            .query_map([], read_full_run_state)?
+            .collect::<rusqlite::Result<_>>()?;
+        let window = events::window(&transaction)?;
+        let inbox = workflow::questions(&transaction, None)?;
+        let deliveries = delivery::for_scope(&transaction, None)?;
+        transaction.commit()?;
+        Ok(Snapshot {
+            threads,
+            runs,
+            inbox,
+            deliveries,
+            window,
+        })
+    }
+
+    pub(crate) fn catch_up(&self, cursor: u64) -> rusqlite::Result<Result<CatchUp, ResyncRequired>> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        let result = events::after(&transaction, cursor)?;
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<DurableEvent> {
+        self.committed.subscribe()
+    }
+
+    pub(crate) fn get(&self, id: &str) -> rusqlite::Result<Option<ThreadRun>> {
+        let connection = self.connection.lock().unwrap();
+        read_run(&connection, id).optional()
+    }
+
+    pub(crate) fn create_thread(&self, requested_id: Option<&str>) -> workflow::Result<Thread> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = match requested_id {
+            Some(id) => {
+                let inserted = transaction.execute(
+                    "INSERT INTO threads (id) VALUES (?1) ON CONFLICT(id) DO NOTHING",
+                    [id],
+                )?;
+                if inserted == 0 {
+                    return Err(workflow::Error::Conflict);
+                }
+                id.to_owned()
+            }
+            None => transaction.query_row(
+                "INSERT INTO threads (id) VALUES ('thread-' || lower(hex(randomblob(16)))) RETURNING id",
+                [],
+                |row| row.get(0),
+            )?,
+        };
+        transaction.commit()?;
+        Ok(Thread {
+            id,
+            parent_thread_id: None,
+        })
+    }
+
+    pub(crate) fn create_provider_run(
+        &self,
+        thread_id: &str,
+        operation_id: &str,
+        provider_id: &str,
+        permission_mode: &str,
+    ) -> workflow::Result<(bool, ThreadRun)> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_exists: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+            [thread_id],
+            |row| row.get(0),
+        )?;
+        if !thread_exists {
+            return Err(workflow::Error::NotFound);
+        }
+
+        let existing_op: Option<(String, String, String)> = transaction
+            .query_row(
+                "SELECT action, scope, subject_id FROM workflow_operations WHERE operation_id = ?1",
+                [operation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((action, scope, subject_id)) = existing_op {
+            if action == "start_run" && scope == thread_id {
+                let existing = read_run(&transaction, &subject_id)?;
+                transaction.commit()?;
+                return Ok((false, existing));
+            }
+            return Err(workflow::Error::Conflict);
+        }
+
+        let run_id: String = transaction.query_row(
+            "INSERT INTO runs (id, thread_id, status, provider_id, permission_mode)
+             VALUES ('run-' || lower(hex(randomblob(16))), ?1, 'queued', ?2, ?3)
+             RETURNING id",
+            params![thread_id, provider_id, permission_mode],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "INSERT INTO workflow_operations (operation_id, action, scope, subject_id)
+             VALUES (?1, 'start_run', ?2, ?3)",
+            params![operation_id, thread_id, run_id],
+        )?;
+        let created = read_run(&transaction, &run_id)?;
+        let event = events::append(
+            &transaction,
+            "run_created",
+            thread_id,
+            &run_id,
+            json!({
+                "status": "queued",
+                "providerId": provider_id,
+                "permissionMode": permission_mode,
+            }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok((true, created))
+    }
+
+    pub(crate) fn mark_run_running(
+        &self,
+        run_id: &str,
+        provider_id: &str,
+        pid: u32,
+    ) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_id: Option<String> = transaction
+            .query_row(
+                "SELECT thread_id FROM runs WHERE id = ?1 AND status = 'queued'",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(thread_id) = thread_id else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "UPDATE runs SET status = 'running' WHERE id = ?1 AND status = 'queued'",
+            [run_id],
+        )?;
+        let event = events::append(
+            &transaction,
+            "run_status_changed",
+            &thread_id,
+            run_id,
+            json!({
+                "status": "running",
+                "providerId": provider_id,
+                "pid": pid,
+            }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(true)
+    }
+
+    pub(crate) fn bind_run_session(
+        &self,
+        run_id: &str,
+        provider_id: &str,
+        session_id: &str,
+    ) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_id: Option<String> = transaction
+            .query_row(
+                "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(thread_id) = thread_id else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "UPDATE runs SET session_id = ?1 WHERE id = ?2",
+            params![session_id, run_id],
+        )?;
+        let event = events::append(
+            &transaction,
+            "run_session_bound",
+            &thread_id,
+            run_id,
+            json!({
+                "providerId": provider_id,
+                "sessionId": session_id,
+            }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(true)
+    }
+
+    pub(crate) fn append_run_delta(&self, run_id: &str, delta: &str) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_id: Option<String> = transaction
+            .query_row(
+                "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(thread_id) = thread_id else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "UPDATE runs SET output_text = COALESCE(output_text, '') || ?1 WHERE id = ?2",
+            params![delta, run_id],
+        )?;
+        let event = events::append(
+            &transaction,
+            "run_output_delta",
+            &thread_id,
+            run_id,
+            json!({ "delta": delta }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(true)
+    }
+
+    pub(crate) fn complete_provider_run(
+        &self,
+        run_id: &str,
+        session_id: Option<&str>,
+        output: &str,
+    ) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_id: Option<String> = transaction
+            .query_row(
+                "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(thread_id) = thread_id else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "UPDATE runs SET status = 'completed', session_id = COALESCE(?1, session_id), output_text = ?2
+             WHERE id = ?3 AND status NOT IN ('completed', 'cancelled', 'failed')",
+            params![session_id, output, run_id],
+        )?;
+        let event = events::append(
+            &transaction,
+            "run_status_changed",
+            &thread_id,
+            run_id,
+            json!({
+                "status": "completed",
+                "sessionId": session_id,
+                "output": output,
+            }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(true)
+    }
+
+    pub(crate) fn fail_provider_run(
+        &self,
+        run_id: &str,
+        kind: &str,
+        message: &str,
+    ) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let thread_id: Option<String> = transaction
+            .query_row(
+                "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(thread_id) = thread_id else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "UPDATE runs SET status = 'failed', error_message = ?1
+             WHERE id = ?2 AND status NOT IN ('completed', 'cancelled', 'failed')",
+            params![message, run_id],
+        )?;
+        let event = events::append(
+            &transaction,
+            "run_status_changed",
+            &thread_id,
+            run_id,
+            json!({
+                "status": "failed",
+                "failureKind": kind,
+                "error": message,
+            }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(true)
+    }
+
+    pub(crate) fn cancel_run(&self, run_id: &str) -> workflow::Result<RunState> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut state = transaction
+            .query_row(
+                "SELECT id, thread_id, status, provider_id, session_id, permission_mode, error_message, output_text
+                 FROM runs WHERE id = ?1",
+                [run_id],
+                read_full_run_state,
+            )
+            .optional()?
+            .ok_or(workflow::Error::NotFound)?;
+
+        if state.status == "cancelled" {
+            transaction.commit()?;
+            return Ok(state);
+        }
+        if state.status == "completed" || state.status == "failed" {
+            return Err(workflow::Error::Conflict);
+        }
+
+        transaction.execute(
+            "UPDATE runs SET status = 'cancelled' WHERE id = ?1",
+            [run_id],
+        )?;
+        state.status = "cancelled".to_owned();
+        let event = events::append(
+            &transaction,
+            "run_status_changed",
+            &state.run.thread_id,
+            run_id,
+            json!({ "status": "cancelled" }),
+        )?;
+        self.commit_with_event(transaction, event)?;
+        Ok(state)
+    }
+}
+
+pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
+    Ok(RunState {
+        run: Run {
+            id: row.get(0)?,
+            thread_id: row.get(1)?,
+            provider_id: None,
+            session_id: None,
+            permission_mode: None,
+            error_message: None,
+            output_text: None,
+        },
+        status: row.get(2)?,
+    })
+}
+
+fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
+    Ok(RunState {
+        run: Run {
+            id: row.get(0)?,
+            thread_id: row.get(1)?,
+            provider_id: row.get(3)?,
+            session_id: row.get(4)?,
+            permission_mode: row.get(5)?,
+            error_message: row.get(6)?,
+            output_text: row.get(7)?,
+        },
+        status: row.get(2)?,
+    })
+}
+
+pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<ThreadRun> {
+    connection.query_row(
+        "SELECT threads.id, runs.id, runs.thread_id, threads.parent_thread_id,
+                runs.status, runs.provider_id, runs.session_id, runs.permission_mode,
+                runs.error_message, runs.output_text
+        FROM runs JOIN threads ON threads.id = runs.thread_id
+        WHERE runs.id = ?1",
+        [id],
+        |row| {
+            let status: String = row.get(4)?;
+            let provider_id: Option<String> = row.get(5)?;
+            let expose_status = provider_id.is_some().then_some(status);
+            Ok(ThreadRun {
+                thread: Thread {
+                    id: row.get(0)?,
+                    parent_thread_id: row.get(3)?,
+                },
+                run: Run {
+                    id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    provider_id,
+                    session_id: row.get(6)?,
+                    permission_mode: row.get(7)?,
+                    error_message: row.get(8)?,
+                    output_text: row.get(9)?,
+                },
+                status: expose_status,
+            })
+        },
+    )
+}

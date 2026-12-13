@@ -1,0 +1,529 @@
+import type {
+  CoreDurableEvent,
+  CoreSnapshot,
+} from '@/core/next';
+import {
+  CoreClientSession,
+  CoreEventStreamClient,
+  CoreHttpClient,
+  CoreHttpError,
+  SseFrameParser,
+  validateCoreToken,
+  validateLoopbackBaseUrl,
+} from '@/core/next';
+
+const TEST_TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function createControlledSseResponse(options?: {
+  onCancel?: () => void;
+}): {
+  response: Response;
+  push: (chunk: string) => void;
+  close: () => void;
+} {
+  const encoder = new TextEncoder();
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let closed = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controllerRef = controller;
+    },
+    cancel() {
+      closed = true;
+      options?.onCancel?.();
+    },
+  });
+
+  const response = new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  });
+
+  return {
+    response,
+    push(chunk: string) {
+      if (!closed && controllerRef) {
+        controllerRef.enqueue(encoder.encode(chunk));
+      }
+    },
+    close() {
+      if (!closed && controllerRef) {
+        closed = true;
+        controllerRef.close();
+      }
+    },
+  };
+}
+
+function formatSseEvent(event: CoreDurableEvent): string {
+  return `id: ${event.seq}\nevent: ${event.eventType}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+describe('CoreHttpClient validation and authentication', () => {
+  it('accepts explicit IPv4 and IPv6 loopback HTTP origins', () => {
+    expect(validateLoopbackBaseUrl('http://127.0.0.1:49157')).toBe('http://127.0.0.1:49157');
+    expect(validateLoopbackBaseUrl('http://127.0.0.1:49157/')).toBe('http://127.0.0.1:49157');
+    expect(validateLoopbackBaseUrl('http://[::1]:49157')).toBe('http://[::1]:49157');
+    expect(validateLoopbackBaseUrl('http://[::1]:49157/')).toBe('http://[::1]:49157');
+  });
+
+  it.each([
+    'https://127.0.0.1:49157',
+    'http://localhost:49157',
+    'http://0.0.0.0:49157',
+    'http://127.0.0.2:49157',
+    'http://example.com:49157',
+    'http://user:pass@127.0.0.1:49157',
+    'http://127.0.0.1:49157?cursor=0',
+    'http://127.0.0.1:49157#fragment',
+    'http://127.0.0.1:49157/api',
+    'http://127.0.0.1',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:65536',
+    'http://127.0.0.1:08080',
+    'ws://127.0.0.1:49157',
+  ])('rejects invalid baseUrl: %s', (invalidUrl) => {
+    expect(() => validateLoopbackBaseUrl(invalidUrl)).toThrow();
+    expect(() => new CoreHttpClient({ baseUrl: invalidUrl, token: TEST_TOKEN })).toThrow();
+  });
+
+  it('rejects empty or whitespace tokens', () => {
+    expect(() => validateCoreToken('')).toThrow();
+    expect(() => validateCoreToken('token with spaces')).toThrow();
+    expect(() => validateCoreToken('token\nnewline')).toThrow();
+  });
+
+  it('attaches Bearer auth header to every API request and handles typed endpoints', async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null; body: string | null }> = [];
+    const fetchMock: typeof fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      const method = init?.method ?? 'GET';
+      calls.push({
+        url,
+        method,
+        auth: headers.get('Authorization'),
+        body: typeof init?.body === 'string' ? init.body : null,
+      });
+
+      if (url.endsWith('/health/live')) return jsonResponse({ status: 'live' });
+      if (url.endsWith('/health/ready')) return jsonResponse({ status: 'ready' });
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({ threads: [], runs: [], watermark: 0, minRetainedSeq: 0 });
+      }
+      if (url.endsWith('/threads') && method === 'POST') {
+        return jsonResponse({ id: 'thread-1' }, 201);
+      }
+      if (url.endsWith('/threads/thread-1/runs') && method === 'POST') {
+        return jsonResponse({
+          thread: { id: 'thread-1' },
+          run: { id: 'run-1', threadId: 'thread-1', providerId: 'acp-synthetic' },
+          status: 'queued',
+        }, 201);
+      }
+      if (url.endsWith('/runs/run-1') && method === 'GET') {
+        return jsonResponse({
+          thread: { id: 'thread-1' },
+          run: { id: 'run-1', threadId: 'thread-1', providerId: 'acp-synthetic' },
+          status: 'running',
+        });
+      }
+      if (url.endsWith('/runs/run-1/cancel') && method === 'POST') {
+        return jsonResponse({ id: 'run-1', threadId: 'thread-1', status: 'cancelled' });
+      }
+      if (url.includes('/events?cursor=2')) {
+        return jsonResponse({ events: [], watermark: 2, minRetainedSeq: 1 });
+      }
+      if (url.endsWith('/admin/shutdown') && method === 'POST') {
+        return jsonResponse({ status: 'shutting_down' });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const client = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+
+    expect(await client.healthLive()).toEqual({ status: 'live' });
+    expect(await client.healthReady()).toEqual({ status: 'ready' });
+    expect(await client.getSnapshot()).toEqual({
+      threads: [],
+      runs: [],
+      watermark: 0,
+      minRetainedSeq: 0,
+    });
+    expect(await client.createThread({ threadId: 'thread-1' })).toEqual({ id: 'thread-1' });
+    expect(await client.startRun('thread-1', {
+      operationId: 'op-1',
+      providerId: 'acp-synthetic',
+      prompt: 'hello',
+    })).toMatchObject({ run: { id: 'run-1' }, status: 'queued' });
+    expect(await client.getRun('run-1')).toMatchObject({ status: 'running' });
+    expect(await client.cancelRun('run-1')).toMatchObject({ status: 'cancelled' });
+    expect(await client.getEvents(2)).toEqual({ events: [], watermark: 2, minRetainedSeq: 1 });
+    expect(await client.shutdown()).toEqual({ status: 'shutting_down' });
+
+    expect(calls).toHaveLength(9);
+    for (const call of calls) {
+      expect(call.auth).toBe(`Bearer ${TEST_TOKEN}`);
+    }
+  });
+
+  it('rejects 401 and never leaks the Bearer token in error messages', async () => {
+    const fetch401: typeof fetch = jest.fn(async () => new Response(`denied for ${TEST_TOKEN}`, { status: 401 }));
+    const client401 = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetch401,
+    });
+
+    let err401: unknown;
+    try {
+      await client401.healthReady();
+    } catch (error) {
+      err401 = error;
+    }
+    expect(err401).toBeInstanceOf(CoreHttpError);
+    expect((err401 as CoreHttpError).status).toBe(401);
+    expect((err401 as CoreHttpError).code).toBe('unauthorized');
+    expect((err401 as CoreHttpError).message).not.toContain(TEST_TOKEN);
+
+    const fetchLeakingError: typeof fetch = jest.fn(async () => {
+      throw new Error(`connect failed with Authorization: Bearer ${TEST_TOKEN}`);
+    });
+    const clientNetworkErr = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchLeakingError,
+    });
+
+    let errNetwork: unknown;
+    try {
+      await clientNetworkErr.healthLive();
+    } catch (error) {
+      errNetwork = error;
+    }
+    expect(errNetwork).toBeInstanceOf(Error);
+    expect((errNetwork as Error).message).not.toContain(TEST_TOKEN);
+    expect((errNetwork as Error).message).toContain('[redacted]');
+
+    const fetch500Echo: typeof fetch = jest.fn(async () => jsonResponse({
+      error: `err_${TEST_TOKEN}`,
+      message: `internal detail ${TEST_TOKEN}`,
+    }, 500));
+    const client500 = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetch500Echo,
+    });
+
+    let err500: unknown;
+    try {
+      await client500.getSnapshot();
+    } catch (error) {
+      err500 = error;
+    }
+    expect(err500).toBeInstanceOf(CoreHttpError);
+    expect((err500 as CoreHttpError).message).not.toContain(TEST_TOKEN);
+    expect((err500 as CoreHttpError).code).not.toContain(TEST_TOKEN);
+  });
+});
+
+describe('SseFrameParser and CoreEventStreamClient', () => {
+  it('parses split SSE chunks, comments, CRLF, and multiline data', () => {
+    const parser = new SseFrameParser();
+    expect(parser.push(': keep-alive\r\nid: 1\r')).toEqual([]);
+    const frames = parser.push('\nevent: run_output_delta\r\ndata: {"a":\r\ndata: 1}\r\n\r\n');
+    expect(frames).toEqual([
+      { id: '1', event: 'run_output_delta', data: '{"a":\n1}' },
+    ]);
+  });
+
+  it('deduplicates events by lastSeq and automatically resyncs on 410 resync_required', async () => {
+    const sseStream = createControlledSseResponse();
+    const requestedUrls: string[] = [];
+
+    const snapshot: CoreSnapshot = {
+      threads: [{ id: 't-1' }],
+      runs: [{ id: 'r-1', threadId: 't-1', status: 'running', outputText: 'snap-' }],
+      watermark: 10,
+      minRetainedSeq: 8,
+    };
+
+    const fetchMock: typeof fetch = jest.fn(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+
+      if (url.endsWith('/events/stream?cursor=2')) {
+        return jsonResponse({
+          error: 'resync_required',
+          reason: 'cursor_before_retention',
+          watermark: 10,
+          minRetainedSeq: 8,
+        }, 410);
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse(snapshot);
+      }
+      if (url.endsWith('/events/stream?cursor=10')) {
+        return sseStream.response;
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const http = new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+
+    const receivedEvents: CoreDurableEvent[] = [];
+    const resyncSnapshots: CoreSnapshot[] = [];
+
+    const streamClient = new CoreEventStreamClient(http, {
+      onEvent: (event) => receivedEvents.push(event),
+      onResync: (snap) => resyncSnapshots.push(snap),
+    });
+
+    await streamClient.start(2);
+
+    expect(requestedUrls).toEqual([
+      'http://127.0.0.1:49157/events/stream?cursor=2',
+      'http://127.0.0.1:49157/snapshot',
+      'http://127.0.0.1:49157/events/stream?cursor=10',
+    ]);
+    expect(resyncSnapshots).toEqual([snapshot]);
+    expect(streamClient.getLastSeq()).toBe(10);
+
+    // Push a duplicate event (seq 10) and a new event (seq 11), plus duplicate seq 11.
+    sseStream.push(formatSseEvent({
+      seq: 10,
+      eventType: 'run_output_delta',
+      threadId: 't-1',
+      runId: 'r-1',
+      payload: { delta: 'dup-10' },
+      createdAtMs: 1000,
+    }));
+    sseStream.push(formatSseEvent({
+      seq: 11,
+      eventType: 'run_output_delta',
+      threadId: 't-1',
+      runId: 'r-1',
+      payload: { delta: 'live-11' },
+      createdAtMs: 1001,
+    }));
+    sseStream.push(formatSseEvent({
+      seq: 11,
+      eventType: 'run_output_delta',
+      threadId: 't-1',
+      runId: 'r-1',
+      payload: { delta: 'dup-11' },
+      createdAtMs: 1002,
+    }));
+
+    await flushMicrotasks();
+
+    expect(receivedEvents).toHaveLength(1);
+    expect(receivedEvents[0].seq).toBe(11);
+    expect(receivedEvents[0].payload).toEqual({ delta: 'live-11' });
+    expect(streamClient.getLastSeq()).toBe(11);
+
+    streamClient.stop();
+  });
+});
+
+describe('CoreClientSession projection and disconnect/reconnect', () => {
+  it('connects, projects deltas, disconnects without stopping Core, and catches up cleanly on reconnect', async () => {
+    const streamUrls: string[] = [];
+    let firstStreamCancelled = false;
+    let shutdownCalled = false;
+    let cancelCalled = false;
+
+    const firstSse = createControlledSseResponse({
+      onCancel: () => {
+        firstStreamCancelled = true;
+      },
+    });
+    const secondSse = createControlledSseResponse();
+
+    const fetchMock: typeof fetch = jest.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse({ status: 'ready' });
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({
+          threads: [],
+          runs: [],
+          watermark: 0,
+          minRetainedSeq: 0,
+        });
+      }
+      if (url.endsWith('/threads') && method === 'POST') {
+        return jsonResponse({ id: 'thread-a' }, 201);
+      }
+      if (url.endsWith('/threads/thread-a/runs') && method === 'POST') {
+        return jsonResponse({
+          thread: { id: 'thread-a' },
+          run: { id: 'run-a', threadId: 'thread-a', providerId: 'acp-synthetic' },
+          status: 'queued',
+        }, 201);
+      }
+      if (url.endsWith('/admin/shutdown')) {
+        shutdownCalled = true;
+        return jsonResponse({ status: 'shutting_down' });
+      }
+      if (url.includes('/cancel')) {
+        cancelCalled = true;
+        return jsonResponse({ id: 'run-a', threadId: 'thread-a', status: 'cancelled' });
+      }
+      if (url.includes('/events/stream')) {
+        streamUrls.push(url);
+        if (streamUrls.length === 1) {
+          return firstSse.response;
+        }
+        return secondSse.response;
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+
+    const states: string[] = [];
+    const unsubscribe = session.subscribe((state) => {
+      states.push(state.connectionState);
+    });
+
+    await session.connect();
+    expect(session.getState().connectionState).toBe('connected');
+
+    const started = await session.startRun({
+      operationId: 'op-1',
+      providerId: 'acp-synthetic',
+      prompt: 'hello world',
+    });
+    expect(started.run.id).toBe('run-a');
+
+    firstSse.push(formatSseEvent({
+      seq: 1,
+      eventType: 'run_created',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { status: 'queued', providerId: 'acp-synthetic' },
+      createdAtMs: 1,
+    }));
+    firstSse.push(formatSseEvent({
+      seq: 2,
+      eventType: 'run_status_changed',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { status: 'running', providerId: 'acp-synthetic' },
+      createdAtMs: 2,
+    }));
+    firstSse.push(formatSseEvent({
+      seq: 3,
+      eventType: 'run_output_delta',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { delta: 'part1-' },
+      createdAtMs: 3,
+    }));
+
+    await flushMicrotasks();
+
+    expect(session.getState().watermark).toBe(3);
+    expect(session.getState().outputByRunId['run-a']).toBe('part1-');
+    expect(session.getState().runs['run-a']?.status).toBe('running');
+
+    // Disconnect UI client; Core and run must remain untouched.
+    session.disconnect();
+    await flushMicrotasks();
+
+    expect(session.getState().connectionState).toBe('disconnected');
+    expect(firstStreamCancelled).toBe(true);
+    expect(shutdownCalled).toBe(false);
+    expect(cancelCalled).toBe(false);
+    expect(session.getState().watermark).toBe(3);
+
+    // Reconnect and replay events that happened while disconnected (seq 4, 5, 6), plus a duplicate seq 3.
+    await session.reconnect();
+    expect(session.getState().connectionState).toBe('connected');
+
+    secondSse.push(formatSseEvent({
+      seq: 3,
+      eventType: 'run_output_delta',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { delta: 'part1-' },
+      createdAtMs: 3,
+    }));
+    secondSse.push(formatSseEvent({
+      seq: 4,
+      eventType: 'run_session_bound',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { providerId: 'acp-synthetic', sessionId: 'acp-sess-run-a' },
+      createdAtMs: 4,
+    }));
+    secondSse.push(formatSseEvent({
+      seq: 5,
+      eventType: 'run_output_delta',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { delta: 'part2' },
+      createdAtMs: 5,
+    }));
+    secondSse.push(formatSseEvent({
+      seq: 6,
+      eventType: 'run_status_changed',
+      threadId: 'thread-a',
+      runId: 'run-a',
+      payload: { status: 'completed', sessionId: 'acp-sess-run-a', output: 'part1-part2' },
+      createdAtMs: 6,
+    }));
+
+    await flushMicrotasks();
+
+    const finalState = session.getState();
+    expect(finalState.watermark).toBe(6);
+    expect(finalState.outputByRunId['run-a']).toBe('part1-part2');
+    expect(finalState.runs['run-a']).toMatchObject({
+      id: 'run-a',
+      threadId: 'thread-a',
+      status: 'completed',
+      sessionId: 'acp-sess-run-a',
+      outputText: 'part1-part2',
+    });
+    expect(streamUrls).toEqual([
+      'http://127.0.0.1:49157/events/stream?cursor=0',
+      'http://127.0.0.1:49157/events/stream?cursor=3',
+    ]);
+    expect(states).toContain('connecting');
+    expect(states).toContain('connected');
+    expect(states).toContain('disconnected');
+    expect(states).toContain('reconnecting');
+
+    unsubscribe();
+    session.disconnect();
+  });
+});

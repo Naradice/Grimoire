@@ -1,0 +1,1822 @@
+﻿use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const WRONG_TOKEN: &str = "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TIMEOUT: Duration = Duration::from_secs(5);
+const ADVANCE: &str = "/fixtures/runs/synthetic-run/advance";
+const STAGES: [&str; 7] = [
+    "queued", "starting", "running", "waiting_child", "waiting_human", "finalizing", "completed",
+];
+
+struct Core(Child);
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct FixtureDirectory(PathBuf);
+
+impl FixtureDirectory {
+    fn new() -> Self {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "grimoire-core-contract-{}-{}",
+            std::process::id(),
+            timestamp.as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn db_dir(&self) -> PathBuf {
+        self.0.join("Grimoire-next-dev").join("db")
+    }
+
+    fn command(&self, address: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
+        command
+            .arg(address)
+            .env("LOCALAPPDATA", &self.0)
+            .env_remove("GRIMOIRE_CORE_TOKEN")
+            .env_remove("GRIMOIRE_CORE_EVENT_RETENTION")
+            .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND")
+            .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS")
+            .env_remove("GRIMOIRE_CORE_DB_PATH");
+        command
+    }
+}
+
+impl Drop for FixtureDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn request(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+) -> (u16, Value) {
+    request_with_body(address, method, path, token, None)
+}
+
+fn request_with_body(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+    write!(stream, "{method} {path} HTTP/1.0\r\nHost: {address}\r\n").unwrap();
+    if let Some(token) = token {
+        write!(stream, "Authorization: Bearer {token}\r\n").unwrap();
+    }
+    if let Some(body) = body {
+        let body = body.to_string();
+        write!(stream, "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    } else {
+        write!(stream, "\r\n").unwrap();
+    }
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let json = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(body).unwrap()
+    };
+    assert!(!response.contains(TOKEN));
+    assert!(!response.contains(WRONG_TOKEN));
+    (status, json)
+}
+
+fn start_core(directory: &FixtureDirectory, db_path: &Path) -> (Core, SocketAddr) {
+    start_core_on(directory, db_path, "127.0.0.1:0")
+}
+
+fn start_core_on(directory: &FixtureDirectory, db_path: &Path, address: &str) -> (Core, SocketAddr) {
+    start_with_retention(directory, db_path, address, None)
+}
+
+fn start_with_retention(
+    directory: &FixtureDirectory, db_path: &Path, address: &str, retention: Option<&str>,
+) -> (Core, SocketAddr) {
+    let mut command = directory.command(address);
+    if let Some(retention) = retention {
+        command.env("GRIMOIRE_CORE_EVENT_RETENTION", retention);
+    }
+    spawn_core(command, db_path)
+}
+
+fn spawn_core(mut command: Command, db_path: &Path) -> (Core, SocketAddr) {
+    let mut core = Core(
+        command
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", db_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = core.0.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        let _ = sender.send(line);
+    });
+    let line = receiver.recv_timeout(TIMEOUT).unwrap();
+    assert!(!line.contains(TOKEN));
+    let address: SocketAddr = line.trim_end().parse().unwrap();
+    assert!(address.ip().is_loopback());
+    assert_ne!(address.port(), 0);
+    (core, address)
+}
+
+fn subscribe(address: SocketAddr, cursor: u64, last_event_id: Option<u64>) -> BufReader<TcpStream> {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+    write!(stream, "GET /events/stream?cursor={cursor} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n").unwrap();
+    if let Some(last_event_id) = last_event_id {
+        write!(stream, "Last-Event-ID: {last_event_id}\r\n").unwrap();
+    }
+    write!(stream, "\r\n").unwrap();
+
+    let mut reader = BufReader::new(stream);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    assert_eq!(headers.split_whitespace().nth(1), Some("200"), "{headers}");
+    assert!(headers.contains("content-type: text/event-stream\r\n"));
+    assert!(!headers.contains(TOKEN));
+    reader
+}
+
+fn next_event(reader: &mut BufReader<TcpStream>) -> Option<Value> {
+    let mut id = None;
+    let mut event_type = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            assert!(id.is_none() && event_type.is_none(), "partial SSE event");
+            return None;
+        }
+        if let Some(value) = line.strip_prefix("id: ") {
+            id = Some(value.trim_end().parse::<u64>().unwrap());
+        } else if let Some(value) = line.strip_prefix("event: ") {
+            event_type = Some(value.trim_end().to_owned());
+        } else if let Some(value) = line.strip_prefix("data: ") {
+            assert!(!line.contains(TOKEN));
+            let event: Value = serde_json::from_str(value).unwrap();
+            assert_eq!(id, event["seq"].as_u64());
+            assert_eq!(event_type.as_deref(), event["eventType"].as_str());
+            let mut separator = String::new();
+            reader.read_line(&mut separator).unwrap();
+            assert_eq!(separator, "\n");
+            return Some(event);
+        }
+    }
+}
+
+fn stop_core(core: &mut Core, address: SocketAddr) {
+    assert_eq!(request(address, "POST", "/admin/shutdown", Some(TOKEN)).0, 200);
+    assert_eq!(wait_for_exit(core).code(), Some(0));
+}
+
+fn wait_for_exit(core: &mut Core) -> std::process::ExitStatus {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = core.0.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "Core did not exit within the deadline");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const ROOT: &str = "/fixtures/threads/synthetic-thread";
+
+fn call(address: SocketAddr, method: &str, path: &str) -> (u16, Value) {
+    request(address, method, path, Some(TOKEN))
+}
+
+fn post(address: SocketAddr, path: &str, body: Value) -> (u16, Value) {
+    request_with_body(address, "POST", path, Some(TOKEN), Some(body))
+}
+
+fn workflow_fixture() -> (FixtureDirectory, PathBuf) {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db = directory.db_dir().join("workflow.sqlite3");
+    (directory, db)
+}
+
+fn create_root(address: SocketAddr) {
+    assert_eq!(call(address, "POST", "/fixtures/thread-run").0, 201);
+}
+
+fn spawn_child(address: SocketAddr, scope: &str, operation: &str) -> (String, String) {
+    let (status, child) = post(address, &format!("{scope}/children"), json!({ "operationId": operation }));
+    assert_eq!(status, 201);
+    (child["thread"]["id"].as_str().unwrap().into(), child["run"]["id"].as_str().unwrap().into())
+}
+
+fn ask(address: SocketAddr, operation: &str) -> String {
+    let (status, question) = post(address, &format!("{ROOT}/inbox"), json!({
+        "operationId": operation, "question": "Proceed with the fixture?"
+    }));
+    assert_eq!(status, 201);
+    assert_eq!(question["revision"], 1);
+    assert_eq!(question["status"], "open");
+    question["externalId"].as_str().unwrap().to_owned()
+}
+
+fn answer(address: SocketAddr, id: &str, operation: &str) -> (u16, Value) {
+    post(address, &format!("{ROOT}/inbox/{id}/answer"), json!({
+        "operationId": operation, "expectedRevision": 1, "answer": "Proceed."
+    }))
+}
+
+fn deliveries(address: SocketAddr) -> Vec<Value> {
+    let (status, rows) = call(address, "GET", &format!("{ROOT}/deliveries"));
+    assert_eq!(status, 200);
+    rows.as_array().unwrap().clone()
+}
+
+fn wait_for_delivery(address: SocketAddr, subject: &str, result: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let rows = deliveries(address);
+        if let Some(intent) = rows.iter().find(|row| row["subjectId"] == subject && row["lastResult"] == result) {
+            return intent.clone();
+        }
+        assert!(Instant::now() < deadline, "waiting for {result}, got {rows:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn count(db: &Connection, sql: &str) -> i64 {
+    db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn child_completion_is_atomic_and_notifies_parent_once_across_restart() {
+    let (directory, db_path) = workflow_fixture();
+    let (core, address) = start_core(&directory, &db_path);
+    create_root(address);
+    let (child, run) = spawn_child(address, ROOT, "spawn-child");
+    let (status, replayed) = post(address, &format!("{ROOT}/children"), json!({ "operationId": "spawn-child" }));
+    assert_eq!(status, 200);
+    assert_eq!(replayed["thread"], json!({ "id": child, "parentThreadId": "synthetic-thread" }));
+    let advance = format!("{ROOT}/children/{run}/advance");
+    let complete = format!("{ROOT}/children/{run}/complete");
+    let operation = json!({ "operationId": "complete-child" });
+    assert_eq!(post(address, &complete, operation.clone()).0, 409);
+    for stage in &STAGES[1..6] {
+        assert_eq!(call(address, "POST", &advance).1["status"], *stage);
+    }
+    assert_eq!(call(address, "POST", &advance).1["status"], "finalizing");
+
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_child_event BEFORE INSERT ON durable_events
+         WHEN NEW.event_type = 'run_status_changed'
+         BEGIN SELECT RAISE(ABORT, 'fixture event failure'); END;",
+    ).unwrap();
+    assert_eq!(post(address, &complete, operation.clone()).0, 500);
+    assert!(deliveries(address).is_empty());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM runs WHERE status = 'finalizing'"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events"), 7);
+    db.execute_batch("DROP TRIGGER refuse_child_event").unwrap();
+    assert_eq!(post(address, &complete, operation.clone()).1["status"], "completed");
+    drop(core);
+
+    let (_core, address) = start_core(&directory, &db_path);
+    assert_eq!(post(address, &complete, operation).0, 200);
+    assert_eq!(post(address, &complete, json!({ "operationId": "complete-retry" })).0, 200);
+    let deadline = Instant::now() + TIMEOUT;
+    let intent = loop {
+        let rows = deliveries(address);
+        assert_eq!(rows.len(), 1);
+        if rows[0]["status"] == "delivered" {
+            break rows[0].clone();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(intent["kind"], "child_completed");
+    assert_eq!(intent["subjectId"], child);
+    assert_eq!(intent["attempts"], 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM delivery_receipts"), 1);
+    let mut replay = subscribe(address, 7, None);
+    let completed = next_event(&mut replay).unwrap();
+    assert_eq!(completed["payload"]["status"], "completed");
+    assert_eq!(completed["payload"]["deliveryId"], intent["id"]);
+    let notified = next_event(&mut replay).unwrap();
+    assert_eq!(notified["eventType"], "thread_delivery_received");
+    assert_eq!(notified["threadId"], "synthetic-thread");
+    assert_eq!(notified["payload"]["deliveryId"], intent["id"]);
+    assert_eq!(call(address, "GET", "/events?cursor=9").1["events"], json!([]));
+}
+
+#[test]
+fn inbox_accepts_one_concurrent_answer_and_retains_its_delivery() {
+    let (directory, db_path) = workflow_fixture();
+    let (core, address) = start_core(&directory, &db_path);
+    create_root(address);
+    let id = ask(address, "ask-once");
+    let inbox = format!("{ROOT}/inbox");
+    let (status, repeated) = post(address, &inbox, json!({
+        "operationId": "ask-once", "question": "Proceed with the fixture?"
+    }));
+    assert_eq!(status, 200);
+    assert_eq!(repeated["externalId"], id);
+    assert_eq!(post(address, &inbox, json!({
+        "operationId": "ask-once", "question": "Different question"
+    })).0, 409);
+    assert_eq!(call(address, "GET", &inbox).1.as_array().unwrap().len(), 1);
+
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_answer_intent BEFORE INSERT ON delivery_journal
+         BEGIN SELECT RAISE(ABORT, 'fixture journal failure'); END;",
+    ).unwrap();
+    assert_eq!(answer(address, &id, "answer-a").0, 500);
+    assert_eq!(call(address, "GET", &inbox).1[0]["revision"], 1);
+    assert!(deliveries(address).is_empty());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events"), 2);
+    db.execute_batch("DROP TRIGGER refuse_answer_intent").unwrap();
+
+    let barrier = std::sync::Barrier::new(2);
+    let answers = std::thread::scope(|scope| {
+        let attempts = ["answer-a", "answer-b"].map(|operation| {
+            let id = &id;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                (operation, answer(address, id, operation))
+            })
+        });
+        attempts.map(|attempt| attempt.join().unwrap())
+    });
+    let mut codes = answers.each_ref().map(|(_, (status, _))| *status);
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 409]);
+    let (winner, (_, accepted)) = answers.iter().find(|(_, (status, _))| *status == 200).unwrap();
+    assert_eq!(accepted["revision"], 2);
+    assert_eq!(accepted["status"], "answered");
+    drop(core);
+
+    let (_core, address) = start_core(&directory, &db_path);
+    assert_eq!(answer(address, &id, winner), (200, accepted.clone()));
+    assert_eq!(call(address, "GET", &inbox).1, json!([accepted]));
+    let rows = deliveries(address);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["subjectId"], id);
+    assert_eq!(rows[0]["kind"], "inbox_answered");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events WHERE event_type = 'inbox_answer_accepted'"), 1);
+}
+
+#[test]
+fn synthetic_delivery_retries_safe_failures_and_never_resends_unknown_writes() {
+    let (directory, db_path) = workflow_fixture();
+    let mut command = directory.command("127.0.0.1:0");
+    command.env("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND", "synthetic")
+        .env("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS", "read_timeout,timeout,500,network_drop_after_write,conflict");
+    let (core, address) = spawn_core(command, &db_path);
+    create_root(address);
+    let uncertain = ask(address, "ask-uncertain");
+    assert_eq!(answer(address, &uncertain, "answer-uncertain").0, 200);
+    let unknown = wait_for_delivery(address, &uncertain, "network_drop_after_write");
+    assert_eq!(unknown["status"], "unknown");
+    assert_eq!(unknown["attempts"], 3);
+    let conflicted = ask(address, "ask-conflict");
+    assert_eq!(answer(address, &conflicted, "answer-conflict").0, 200);
+    let rejected = wait_for_delivery(address, &conflicted, "conflict");
+    assert_eq!(rejected["status"], "failed");
+    assert_eq!(rejected["attempts"], 1);
+
+    let db = Connection::open(&db_path).unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM delivery_receipts WHERE queryable = 0"), 1);
+    drop(core);
+    let mut command = directory.command("127.0.0.1:0");
+    command.env("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND", "synthetic")
+        .env("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS", "read_timeout,timeout,500");
+    let (_core, address) = spawn_core(command, &db_path);
+    let recoverable = ask(address, "ask-retry");
+    assert_eq!(answer(address, &recoverable, "answer-retry").0, 200);
+    let delivered = wait_for_delivery(address, &recoverable, "acknowledged");
+    assert_eq!(delivered["status"], "delivered");
+    assert_eq!(delivered["attempts"], 3);
+    assert_eq!(deliveries(address), vec![unknown, rejected, delivered]);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM delivery_receipts"), 2);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events WHERE event_type = 'thread_delivery_received'"), 1);
+}
+
+#[test]
+fn restart_reconciles_a_committed_receipt_when_core_could_not_record_the_ack() {
+    let (directory, db_path) = workflow_fixture();
+    let (core, address) = start_core(&directory, &db_path);
+    create_root(address);
+    let id = ask(address, "ask-before-restart");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_delivery_ack BEFORE UPDATE ON delivery_journal
+         WHEN NEW.status = 'delivered'
+         BEGIN SELECT RAISE(ABORT, 'fixture ack failure'); END;",
+    ).unwrap();
+    assert_eq!(answer(address, &id, "answer-before-restart").0, 200);
+    let deadline = Instant::now() + TIMEOUT;
+    while count(&db, "SELECT COUNT(*) FROM delivery_receipts") == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let claimed = deliveries(address).pop().unwrap();
+    assert_eq!(claimed["status"], "unknown");
+    assert_eq!(claimed["lastResult"], "in_flight");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events WHERE event_type = 'thread_delivery_received'"), 0);
+    drop(core);
+    db.execute_batch("DROP TRIGGER refuse_delivery_ack").unwrap();
+
+    let (_core, address) = start_core(&directory, &db_path);
+    let delivered = wait_for_delivery(address, &id, "receipt_confirmed");
+    assert_eq!(delivered["id"], claimed["id"]);
+    assert_eq!(delivered["status"], "delivered");
+    assert_eq!(delivered["attempts"], 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM delivery_receipts"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM durable_events WHERE event_type = 'thread_delivery_received'"), 1);
+}
+
+#[test]
+fn workflow_routes_enforce_authentication_scope_limits_and_secret_protection() {
+    let (directory, db_path) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db_path);
+    create_root(address);
+    for (method, suffix) in [
+        ("POST", "children"), ("POST", "children/missing/advance"), ("POST", "children/missing/complete"),
+        ("GET", "inbox"), ("POST", "inbox"), ("POST", "inbox/missing/answer"), ("GET", "deliveries"),
+    ] {
+        for token in [None, Some(WRONG_TOKEN)] {
+            assert_eq!(request(address, method, &format!("{ROOT}/{suffix}"), token).0, 401);
+        }
+    }
+    assert_eq!(post(address, "/fixtures/threads/missing/children", json!({ "operationId": "absent" })).0, 404);
+    let (child, run) = spawn_child(address, ROOT, "spawn-first");
+    let sibling = spawn_child(address, ROOT, "spawn-second").0;
+    let child_scope = format!("/fixtures/threads/{child}");
+    let sibling_scope = format!("/fixtures/threads/{sibling}");
+    assert_eq!(post(address, &format!("{sibling_scope}/children/{run}/complete"), json!({ "operationId": "steal" })).0, 404);
+    assert_eq!(call(address, "POST", &format!("{sibling_scope}/children/{run}/advance")).0, 404);
+    assert_eq!(post(address, &format!("{sibling_scope}/children"), json!({ "operationId": "spawn-first" })).0, 409);
+    let grandchild = spawn_child(address, &child_scope, "spawn-grandchild").0;
+    assert_eq!(post(address, &format!("/fixtures/threads/{grandchild}/children"), json!({ "operationId": "too-deep" })).0, 409);
+    spawn_child(address, ROOT, "spawn-third");
+    spawn_child(address, ROOT, "spawn-fourth");
+    assert_eq!(post(address, &format!("{ROOT}/children"), json!({ "operationId": "too-many" })).0, 409);
+
+    let id = ask(address, "ask-scoped");
+    assert_eq!(post(address, &format!("{sibling_scope}/inbox/{id}/answer"), json!({
+        "operationId": "answer-wrong-scope", "expectedRevision": 1, "answer": "No"
+    })).0, 404);
+    assert_eq!(post(address, &format!("{ROOT}/inbox/{id}/answer"), json!({
+        "operationId": "answer-secret", "expectedRevision": 1, "answer": TOKEN
+    })).0, 400);
+    assert_eq!(post(address, &format!("{ROOT}/inbox"), json!({
+        "operationId": TOKEN, "question": "Secret identifier"
+    })).0, 400);
+    assert_eq!(post(address, &format!("{ROOT}/inbox"), json!({
+        "operationId": "secret", "question": format!("Bearer {TOKEN}")
+    })).0, 400);
+    assert_eq!(call(address, "GET", &format!("{ROOT}/inbox")).1[0]["revision"], 1);
+    stop_core(&mut core, address);
+    let mut stderr = String::new();
+    core.0.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    let bytes = fs::read(db_path).unwrap();
+    for secret in [TOKEN, WRONG_TOKEN] {
+        assert!(!stderr.contains(secret));
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()));
+    }
+}
+
+#[test]
+fn fixture_stages_and_events_persist_across_restart() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (core, address) = start_core(&directory, &db_path);
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    assert_eq!(call("GET", "/snapshot"), (200, json!({
+        "threads": [], "runs": [], "watermark": 0, "minRetainedSeq": 0,
+    })));
+    assert_eq!(call("POST", "/fixtures/runs/missing/advance").0, 404);
+    assert_eq!(call("POST", "/fixtures/thread-run").0, 201);
+    for (index, stage) in STAGES.into_iter().enumerate() {
+        if index > 0 {
+            let (status, run) = call("POST", ADVANCE);
+            assert_eq!(status, 200);
+            assert_eq!(run["status"], stage);
+        }
+        assert_eq!(call("POST", "/fixtures/thread-run").0, 200);
+        let (status, snapshot) = call("GET", "/snapshot");
+        assert_eq!(status, 200);
+        assert_eq!(snapshot["threads"], json!([{"id": "synthetic-thread"}]));
+        assert_eq!(snapshot["runs"][0]["status"], stage);
+        assert_eq!(snapshot["watermark"], index + 1);
+    }
+    assert_eq!(call("POST", ADVANCE).1["status"], "completed");
+    let snapshot = call("GET", "/snapshot");
+    let catch_up = call("GET", "/events?cursor=0");
+    assert_eq!(catch_up.0, 200);
+    let events = catch_up.1["events"].as_array().unwrap();
+    assert_eq!(events.len(), 7);
+    for (index, (event, stage)) in events.iter().zip(STAGES).enumerate() {
+        assert_eq!(event["seq"], index + 1);
+        assert_eq!(event["eventType"], if index == 0 { "thread_run_created" } else { "run_status_changed" });
+        assert_eq!(event["payload"]["status"], stage);
+        assert_eq!(event["threadId"], "synthetic-thread");
+        assert_eq!(event["runId"], "synthetic-run");
+        assert!(event["createdAtMs"].as_i64().unwrap() > 0);
+    }
+    drop(core);
+
+    let (_restarted, address) = start_core(&directory, &db_path);
+    assert_eq!(request(address, "GET", "/snapshot", Some(TOKEN)), snapshot);
+    assert_eq!(request(address, "GET", "/events?cursor=0", Some(TOKEN)), catch_up);
+}
+
+#[test]
+fn pre_event_fixture_database_remains_readable_and_can_advance() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    Connection::open(&db_path).unwrap().execute_batch(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY NOT NULL);
+         CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL, thread_id TEXT NOT NULL REFERENCES threads(id));
+         INSERT INTO threads (id) VALUES ('synthetic-thread');
+         INSERT INTO runs (id, thread_id) VALUES ('synthetic-run', 'synthetic-thread');",
+    ).unwrap();
+
+    let (_core, address) = start_core(&directory, &db_path);
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    assert_eq!(call("POST", "/fixtures/thread-run"), call("GET", "/runs/synthetic-run"));
+    let snapshot = call("GET", "/snapshot").1;
+    assert_eq!(snapshot["watermark"], 0);
+    assert_eq!(snapshot["runs"][0]["status"], "queued");
+    assert_eq!(call("POST", ADVANCE).1["status"], "starting");
+    let catch_up = call("GET", "/events?cursor=0").1;
+    assert_eq!(catch_up["watermark"], 1);
+    assert_eq!(catch_up["events"][0]["eventType"], "run_status_changed");
+}
+
+#[test]
+fn rolled_back_state_and_events_are_absent_from_database_and_live_stream() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (mut core, address) = start_core(&directory, &db_path);
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    let mut stream = subscribe(address, 0, None);
+    let connection = Connection::open(&db_path).unwrap();
+    let fail_after_insert = || connection.execute_batch(
+        "CREATE TRIGGER reject_window_update BEFORE UPDATE ON durable_event_window
+        BEGIN SELECT RAISE(ABORT, 'synthetic failure after event insertion'); END;",
+    ).unwrap();
+    let remove_failure = || connection.execute_batch("DROP TRIGGER reject_window_update").unwrap();
+    let count_events = || connection.query_row(
+        "SELECT COUNT(*) FROM durable_events", [], |row| row.get::<_, i64>(0),
+    ).unwrap();
+
+    let empty = call("GET", "/snapshot");
+    fail_after_insert();
+    assert_eq!(call("POST", "/fixtures/thread-run").0, 500);
+    assert_eq!(count_events(), 0);
+    assert_eq!(call("GET", "/snapshot"), empty);
+    remove_failure();
+    assert_eq!(call("POST", "/fixtures/thread-run").0, 201);
+
+    let queued = call("GET", "/snapshot");
+    fail_after_insert();
+    assert_eq!(call("POST", ADVANCE).0, 500);
+    assert_eq!(count_events(), 1);
+    assert_eq!(call("GET", "/snapshot"), queued);
+    remove_failure();
+    assert_eq!(call("POST", ADVANCE).0, 200);
+    assert_eq!(call("POST", ADVANCE).0, 200);
+
+    let catch_up = call("GET", "/events?cursor=0").1;
+    let events = catch_up["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    for event in events {
+        assert_eq!(next_event(&mut stream).as_ref(), Some(event));
+    }
+    stop_core(&mut core, address);
+    assert_eq!(next_event(&mut stream), None);
+}
+
+#[test]
+fn reconnect_replays_then_delivers_live_once_for_each_subscriber() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (mut core, address) = start_with_retention(&directory, &db_path, "127.0.0.1:0", Some("2"));
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    let mut disconnected = subscribe(address, 0, None);
+    assert_eq!(call("POST", "/fixtures/thread-run").0, 201);
+    let cursor = next_event(&mut disconnected).unwrap()["seq"].as_u64().unwrap();
+    drop(disconnected);
+    assert_eq!(call("POST", ADVANCE).0, 200);
+
+    let mut earlier = subscribe(address, 0, None);
+    let mut resumed = subscribe(address, 0, Some(cursor));
+    let catch_up = call("GET", "/events?cursor=1");
+    assert_eq!(catch_up.0, 200);
+    assert_eq!(catch_up.1["events"].as_array().unwrap().len(), 1);
+    for _ in 2..7 {
+        assert_eq!(call("POST", ADVANCE).0, 200);
+    }
+    assert_eq!(next_event(&mut earlier).unwrap()["seq"], 1);
+    for (index, stage) in STAGES.into_iter().enumerate().skip(1) {
+        let event = next_event(&mut earlier).unwrap();
+        assert_eq!(event["seq"], index + 1);
+        assert_eq!(event["payload"]["status"], stage);
+        assert_eq!(next_event(&mut resumed), Some(event));
+    }
+    stop_core(&mut core, address);
+    assert_eq!(next_event(&mut earlier), None);
+    assert_eq!(next_event(&mut resumed), None);
+}
+
+#[test]
+fn stale_and_future_cursors_resync_from_a_persistent_retention_window() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (core, address) = start_with_retention(&directory, &db_path, "127.0.0.1:0", Some("2"));
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    assert_eq!(call("POST", "/fixtures/thread-run").0, 201);
+    for _ in 0..3 {
+        assert_eq!(call("POST", ADVANCE).0, 200);
+    }
+    let snapshot = call("GET", "/snapshot");
+    drop(core);
+
+    // Increasing the limit after restart cannot restore the already-pruned history.
+    let (_core, address) = start_core(&directory, &db_path);
+    let call = |method, path: &str| request(address, method, path, Some(TOKEN));
+    for base in ["/events", "/events/stream"] {
+        for (cursor, reason) in [(1, "cursor_before_retention"), (5, "cursor_ahead_of_watermark")] {
+            assert_eq!(call("GET", &format!("{base}?cursor={cursor}")), (410, json!({
+                "error": "resync_required", "reason": reason, "minRetainedSeq": 3, "watermark": 4,
+            })));
+        }
+    }
+    let boundary = call("GET", "/events?cursor=2");
+    assert_eq!(boundary.0, 200);
+    let events = boundary.1["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[0]["seq"].as_u64(), events[1]["seq"].as_u64()), (Some(3), Some(4)));
+    assert_eq!(call("GET", "/snapshot"), snapshot);
+    assert_eq!(snapshot.1["runs"][0]["status"], "waiting_child");
+    let watermark = snapshot.1["watermark"].as_u64().unwrap();
+    assert_eq!(call("GET", "/events?cursor=4").1["events"], json!([]));
+    let mut stream = subscribe(address, watermark, None);
+    assert_eq!(call("POST", ADVANCE).0, 200);
+    let event = next_event(&mut stream).unwrap();
+    assert_eq!(event["seq"], watermark + 1);
+    assert_eq!(event["payload"]["status"], "waiting_human");
+}
+
+#[test]
+fn event_and_snapshot_routes_reject_unauthorized_requests_without_leaking_tokens() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (mut core, address) = start_core(&directory, &db_path);
+    for (method, path) in [
+        ("GET", "/snapshot"),
+        ("GET", "/events?cursor=0"),
+        ("GET", "/events/stream?cursor=0"),
+        ("POST", ADVANCE),
+    ] {
+        for token in [None, Some(WRONG_TOKEN)] {
+            assert_eq!(request(address, method, path, token), (401, Value::Null));
+        }
+    }
+    for path in ["/events?cursor=bogus", "/events/stream?cursor=0&cursor=1"] {
+        assert_eq!(request(address, "GET", path, Some(TOKEN)).0, 400);
+    }
+    stop_core(&mut core, address);
+    let stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(!stderr.contains(TOKEN));
+    assert!(!stderr.contains(WRONG_TOKEN));
+}
+
+#[test]
+fn invalid_retention_refuses_to_start_without_writing_the_database() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    for retention in ["0", "-1", "", "invalid", "9223372036854775808"] {
+        let output = directory.command("127.0.0.1:0")
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", &db_path)
+            .env("GRIMOIRE_CORE_EVENT_RETENTION", retention)
+            .output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("GRIMOIRE_CORE_EVENT_RETENTION"));
+        assert!(!db_path.exists());
+    }
+}
+
+#[test]
+fn authenticated_health_and_persistent_synthetic_thread_run() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let (core, address) = start_core(&directory, &db_path);
+
+    for (method, path) in [
+        ("GET", "/health/live"),
+        ("GET", "/health/ready"),
+        ("POST", "/fixtures/thread-run"),
+        ("GET", "/runs/synthetic-run"),
+    ] {
+        assert_eq!(request(address, method, path, None).0, 401);
+        assert_eq!(request(address, method, path, Some(WRONG_TOKEN)).0, 401);
+    }
+
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    assert_eq!(
+        call("GET", "/health/live"),
+        (200, json!({"status": "live"}))
+    );
+    assert_eq!(
+        call("GET", "/health/ready"),
+        (200, json!({"status": "ready"}))
+    );
+    assert_eq!(call("GET", "/runs/synthetic-run").0, 404);
+    let (status, fixture) = call("POST", "/fixtures/thread-run");
+    assert_eq!(status, 201);
+    assert_eq!(
+        fixture,
+        json!({
+            "thread": {"id": "synthetic-thread"},
+            "run": {"id": "synthetic-run", "threadId": "synthetic-thread"}
+        }),
+    );
+    assert_eq!(call("GET", "/runs/synthetic-run"), (200, fixture.clone()));
+    assert_eq!(call("POST", "/fixtures/thread-run"), (200, fixture.clone()));
+    assert_eq!(call("GET", "/runs/unknown").0, 404);
+    drop(core);
+
+    let (restarted, address) = start_core(&directory, &db_path);
+    let call = |method, path| request(address, method, path, Some(TOKEN));
+    assert_eq!(call("GET", "/runs/synthetic-run"), (200, fixture.clone()));
+    assert_eq!(call("POST", "/fixtures/thread-run"), (200, fixture));
+    drop(restarted);
+
+    let connection = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let counts: (i64, i64) = connection
+        .query_row(
+            "SELECT (SELECT count(*) FROM threads), (SELECT count(*) FROM runs)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (1, 1));
+}
+
+#[test]
+fn refuses_missing_or_relative_database_path() {
+    let directory = FixtureDirectory::new();
+    for path in [None, Some("fixture.sqlite3")] {
+        let mut command = directory.command("127.0.0.1:0");
+        command.env("GRIMOIRE_CORE_TOKEN", TOKEN);
+        if let Some(path) = path {
+            command.env("GRIMOIRE_CORE_DB_PATH", path);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("GRIMOIRE_CORE_DB_PATH"));
+    }
+}
+
+fn assert_database_path_rejected(directory: &FixtureDirectory, path: &Path) {
+    let mut core = Core(
+        directory
+            .command("127.0.0.1:0")
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = core.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "core started for {path:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = std::io::read_to_string(core.0.stdout.take().unwrap()).unwrap();
+    let stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(!status.success());
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("GRIMOIRE_CORE_DB_PATH"), "{stderr}");
+}
+
+fn assert_no_database_writes(directory: &FixtureDirectory, path: &Path, target: &Path) {
+    assert_database_path_rejected(directory, path);
+    assert!(!target.exists());
+
+    drop(Connection::open(target).unwrap());
+    let original = fs::read(target).unwrap();
+    assert_database_path_rejected(directory, path);
+    assert_eq!(fs::read(target).unwrap(), original);
+}
+
+#[test]
+fn refuses_external_nested_and_traversal_paths_before_writing() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    let nested = db.join("nested");
+    let sibling = db.with_file_name("db-other");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&sibling).unwrap();
+    for target in [
+        directory.0.join("external.sqlite3"),
+        nested.join("nested.sqlite3"),
+        sibling.join("sibling.sqlite3"),
+    ] {
+        assert_no_database_writes(&directory, &target, &target);
+    }
+    assert_no_database_writes(
+        &directory,
+        &nested.join("..").join("traversal.sqlite3"),
+        &db.join("traversal.sqlite3"),
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_windows_database_path_aliases_before_writing() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let verbatim = fs::canonicalize(&db).unwrap().join("verbatim.sqlite3");
+    assert_no_database_writes(&directory, &verbatim, &db.join("verbatim.sqlite3"));
+    assert_no_database_writes(
+        &directory,
+        &db.join("trailing-dot.sqlite3."),
+        &db.join("trailing-dot.sqlite3"),
+    );
+    assert_no_database_writes(
+        &directory,
+        &db.join("stream.sqlite3::$DATA"),
+        &db.join("stream.sqlite3"),
+    );
+}
+
+#[cfg(windows)]
+fn link_directory(path: &Path, target: &Path) {
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "New-Item -ErrorAction Stop -ItemType Junction -Path $env:TEST_JUNCTION -Target $env:TEST_JUNCTION_TARGET",
+        ])
+        .env("TEST_JUNCTION", path)
+        .env("TEST_JUNCTION_TARGET", target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+fn link_directory(path: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+#[test]
+fn refuses_linked_database_directory_or_development_root_before_writing() {
+    for link_root in [false, true] {
+        let directory = FixtureDirectory::new();
+        let db = directory.db_dir();
+        let outside = directory.0.join("outside");
+        let (link, target_dir) = if link_root {
+            (db.parent().unwrap(), outside.join("db"))
+        } else {
+            (db.as_path(), outside.clone())
+        };
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        link_directory(link, &outside);
+        assert_no_database_writes(
+            &directory,
+            &db.join("fixture.sqlite3"),
+            &target_dir.join("fixture.sqlite3"),
+        );
+    }
+}
+
+#[test]
+fn refuses_hard_linked_database_and_sidecar_before_writing() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let outside = directory.0.join("external.sqlite3");
+    drop(Connection::open(&outside).unwrap());
+    let original = fs::read(&outside).unwrap();
+    let path = db.join("fixture.sqlite3");
+
+    fs::hard_link(&outside, &path).unwrap();
+    assert_database_path_rejected(&directory, &path);
+    assert_eq!(fs::read(&outside).unwrap(), original);
+    fs::remove_file(&path).unwrap();
+
+    let journal = db.join("fixture.sqlite3-journal");
+    fs::hard_link(&outside, &journal).unwrap();
+    assert_database_path_rejected(&directory, &path);
+    assert!(!path.exists());
+    assert_eq!(fs::read(&outside).unwrap(), original);
+    assert_eq!(fs::read(&journal).unwrap(), original);
+}
+
+#[test]
+fn refuses_non_loopback_and_invalid_arguments_without_logging_token() {
+    let directory = FixtureDirectory::new();
+    for args in [
+        vec!["0.0.0.0:0"],
+        vec!["[::]:0"],
+        vec!["127.0.0.2:0"],
+        vec!["localhost:0"],
+        vec!["127.0.0.1:65536"],
+        vec!["127.0.0.1:0", TOKEN],
+    ] {
+        let output = directory
+            .command(args[0])
+            .args(&args[1..])
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("explicit loopback address and port"));
+        assert!(!stderr.contains(TOKEN));
+    }
+}
+
+#[test]
+fn refuses_occupied_port_without_opening_database_or_logging_token() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut core = Core(
+        directory
+            .command(&occupied.local_addr().unwrap().to_string())
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", &db_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(!wait_for_exit(&mut core).success());
+    let stdout = std::io::read_to_string(core.0.stdout.take().unwrap()).unwrap();
+    let stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("Could not bind the loopback listener."));
+    assert!(!stderr.contains(TOKEN));
+    assert!(!db_path.exists());
+}
+
+#[test]
+fn authenticated_shutdown_exits_successfully_and_releases_fixed_port() {
+    let directory = FixtureDirectory::new();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let db_path = directory.db_dir().join("fixture.sqlite3");
+    for host in ["127.0.0.1", "[::1]"] {
+        let probe = TcpListener::bind(format!("{host}:0")).unwrap();
+        let expected = probe.local_addr().unwrap();
+        drop(probe);
+        let (mut core, address) = start_core_on(&directory, &db_path, &expected.to_string());
+        assert_eq!(address, expected);
+        for token in [None, Some(WRONG_TOKEN)] {
+            assert_eq!(request(address, "POST", "/admin/shutdown", token).0, 401);
+            assert!(core.0.try_wait().unwrap().is_none());
+        }
+        assert_eq!(
+            request(address, "POST", "/admin/shutdown", Some(TOKEN)),
+            (200, json!({"status": "shutting_down"}))
+        );
+        assert_eq!(wait_for_exit(&mut core).code(), Some(0));
+        assert!(TcpListener::bind(address).is_ok(), "Core port was not released");
+    }
+}
+
+#[test]
+fn refuses_missing_empty_and_malformed_auth_configuration() {
+    let directory = FixtureDirectory::new();
+    for token in [None, Some(""), Some("invalid-secret")] {
+        let mut command = directory.command("127.0.0.1:0");
+        if let Some(token) = token {
+            command.env("GRIMOIRE_CORE_TOKEN", token);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("GRIMOIRE_CORE_TOKEN"));
+        assert!(!stderr.contains("invalid-secret"));
+    }
+}
+
+struct NonOwnedPeer(Child);
+
+impl NonOwnedPeer {
+    fn spawn() -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
+        command
+            .arg("--synthetic-leaf")
+            .env_remove("GRIMOIRE_CORE_TOKEN")
+            .env_remove("GRIMOIRE_CORE_DB_PATH")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Self(command.spawn().unwrap())
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn assert_alive(&mut self) {
+        assert!(
+            self.0.try_wait().unwrap().is_none(),
+            "Non-owned peer process exited unexpectedly"
+        );
+        #[cfg(windows)]
+        assert!(
+            is_process_alive(self.pid()),
+            "Non-owned peer process is not alive"
+        );
+    }
+}
+
+impl Drop for NonOwnedPeer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+fn is_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(windows)]
+fn wait_until_process_exits(pid: u32) {
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline {
+        if !is_process_alive(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("Owned process {pid} was still alive after timeout");
+}
+
+#[cfg(windows)]
+fn spawn_owned_process(address: SocketAddr) -> (String, u32, u32) {
+    let (status, body) = call(address, "POST", "/fixtures/processes");
+    assert_eq!(status, 201);
+    let id = body["id"].as_str().unwrap().to_owned();
+    let child_pid = body["childPid"].as_u64().unwrap() as u32;
+    let grandchild_pid = body["grandchildPid"].as_u64().unwrap() as u32;
+    assert_ne!(child_pid, 0);
+    assert_ne!(grandchild_pid, 0);
+    assert_ne!(child_pid, grandchild_pid);
+    assert!(is_process_alive(child_pid), "Child process did not start");
+    assert!(
+        is_process_alive(grandchild_pid),
+        "Grandchild process did not start"
+    );
+    (id, child_pid, grandchild_pid)
+}
+
+#[cfg(windows)]
+fn read_handle_diagnostics(address: SocketAddr) -> (u32, u64) {
+    let (status, body) = call(address, "GET", "/fixtures/diagnostics/handles");
+    assert_eq!(status, 200);
+    (
+        body["handleCount"].as_u64().unwrap() as u32,
+        body["activeJobs"].as_u64().unwrap(),
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn cancel_reclaims_owned_child_and_grandchild_without_touching_non_owned_peer() {
+    let (directory, db) = workflow_fixture();
+    let mut peer = NonOwnedPeer::spawn();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (id1, child1, grandchild1) = spawn_owned_process(address);
+    let (id2, child2, grandchild2) = spawn_owned_process(address);
+    assert_eq!(read_handle_diagnostics(address).1, 2);
+
+    let (status, cancelled) = call(address, "POST", &format!("/fixtures/processes/{id1}/cancel"));
+    assert_eq!(status, 200);
+    assert_eq!(cancelled, json!({ "id": id1, "status": "cancelled" }));
+    wait_until_process_exits(child1);
+    wait_until_process_exits(grandchild1);
+
+    // Second owned job and non-owned peer remain unaffected.
+    assert!(is_process_alive(child2));
+    assert!(is_process_alive(grandchild2));
+    peer.assert_alive();
+    assert_eq!(read_handle_diagnostics(address).1, 1);
+
+    // Cancelling an already-cancelled or unknown job returns 404.
+    assert_eq!(
+        call(address, "POST", &format!("/fixtures/processes/{id1}/cancel")).0,
+        404
+    );
+
+    let (status, _) = call(address, "POST", &format!("/fixtures/processes/{id2}/cancel"));
+    assert_eq!(status, 200);
+    wait_until_process_exits(child2);
+    wait_until_process_exits(grandchild2);
+    assert_eq!(read_handle_diagnostics(address).1, 0);
+    peer.assert_alive();
+
+    stop_core(&mut core, address);
+    peer.assert_alive();
+}
+
+#[cfg(windows)]
+#[test]
+fn graceful_shutdown_reclaims_owned_descendants_and_preserves_non_owned_peer() {
+    let (directory, db) = workflow_fixture();
+    let mut peer = NonOwnedPeer::spawn();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (_, child_pid, grandchild_pid) = spawn_owned_process(address);
+    assert_eq!(read_handle_diagnostics(address).1, 1);
+
+    stop_core(&mut core, address);
+
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+    peer.assert_alive();
+}
+
+#[cfg(windows)]
+#[test]
+fn forced_kill_reclaims_owned_descendants_via_job_object_and_preserves_non_owned_peer() {
+    let (directory, db) = workflow_fixture();
+    let mut peer = NonOwnedPeer::spawn();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (_, child_pid, grandchild_pid) = spawn_owned_process(address);
+    assert_eq!(read_handle_diagnostics(address).1, 1);
+
+    core.0.kill().unwrap();
+    let status = wait_for_exit(&mut core);
+    assert!(!status.success());
+
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+    peer.assert_alive();
+}
+
+#[cfg(windows)]
+#[test]
+fn handle_count_stays_bounded_across_repeated_process_cycles_and_idle() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (startup_idle, jobs) = read_handle_diagnostics(address);
+    assert_eq!(jobs, 0);
+
+    // Warmup cycles to stabilize runtime thread/socket/OS handle pools.
+    for _ in 0..3 {
+        let (id, child_pid, grandchild_pid) = spawn_owned_process(address);
+        assert_eq!(
+            call(address, "POST", &format!("/fixtures/processes/{id}/cancel")).0,
+            200
+        );
+        wait_until_process_exits(child_pid);
+        wait_until_process_exits(grandchild_pid);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let (warmup_idle, jobs) = read_handle_diagnostics(address);
+    assert_eq!(jobs, 0);
+
+    let mut peak_handles = warmup_idle;
+    for _ in 0..25 {
+        let (id, child_pid, grandchild_pid) = spawn_owned_process(address);
+        let (active_handles, active_jobs) = read_handle_diagnostics(address);
+        assert_eq!(active_jobs, 1);
+        peak_handles = peak_handles.max(active_handles);
+
+        assert_eq!(call(address, "GET", "/health/ready").0, 200);
+        assert_eq!(
+            call(address, "POST", &format!("/fixtures/processes/{id}/cancel")).0,
+            200
+        );
+        wait_until_process_exits(child_pid);
+        wait_until_process_exits(grandchild_pid);
+    }
+
+    std::thread::sleep(Duration::from_millis(150));
+    let (post_idle, jobs) = read_handle_diagnostics(address);
+    assert_eq!(jobs, 0);
+
+    println!(
+        "HANDLE_METRICS startup_idle={startup_idle} warmup_idle={warmup_idle} peak_active={peak_handles} post_idle={post_idle}"
+    );
+    assert!(
+        post_idle.abs_diff(warmup_idle) <= 10,
+        "Handle count drifted beyond bound: startup_idle={startup_idle}, warmup_idle={warmup_idle}, peak_active={peak_handles}, post_idle={post_idle}"
+    );
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn process_and_diagnostics_routes_require_auth_and_never_leak_token_to_children_or_logs() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    for token in [None, Some(WRONG_TOKEN)] {
+        assert_eq!(request(address, "POST", "/fixtures/processes", token).0, 401);
+        assert_eq!(
+            request(address, "POST", "/fixtures/processes/proc-1/cancel", token).0,
+            401
+        );
+        assert_eq!(
+            request(address, "GET", "/fixtures/diagnostics/handles", token).0,
+            401
+        );
+    }
+
+    // Synthetic worker explicitly refuses to run if GRIMOIRE_CORE_TOKEN is present in its environment.
+    let leaked_attempt = Command::new(env!("CARGO_BIN_EXE_grimoire-core"))
+        .arg("--synthetic-worker")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert!(!leaked_attempt.status.success());
+    assert!(leaked_attempt.stdout.is_empty());
+    let leaked_stderr = String::from_utf8_lossy(&leaked_attempt.stderr);
+    assert!(!leaked_stderr.contains(TOKEN));
+
+    // Spawning via authenticated Core succeeds, confirming Core strips GRIMOIRE_CORE_* before spawning.
+    let (id, child_pid, grandchild_pid) = spawn_owned_process(address);
+    assert_eq!(
+        call(address, "POST", &format!("/fixtures/processes/{id}/cancel")).0,
+        200
+    );
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+
+    stop_core(&mut core, address);
+    let stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(!stderr.contains(TOKEN));
+    assert!(!stderr.contains(WRONG_TOKEN));
+}
+
+fn wait_for_run_terminal(address: SocketAddr, run_id: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (status, body) = call(address, "GET", &format!("/runs/{run_id}"));
+        assert_eq!(status, 200);
+        if matches!(
+            body["status"].as_str(),
+            Some("completed" | "cancelled" | "failed")
+        ) {
+            return body;
+        }
+        assert!(Instant::now() < deadline, "Run {run_id} did not finish: {body}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn acp_run_streams_deltas_completes_and_persists_session_across_restart() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (status, thread) = post(address, "/threads", json!({}));
+    assert_eq!(status, 201);
+    let thread_id = thread["id"].as_str().unwrap().to_owned();
+
+    let mut stream = subscribe(address, 0, None);
+    let run_body = json!({
+        "operationId": "acp-op-1",
+        "providerId": "acp-synthetic",
+        "prompt": "hello-acp",
+        "permissionMode": "workspace_write"
+    });
+    let (status, created) = post(address, &format!("/threads/{thread_id}/runs"), run_body.clone());
+    assert_eq!(status, 201);
+    let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["thread"]["id"], thread_id);
+    assert_eq!(created["run"]["providerId"], "acp-synthetic");
+
+    // Idempotent replay returns the same run with 200 OK.
+    let (replay_status, replayed) = post(address, &format!("/threads/{thread_id}/runs"), run_body);
+    assert_eq!(replay_status, 200);
+    assert_eq!(replayed["run"]["id"], run_id);
+
+    let mut deltas = String::new();
+    let mut bound_session = None;
+    let mut saw_completed = false;
+    while !saw_completed {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() != Some(run_id.as_str()) {
+            continue;
+        }
+        match event["eventType"].as_str() {
+            Some("run_session_bound") => {
+                bound_session = event["payload"]["sessionId"].as_str().map(ToOwned::to_owned);
+            }
+            Some("run_output_delta") => {
+                deltas.push_str(event["payload"]["delta"].as_str().unwrap());
+            }
+            Some("run_status_changed") if event["payload"]["status"] == "completed" => {
+                saw_completed = true;
+            }
+            _ => {}
+        }
+    }
+    let session_id = bound_session.expect("expected run_session_bound SSE event");
+    assert!(session_id.starts_with("acp-sess-"));
+    assert_eq!(deltas, "acp-echo: hello-acp");
+
+    let finished = wait_for_run_terminal(address, &run_id);
+    assert_eq!(finished["status"], "completed");
+    assert_eq!(finished["run"]["sessionId"], session_id);
+    assert_eq!(finished["run"]["outputText"], "acp-echo: hello-acp");
+    assert_eq!(read_handle_diagnostics(address).1, 0);
+
+    stop_core(&mut core, address);
+
+    // Restart Core and verify Run, Session reference, and durable events persist.
+    let (mut restarted, address) = start_core(&directory, &db);
+    let (status, persisted) = call(address, "GET", &format!("/runs/{run_id}"));
+    assert_eq!(status, 200);
+    assert_eq!(persisted["status"], "completed");
+    assert_eq!(persisted["run"]["sessionId"], session_id);
+    assert_eq!(persisted["run"]["outputText"], "acp-echo: hello-acp");
+
+    let (status, snap) = call(address, "GET", "/snapshot");
+    assert_eq!(status, 200);
+    let snap_run = snap["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run_id)
+        .unwrap();
+    assert_eq!(snap_run["status"], "completed");
+    assert_eq!(snap_run["sessionId"], session_id);
+
+    let (status, catchup) = call(address, "GET", "/events?cursor=0");
+    assert_eq!(status, 200);
+    assert!(catchup["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["eventType"] == "run_session_bound" && e["payload"]["sessionId"] == session_id));
+
+    stop_core(&mut restarted, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn acp_run_resumes_prior_session_id() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let (status, thread) = post(address, "/threads", json!({ "threadId": "resume-thread" }));
+    assert_eq!(status, 201);
+    assert_eq!(thread["id"], "resume-thread");
+
+    let (status, first) = post(
+        address,
+        "/threads/resume-thread/runs",
+        json!({
+            "operationId": "resume-op-1",
+            "providerId": "acp-synthetic",
+            "prompt": "first-turn"
+        }),
+    );
+    assert_eq!(status, 201);
+    let first_id = first["run"]["id"].as_str().unwrap().to_owned();
+    let first_done = wait_for_run_terminal(address, &first_id);
+    assert_eq!(first_done["status"], "completed");
+    let session_id = first_done["run"]["sessionId"].as_str().unwrap().to_owned();
+
+    let (status, second) = post(
+        address,
+        "/threads/resume-thread/runs",
+        json!({
+            "operationId": "resume-op-2",
+            "providerId": "acp-synthetic",
+            "prompt": "second-turn",
+            "resumeSessionId": session_id
+        }),
+    );
+    assert_eq!(status, 201);
+    let second_id = second["run"]["id"].as_str().unwrap().to_owned();
+    let second_done = wait_for_run_terminal(address, &second_id);
+    assert_eq!(second_done["status"], "completed");
+    assert_eq!(second_done["run"]["sessionId"], session_id);
+    assert_eq!(
+        second_done["run"]["outputText"],
+        format!("resumed({session_id}): second-turn")
+    );
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn provider_launch_rejects_unregistered_unverified_and_forbidden_permissions_fail_closed() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "policy-thread" })).0, 201);
+
+    // Unregistered provider -> 403 fail-closed
+    let (status, body) = post(
+        address,
+        "/threads/policy-thread/runs",
+        json!({
+            "operationId": "deny-unknown",
+            "providerId": "unregistered-provider",
+            "prompt": "hello"
+        }),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "unknown_provider");
+
+    // Registered provider with unverified auth -> 403 fail-closed
+    let (status, body) = post(
+        address,
+        "/threads/policy-thread/runs",
+        json!({
+            "operationId": "deny-unverified",
+            "providerId": "acp-unverified",
+            "prompt": "hello"
+        }),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "unverified_capability");
+
+    // Registered provider without cancel / session isolation -> 403 fail-closed
+    let (status, body) = post(
+        address,
+        "/threads/policy-thread/runs",
+        json!({
+            "operationId": "deny-unsupported",
+            "providerId": "cli-unsupported",
+            "prompt": "hello"
+        }),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "unverified_capability");
+
+    // Forbidden permission mode -> 403 fail-closed
+    let (status, body) = post(
+        address,
+        "/threads/policy-thread/runs",
+        json!({
+            "operationId": "deny-mode",
+            "providerId": "acp-synthetic",
+            "prompt": "hello",
+            "permissionMode": "danger_full_access"
+        }),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "unsupported_permission_mode");
+
+    // None of the rejected launches should have created a run.
+    let (status, snap) = call(address, "GET", "/snapshot");
+    assert_eq!(status, 200);
+    assert!(snap["runs"].as_array().unwrap().is_empty());
+
+    // Runtime permission violation inside ACP provider -> run transitions to failed with permission_denied.
+    let (status, created) = post(
+        address,
+        "/threads/policy-thread/runs",
+        json!({
+            "operationId": "runtime-perm-deny",
+            "providerId": "acp-synthetic",
+            "prompt": "[write-action] attempt write",
+            "permissionMode": "read_only"
+        }),
+    );
+    assert_eq!(status, 201);
+    let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+    let failed = wait_for_run_terminal(address, &run_id);
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["run"]["errorMessage"].as_str().is_some());
+
+    let (_, events) = call(address, "GET", "/events?cursor=0");
+    assert!(events["events"].as_array().unwrap().iter().any(|e| {
+        e["runId"] == run_id
+            && e["eventType"] == "run_status_changed"
+            && e["payload"]["status"] == "failed"
+            && e["payload"]["failureKind"] == "permission_denied"
+    }));
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn acp_run_cancel_reaps_owned_descendants_and_preserves_non_owned_peer() {
+    let (directory, db) = workflow_fixture();
+    let mut peer = NonOwnedPeer::spawn();
+    let (mut core, address) = start_core(&directory, &db);
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "cancel-thread" })).0, 201);
+    let mut stream = subscribe(address, 0, None);
+
+    let (status, created) = post(
+        address,
+        "/threads/cancel-thread/runs",
+        json!({
+            "operationId": "cancel-op-1",
+            "providerId": "acp-synthetic",
+            "prompt": "[slow-cancel] wait for cancel"
+        }),
+    );
+    assert_eq!(status, 201);
+    let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+
+    // Wait for the synthetic ACP provider to report its PID and grandchild PID via SSE.
+    let (child_pid, grandchild_pid) = loop {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() == Some(run_id.as_str())
+            && event["eventType"] == "run_output_delta"
+        {
+            let delta = event["payload"]["delta"].as_str().unwrap();
+            if let Some(rest) = delta.strip_prefix("pids:") {
+                let (c, g) = rest.split_once(':').unwrap();
+                break (c.parse::<u32>().unwrap(), g.parse::<u32>().unwrap());
+            }
+        }
+    };
+    assert!(is_process_alive(child_pid));
+    assert!(is_process_alive(grandchild_pid));
+    assert_eq!(read_handle_diagnostics(address).1, 1);
+
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{run_id}/cancel"));
+    assert_eq!(status, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+    peer.assert_alive();
+
+    // Wait briefly for the adapter worker thread to finish unregistering cleanly.
+    let deadline = Instant::now() + TIMEOUT;
+    while read_handle_diagnostics(address).1 != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Idempotent cancel returns 200 cancelled; state remains cancelled (never overwritten by failed).
+    assert_eq!(
+        call(address, "POST", &format!("/runs/{run_id}/cancel")).0,
+        200
+    );
+    let (status, run_view) = call(address, "GET", &format!("/runs/{run_id}"));
+    assert_eq!(status, 200);
+    assert_eq!(run_view["status"], "cancelled");
+
+    let (_, events) = call(address, "GET", "/events?cursor=0");
+    let run_events: Vec<&Value> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["runId"] == run_id)
+        .collect();
+    assert!(run_events.iter().any(|e| {
+        e["eventType"] == "run_status_changed" && e["payload"]["status"] == "cancelled"
+    }));
+    assert!(!run_events.iter().any(|e| {
+        e["eventType"] == "run_status_changed" && e["payload"]["status"] == "failed"
+    }));
+
+    stop_core(&mut core, address);
+    peer.assert_alive();
+}
+
+#[cfg(windows)]
+#[test]
+fn acp_run_crash_marks_failed_records_event_and_keeps_core_healthy() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "crash-thread" })).0, 201);
+    let (status, created) = post(
+        address,
+        "/threads/crash-thread/runs",
+        json!({
+            "operationId": "crash-op-1",
+            "providerId": "acp-synthetic",
+            "prompt": "[crash-midstream]"
+        }),
+    );
+    assert_eq!(status, 201);
+    let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+
+    let failed = wait_for_run_terminal(address, &run_id);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["run"]["outputText"], "partial-before-crash");
+    assert!(failed["run"]["errorMessage"].as_str().unwrap().contains("42"));
+
+    let (_, events) = call(address, "GET", "/events?cursor=0");
+    assert!(events["events"].as_array().unwrap().iter().any(|e| {
+        e["runId"] == run_id
+            && e["eventType"] == "run_status_changed"
+            && e["payload"]["status"] == "failed"
+            && e["payload"]["failureKind"] == "process_crashed"
+    }));
+
+    // Core remains healthy and can immediately run a subsequent ACP run.
+    assert_eq!(call(address, "GET", "/health/ready").0, 200);
+    let (status, recovery) = post(
+        address,
+        "/threads/crash-thread/runs",
+        json!({
+            "operationId": "recovery-op-1",
+            "providerId": "acp-synthetic",
+            "prompt": "after-crash-ok"
+        }),
+    );
+    assert_eq!(status, 201);
+    let rec_id = recovery["run"]["id"].as_str().unwrap().to_owned();
+    let rec_done = wait_for_run_terminal(address, &rec_id);
+    assert_eq!(rec_done["status"], "completed");
+    assert_eq!(rec_done["run"]["outputText"], "acp-echo: after-crash-ok");
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn parallel_acp_runs_isolate_pipes_require_auth_and_never_leak_tokens() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    // Auth enforcement on new routes
+    for token in [None, Some(WRONG_TOKEN)] {
+        assert_eq!(request_with_body(address, "POST", "/threads", token, Some(json!({}))).0, 401);
+        assert_eq!(
+            request_with_body(
+                address,
+                "POST",
+                "/threads/t1/runs",
+                token,
+                Some(json!({
+                    "operationId": "unauth-op",
+                    "providerId": "acp-synthetic",
+                    "prompt": "hello"
+                })),
+            )
+            .0,
+            401
+        );
+        assert_eq!(request(address, "POST", "/runs/r1/cancel", token).0, 401);
+    }
+
+    // Synthetic ACP provider refuses to start if GRIMOIRE_CORE_TOKEN is present in its env.
+    let leaked_attempt = Command::new(env!("CARGO_BIN_EXE_grimoire-core"))
+        .arg("--synthetic-acp-provider")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert!(!leaked_attempt.status.success());
+    assert!(leaked_attempt.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&leaked_attempt.stderr).contains(TOKEN));
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "parallel-a" })).0, 201);
+    assert_eq!(post(address, "/threads", json!({ "threadId": "parallel-b" })).0, 201);
+
+    // Prompts containing the Core token are rejected.
+    assert_eq!(
+        post(
+            address,
+            "/threads/parallel-a/runs",
+            json!({
+                "operationId": "secret-prompt",
+                "providerId": "acp-synthetic",
+                "prompt": format!("leak {TOKEN}")
+            }),
+        )
+        .0,
+        400
+    );
+
+    // Launch 2 ACP runs concurrently to verify per-child handle-list inheritance isolates stdio pipes.
+    let (s1, r1) = post(
+        address,
+        "/threads/parallel-a/runs",
+        json!({
+            "operationId": "par-op-a",
+            "providerId": "acp-synthetic",
+            "prompt": "alpha [slow-stream]"
+        }),
+    );
+    let (s2, r2) = post(
+        address,
+        "/threads/parallel-b/runs",
+        json!({
+            "operationId": "par-op-b",
+            "providerId": "acp-synthetic",
+            "prompt": "beta [slow-stream]"
+        }),
+    );
+    assert_eq!(s1, 201);
+    assert_eq!(s2, 201);
+    let id1 = r1["run"]["id"].as_str().unwrap().to_owned();
+    let id2 = r2["run"]["id"].as_str().unwrap().to_owned();
+
+    let done1 = wait_for_run_terminal(address, &id1);
+    let done2 = wait_for_run_terminal(address, &id2);
+    assert_eq!(done1["status"], "completed");
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done1["run"]["outputText"], "acp-echo: alpha [slow-stream]");
+    assert_eq!(done2["run"]["outputText"], "acp-echo: beta [slow-stream]");
+    assert_ne!(done1["run"]["sessionId"], done2["run"]["sessionId"]);
+
+    let deadline = Instant::now() + TIMEOUT;
+    while read_handle_diagnostics(address).1 != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    stop_core(&mut core, address);
+    let stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(!stderr.contains(TOKEN));
+    assert!(!stderr.contains(WRONG_TOKEN));
+
+    let db_bytes = fs::read(&db).unwrap();
+    assert!(!db_bytes.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()));
+    assert!(!db_bytes.windows(WRONG_TOKEN.len()).any(|w| w == WRONG_TOKEN.as_bytes()));
+}
