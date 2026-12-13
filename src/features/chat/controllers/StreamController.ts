@@ -36,7 +36,6 @@ import type {
 import type { SDKToolUseResult } from '../../../core/types/diff';
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
-import { createProviderIconSvg } from '../../../shared/icons';
 import {
   cancelScheduledAnimationFrame,
   scheduleAnimationFrame,
@@ -80,6 +79,7 @@ import {
   updateToolCallResult,
 } from '../rendering/ToolCallRenderer';
 import { foldToolRuns } from '../rendering/toolRunFold';
+import { createTurnStatus } from '../rendering/turnStatus';
 import {
   createWriteEditBlock,
   finalizeWriteEditBlock,
@@ -1840,27 +1840,12 @@ export class StreamController {
 
     this.clearSilentTurnStatus();
     this.hideThinkingIndicator();
-    const statusEl = contentEl.createDiv({ cls: 'grimoire-silent-turn-status' });
-    statusEl.setAttribute('aria-live', 'polite');
-    statusEl.setAttribute('role', 'status');
-    const icon = providerCatalog().declarations(providerId).chatUI.icon();
-    if (icon) {
-      statusEl.appendChild(createProviderIconSvg(icon, {
-        className: 'grimoire-silent-turn-status-icon',
-        dataProvider: providerId,
-        height: 14,
-        ownerDocument: statusEl.ownerDocument,
-        width: 14,
-      }));
-    }
-    statusEl.createSpan({
-      text: `${providerCatalog().displayName(providerId)} · ${t('chat.ui.progress.stillWorking')}`,
-    });
-    const elapsedEl = statusEl.createSpan({ cls: 'grimoire-silent-turn-status-elapsed' });
+    const status = createTurnStatus(contentEl, providerId);
+    const statusEl = status.el;
     const updateElapsed = () => {
       const startedAt = this.turnStartedAt;
-      if (startedAt === null || elapsedEl.isConnected === false) return;
-      elapsedEl.setText(` · ${this.formatSilentTurnElapsed(Math.floor((Date.now() - startedAt) / 1000))}`);
+      if (startedAt === null || statusEl.isConnected === false) return;
+      status.setElapsed(startedAt);
     };
     updateElapsed();
     this.silentTurnStatusEl = statusEl;
@@ -1889,11 +1874,6 @@ export class StreamController {
     return this.deps.state.currentContentEl?.ownerDocument.defaultView
       ?? this.getMessagesWindow()
       ?? window;
-  }
-
-  private formatSilentTurnElapsed(seconds: number): string {
-    const totalSeconds = Math.max(0, seconds);
-    return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
   }
 
   /** Debounce delay before showing thinking indicator (ms). */
