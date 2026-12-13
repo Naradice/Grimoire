@@ -1,6 +1,7 @@
 import { Notice } from 'obsidian';
 
 import { ChatTabExecution } from '../../../app/chat/ChatTabExecution';
+import type { CoreWorkingRun } from '../../../app/execution/core/CoreChatExecution';
 import { resolveProjectScope } from '../../../core/context/projectScope';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
@@ -8,6 +9,7 @@ import { describeRunFailure } from '../../../core/runtime/execution/ExecutionCha
 import type { ChatMessage } from '../../../core/types';
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
+import { formatDurationMmSs } from '../../../utils/date';
 import { isChatContent } from '../rendering/chatContentChunks';
 import { buildAssistantResponseMetadata } from '../utils/assistantResponseMetadata';
 import { getTabSettingsSnapshot } from './tabSettings';
@@ -83,6 +85,7 @@ export function createTabProjectionExecution(
     followConversation: conversationId => plugin.followCoreConversation?.(providerId, conversationId, {
       saveAnswer: answer => composition.coordinator.saveBackgroundAnswer(conversationId, answer),
       showTasks: (count, stop) => showCoreTasks(tab, count, stop),
+      showWorking: run => showCoreWorking(tab, providerCatalog().displayName(providerId), run),
       callbacks: () => adapterOf(tab)?.interactionCallbacks() ?? {},
     }) ?? null,
     composition,
@@ -181,6 +184,35 @@ function showCoreTasks(tab: TabData, count: number, stop: () => Promise<void>): 
       new Notice(t('chat.ui.coreTasks.stopFailed'));
     });
   });
+}
+
+/**
+ * The line that says Core is still on a turn this tab is not drawing: one that
+ * was running when Obsidian closed, or one that reports a finished task.
+ */
+function showCoreWorking(tab: TabData, provider: string, run: CoreWorkingRun | null): void {
+  const host = tab.dom.inputContainerEl;
+  let row = host.querySelector<HTMLElement>('.grimoire-core-working');
+  if (!run) {
+    row?.remove();
+    return;
+  }
+  if (!row) {
+    row = host.createDiv({ cls: 'grimoire-core-working' });
+    host.prepend(row);
+    row.setAttribute('role', 'status');
+    row.createSpan();
+    const button = row.createEl('button', { text: t('chat.ui.coreTasks.stop') });
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      run.stop().catch(() => {
+        button.disabled = false;
+        new Notice(t('chat.ui.coreTasks.stopFailed'));
+      });
+    });
+  }
+  const elapsed = formatDurationMmSs(Math.max(0, Math.floor((Date.now() - run.startedAtMs) / 1000)));
+  row.querySelector('span')?.setText(`${provider} · ${t('chat.ui.progress.stillWorking')} · ${elapsed}`);
 }
 
 /**

@@ -77,6 +77,13 @@ const PENDING_RUNS_KEY = 'grimoire-core-pending-runs';
 interface PendingRun {
   readonly threadId: string;
   readonly runId: string;
+  readonly startedAtMs?: number;
+}
+
+/** A turn Core is still on that no live turn of this plugin instance draws. */
+export interface CoreWorkingRun {
+  readonly startedAtMs: number;
+  stop(): Promise<void>;
 }
 
 export interface CoreChatExecutionOptions {
@@ -105,6 +112,8 @@ export interface CoreFollowerHooks {
   saveAnswer(answer: CoreWokenAnswer): Promise<boolean>;
   /** Called when the number of running background tasks changes. */
   showTasks(count: number, stop: () => Promise<void>): void;
+  /** Called on each look; `null` when Core is on no such turn. */
+  showWorking(run: CoreWorkingRun | null): void;
   callbacks(): Readonly<ExecutionInteractionCallbacks>;
 }
 
@@ -122,7 +131,7 @@ export class CoreChatExecution {
       refused: code => { this.refusal = code; },
       detaching: () => options.plugin.isUnloadingPlugin?.() === true,
       ledger: {
-        started: (threadId, id) => this.savePendingRuns([...this.pendingRuns(), { threadId, runId: id }]),
+        started: (threadId, id) => this.savePendingRuns([...this.pendingRuns(), { threadId, runId: id, startedAtMs: Date.now() }]),
         ended: id => this.savePendingRuns(this.pendingRuns().filter(run => run.runId !== id)),
       },
       resolveTurn: requestRef => {
@@ -197,6 +206,7 @@ export class CoreChatExecution {
     const saved = new Set<string>();
     const asked = new Map<string, string>();
     let running = 0;
+    const workingSince = new Map<string, number>();
     let stopped = false;
 
     const look = async () => {
@@ -233,10 +243,21 @@ export class CoreChatExecution {
           if (done) saved.add(run.id);
         }
       }
-      const open = new Set([
-        ...state.runs.filter(run => run.status === 'running').map(run => run.id),
-        ...await this.recoverRuns(client, threadId, hooks),
-      ]);
+      const woken = state.runs.filter(run => run.status === 'running');
+      const recovered = await this.recoverRuns(client, threadId, hooks);
+      if (stopped) return;
+      const open = new Set([...woken.map(run => run.id), ...recovered]);
+      const workingId = [...open][0];
+      if (workingId) {
+        workingSince.set(workingId, workingSince.get(workingId)
+          ?? woken.find(run => run.id === workingId)?.createdAtMs
+          ?? this.pendingRuns().find(run => run.runId === workingId)?.startedAtMs
+          ?? Date.now());
+      }
+      hooks.showWorking(workingId ? {
+        startedAtMs: workingSince.get(workingId) ?? Date.now(),
+        stop: () => client.cancelRun(workingId).then(() => undefined),
+      } : null);
       if (!open.size && !asked.size) return;
       for (const question of await client.listInboxQuestions(threadId)) {
         const known = asked.get(question.externalId);
@@ -266,6 +287,7 @@ export class CoreChatExecution {
 
     return () => {
       stopped = true;
+      hooks.showWorking(null);
       presenter.dismissAll();
       releaseSettled();
     };

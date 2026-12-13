@@ -703,7 +703,8 @@ button.grimoire-queue-indicator-icon-action {
 }
 
 /* Background tasks Grimoire Core is still running for this conversation. */
-.grimoire-core-tasks {
+.grimoire-core-tasks,
+.grimoire-core-working {
   display: flex;
   align-items: center;
   justify-content: space-between;

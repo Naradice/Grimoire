@@ -2,7 +2,7 @@ import '@/providers';
 
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
-import { CoreChatExecution, type CoreWokenAnswer } from '@/app/execution/core/CoreChatExecution';
+import { CoreChatExecution, type CoreWokenAnswer, type CoreWorkingRun } from '@/app/execution/core/CoreChatExecution';
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { CoreBackendClient } from '@/core/next/CoreExecutionBackend';
 import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground } from '@/core/next/CoreHttpClient';
@@ -140,6 +140,7 @@ describe('following what Grimoire Core does between turns', () => {
     const stop = chat.follow('conv-1', {
       saveAnswer: async answer => { saved.push(answer); return true; },
       showTasks: (count, stopTasks) => { shown.push({ count, stop: stopTasks }); },
+      showWorking: () => {},
       callbacks: () => callbacks,
     });
     const end = async () => { stop(); await host.dispose(); };
@@ -286,13 +287,20 @@ describe('reloading the plugin while Core works', () => {
     const saved: CoreWokenAnswer[] = [];
     // The test tab has no conversation; record the run as a conversation would.
     storage.set('grimoire-core-pending-runs', [{ threadId: 'chat-conversation-conv-1', runId: 'core-run-1' }]);
+    const working: Array<CoreWorkingRun | null> = [];
     const stop = next.chat.follow('conv-1', {
       saveAnswer: async answer => { saved.push(answer); return true; },
       showTasks: () => {},
+      showWorking: run => { working.push(run); },
       callbacks: () => ({}),
     });
+    // Said to be working while it is, or the chat looks as if it had ended there.
+    await until(() => Boolean(working.at(-1)));
+    await working.at(-1)?.stop();
+    expect(cancelRun).toHaveBeenCalledWith('core-run-1');
     status = 'completed';
     await until(() => saved.length === 1);
+    await until(() => working.at(-1) === null);
     expect(saved[0]).toMatchObject({ messageId: 'assistant-core-core-run-1', text: 'Finished later.' });
     await until(() => storage.get('grimoire-core-pending-runs') === null);
     stop();
