@@ -39,6 +39,8 @@ export interface CoreLaunchSettings {
   readonly node: string;
   readonly worktree: string;
   readonly workDir?: string;
+  /** The launcher inside `worktree`; the development one when absent. */
+  readonly script?: string;
   readonly env: Readonly<Record<string, string>>;
 }
 
@@ -69,7 +71,7 @@ export function coreLaunchCommand(
   return {
     command: settings.node,
     args: [
-      path.join(settings.worktree, 'scripts', 'next-dev-core.cjs'),
+      path.join(settings.worktree, settings.script ?? 'scripts/next-dev-core.cjs'),
       '--workspace',
       ...(settings.workDir ? ['--work-dir', settings.workDir] : []),
     ],
@@ -173,6 +175,7 @@ export class CoreProcess {
       node: value.node,
       worktree: value.worktree,
       ...(typeof value.workDir === 'string' ? { workDir: value.workDir } : {}),
+      ...(typeof value.script === 'string' ? { script: value.script } : {}),
       env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] =>
         typeof entry[1] === 'string')),
     };
