@@ -1,3 +1,5 @@
+mod agents;
+mod agents_http;
 mod database_path;
 mod delivery;
 mod events;
@@ -165,6 +167,7 @@ async fn serve() -> Result<(), &'static str> {
         .route("/admin/shutdown", post(shutdown))
         .merge(provider_http::routes())
         .merge(profiles_http::routes())
+        .merge(agents_http::routes())
         .merge(workflow_http::routes())
         .merge(knowledge_http::routes())
         .merge(migration::routes())
@@ -367,8 +370,26 @@ async fn handle_diagnostics(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn snapshot(State(state): State<Arc<AppState>>) -> Result<Json<Snapshot>, StatusCode> {
-    database_call(move || state.runs.snapshot()).await.map(Json)
+async fn snapshot(
+    State(state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Snapshot>, StatusCode> {
+    let project_id = agents_http::parse_optional_query_param(query.as_deref(), "projectId")
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(ref pid) = project_id {
+        if pid.is_empty()
+            || pid.len() > 128
+            || pid.contains(&state.token)
+            || !pid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    database_call(move || state.runs.snapshot(project_id.as_deref()))
+        .await
+        .map(Json)
 }
 
 async fn catch_up(

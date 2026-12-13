@@ -1,3 +1,4 @@
+use crate::agents_http::check_memory_ref_list;
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::profiles::ResolveRunInput;
 use crate::profiles_http::map_profile_error;
@@ -73,6 +74,8 @@ struct CreateThreadRequest {
     parent_thread_id: Option<String>,
     role_id: Option<String>,
     profile_id: Option<String>,
+    project_id: Option<String>,
+    agent_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +85,9 @@ struct StartRunRequest {
     provider_id: Option<String>,
     role_id: Option<String>,
     profile_id: Option<String>,
+    project_id: Option<String>,
+    agent_id: Option<String>,
+    memory_refs: Option<Vec<String>>,
     spawn_source: Option<String>,
     prompt: String,
     resume_session_id: Option<String>,
@@ -98,6 +104,8 @@ async fn create_thread(
             parent_thread_id: None,
             role_id: None,
             profile_id: None,
+            project_id: None,
+            agent_id: None,
         }
     } else {
         serde_json::from_str::<CreateThreadRequest>(&body)
@@ -115,12 +123,20 @@ async fn create_thread(
     if let Some(ref profile) = req.profile_id {
         check_identifier(&state, profile).map_err(IntoResponse::into_response)?;
     }
+    if let Some(ref project) = req.project_id {
+        check_identifier(&state, project).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref agent) = req.agent_id {
+        check_identifier(&state, agent).map_err(IntoResponse::into_response)?;
+    }
     let thread = tokio::task::spawn_blocking(move || {
         state.runs.create_thread_with_options(
             req.thread_id.as_deref(),
             req.parent_thread_id.as_deref(),
             req.role_id.as_deref(),
             req.profile_id.as_deref(),
+            req.project_id.as_deref(),
+            req.agent_id.as_deref(),
         )
     })
     .await
@@ -149,6 +165,14 @@ async fn start_run(
     if let Some(ref profile_id) = req.profile_id {
         check_identifier(&state, profile_id).map_err(IntoResponse::into_response)?;
     }
+    if let Some(ref project_id) = req.project_id {
+        check_identifier(&state, project_id).map_err(IntoResponse::into_response)?;
+    }
+    if let Some(ref agent_id) = req.agent_id {
+        check_identifier(&state, agent_id).map_err(IntoResponse::into_response)?;
+    }
+    let memory_refs = req.memory_refs.unwrap_or_default();
+    check_memory_ref_list(&state, &memory_refs)?;
     if let Some(ref spawn_source) = req.spawn_source {
         check_identifier(&state, spawn_source).map_err(IntoResponse::into_response)?;
     }
@@ -171,6 +195,9 @@ async fn start_run(
     let db_provider_id = req.provider_id.clone();
     let db_role_id = req.role_id.clone();
     let db_profile_id = req.profile_id.clone();
+    let db_project_id = req.project_id.clone();
+    let db_agent_id = req.agent_id.clone();
+    let db_memory_refs = memory_refs;
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
@@ -178,6 +205,9 @@ async fn start_run(
     let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
         let resolve_input = ResolveRunInput {
             thread_id: &db_thread_id,
+            project_id: db_project_id.as_deref(),
+            agent_id: db_agent_id.as_deref(),
+            memory_refs: &db_memory_refs,
             provider_id: db_provider_id.as_deref(),
             role_id: db_role_id.as_deref(),
             profile_id: db_profile_id.as_deref(),
@@ -223,6 +253,7 @@ async fn start_run(
             cancel_flag,
         };
         adapter.execute(provider_request, &sink);
+        let _ = exec_state.runs.release_session_lease(&run_id);
         exec_state.processes.unregister_run_process(&run_id);
         exec_state.run_cancels.unregister(&run_id);
     });

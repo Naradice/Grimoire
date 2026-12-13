@@ -105,11 +105,15 @@ export interface CoreHealthResponse {
 export interface CoreThread {
   id: string;
   parentThreadId?: string;
+  projectId?: string;
+  agentId?: string;
 }
 
 export interface CoreRun {
   id: string;
   threadId: string;
+  projectId?: string;
+  agentId?: string;
   providerId?: string;
   sessionId?: string;
   permissionMode?: string;
@@ -253,9 +257,129 @@ export interface CoreRolesResponse {
   roles: CoreRole[];
 }
 
+export type CoreProjectIsolationMode =
+  | 'logical_only'
+  | 'job_object_process'
+  | 'isolated_dev_vault';
+
+export interface IsolationBoundary {
+  isolationMode: CoreProjectIsolationMode;
+  logicalSeparation: boolean;
+  osSandbox: boolean;
+  processOwnership: string;
+  summary: string;
+}
+
+export type CoreIsolationBoundary = IsolationBoundary;
+
+export interface CoreProject {
+  id: string;
+  name: string;
+  rootScopePath: string | null;
+  isolationMode: CoreProjectIsolationMode;
+  isolationBoundary: IsolationBoundary;
+  defaultRoleId: string | null;
+  version: number;
+  updatedAtMs: number;
+}
+
+export interface CoreCreateProjectInput {
+  id?: string;
+  name: string;
+  rootScopePath?: string | null;
+  isolationMode?: CoreProjectIsolationMode;
+  defaultRoleId?: string | null;
+  authorizedMemoryRefs?: string[];
+}
+
+export interface CoreUpdateProjectInput {
+  name?: string;
+  rootScopePath?: string | null;
+  isolationMode?: CoreProjectIsolationMode;
+  defaultRoleId?: string | null;
+}
+
+export interface CoreProjectsResponse {
+  projects: CoreProject[];
+}
+
+export type CoreProjectAuthorizationKind =
+  | 'memory_ref'
+  | 'knowledge_prefix'
+  | 'agent'
+  | 'thread';
+
+export interface CoreProjectAuthorization {
+  projectId: string;
+  resourceKind: CoreProjectAuthorizationKind;
+  resourceRef: string;
+  createdAtMs: number;
+}
+
+export interface CoreAddProjectAuthorizationInput {
+  resourceKind: CoreProjectAuthorizationKind;
+  resourceRef: string;
+}
+
+export interface CoreProjectAuthorizationsResponse {
+  authorizations: CoreProjectAuthorization[];
+}
+
+export type CoreAgentStatus = 'dormant' | 'active' | 'archived';
+
+export interface CoreAgent {
+  id: string;
+  name: string;
+  projectId: string;
+  roleId: string | null;
+  profileId: string | null;
+  memoryRefs: string[];
+  status: CoreAgentStatus;
+  version: number;
+  updatedAtMs: number;
+}
+
+export interface CoreCreateAgentInput {
+  id?: string;
+  name: string;
+  projectId: string;
+  roleId?: string | null;
+  profileId?: string | null;
+  memoryRefs?: string[];
+  status?: CoreAgentStatus;
+}
+
+export interface CoreUpdateAgentInput {
+  name?: string;
+  roleId?: string | null;
+  profileId?: string | null;
+  memoryRefs?: string[];
+  status?: CoreAgentStatus;
+}
+
+export interface CoreAgentsResponse {
+  agents: CoreAgent[];
+}
+
+export interface CoreSessionLease {
+  providerId: string;
+  nativeSessionId: string;
+  runId: string;
+  threadId: string;
+  agentId: string | null;
+  acquiredAtMs: number;
+}
+
+export interface CoreSessionLeasesResponse {
+  leases: CoreSessionLease[];
+}
+
 export interface CoreRunSnapshot {
   runId: string;
   threadId: string;
+  projectId: string | null;
+  agentId: string | null;
+  agentVersion: number | null;
   profileId: string | null;
   profileVersion: number | null;
   roleId: string | null;
@@ -265,6 +389,8 @@ export interface CoreRunSnapshot {
   reasoning: string | null;
   permissionMode: string;
   knowledgeRefPath: string | null;
+  memoryRefs: string[];
+  isolationBoundary: IsolationBoundary;
   spawnSource: string;
   resolved: Record<string, unknown>;
   createdAtMs: number;
@@ -275,6 +401,8 @@ export interface CoreCreateThreadInput {
   parentThreadId?: string;
   roleId?: string;
   profileId?: string;
+  projectId?: string;
+  agentId?: string;
 }
 
 export interface CoreStartRunInput {
@@ -282,6 +410,9 @@ export interface CoreStartRunInput {
   providerId?: string;
   roleId?: string;
   profileId?: string;
+  projectId?: string;
+  agentId?: string;
+  memoryRefs?: string[];
   spawnSource?: string;
   prompt: string;
   resumeSessionId?: string;
@@ -546,7 +677,11 @@ export class CoreHttpClient {
     return this.requestJson<CoreHealthResponse>('GET', '/health/ready');
   }
 
-  async getSnapshot(): Promise<CoreSnapshot> {
+  async getSnapshot(projectId?: string): Promise<CoreSnapshot> {
+    if (projectId !== undefined) {
+      const encoded = assertNonEmptyPathSegment(projectId, 'projectId');
+      return this.requestJson<CoreSnapshot>('GET', `/snapshot?projectId=${encoded}`);
+    }
     return this.requestJson<CoreSnapshot>('GET', '/snapshot');
   }
 
@@ -571,6 +706,12 @@ export class CoreHttpClient {
       if (input.profileId !== undefined) {
         payload.profileId = input.profileId;
       }
+      if (input.projectId !== undefined) {
+        payload.projectId = input.projectId;
+      }
+      if (input.agentId !== undefined) {
+        payload.agentId = input.agentId;
+      }
       if (Object.keys(payload).length > 0) {
         body = payload;
       }
@@ -592,6 +733,15 @@ export class CoreHttpClient {
     }
     if (input.profileId !== undefined) {
       payload.profileId = input.profileId;
+    }
+    if (input.projectId !== undefined) {
+      payload.projectId = input.projectId;
+    }
+    if (input.agentId !== undefined) {
+      payload.agentId = input.agentId;
+    }
+    if (input.memoryRefs !== undefined) {
+      payload.memoryRefs = input.memoryRefs;
     }
     if (input.spawnSource !== undefined) {
       payload.spawnSource = input.spawnSource;
@@ -661,6 +811,78 @@ export class CoreHttpClient {
   async updateRole(roleId: string, input: CoreUpdateRoleInput): Promise<CoreRole> {
     const encodedId = assertNonEmptyPathSegment(roleId, 'roleId');
     return this.requestJson<CoreRole>('PUT', `/roles/${encodedId}`, input);
+  }
+
+  async createProject(input: CoreCreateProjectInput): Promise<CoreProject> {
+    return this.requestJson<CoreProject>('POST', '/projects', input);
+  }
+
+  async listProjects(): Promise<CoreProject[]> {
+    const response = await this.requestJson<CoreProjectsResponse>('GET', '/projects');
+    return response.projects;
+  }
+
+  async getProject(projectId: string): Promise<CoreProject> {
+    const encodedId = assertNonEmptyPathSegment(projectId, 'projectId');
+    return this.requestJson<CoreProject>('GET', `/projects/${encodedId}`);
+  }
+
+  async updateProject(projectId: string, input: CoreUpdateProjectInput): Promise<CoreProject> {
+    const encodedId = assertNonEmptyPathSegment(projectId, 'projectId');
+    return this.requestJson<CoreProject>('PUT', `/projects/${encodedId}`, input);
+  }
+
+  async getProjectIsolation(projectId: string): Promise<IsolationBoundary> {
+    const encodedId = assertNonEmptyPathSegment(projectId, 'projectId');
+    return this.requestJson<IsolationBoundary>('GET', `/projects/${encodedId}/isolation`);
+  }
+
+  async listProjectAuthorizations(projectId: string): Promise<CoreProjectAuthorization[]> {
+    const encodedId = assertNonEmptyPathSegment(projectId, 'projectId');
+    const response = await this.requestJson<CoreProjectAuthorizationsResponse>(
+      'GET',
+      `/projects/${encodedId}/authorizations`,
+    );
+    return response.authorizations;
+  }
+
+  async addProjectAuthorization(
+    projectId: string,
+    input: CoreAddProjectAuthorizationInput,
+  ): Promise<CoreProjectAuthorization> {
+    const encodedId = assertNonEmptyPathSegment(projectId, 'projectId');
+    return this.requestJson<CoreProjectAuthorization>(
+      'POST',
+      `/projects/${encodedId}/authorizations`,
+      input,
+    );
+  }
+
+  async createAgent(input: CoreCreateAgentInput): Promise<CoreAgent> {
+    return this.requestJson<CoreAgent>('POST', '/agents', input);
+  }
+
+  async listAgents(projectId?: string): Promise<CoreAgent[]> {
+    const route = projectId !== undefined
+      ? `/agents?projectId=${assertNonEmptyPathSegment(projectId, 'projectId')}`
+      : '/agents';
+    const response = await this.requestJson<CoreAgentsResponse>('GET', route);
+    return response.agents;
+  }
+
+  async getAgent(agentId: string): Promise<CoreAgent> {
+    const encodedId = assertNonEmptyPathSegment(agentId, 'agentId');
+    return this.requestJson<CoreAgent>('GET', `/agents/${encodedId}`);
+  }
+
+  async updateAgent(agentId: string, input: CoreUpdateAgentInput): Promise<CoreAgent> {
+    const encodedId = assertNonEmptyPathSegment(agentId, 'agentId');
+    return this.requestJson<CoreAgent>('PUT', `/agents/${encodedId}`, input);
+  }
+
+  async listSessionLeases(): Promise<CoreSessionLease[]> {
+    const response = await this.requestJson<CoreSessionLeasesResponse>('GET', '/session-leases');
+    return response.leases;
   }
 
   async getEvents(cursor = 0): Promise<CoreCatchUpResponse> {

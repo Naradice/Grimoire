@@ -1001,4 +1001,234 @@ describe('CoreClientSession projection and disconnect/reconnect', () => {
 
     session.disconnect();
   });
+
+  it('supports Project, Agent, Authorization, IsolationBoundary, SessionLease, and scoped startRun/snapshot APIs', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+      const method = init?.method ?? 'GET';
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ method, url, body: parsedBody });
+
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse({ status: 'ready' });
+      }
+      if (url.endsWith('/snapshot')) {
+        return jsonResponse({ threads: [], runs: [], watermark: 0, minRetainedSeq: 0 });
+      }
+      if (url.endsWith('/snapshot?projectId=proj-1')) {
+        return jsonResponse({
+          threads: [{ id: 'thread-p1', projectId: 'proj-1', agentId: 'agent-1' }],
+          runs: [],
+          watermark: 1,
+          minRetainedSeq: 0,
+        });
+      }
+      if (url.includes('/events/stream')) {
+        return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/projects') && method === 'POST') {
+        return jsonResponse({
+          id: 'proj-1',
+          name: 'Alpha Project',
+          rootScopePath: 'projects/alpha',
+          isolationMode: 'job_object_process',
+          isolationBoundary: {
+            isolationMode: 'job_object_process',
+            logicalSeparation: true,
+            osSandbox: false,
+            processOwnership: 'windows_job_object',
+            summary: 'Logical project scope separation with Windows Job Object process tree ownership; no OS sandbox.',
+          },
+          defaultRoleId: 'role-1',
+          version: 1,
+          updatedAtMs: 1000,
+        }, 201);
+      }
+      if (url.endsWith('/projects') && method === 'GET') {
+        return jsonResponse({
+          projects: [{
+            id: 'proj-1',
+            name: 'Alpha Project',
+            rootScopePath: 'projects/alpha',
+            isolationMode: 'job_object_process',
+            isolationBoundary: {
+              isolationMode: 'job_object_process',
+              logicalSeparation: true,
+              osSandbox: false,
+              processOwnership: 'windows_job_object',
+              summary: 'Logical project scope separation with Windows Job Object process tree ownership; no OS sandbox.',
+            },
+            defaultRoleId: 'role-1',
+            version: 1,
+            updatedAtMs: 1000,
+          }],
+        });
+      }
+      if (url.endsWith('/projects/proj-1/isolation') && method === 'GET') {
+        return jsonResponse({
+          isolationMode: 'job_object_process',
+          logicalSeparation: true,
+          osSandbox: false,
+          processOwnership: 'windows_job_object',
+          summary: 'Logical project scope separation with Windows Job Object process tree ownership; no OS sandbox.',
+        });
+      }
+      if (url.endsWith('/projects/proj-1/authorizations') && method === 'POST') {
+        return jsonResponse({
+          projectId: 'proj-1',
+          resourceKind: 'memory_ref',
+          resourceRef: 'memory/alpha.md',
+          createdAtMs: 1100,
+        }, 201);
+      }
+      if (url.endsWith('/agents') && method === 'POST') {
+        return jsonResponse({
+          id: 'agent-1',
+          name: 'Alpha Builder',
+          projectId: 'proj-1',
+          roleId: 'role-1',
+          profileId: 'prof-acp',
+          memoryRefs: ['memory/alpha.md'],
+          status: 'dormant',
+          version: 1,
+          updatedAtMs: 1200,
+        }, 201);
+      }
+      if (url.endsWith('/agents?projectId=proj-1') && method === 'GET') {
+        return jsonResponse({
+          agents: [{
+            id: 'agent-1',
+            name: 'Alpha Builder',
+            projectId: 'proj-1',
+            roleId: 'role-1',
+            profileId: 'prof-acp',
+            memoryRefs: ['memory/alpha.md'],
+            status: 'dormant',
+            version: 1,
+            updatedAtMs: 1200,
+          }],
+        });
+      }
+      if (url.endsWith('/agents/agent-1') && method === 'PUT') {
+        return jsonResponse({
+          id: 'agent-1',
+          name: 'Alpha Builder',
+          projectId: 'proj-1',
+          roleId: 'role-1',
+          profileId: 'prof-cli',
+          memoryRefs: ['memory/alpha.md'],
+          status: 'active',
+          version: 2,
+          updatedAtMs: 1300,
+        });
+      }
+      if (url.endsWith('/threads') && method === 'POST') {
+        return jsonResponse({ id: 'thread-p1', projectId: 'proj-1', agentId: 'agent-1' }, 201);
+      }
+      if (url.endsWith('/threads/thread-p1/runs') && method === 'POST') {
+        return jsonResponse({
+          thread: { id: 'thread-p1', projectId: 'proj-1', agentId: 'agent-1' },
+          run: {
+            id: 'run-p1',
+            threadId: 'thread-p1',
+            projectId: 'proj-1',
+            agentId: 'agent-1',
+            providerId: 'cli-ndjson-synthetic',
+            permissionMode: 'workspace_write',
+          },
+          status: 'queued',
+        }, 201);
+      }
+      if (url.endsWith('/session-leases') && method === 'GET') {
+        return jsonResponse({
+          leases: [{
+            providerId: 'acp-synthetic',
+            nativeSessionId: 'sess-1',
+            runId: 'run-p1',
+            threadId: 'thread-p1',
+            agentId: 'agent-1',
+            acquiredAtMs: 1400,
+          }],
+        });
+      }
+      return jsonResponse({ error: 'not_found' }, 404);
+    });
+
+    const session = new CoreClientSession({
+      baseUrl: 'http://127.0.0.1:49157',
+      token: TEST_TOKEN,
+      fetchImpl: fetchMock,
+    });
+    await session.connect();
+
+    const project = await session.createProject({
+      id: 'proj-1',
+      name: 'Alpha Project',
+      rootScopePath: 'projects/alpha',
+      isolationMode: 'job_object_process',
+      defaultRoleId: 'role-1',
+    });
+    expect(project.isolationBoundary.logicalSeparation).toBe(true);
+    expect(project.isolationBoundary.osSandbox).toBe(false);
+    expect(project.isolationBoundary.processOwnership).toBe('windows_job_object');
+    expect(await session.listProjects()).toHaveLength(1);
+
+    const isolation = await session.getProjectIsolation('proj-1');
+    expect(isolation.osSandbox).toBe(false);
+    expect(isolation.logicalSeparation).toBe(true);
+
+    const auth = await session.addProjectAuthorization('proj-1', {
+      resourceKind: 'memory_ref',
+      resourceRef: 'memory/alpha.md',
+    });
+    expect(auth.resourceRef).toBe('memory/alpha.md');
+
+    const agent = await session.createAgent({
+      id: 'agent-1',
+      name: 'Alpha Builder',
+      projectId: 'proj-1',
+      roleId: 'role-1',
+      profileId: 'prof-acp',
+      memoryRefs: ['memory/alpha.md'],
+      status: 'dormant',
+    });
+    expect(agent.status).toBe('dormant');
+    expect(await session.listAgents('proj-1')).toHaveLength(1);
+
+    const switched = await session.updateAgent('agent-1', {
+      profileId: 'prof-cli',
+      status: 'active',
+    });
+    expect(switched.id).toBe('agent-1');
+    expect(switched.profileId).toBe('prof-cli');
+    expect(switched.memoryRefs).toEqual(['memory/alpha.md']);
+
+    const started = await session.startRun({
+      operationId: 'op-m2-client',
+      projectId: 'proj-1',
+      agentId: 'agent-1',
+      memoryRefs: ['memory/alpha.md'],
+      prompt: 'Execute in project scope',
+    });
+    expect(started.run.projectId).toBe('proj-1');
+    expect(started.run.agentId).toBe('agent-1');
+
+    const threadCreateCall = calls.find((c) => c.url.endsWith('/threads') && c.method === 'POST');
+    expect(threadCreateCall?.body).toEqual({ projectId: 'proj-1', agentId: 'agent-1' });
+
+    const scopedSnap = await session.getSnapshot('proj-1');
+    expect(scopedSnap.threads).toHaveLength(1);
+    expect(scopedSnap.threads[0].projectId).toBe('proj-1');
+
+    const leases = await session.listSessionLeases();
+    expect(leases).toHaveLength(1);
+    expect(leases[0].nativeSessionId).toBe('sess-1');
+
+    session.disconnect();
+  });
 });

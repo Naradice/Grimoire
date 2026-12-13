@@ -154,6 +154,9 @@ impl Runs {
         if role_id.is_some() || profile_id.is_some() {
             let resolve_input = ResolveRunInput {
                 thread_id: &child,
+                project_id: None,
+                agent_id: None,
+                memory_refs: &[],
                 provider_id: None,
                 role_id,
                 profile_id,

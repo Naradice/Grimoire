@@ -1,9 +1,13 @@
 import type { CoreStreamScheduler } from './CoreEventStreamClient';
 import { CoreEventStreamClient } from './CoreEventStreamClient';
 import type {
+  CoreAddProjectAuthorizationInput,
+  CoreAgent,
   CoreAnswerInboxInput,
   CoreAskInboxInput,
+  CoreCreateAgentInput,
   CoreCreateProfileInput,
+  CoreCreateProjectInput,
   CoreCreateRoleInput,
   CoreCreateThreadInput,
   CoreDeliveryIntent,
@@ -16,18 +20,24 @@ import type {
   CoreMigrationImportSummary,
   CorePermissionMode,
   CoreProfile,
+  CoreProject,
+  CoreProjectAuthorization,
   CoreProviderDescriptor,
   CoreRole,
   CoreRunSnapshot,
   CoreRunState,
   CoreRunStatus,
+  CoreSessionLease,
   CoreSnapshot,
   CoreSpawnChildOptions,
   CoreThread,
   CoreThreadRun,
+  CoreUpdateAgentInput,
   CoreUpdateProfileInput,
+  CoreUpdateProjectInput,
   CoreUpdateRoleInput,
   CoreWriteKnowledgeNoteInput,
+  IsolationBoundary,
 } from './CoreHttpClient';
 import { CoreHttpClient, CoreHttpError } from './CoreHttpClient';
 
@@ -61,6 +71,9 @@ export interface CoreSessionStartRunInput {
   providerId?: string;
   roleId?: string;
   profileId?: string;
+  projectId?: string;
+  agentId?: string;
+  memoryRefs?: string[];
   spawnSource?: string;
   prompt: string;
   resumeSessionId?: string;
@@ -242,11 +255,19 @@ export class CoreClientSession {
   async startRun(input: CoreSessionStartRunInput): Promise<CoreThreadRun> {
     let threadId = input.threadId;
     if (!threadId) {
-      const created = await this.createThread();
+      const created = await this.createThread(
+        input.projectId !== undefined || input.agentId !== undefined
+          ? { projectId: input.projectId, agentId: input.agentId }
+          : undefined,
+      );
       threadId = created.id;
     } else if (input.createThreadIfMissing && !this.state.threads[threadId]) {
       try {
-        await this.createThread(threadId);
+        await this.createThread({
+          threadId,
+          projectId: input.projectId,
+          agentId: input.agentId,
+        });
       } catch (error) {
         if (!(error instanceof CoreHttpError) || error.status !== 409) {
           throw error;
@@ -260,6 +281,9 @@ export class CoreClientSession {
       providerId: input.providerId,
       roleId: input.roleId,
       profileId: input.profileId,
+      projectId: input.projectId,
+      agentId: input.agentId,
+      memoryRefs: input.memoryRefs,
       spawnSource: input.spawnSource,
       prompt: input.prompt,
       resumeSessionId: input.resumeSessionId,
@@ -319,6 +343,61 @@ export class CoreClientSession {
 
   async updateRole(roleId: string, input: CoreUpdateRoleInput): Promise<CoreRole> {
     return this.http.updateRole(roleId, input);
+  }
+
+  async createProject(input: CoreCreateProjectInput): Promise<CoreProject> {
+    return this.http.createProject(input);
+  }
+
+  async listProjects(): Promise<CoreProject[]> {
+    return this.http.listProjects();
+  }
+
+  async getProject(projectId: string): Promise<CoreProject> {
+    return this.http.getProject(projectId);
+  }
+
+  async updateProject(projectId: string, input: CoreUpdateProjectInput): Promise<CoreProject> {
+    return this.http.updateProject(projectId, input);
+  }
+
+  async getProjectIsolation(projectId: string): Promise<IsolationBoundary> {
+    return this.http.getProjectIsolation(projectId);
+  }
+
+  async listProjectAuthorizations(projectId: string): Promise<CoreProjectAuthorization[]> {
+    return this.http.listProjectAuthorizations(projectId);
+  }
+
+  async addProjectAuthorization(
+    projectId: string,
+    input: CoreAddProjectAuthorizationInput,
+  ): Promise<CoreProjectAuthorization> {
+    return this.http.addProjectAuthorization(projectId, input);
+  }
+
+  async createAgent(input: CoreCreateAgentInput): Promise<CoreAgent> {
+    return this.http.createAgent(input);
+  }
+
+  async listAgents(projectId?: string): Promise<CoreAgent[]> {
+    return this.http.listAgents(projectId);
+  }
+
+  async getAgent(agentId: string): Promise<CoreAgent> {
+    return this.http.getAgent(agentId);
+  }
+
+  async updateAgent(agentId: string, input: CoreUpdateAgentInput): Promise<CoreAgent> {
+    return this.http.updateAgent(agentId, input);
+  }
+
+  async listSessionLeases(): Promise<CoreSessionLease[]> {
+    return this.http.listSessionLeases();
+  }
+
+  async getSnapshot(projectId?: string): Promise<CoreSnapshot> {
+    return this.http.getSnapshot(projectId);
   }
 
   async listProviders(): Promise<CoreProviderDescriptor[]> {

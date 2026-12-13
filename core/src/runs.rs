@@ -1,3 +1,4 @@
+use crate::agents;
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
 use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
 use crate::provider::ProviderRegistry;
@@ -27,6 +28,10 @@ pub(crate) struct Thread {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,6 +39,10 @@ pub(crate) struct Thread {
 pub(crate) struct Run {
     pub id: String,
     pub thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,6 +124,7 @@ impl Runs {
         }
         workflow::initialize(&transaction)?;
         profiles::initialize(&transaction)?;
+        agents::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
@@ -218,23 +228,76 @@ impl Runs {
         Ok(())
     }
 
-    pub(crate) fn snapshot(&self) -> rusqlite::Result<Snapshot> {
+    pub(crate) fn snapshot(&self, project_id: Option<&str>) -> rusqlite::Result<Snapshot> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
-        let threads = transaction
-            .prepare("SELECT id, parent_thread_id FROM threads ORDER BY id")?
-            .query_map([], |row| Ok(Thread { id: row.get(0)?, parent_thread_id: row.get(1)? }))?
-            .collect::<rusqlite::Result<_>>()?;
-        let runs = transaction
-            .prepare(
-                "SELECT id, thread_id, status, provider_id, session_id, permission_mode, error_message, output_text
-                FROM runs ORDER BY id",
-            )?
-            .query_map([], read_full_run_state)?
-            .collect::<rusqlite::Result<_>>()?;
+        let (threads, runs) = match project_id {
+            Some(pid) => {
+                let threads = transaction
+                    .prepare(
+                        "SELECT id, parent_thread_id, project_id, agent_id
+                         FROM threads WHERE project_id = ?1 ORDER BY id",
+                    )?
+                    .query_map([pid], |row| {
+                        Ok(Thread {
+                            id: row.get(0)?,
+                            parent_thread_id: row.get(1)?,
+                            project_id: row.get(2)?,
+                            agent_id: row.get(3)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let runs = transaction
+                    .prepare(
+                        "SELECT id, thread_id, status, provider_id, session_id, permission_mode,
+                                error_message, output_text, project_id, agent_id
+                         FROM runs WHERE project_id = ?1 ORDER BY id",
+                    )?
+                    .query_map([pid], read_full_run_state)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                (threads, runs)
+            }
+            None => {
+                let threads = transaction
+                    .prepare(
+                        "SELECT id, parent_thread_id, project_id, agent_id FROM threads ORDER BY id",
+                    )?
+                    .query_map([], |row| {
+                        Ok(Thread {
+                            id: row.get(0)?,
+                            parent_thread_id: row.get(1)?,
+                            project_id: row.get(2)?,
+                            agent_id: row.get(3)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let runs = transaction
+                    .prepare(
+                        "SELECT id, thread_id, status, provider_id, session_id, permission_mode,
+                                error_message, output_text, project_id, agent_id
+                         FROM runs ORDER BY id",
+                    )?
+                    .query_map([], read_full_run_state)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                (threads, runs)
+            }
+        };
         let window = events::window(&transaction)?;
-        let inbox = workflow::questions(&transaction, None)?;
-        let deliveries = delivery::for_scope(&transaction, None)?;
+        let (inbox, deliveries) = match project_id {
+            Some(_) => {
+                let mut inbox = Vec::new();
+                let mut deliveries = Vec::new();
+                for thread in &threads {
+                    inbox.extend(workflow::questions(&transaction, Some(&thread.id))?);
+                    deliveries.extend(delivery::for_scope(&transaction, Some(&thread.id))?);
+                }
+                (inbox, deliveries)
+            }
+            None => (
+                workflow::questions(&transaction, None)?,
+                delivery::for_scope(&transaction, None)?,
+            ),
+        };
         transaction.commit()?;
         Ok(Snapshot {
             threads,
@@ -268,20 +331,75 @@ impl Runs {
         parent_thread_id: Option<&str>,
         role_id: Option<&str>,
         profile_id: Option<&str>,
+        project_id: Option<&str>,
+        agent_id: Option<&str>,
     ) -> profiles::Result<Thread> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let agent = match agent_id {
+            Some(aid) => {
+                let loaded = agents::read_agent_tx(&transaction, aid)?.ok_or_else(|| {
+                    profiles::ProfileError::NotFound(
+                        "agent_not_found",
+                        format!("Agent '{aid}' was not found."),
+                    )
+                })?;
+                if loaded.status == "archived" {
+                    return Err(profiles::ProfileError::Conflict(
+                        "agent_archived",
+                        format!("Agent '{aid}' is archived."),
+                    ));
+                }
+                Some(loaded)
+            }
+            None => None,
+        };
+        if let (Some(pid), Some(a)) = (project_id, &agent) {
+            if a.project_id != pid {
+                return Err(profiles::ProfileError::Forbidden(
+                    "project_scope_violation",
+                    format!(
+                        "Agent '{}' belongs to project '{}' and cannot be attached to project '{pid}'.",
+                        a.id, a.project_id
+                    ),
+                ));
+            }
+        }
+        let effective_project_id: Option<String> = project_id
+            .map(str::to_owned)
+            .or_else(|| agent.as_ref().map(|a| a.project_id.clone()));
+        if let Some(ref pid) = effective_project_id {
+            if agents::read_project_tx(&transaction, pid)?.is_none() {
+                return Err(profiles::ProfileError::NotFound(
+                    "project_not_found",
+                    format!("Project '{pid}' was not found."),
+                ));
+            }
+        }
+
         if let Some(parent) = parent_thread_id {
-            let parent_exists: bool = transaction.query_row(
-                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
-                [parent],
-                |row| row.get(0),
-            )?;
-            if !parent_exists {
+            let parent_project_id: Option<Option<String>> = transaction
+                .query_row(
+                    "SELECT project_id FROM threads WHERE id = ?1",
+                    [parent],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(parent_project_id) = parent_project_id else {
                 return Err(profiles::ProfileError::NotFound(
                     "thread_not_found",
                     format!("Parent thread '{parent}' was not found."),
                 ));
+            };
+            if let (Some(pp), Some(cp)) = (&parent_project_id, &effective_project_id) {
+                if pp != cp {
+                    return Err(profiles::ProfileError::Forbidden(
+                        "project_scope_violation",
+                        format!(
+                            "Child thread project '{cp}' does not match parent thread project '{pp}'."
+                        ),
+                    ));
+                }
             }
             let (_, parent_depth, _) = profiles::thread_hierarchy_stats(&transaction, parent)?;
             let existing_children: i64 = transaction.query_row(
@@ -380,9 +498,9 @@ impl Runs {
         let id = match requested_id {
             Some(id) => {
                 let inserted = transaction.execute(
-                    "INSERT INTO threads (id, parent_thread_id) VALUES (?1, ?2)
+                    "INSERT INTO threads (id, parent_thread_id, project_id, agent_id) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(id) DO NOTHING",
-                    params![id, parent_thread_id],
+                    params![id, parent_thread_id, effective_project_id, agent_id],
                 )?;
                 if inserted == 0 {
                     return Err(profiles::ProfileError::Conflict(
@@ -393,9 +511,9 @@ impl Runs {
                 id.to_owned()
             }
             None => transaction.query_row(
-                "INSERT INTO threads (id, parent_thread_id)
-                 VALUES ('thread-' || lower(hex(randomblob(16))), ?1) RETURNING id",
-                params![parent_thread_id],
+                "INSERT INTO threads (id, parent_thread_id, project_id, agent_id)
+                 VALUES ('thread-' || lower(hex(randomblob(16))), ?1, ?2, ?3) RETURNING id",
+                params![parent_thread_id, effective_project_id, agent_id],
                 |row| row.get(0),
             )?,
         };
@@ -403,6 +521,8 @@ impl Runs {
         Ok(Thread {
             id,
             parent_thread_id: parent_thread_id.map(str::to_owned),
+            project_id: effective_project_id,
+            agent_id: agent_id.map(str::to_owned),
         })
     }
 
@@ -447,13 +567,31 @@ impl Runs {
 
         let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
         let mode_str = resolved.permission_mode.as_str();
+        let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
+        let resolved_agent_id = resolved.agent.as_ref().map(|a| a.id.as_str());
         let run_id: String = transaction.query_row(
-            "INSERT INTO runs (id, thread_id, status, provider_id, permission_mode)
-             VALUES ('run-' || lower(hex(randomblob(16))), ?1, 'queued', ?2, ?3)
+            "INSERT INTO runs (id, thread_id, status, provider_id, permission_mode, project_id, agent_id)
+             VALUES ('run-' || lower(hex(randomblob(16))), ?1, 'queued', ?2, ?3, ?4, ?5)
              RETURNING id",
-            params![input.thread_id, resolved.provider_id, mode_str],
+            params![
+                input.thread_id,
+                resolved.provider_id,
+                mode_str,
+                resolved_project_id,
+                resolved_agent_id,
+            ],
             |row| row.get(0),
         )?;
+        if let Some(native_session_id) = input.resume_session_id {
+            agents::acquire_session_lease_tx(
+                &transaction,
+                &resolved.provider_id,
+                native_session_id,
+                &run_id,
+                input.thread_id,
+                resolved_agent_id,
+            )?;
+        }
         transaction.execute(
             "INSERT INTO workflow_operations (operation_id, action, scope, subject_id)
              VALUES (?1, 'start_run', ?2, ?3)",
@@ -469,6 +607,12 @@ impl Runs {
             "spawnSource": snapshot.spawn_source,
         });
         if let Some(obj) = payload.as_object_mut() {
+            if let Some(ref pid) = snapshot.project_id {
+                obj.insert("projectId".to_owned(), json!(pid));
+            }
+            if let Some(ref aid) = snapshot.agent_id {
+                obj.insert("agentId".to_owned(), json!(aid));
+            }
             if let Some(ref pid) = snapshot.profile_id {
                 obj.insert("profileId".to_owned(), json!(pid));
             }
@@ -533,20 +677,28 @@ impl Runs {
     ) -> rusqlite::Result<bool> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let thread_id: Option<String> = transaction
+        let row: Option<(String, Option<String>)> = transaction
             .query_row(
-                "SELECT thread_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
+                "SELECT thread_id, agent_id FROM runs WHERE id = ?1 AND status NOT IN ('completed', 'cancelled', 'failed')",
                 [run_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some(thread_id) = thread_id else {
+        let Some((thread_id, agent_id)) = row else {
             transaction.commit()?;
             return Ok(false);
         };
         transaction.execute(
             "UPDATE runs SET session_id = ?1 WHERE id = ?2",
             params![session_id, run_id],
+        )?;
+        let _ = agents::bind_session_lease_tx(
+            &transaction,
+            provider_id,
+            session_id,
+            run_id,
+            &thread_id,
+            agent_id.as_deref(),
         )?;
         let event = events::append(
             &transaction,
@@ -615,6 +767,7 @@ impl Runs {
              WHERE id = ?3 AND status NOT IN ('completed', 'cancelled', 'failed')",
             params![session_id, output, run_id],
         )?;
+        agents::release_session_lease_tx(&transaction, run_id)?;
         let event = events::append(
             &transaction,
             "run_status_changed",
@@ -654,6 +807,7 @@ impl Runs {
              WHERE id = ?2 AND status NOT IN ('completed', 'cancelled', 'failed')",
             params![message, run_id],
         )?;
+        agents::release_session_lease_tx(&transaction, run_id)?;
         let event = events::append(
             &transaction,
             "run_status_changed",
@@ -674,7 +828,7 @@ impl Runs {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut state = transaction
             .query_row(
-                "SELECT id, thread_id, status, provider_id, session_id, permission_mode, error_message, output_text
+                "SELECT id, thread_id, status, provider_id, session_id, permission_mode, error_message, output_text, project_id, agent_id
                  FROM runs WHERE id = ?1",
                 [run_id],
                 read_full_run_state,
@@ -683,6 +837,7 @@ impl Runs {
             .ok_or(workflow::Error::NotFound)?;
 
         if state.status == "cancelled" {
+            agents::release_session_lease_tx(&transaction, run_id)?;
             transaction.commit()?;
             return Ok(state);
         }
@@ -694,6 +849,7 @@ impl Runs {
             "UPDATE runs SET status = 'cancelled' WHERE id = ?1",
             [run_id],
         )?;
+        agents::release_session_lease_tx(&transaction, run_id)?;
         state.status = "cancelled".to_owned();
         let event = events::append(
             &transaction,
@@ -734,6 +890,7 @@ impl Runs {
                  WHERE id = ?2 AND provider_id IS NOT NULL AND status IN ('queued', 'running')",
                 params![REASON, run_id],
             )?;
+            agents::release_session_lease_tx(&transaction, run_id)?;
             events::append(
                 &transaction,
                 "run_failed",
@@ -749,6 +906,8 @@ impl Runs {
             )?;
         }
 
+        agents::release_terminal_session_leases_tx(&transaction)?;
+
         if !orphans.is_empty() {
             events::prune(&transaction, self.retention)?;
         }
@@ -762,6 +921,8 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
         run: Run {
             id: row.get(0)?,
             thread_id: row.get(1)?,
+            project_id: None,
+            agent_id: None,
             provider_id: None,
             session_id: None,
             permission_mode: None,
@@ -777,6 +938,8 @@ fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
         run: Run {
             id: row.get(0)?,
             thread_id: row.get(1)?,
+            project_id: row.get(8)?,
+            agent_id: row.get(9)?,
             provider_id: row.get(3)?,
             session_id: row.get(4)?,
             permission_mode: row.get(5)?,
@@ -791,7 +954,8 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
     connection.query_row(
         "SELECT threads.id, runs.id, runs.thread_id, threads.parent_thread_id,
                 runs.status, runs.provider_id, runs.session_id, runs.permission_mode,
-                runs.error_message, runs.output_text
+                runs.error_message, runs.output_text,
+                threads.project_id, threads.agent_id, runs.project_id, runs.agent_id
         FROM runs JOIN threads ON threads.id = runs.thread_id
         WHERE runs.id = ?1",
         [id],
@@ -803,10 +967,14 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
                 thread: Thread {
                     id: row.get(0)?,
                     parent_thread_id: row.get(3)?,
+                    project_id: row.get(10)?,
+                    agent_id: row.get(11)?,
                 },
                 run: Run {
                     id: row.get(1)?,
                     thread_id: row.get(2)?,
+                    project_id: row.get(12)?,
+                    agent_id: row.get(13)?,
                     provider_id,
                     session_id: row.get(6)?,
                     permission_mode: row.get(7)?,

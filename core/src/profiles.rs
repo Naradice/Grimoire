@@ -1,3 +1,4 @@
+use crate::agents::{self, Agent, IsolationBoundary, Project};
 use crate::provider::{PermissionMode, ProviderAdapter, ProviderRegistry};
 use crate::runs::Runs;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -44,6 +45,9 @@ pub(crate) struct Role {
 pub(crate) struct RunSnapshot {
     pub run_id: String,
     pub thread_id: String,
+    pub project_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub agent_version: Option<i64>,
     pub profile_id: Option<String>,
     pub profile_version: Option<i64>,
     pub role_id: Option<String>,
@@ -53,6 +57,8 @@ pub(crate) struct RunSnapshot {
     pub reasoning: Option<String>,
     pub permission_mode: String,
     pub knowledge_ref_path: Option<String>,
+    pub memory_refs: Vec<String>,
+    pub isolation_boundary: IsolationBoundary,
     pub spawn_source: String,
     pub resolved: Value,
     pub created_at_ms: u64,
@@ -100,6 +106,9 @@ pub(crate) struct UpdateRoleInput {
 
 pub(crate) struct ResolveRunInput<'a> {
     pub thread_id: &'a str,
+    pub project_id: Option<&'a str>,
+    pub agent_id: Option<&'a str>,
+    pub memory_refs: &'a [String],
     pub provider_id: Option<&'a str>,
     pub role_id: Option<&'a str>,
     pub profile_id: Option<&'a str>,
@@ -112,6 +121,10 @@ pub(crate) struct ResolvedExecution {
     pub adapter: Arc<dyn ProviderAdapter>,
     pub provider_id: String,
     pub permission_mode: PermissionMode,
+    pub project: Option<Project>,
+    pub agent: Option<Agent>,
+    pub memory_refs: Vec<String>,
+    pub isolation_boundary: IsolationBoundary,
     pub profile: Option<Profile>,
     pub role: Option<Role>,
     pub spawn_source: String,
@@ -165,6 +178,9 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS run_snapshots (
             run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
             thread_id TEXT NOT NULL REFERENCES threads(id),
+            project_id TEXT,
+            agent_id TEXT,
+            agent_version INTEGER,
             profile_id TEXT,
             profile_version INTEGER,
             role_id TEXT,
@@ -174,6 +190,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             reasoning TEXT,
             permission_mode TEXT NOT NULL,
             knowledge_ref_path TEXT,
+            memory_refs_json TEXT NOT NULL DEFAULT '[]',
+            isolation_boundary_json TEXT NOT NULL DEFAULT '{}',
             spawn_source TEXT NOT NULL,
             resolved_json TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
@@ -190,7 +208,30 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             BEGIN
                 SELECT RAISE(ABORT, 'run_snapshots are immutable');
             END;",
-    )
+    )?;
+    for (column, ddl) in [
+        ("project_id", "ALTER TABLE run_snapshots ADD COLUMN project_id TEXT"),
+        ("agent_id", "ALTER TABLE run_snapshots ADD COLUMN agent_id TEXT"),
+        ("agent_version", "ALTER TABLE run_snapshots ADD COLUMN agent_version INTEGER"),
+        (
+            "memory_refs_json",
+            "ALTER TABLE run_snapshots ADD COLUMN memory_refs_json TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "isolation_boundary_json",
+            "ALTER TABLE run_snapshots ADD COLUMN isolation_boundary_json TEXT NOT NULL DEFAULT '{}'",
+        ),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('run_snapshots') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute(ddl, [])?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn now_ms() -> rusqlite::Result<u64> {
@@ -493,8 +534,10 @@ impl Runs {
     pub(crate) fn get_run_snapshot(&self, run_id: &str) -> Result<RunSnapshot> {
         let db = self.connection.lock().unwrap();
         db.query_row(
-            "SELECT run_id, thread_id, profile_id, profile_version, role_id, role_version,
+            "SELECT run_id, thread_id, project_id, agent_id, agent_version,
+                    profile_id, profile_version, role_id, role_version,
                     provider_id, model, reasoning, permission_mode, knowledge_ref_path,
+                    memory_refs_json, isolation_boundary_json,
                     spawn_source, resolved_json, created_at_ms
              FROM run_snapshots WHERE run_id = ?1",
             [run_id],
@@ -623,17 +666,116 @@ pub(crate) fn resolve_execution_tx(
     providers: &ProviderRegistry,
     input: &ResolveRunInput<'_>,
 ) -> Result<ResolvedExecution> {
-    let role = match input.role_id {
+    let (thread_project_id, thread_agent_id): (Option<String>, Option<String>) = tx.query_row(
+        "SELECT project_id, agent_id FROM threads WHERE id = ?1",
+        [input.thread_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    if let (Some(req_pid), Some(tp)) = (input.project_id, &thread_project_id) {
+        if req_pid != tp {
+            return Err(ProfileError::Forbidden(
+                "project_scope_violation",
+                format!(
+                    "Requested projectId '{req_pid}' does not match thread project '{tp}'."
+                ),
+            ));
+        }
+    }
+
+    let effective_agent_id: Option<String> = input
+        .agent_id
+        .map(str::to_owned)
+        .or(thread_agent_id);
+
+    let agent = match effective_agent_id.as_deref() {
+        Some(aid) => {
+            let loaded = agents::read_agent_tx(tx, aid)?.ok_or_else(|| {
+                ProfileError::NotFound("agent_not_found", format!("Agent '{aid}' was not found."))
+            })?;
+            if loaded.status == "archived" {
+                return Err(ProfileError::Conflict(
+                    "agent_archived",
+                    format!("Agent '{aid}' is archived and cannot be launched."),
+                ));
+            }
+            Some(loaded)
+        }
+        None => None,
+    };
+
+    let explicit_or_thread_project_id: Option<String> = input
+        .project_id
+        .map(str::to_owned)
+        .or(thread_project_id);
+
+    if let (Some(pid), Some(a)) = (&explicit_or_thread_project_id, &agent) {
+        if a.project_id != *pid {
+            return Err(ProfileError::Forbidden(
+                "project_scope_violation",
+                format!(
+                    "Agent '{}' belongs to project '{}' and cannot run in project '{pid}'.",
+                    a.id, a.project_id
+                ),
+            ));
+        }
+    }
+
+    let effective_project_id: Option<String> = explicit_or_thread_project_id
+        .or_else(|| agent.as_ref().map(|a| a.project_id.clone()));
+
+    let project = match effective_project_id.as_deref() {
+        Some(pid) => Some(agents::read_project_tx(tx, pid)?.ok_or_else(|| {
+            ProfileError::NotFound(
+                "project_not_found",
+                format!("Project '{pid}' was not found."),
+            )
+        })?),
+        None => None,
+    };
+
+    agents::check_memory_refs_scope_tx(tx, effective_project_id.as_deref(), input.memory_refs)?;
+    if let Some(ref a) = agent {
+        agents::check_memory_refs_scope_tx(tx, effective_project_id.as_deref(), &a.memory_refs)?;
+    }
+
+    let mut memory_refs: Vec<String> = Vec::new();
+    if let Some(ref a) = agent {
+        for mem in &a.memory_refs {
+            if !memory_refs.contains(mem) {
+                memory_refs.push(mem.clone());
+            }
+        }
+    }
+    for mem in input.memory_refs {
+        if !memory_refs.contains(mem) {
+            memory_refs.push(mem.clone());
+        }
+    }
+
+    let isolation_boundary = match project {
+        Some(ref p) => p.isolation_boundary.clone(),
+        None => IsolationBoundary::unscoped(),
+    };
+
+    let effective_role_id: Option<String> = input
+        .role_id
+        .map(str::to_owned)
+        .or_else(|| agent.as_ref().and_then(|a| a.role_id.clone()))
+        .or_else(|| project.as_ref().and_then(|p| p.default_role_id.clone()));
+
+    let role = match effective_role_id.as_deref() {
         Some(role_id) => Some(read_role_tx(tx, role_id)?.ok_or_else(|| {
             ProfileError::NotFound("role_not_found", format!("Role '{role_id}' was not found."))
         })?),
         None => None,
     };
 
-    let effective_profile_id: Option<String> = match input.profile_id {
-        Some(pid) => Some(pid.to_owned()),
-        None => role.as_ref().and_then(|r| r.default_profile_id.clone()),
-    };
+    let effective_profile_id: Option<String> = input
+        .profile_id
+        .map(str::to_owned)
+        .or_else(|| agent.as_ref().and_then(|a| a.profile_id.clone()))
+        .or_else(|| role.as_ref().and_then(|r| r.default_profile_id.clone()));
 
     let profile = match effective_profile_id.as_deref() {
         Some(profile_id) => {
@@ -806,6 +948,10 @@ pub(crate) fn resolve_execution_tx(
         adapter,
         provider_id,
         permission_mode,
+        project,
+        agent,
+        memory_refs,
+        isolation_boundary,
         profile,
         role,
         spawn_source,
@@ -821,6 +967,9 @@ pub(crate) fn insert_run_snapshot_tx(
     resolved: &ResolvedExecution,
 ) -> rusqlite::Result<RunSnapshot> {
     let created_at_ms = now_ms()?;
+    let project_id = resolved.project.as_ref().map(|p| p.id.clone());
+    let agent_id = resolved.agent.as_ref().map(|a| a.id.clone());
+    let agent_version = resolved.agent.as_ref().map(|a| a.version);
     let profile_id = resolved.profile.as_ref().map(|p| p.id.clone());
     let profile_version = resolved.profile.as_ref().map(|p| p.version);
     let role_id = resolved.role.as_ref().map(|r| r.id.clone());
@@ -837,12 +986,23 @@ pub(crate) fn insert_run_snapshot_tx(
         .as_ref()
         .map(|p| p.required_capabilities.clone())
         .unwrap_or_default();
+    let memory_refs = resolved.memory_refs.clone();
+    let isolation_boundary = resolved.isolation_boundary.clone();
+    let memory_refs_json =
+        serde_json::to_string(&memory_refs).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let isolation_boundary_json =
+        serde_json::to_string(&isolation_boundary).map_err(|_| rusqlite::Error::InvalidQuery)?;
 
     let resolved_value = json!({
         "providerId": resolved.provider_id,
         "model": model,
         "reasoning": reasoning,
         "permissionMode": permission_mode,
+        "projectId": project_id,
+        "agentId": agent_id,
+        "agentVersion": agent_version,
+        "memoryRefs": memory_refs,
+        "isolationBoundary": isolation_boundary,
         "profileId": profile_id,
         "profileVersion": profile_version,
         "roleId": role_id,
@@ -857,13 +1017,18 @@ pub(crate) fn insert_run_snapshot_tx(
 
     tx.execute(
         "INSERT INTO run_snapshots (
-            run_id, thread_id, profile_id, profile_version, role_id, role_version,
+            run_id, thread_id, project_id, agent_id, agent_version,
+            profile_id, profile_version, role_id, role_version,
             provider_id, model, reasoning, permission_mode, knowledge_ref_path,
+            memory_refs_json, isolation_boundary_json,
             spawn_source, resolved_json, created_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             run_id,
             thread_id,
+            project_id,
+            agent_id,
+            agent_version,
             profile_id,
             profile_version,
             role_id,
@@ -873,6 +1038,8 @@ pub(crate) fn insert_run_snapshot_tx(
             reasoning,
             permission_mode,
             knowledge_ref_path,
+            memory_refs_json,
+            isolation_boundary_json,
             resolved.spawn_source,
             resolved_json,
             created_at_ms,
@@ -882,6 +1049,9 @@ pub(crate) fn insert_run_snapshot_tx(
     Ok(RunSnapshot {
         run_id: run_id.to_owned(),
         thread_id: thread_id.to_owned(),
+        project_id,
+        agent_id,
+        agent_version,
         profile_id,
         profile_version,
         role_id,
@@ -891,6 +1061,8 @@ pub(crate) fn insert_run_snapshot_tx(
         reasoning,
         permission_mode,
         knowledge_ref_path,
+        memory_refs,
+        isolation_boundary,
         spawn_source: resolved.spawn_source.clone(),
         resolved: resolved_value,
         created_at_ms,
@@ -936,24 +1108,36 @@ fn map_role_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Role> {
 }
 
 fn map_run_snapshot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSnapshot> {
-    let resolved_raw: String = row.get(12)?;
+    let memory_refs_raw: String = row.get(14)?;
+    let memory_refs: Vec<String> = serde_json::from_str(&memory_refs_raw).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let boundary_raw: String = row.get(15)?;
+    let isolation_boundary: IsolationBoundary = serde_json::from_str(&boundary_raw)
+        .unwrap_or_else(|_| IsolationBoundary::unscoped());
+    let resolved_raw: String = row.get(17)?;
     let resolved: Value = serde_json::from_str(&resolved_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(err))
+        rusqlite::Error::FromSqlConversionFailure(17, rusqlite::types::Type::Text, Box::new(err))
     })?;
     Ok(RunSnapshot {
         run_id: row.get(0)?,
         thread_id: row.get(1)?,
-        profile_id: row.get(2)?,
-        profile_version: row.get(3)?,
-        role_id: row.get(4)?,
-        role_version: row.get(5)?,
-        provider_id: row.get(6)?,
-        model: row.get(7)?,
-        reasoning: row.get(8)?,
-        permission_mode: row.get(9)?,
-        knowledge_ref_path: row.get(10)?,
-        spawn_source: row.get(11)?,
+        project_id: row.get(2)?,
+        agent_id: row.get(3)?,
+        agent_version: row.get(4)?,
+        profile_id: row.get(5)?,
+        profile_version: row.get(6)?,
+        role_id: row.get(7)?,
+        role_version: row.get(8)?,
+        provider_id: row.get(9)?,
+        model: row.get(10)?,
+        reasoning: row.get(11)?,
+        permission_mode: row.get(12)?,
+        knowledge_ref_path: row.get(13)?,
+        memory_refs,
+        isolation_boundary,
+        spawn_source: row.get(16)?,
         resolved,
-        created_at_ms: row.get(13)?,
+        created_at_ms: row.get(18)?,
     })
 }

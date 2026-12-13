@@ -3452,3 +3452,686 @@ fn profile_update_deprecate_and_core_restart_preserve_snapshots_threads_and_inbo
     );
     assert!(update_err.is_err());
 }
+
+#[test]
+fn m2_agent_preserves_id_and_memory_refs_across_profile_switch_and_records_immutable_snapshot() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m2-agent-profile-switch.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    // Create two profiles backed by two distinct providers.
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "m2-prof-acp",
+                "name": "M2 ACP Profile",
+                "providerId": "acp-synthetic",
+                "model": "acp-m2",
+                "permissionMode": "workspace_write"
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/profiles",
+            json!({
+                "id": "m2-prof-cli",
+                "name": "M2 CLI Profile",
+                "providerId": "cli-ndjson-synthetic",
+                "model": "cli-m2",
+                "permissionMode": "workspace_write"
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/roles",
+            json!({
+                "id": "m2-role-dev",
+                "name": "M2 Developer",
+                "knowledgeRefPath": "roles/m2-dev.md"
+            }),
+        )
+        .0,
+        201
+    );
+
+    let (ps, proj) = post(
+        address,
+        "/projects",
+        json!({
+            "id": "proj-alpha",
+            "name": "Project Alpha",
+            "rootScopePath": "projects/alpha",
+            "isolationMode": "job_object_process",
+            "defaultRoleId": "m2-role-dev"
+        }),
+    );
+    assert_eq!(ps, 201);
+    assert_eq!(proj["id"], "proj-alpha");
+    assert_eq!(proj["isolationBoundary"]["logicalSeparation"], true);
+    assert_eq!(proj["isolationBoundary"]["osSandbox"], false);
+    assert_eq!(proj["isolationBoundary"]["processOwnership"], "windows_job_object");
+
+    let (as_, agent) = post(
+        address,
+        "/agents",
+        json!({
+            "id": "agent-alpha-1",
+            "name": "Alpha Builder",
+            "projectId": "proj-alpha",
+            "roleId": "m2-role-dev",
+            "profileId": "m2-prof-acp",
+            "memoryRefs": ["memory/alpha-arch.md", "memory/alpha-log.md"],
+            "status": "active"
+        }),
+    );
+    assert_eq!(as_, 201);
+    assert_eq!(agent["id"], "agent-alpha-1");
+    assert_eq!(agent["version"], 1);
+    assert_eq!(
+        agent["memoryRefs"],
+        json!(["memory/alpha-arch.md", "memory/alpha-log.md"])
+    );
+
+    // Run 1 with ACP profile.
+    let (ts1, thread1) = post(
+        address,
+        "/threads",
+        json!({
+            "threadId": "thread-alpha-1",
+            "projectId": "proj-alpha",
+            "agentId": "agent-alpha-1"
+        }),
+    );
+    assert_eq!(ts1, 201);
+    assert_eq!(thread1["projectId"], "proj-alpha");
+    assert_eq!(thread1["agentId"], "agent-alpha-1");
+
+    let (rs1, run1) = post(
+        address,
+        "/threads/thread-alpha-1/runs",
+        json!({
+            "operationId": "op-m2-switch-1",
+            "prompt": "hello from acp"
+        }),
+    );
+    assert_eq!(rs1, 201);
+    let run1_id = run1["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(run1["run"]["projectId"], "proj-alpha");
+    assert_eq!(run1["run"]["agentId"], "agent-alpha-1");
+    wait_for_run_status(address, &run1_id, "completed");
+
+    let (ss1, snap1) = request(
+        address,
+        "GET",
+        &format!("/runs/{run1_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(ss1, 200);
+    assert_eq!(snap1["projectId"], "proj-alpha");
+    assert_eq!(snap1["agentId"], "agent-alpha-1");
+    assert_eq!(snap1["agentVersion"], 1);
+    assert_eq!(snap1["providerId"], "acp-synthetic");
+    assert_eq!(
+        snap1["memoryRefs"],
+        json!(["memory/alpha-arch.md", "memory/alpha-log.md"])
+    );
+    assert_eq!(snap1["isolationBoundary"]["logicalSeparation"], true);
+    assert_eq!(snap1["isolationBoundary"]["osSandbox"], false);
+
+    // Switch Agent profile to CLI NDJSON provider without modifying memoryRefs.
+    let (us, updated_agent) = request_with_body(
+        address,
+        "PUT",
+        "/agents/agent-alpha-1",
+        Some(TOKEN),
+        Some(json!({
+            "profileId": "m2-prof-cli"
+        })),
+    );
+    assert_eq!(us, 200);
+    assert_eq!(updated_agent["id"], "agent-alpha-1");
+    assert_eq!(updated_agent["profileId"], "m2-prof-cli");
+    assert_eq!(updated_agent["version"], 2);
+    assert_eq!(
+        updated_agent["memoryRefs"],
+        json!(["memory/alpha-arch.md", "memory/alpha-log.md"])
+    );
+
+    // Run 2 with same Agent after profile switch.
+    let (rs2, run2) = post(
+        address,
+        "/threads/thread-alpha-1/runs",
+        json!({
+            "operationId": "op-m2-switch-2",
+            "prompt": "hello from cli"
+        }),
+    );
+    assert_eq!(rs2, 201);
+    let run2_id = run2["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &run2_id, "completed");
+
+    let (ss2, snap2) = request(
+        address,
+        "GET",
+        &format!("/runs/{run2_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(ss2, 200);
+    assert_eq!(snap2["projectId"], "proj-alpha");
+    assert_eq!(snap2["agentId"], "agent-alpha-1");
+    assert_eq!(snap2["agentVersion"], 2);
+    assert_eq!(snap2["providerId"], "cli-ndjson-synthetic");
+    assert_eq!(
+        snap2["memoryRefs"],
+        json!(["memory/alpha-arch.md", "memory/alpha-log.md"])
+    );
+
+    // Snapshot 1 remains immutable.
+    let (ss1_after, snap1_after) = request(
+        address,
+        "GET",
+        &format!("/runs/{run1_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(ss1_after, 200);
+    assert_eq!(snap1_after, snap1);
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn m2_agentless_run_works_and_isolation_boundary_distinguishes_logical_vs_os_sandbox() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m2-agentless-isolation.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    // Auth required on all M2 routes.
+    assert_eq!(request(address, "GET", "/projects", None).0, 401);
+    assert_eq!(request(address, "GET", "/agents", None).0, 401);
+    assert_eq!(request(address, "GET", "/session-leases", None).0, 401);
+
+    // Agentless / projectless thread & run still works identically to M1.
+    let (ts, thread) = post(address, "/threads", json!({ "threadId": "thread-agentless" }));
+    assert_eq!(ts, 201);
+    assert!(thread.get("projectId").is_none());
+    assert!(thread.get("agentId").is_none());
+
+    let (rs, run) = post(
+        address,
+        "/threads/thread-agentless/runs",
+        json!({
+            "operationId": "op-agentless-1",
+            "providerId": "acp-synthetic",
+            "prompt": "run without agent"
+        }),
+    );
+    assert_eq!(rs, 201);
+    let run_id = run["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &run_id, "completed");
+
+    let (ss, snap) = request(
+        address,
+        "GET",
+        &format!("/runs/{run_id}/snapshot"),
+        Some(TOKEN),
+    );
+    assert_eq!(ss, 200);
+    assert!(snap["projectId"].is_null());
+    assert!(snap["agentId"].is_null());
+    assert_eq!(snap["isolationBoundary"]["logicalSeparation"], false);
+    assert_eq!(snap["isolationBoundary"]["osSandbox"], false);
+    assert_eq!(
+        snap["isolationBoundary"]["processOwnership"],
+        "windows_job_object"
+    );
+    assert!(
+        snap["isolationBoundary"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no OS sandbox")
+    );
+
+    // Project isolation endpoint explicitly distinguishes logical separation vs OS sandbox.
+    for mode in ["logical_only", "job_object_process", "isolated_dev_vault"] {
+        let pid = format!("proj-{mode}");
+        let (ps, proj) = post(
+            address,
+            "/projects",
+            json!({
+                "id": pid,
+                "name": format!("Project {mode}"),
+                "isolationMode": mode
+            }),
+        );
+        assert_eq!(ps, 201);
+        assert_eq!(proj["isolationBoundary"]["isolationMode"], mode);
+        assert_eq!(proj["isolationBoundary"]["logicalSeparation"], true);
+        assert_eq!(proj["isolationBoundary"]["osSandbox"], false);
+        assert_eq!(
+            proj["isolationBoundary"]["processOwnership"],
+            "windows_job_object"
+        );
+
+        let (is, iso) = request(
+            address,
+            "GET",
+            &format!("/projects/{pid}/isolation"),
+            Some(TOKEN),
+        );
+        assert_eq!(is, 200);
+        assert_eq!(iso, proj["isolationBoundary"]);
+    }
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn m2_100_dormant_agents_spawn_zero_cli_processes() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m2-100-dormant.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    let (ds_before, diag_before) =
+        request(address, "GET", "/fixtures/diagnostics/handles", Some(TOKEN));
+    assert_eq!(ds_before, 200);
+    assert_eq!(diag_before["activeJobs"], 0);
+
+    assert_eq!(
+        post(
+            address,
+            "/projects",
+            json!({
+                "id": "proj-dormant-100",
+                "name": "Dormant Scale Project",
+                "isolationMode": "logical_only"
+            }),
+        )
+        .0,
+        201
+    );
+
+    for i in 0..100 {
+        let (as_, agent) = post(
+            address,
+            "/agents",
+            json!({
+                "id": format!("dormant-agent-{i:03}"),
+                "name": format!("Dormant Agent {i}"),
+                "projectId": "proj-dormant-100",
+                "status": "dormant"
+            }),
+        );
+        assert_eq!(as_, 201);
+        assert_eq!(agent["status"], "dormant");
+    }
+
+    let (ls, list_body) = request(
+        address,
+        "GET",
+        "/agents?projectId=proj-dormant-100",
+        Some(TOKEN),
+    );
+    assert_eq!(ls, 200);
+    assert_eq!(list_body["agents"].as_array().unwrap().len(), 100);
+
+    let (ds_after, diag_after) =
+        request(address, "GET", "/fixtures/diagnostics/handles", Some(TOKEN));
+    assert_eq!(ds_after, 200);
+    assert_eq!(diag_after["activeJobs"], 0);
+
+    let (leases_status, leases_body) = request(address, "GET", "/session-leases", Some(TOKEN));
+    assert_eq!(leases_status, 200);
+    assert_eq!(leases_body["leases"].as_array().unwrap().len(), 0);
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn m2_project_scope_isolation_rejects_cross_project_agent_and_memory_refs_zero_mixing() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m2-project-isolation.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    assert_eq!(
+        post(
+            address,
+            "/projects",
+            json!({
+                "id": "proj-a",
+                "name": "Project A",
+                "authorizedMemoryRefs": ["memory/a-only.md"]
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/projects",
+            json!({
+                "id": "proj-b",
+                "name": "Project B",
+                "authorizedMemoryRefs": ["memory/b-only.md"]
+            }),
+        )
+        .0,
+        201
+    );
+
+    // Creating an agent in Project A referencing Project B's memory is forbidden.
+    let (bad_agent_status, bad_agent_body) = post(
+        address,
+        "/agents",
+        json!({
+            "id": "agent-a-bad",
+            "name": "Bad Agent",
+            "projectId": "proj-a",
+            "memoryRefs": ["memory/b-only.md"]
+        }),
+    );
+    assert_eq!(bad_agent_status, 403);
+    assert_eq!(bad_agent_body["error"], "project_scope_violation");
+
+    // Valid agents in each project.
+    assert_eq!(
+        post(
+            address,
+            "/agents",
+            json!({
+                "id": "agent-a",
+                "name": "Agent A",
+                "projectId": "proj-a",
+                "memoryRefs": ["memory/a-only.md"]
+            }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/agents",
+            json!({
+                "id": "agent-b",
+                "name": "Agent B",
+                "projectId": "proj-b",
+                "memoryRefs": ["memory/b-only.md"]
+            }),
+        )
+        .0,
+        201
+    );
+
+    // Cross-project thread creation rejected with 403.
+    let (bad_thread_status, bad_thread_body) = post(
+        address,
+        "/threads",
+        json!({
+            "threadId": "thread-cross",
+            "projectId": "proj-a",
+            "agentId": "agent-b"
+        }),
+    );
+    assert_eq!(bad_thread_status, 403);
+    assert_eq!(bad_thread_body["error"], "project_scope_violation");
+
+    // Valid threads in A and B.
+    assert_eq!(
+        post(
+            address,
+            "/threads",
+            json!({ "threadId": "thread-a", "projectId": "proj-a" }),
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        post(
+            address,
+            "/threads",
+            json!({ "threadId": "thread-b", "projectId": "proj-b" }),
+        )
+        .0,
+        201
+    );
+
+    // Cross-project agent on Run in Project A thread -> 403.
+    let (bad_run_agent_s, bad_run_agent_b) = post(
+        address,
+        "/threads/thread-a/runs",
+        json!({
+            "operationId": "op-cross-agent",
+            "providerId": "acp-synthetic",
+            "agentId": "agent-b",
+            "prompt": "cross agent"
+        }),
+    );
+    assert_eq!(bad_run_agent_s, 403);
+    assert_eq!(bad_run_agent_b["error"], "project_scope_violation");
+
+    // Cross-project memoryRef on Run in Project A thread -> 403.
+    let (bad_run_mem_s, bad_run_mem_b) = post(
+        address,
+        "/threads/thread-a/runs",
+        json!({
+            "operationId": "op-cross-mem",
+            "providerId": "acp-synthetic",
+            "agentId": "agent-a",
+            "memoryRefs": ["memory/b-only.md"],
+            "prompt": "cross memory"
+        }),
+    );
+    assert_eq!(bad_run_mem_s, 403);
+    assert_eq!(bad_run_mem_b["error"], "project_scope_violation");
+
+    // Run valid runs in A and B and verify project-scoped listing/snapshot have zero mixing.
+    let (ra_s, ra) = post(
+        address,
+        "/threads/thread-a/runs",
+        json!({
+            "operationId": "op-ok-a",
+            "providerId": "acp-synthetic",
+            "agentId": "agent-a",
+            "prompt": "ok a"
+        }),
+    );
+    assert_eq!(ra_s, 201);
+    wait_for_run_status(address, ra["run"]["id"].as_str().unwrap(), "completed");
+
+    let (rb_s, rb) = post(
+        address,
+        "/threads/thread-b/runs",
+        json!({
+            "operationId": "op-ok-b",
+            "providerId": "acp-synthetic",
+            "agentId": "agent-b",
+            "prompt": "ok b"
+        }),
+    );
+    assert_eq!(rb_s, 201);
+    wait_for_run_status(address, rb["run"]["id"].as_str().unwrap(), "completed");
+
+    let (la_s, agents_a) = request(address, "GET", "/agents?projectId=proj-a", Some(TOKEN));
+    assert_eq!(la_s, 200);
+    let agents_a_list = agents_a["agents"].as_array().unwrap();
+    assert_eq!(agents_a_list.len(), 1);
+    assert_eq!(agents_a_list[0]["id"], "agent-a");
+
+    let (sa_s, snap_a) = request(address, "GET", "/snapshot?projectId=proj-a", Some(TOKEN));
+    assert_eq!(sa_s, 200);
+    assert_eq!(snap_a["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(snap_a["threads"][0]["id"], "thread-a");
+    assert_eq!(snap_a["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(snap_a["runs"][0]["projectId"], "proj-a");
+
+    stop_core(&mut core, address);
+}
+
+#[test]
+fn m2_session_lease_rejects_concurrent_write_409_and_releases_on_cancel_complete_and_restart() {
+    let dir = FixtureDirectory::new();
+    fs::create_dir_all(dir.db_dir()).unwrap();
+    let db_path = dir.db_dir().join("m2-session-lease.sqlite3");
+    let (mut core, address) = start_core(&dir, &db_path);
+
+    assert_eq!(
+        post(address, "/threads", json!({ "threadId": "thread-lease-1" })).0,
+        201
+    );
+    assert_eq!(
+        post(address, "/threads", json!({ "threadId": "thread-lease-2" })).0,
+        201
+    );
+
+    // 1. Seed a native session and confirm lease is released on completion.
+    let (r1s, r1) = post(
+        address,
+        "/threads/thread-lease-1/runs",
+        json!({
+            "operationId": "op-lease-seed",
+            "providerId": "acp-synthetic",
+            "prompt": "seed session"
+        }),
+    );
+    assert_eq!(r1s, 201);
+    let r1_id = r1["run"]["id"].as_str().unwrap().to_owned();
+    let r1_done = wait_for_run_status(address, &r1_id, "completed");
+    let native_session_id = r1_done["run"]["sessionId"].as_str().unwrap().to_owned();
+
+    let (ls0, leases0) = request(address, "GET", "/session-leases", Some(TOKEN));
+    assert_eq!(ls0, 200);
+    assert_eq!(leases0["leases"].as_array().unwrap().len(), 0);
+
+    // 2. Start a long-running run holding the lease on native_session_id.
+    let (r2s, r2) = post(
+        address,
+        "/threads/thread-lease-1/runs",
+        json!({
+            "operationId": "op-lease-hold",
+            "providerId": "acp-synthetic",
+            "resumeSessionId": native_session_id,
+            "prompt": "[slow-cancel] hold session lease"
+        }),
+    );
+    assert_eq!(r2s, 201);
+    let r2_id = r2["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &r2_id, "running");
+
+    // Verify lease is active.
+    let (ls1, leases1) = request(address, "GET", "/session-leases", Some(TOKEN));
+    assert_eq!(ls1, 200);
+    assert_eq!(leases1["leases"].as_array().unwrap().len(), 1);
+    assert_eq!(leases1["leases"][0]["runId"], r2_id);
+
+    // 3. Concurrent write to the same (provider_id, native_session_id) MUST be rejected with 409 before spawning!
+    let (r3s, r3_err) = post(
+        address,
+        "/threads/thread-lease-2/runs",
+        json!({
+            "operationId": "op-lease-conflict",
+            "providerId": "acp-synthetic",
+            "resumeSessionId": native_session_id,
+            "prompt": "concurrent write attempt"
+        }),
+    );
+    assert_eq!(r3s, 409);
+    assert_eq!(r3_err["error"], "session_lease_conflict");
+
+    // Only the single holding run's job should be active.
+    let (_, diag_during) = request(address, "GET", "/fixtures/diagnostics/handles", Some(TOKEN));
+    assert_eq!(diag_during["activeJobs"], 1);
+
+    // 4. Cancel Run 2 -> lease is released -> follow-up Run 4 succeeds.
+    let (cs, cancelled) = request(
+        address,
+        "POST",
+        &format!("/runs/{r2_id}/cancel"),
+        Some(TOKEN),
+    );
+    assert_eq!(cs, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    let (ls2, leases2) = request(address, "GET", "/session-leases", Some(TOKEN));
+    assert_eq!(ls2, 200);
+    assert_eq!(leases2["leases"].as_array().unwrap().len(), 0);
+
+    let (r4s, r4) = post(
+        address,
+        "/threads/thread-lease-2/runs",
+        json!({
+            "operationId": "op-lease-after-cancel",
+            "providerId": "acp-synthetic",
+            "resumeSessionId": native_session_id,
+            "prompt": "after cancel"
+        }),
+    );
+    assert_eq!(r4s, 201);
+    let r4_id = r4["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &r4_id, "completed");
+
+    // 5. Simulate Core crash while lease is held -> restart orphan reconciliation releases lease!
+    let (r5s, r5) = post(
+        address,
+        "/threads/thread-lease-1/runs",
+        json!({
+            "operationId": "op-lease-orphan",
+            "providerId": "acp-synthetic",
+            "resumeSessionId": native_session_id,
+            "prompt": "[slow-cancel] crash before release"
+        }),
+    );
+    assert_eq!(r5s, 201);
+    let r5_id = r5["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address, &r5_id, "running");
+
+    // Abruptly kill Core process (no graceful shutdown).
+    let _ = core.0.kill();
+    let _ = core.0.wait();
+
+    // Restart Core on the same DB -> orphan run becomes failed and its lease is released.
+    let (mut core2, address2) = start_core(&dir, &db_path);
+    let (r5_after_s, r5_after) = request(
+        address2,
+        "GET",
+        &format!("/runs/{r5_id}"),
+        Some(TOKEN),
+    );
+    assert_eq!(r5_after_s, 200);
+    assert_eq!(r5_after["status"], "failed");
+
+    let (ls3, leases3) = request(address2, "GET", "/session-leases", Some(TOKEN));
+    assert_eq!(ls3, 200);
+    assert_eq!(leases3["leases"].as_array().unwrap().len(), 0);
+
+    // Follow-up Run 6 on the same native_session_id succeeds after restart reconciliation.
+    let (r6s, r6) = post(
+        address2,
+        "/threads/thread-lease-2/runs",
+        json!({
+            "operationId": "op-lease-after-restart",
+            "providerId": "acp-synthetic",
+            "resumeSessionId": native_session_id,
+            "prompt": "after restart"
+        }),
+    );
+    assert_eq!(r6s, 201);
+    let r6_id = r6["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_run_status(address2, &r6_id, "completed");
+
+    stop_core(&mut core2, address2);
+}
