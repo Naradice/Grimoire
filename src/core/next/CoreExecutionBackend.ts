@@ -37,7 +37,16 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>;
 
+/** Core runs this plugin instance started and has not seen end. */
+export interface CoreRunLedger {
+  started(threadId: string, coreRunId: string): void;
+  ended(coreRunId: string): void;
+}
+
 export interface CoreExecutionBackendOptions {
+  /** While the plugin unloads, a cancellation only stops watching the Core run. */
+  detaching?(): boolean;
+  readonly ledger?: CoreRunLedger;
   /** The provider's own backend descriptor: Core takes its place, never runs beside it. */
   readonly descriptor: ExecutionBackendDescriptor;
   readonly coreProviderId: string;
@@ -82,6 +91,11 @@ export class CoreExecutionBackend implements ExecutionBackend, InteractionPort {
 
   constructor(readonly options: CoreExecutionBackendOptions) {
     this.descriptor = options.descriptor;
+  }
+
+  /** Whether this instance is still watching the run. */
+  watches(coreRunId: string): boolean {
+    return [...this.sessions].some(session => session.watches(coreRunId));
   }
 
   async createSession(config: ExecutionSessionConfig): Promise<ExecutionSession> {
@@ -158,6 +172,10 @@ class CoreSession implements ExecutionSession {
     return coreThreadId(this.config.owner);
   }
 
+  watches(coreRunId: string): boolean {
+    return [...this.runs].some(run => run.watches(coreRunId));
+  }
+
   createRun(request: ExecutionRequest): ExecutionRun {
     if (this.disposed) throw new Error('Core session is disposed.');
     const run = new CoreRun(this, request, () => this.runs.delete(run));
@@ -232,9 +250,15 @@ class CoreRun implements ExecutionRun {
     if (this.finished) return;
     for (const interactionId of this.opened.values()) this.session.backend.settle(interactionId);
     this.emit({ kind: 'terminal', terminal: kind, reason, sideEffectFree });
+    // Core may still be at work on a run whose end is unknown.
+    if (this.coreRunId && kind !== 'indeterminate') this.options.ledger?.ended(this.coreRunId);
     this.finished = true;
     this.queue.close();
     this.onFinish();
+  }
+
+  watches(coreRunId: string): boolean {
+    return this.coreRunId === coreRunId;
   }
 
   /** Stops watching without touching the Core run. */
@@ -247,6 +271,11 @@ class CoreRun implements ExecutionRun {
 
   async cancel(_reason?: CancellationReason): Promise<void> {
     if (this.finished || this.cancelRequested) return;
+    // Reloading the plugin or quitting Obsidian must not stop the agent.
+    if (this.options.detaching?.()) {
+      this.detach();
+      return;
+    }
     this.cancelRequested = true;
     if (!this.coreRunId) return;
     const client = await this.options.client();
@@ -307,6 +336,7 @@ class CoreRun implements ExecutionRun {
       return;
     }
     this.coreRunId = coreRunId;
+    this.options.ledger?.started(this.session.threadId, coreRunId);
     this.emit({ kind: 'run-started' });
     if (this.cancelRequested) {
       this.cancelRequested = false;

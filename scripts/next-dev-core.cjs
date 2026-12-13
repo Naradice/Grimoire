@@ -155,8 +155,10 @@ async function withDevelopmentCore(useCore, {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  // Child output is never forwarded. Wait for this child's bind announcement before sending credentials.
-  child.stderr.resume();
+  // Stdout only announces the listener, so wait for it before sending credentials. A served
+  // Core's own messages say why it failed, and providers' stderr never reaches it.
+  if (workspace) child.stderr.pipe(process.stderr, { end: false });
+  else child.stderr.resume();
   const lines = readline.createInterface({ input: child.stdout });
   const closed = new Promise((resolve) => child.once('close', resolve));
   const launchError = new Promise((_, reject) => {
@@ -177,7 +179,10 @@ async function withDevelopmentCore(useCore, {
     listening = true;
     expectStatus(await request('GET', '/health/live'), 200, 'live');
     expectStatus(await request('GET', '/health/ready'), 200, 'ready');
-    return await useCore(request, { manifest, config: { baseUrl: `http://${address}`, token }, closed });
+    return await useCore(request, {
+      manifest, config: { baseUrl: `http://${address}`, token }, closed,
+      launch: launchSettings(manifest, env, workDir),
+    });
   } finally {
     lines.close();
     try {
@@ -204,7 +209,18 @@ async function withDevelopmentCore(useCore, {
   }
 }
 
-async function serveWorkspace(_request, { manifest, config, closed }) {
+// What the plugin needs to start this Core again by itself: paths only, never a secret.
+function launchSettings(manifest, env, workDir) {
+  const names = ['GRIMOIRE_CORE_CODEX_BIN', 'GRIMOIRE_CORE_CLAUDE_BIN', 'GRIMOIRE_CORE_AGY_BIN', 'CARGO_TARGET_DIR'];
+  return {
+    node: fs.realpathSync.native(process.execPath),
+    worktree: manifest.worktree,
+    ...(workDir === undefined ? {} : { workDir: path.resolve(workDir) }),
+    env: Object.fromEntries(names.filter((name) => env[name]).map((name) => [name, env[name]])),
+  };
+}
+
+async function serveWorkspace(_request, { manifest, config, closed, launch }) {
   let directory = manifest.vault;
   for (const entry of ['.obsidian', 'plugins', 'grimoire']) {
     directory = path.join(directory, entry);
@@ -222,8 +238,10 @@ async function serveWorkspace(_request, { manifest, config, closed }) {
   for (const asset of ['main.js', 'manifest.json', 'styles.css']) {
     writeWorkspaceFile(directory, asset, fs.readFileSync(path.join(manifest.worktree, asset)));
   }
-  writeWorkspaceFile(directory, 'core-connection.json', JSON.stringify(config));
-  process.stdout.write(`Core workspace ready in ${manifest.vault}. Keep this terminal open while using Obsidian.\n`);
+  writeWorkspaceFile(directory, 'core-launch.json', JSON.stringify(launch));
+  writeWorkspaceFile(directory, 'core-connection.json',
+    JSON.stringify({ ...config, workDir: launch.workDir ?? manifest.vault }));
+  process.stdout.write(`Core workspace ready in ${manifest.vault}. The plugin starts and stops it from now on.\n`);
   const wait = new AbortController();
   try {
     await Promise.race([once(process, 'SIGINT', { signal: wait.signal }), closed]);

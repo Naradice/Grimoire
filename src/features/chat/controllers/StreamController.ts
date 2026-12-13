@@ -144,7 +144,7 @@ export class StreamController {
   private turnFeedback: TurnFeedbackMetrics | null = null;
   private silentTurnPaused = false;
   private silentTurnStatusEl: HTMLElement | null = null;
-  private silentTurnStartedAt: number | null = null;
+  private turnStartedAt: number | null = null;
   private silentTurnTimerWindow: Window | null = null;
 
   // Provider lifecycle agent tracking (spawn → wait/close lifecycle)
@@ -1755,7 +1755,9 @@ export class StreamController {
   // Thinking Indicator
   // ============================================
 
-  private static readonly SILENT_TURN_DELAY_MS = 10_000;
+  private static readonly SILENT_TURN_DELAY_MS = 3_000;
+  /** How long a new turn may run before the status line says that it is running. */
+  private static readonly TURN_START_DELAY_MS = 1_000;
 
   /** Starts the per-tab heartbeat that acknowledges a provider's silent turn. */
   startTurnSilenceIndicator(providerId: ProviderId): void {
@@ -1767,8 +1769,8 @@ export class StreamController {
     this.turnFeedback = new TurnFeedbackMetrics(performance.now());
     this.silentTurnProviderId = providerId;
     this.silentTurnPaused = false;
-    this.silentTurnStartedAt = Date.now();
-    this.scheduleSilenceCheck();
+    this.turnStartedAt = Date.now();
+    this.scheduleSilenceCheck(StreamController.TURN_START_DELAY_MS);
   }
 
   /** Resets the heartbeat when any raw provider chunk arrives. */
@@ -1776,7 +1778,6 @@ export class StreamController {
     if (!this.silentTurnProviderId || this.silentTurnPaused) return;
     this.clearSilenceTimeout();
     this.clearSilentTurnStatus();
-    this.silentTurnStartedAt = Date.now();
     this.scheduleSilenceCheck();
   }
 
@@ -1786,7 +1787,6 @@ export class StreamController {
     this.clearSilenceTimeout();
     this.clearSilentTurnStatus();
     if (!paused && this.silentTurnProviderId) {
-      this.silentTurnStartedAt = Date.now();
       this.scheduleSilenceCheck();
     }
   }
@@ -1810,10 +1810,10 @@ export class StreamController {
     this.clearSilentTurnStatus();
     this.silentTurnProviderId = null;
     this.silentTurnPaused = false;
-    this.silentTurnStartedAt = null;
+    this.turnStartedAt = null;
   }
 
-  private scheduleSilenceCheck(): void {
+  private scheduleSilenceCheck(delay = StreamController.SILENT_TURN_DELAY_MS): void {
     if (!this.silentTurnProviderId || this.silentTurnPaused) return;
     const timerWindow = this.getSilenceTimerWindow();
     this.silentTurnTimerWindow = timerWindow;
@@ -1824,8 +1824,13 @@ export class StreamController {
         this.scheduleSilenceCheck();
         return;
       }
+      // A compaction indicator names what is happening, so it keeps its turn.
+      if (this.deps.state.thinkingEl?.classList.contains('grimoire-thinking--compact')) {
+        this.scheduleSilenceCheck();
+        return;
+      }
       this.showSilentTurnStatus();
-    }, StreamController.SILENT_TURN_DELAY_MS);
+    }, delay);
   }
 
   private showSilentTurnStatus(): void {
@@ -1853,7 +1858,7 @@ export class StreamController {
     });
     const elapsedEl = statusEl.createSpan({ cls: 'grimoire-silent-turn-status-elapsed' });
     const updateElapsed = () => {
-      const startedAt = this.silentTurnStartedAt;
+      const startedAt = this.turnStartedAt;
       if (startedAt === null || elapsedEl.isConnected === false) return;
       elapsedEl.setText(` · ${this.formatSilentTurnElapsed(Math.floor((Date.now() - startedAt) / 1000))}`);
     };

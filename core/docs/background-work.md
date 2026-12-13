@@ -257,7 +257,13 @@ Known gaps:
   see the result.
 - A command that ends during a later turn is reported after it, even if the model already
   read the result there.
-- A process the model detaches (`Start-Process`) is not a terminal and ends with the session.
+- A process the model detaches (`Start-Process`) is not a terminal, so nothing reports it.
+  The thread's `developerInstructions` ask Codex to leave the command in `exec_command`
+  instead (checked with Codex 0.166.0, one run each of 10 s and 30 s). They replace any
+  `developer_instructions` of the person's own Codex config for these threads.
+- `exec_command` waits about ten seconds before it hands a running command back, whatever
+  `yield_time_ms` asks for. A command shorter than that wait, or ending just after it,
+  falls under the first gap.
 - A turn that fails ends the process, and with it the session's tasks (recorded `lost`).
 
 ## Phase 5 as built: Antigravity

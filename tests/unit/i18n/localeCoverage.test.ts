@@ -29,6 +29,7 @@ const SHARED_WITH_ENGLISH = new Set([
   'settings.mcp.modal.url',
   'settings.hub.geminiLegacy',
   'settings.hub.nativeCli',
+  'settings.core.heading',
   'settings.mcp.addRemote',
   // A parameter as the model vendors name it.
   'settings.agentEditor.topP',
@@ -62,6 +63,7 @@ const SHARED_WITH_ENGLISH = new Set([
  */
 const VERIFIED_IDENTICAL: Readonly<Record<typeof LOCALES[number], readonly string[]>> = {
   de: [
+    'settings.core.status',
     // "Threads" is the word in German and Portuguese too.
     'chat.ui.threads.heading',
     'chat.greetings.general.version.name',

@@ -60,6 +60,7 @@
 @import "./modals/fork-target.css";
 @import "./modals/rename-tab.css";
 @import "./modals/whats-new.css";
+@import "./modals/core-log.css";
 
 /* Settings */
 @import "./settings/base.css";

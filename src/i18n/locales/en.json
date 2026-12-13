@@ -1855,6 +1855,29 @@
         "diskFull": "Disk full. Free up space and try again.",
         "configCorrupted": "Configuration file is corrupted. Check .claude/mcp.json."
       }
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "Status",
+      "log": "Log",
+      "showLog": "Show log",
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart",
+      "refresh": "Refresh",
+      "state": {
+        "unconfigured": "Not set up",
+        "stopped": "Stopped",
+        "starting": "Starting…",
+        "running": "Running",
+        "incompatible": "Running another version. Restart it to use this plugin version.",
+        "unreachable": "Not answering this vault"
+      },
+      "setupHint": "Run the Core launcher once from a terminal. After that, the plugin starts Core by itself.",
+      "confirmStop": "Stop Grimoire Core? Every agent it is running will be stopped.",
+      "logEmpty": "The log is empty.",
+      "incompatibleNotice": "Grimoire Core runs another version than this plugin expects. Restart it from the settings.",
+      "startFailedNotice": "Grimoire Core did not start: {reason}"
     }
   },
   "plugin": {

@@ -53,14 +53,18 @@ function fakeCore() {
   return { client, started };
 }
 
-async function createRuntime(client: CoreBackendClient, permissionMode = 'normal') {
+async function createRuntime(
+  client: CoreBackendClient,
+  permissionMode = 'normal',
+  plugin: Record<string, unknown> = {},
+) {
   const host = new ExecutionKernelHost({
     storage: new TestDurableStorage(),
     scheduler: { setTimeout: () => undefined, clearTimeout: () => undefined },
     reportShutdownFailure: () => {},
   });
   const chat = new CoreChatExecution({
-    plugin: { settings: { permissionMode }, recordDebugLog: () => {} } as never,
+    plugin: { settings: { permissionMode }, recordDebugLog: () => {}, ...plugin } as never,
     registry: host.registry,
     providerId: 'claude',
     descriptor: claudeProviderModule.execution.descriptor,
@@ -252,3 +256,53 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   });
 });
+
+describe('reloading the plugin while Core works', () => {
+  it('leaves the run going and collects its answer in the next instance', async () => {
+    const storage = new Map<string, unknown>();
+    const app = {
+      loadLocalStorage: (key: string) => storage.get(key) ?? null,
+      saveLocalStorage: (key: string, value: unknown) => { storage.set(key, value); },
+    };
+    let unloading = false;
+    const core = fakeCore();
+    const cancelRun = jest.fn(core.client.cancelRun);
+    core.client.cancelRun = cancelRun;
+    core.client.listInboxQuestions = async () => [];
+    let status = 'running';
+    core.client.getRun = async () => ({
+      status, run: { id: 'core-run-1', outputText: status === 'completed' ? 'Finished later.' : '' },
+    }) as never;
+
+    const first = await createRuntime(core.client, 'normal', { app, isUnloadingPlugin: () => unloading });
+    void collect(first.runtime.query(first.runtime.prepareTurn({ text: 'long work' })));
+    await until(() => storage.size === 1);
+    unloading = true;
+    first.runtime.cancel();
+    await first.host.dispose();
+    expect(cancelRun).not.toHaveBeenCalled();
+
+    const next = await createRuntime(core.client, 'normal', { app });
+    const saved: CoreWokenAnswer[] = [];
+    // The test tab has no conversation; record the run as a conversation would.
+    storage.set('grimoire-core-pending-runs', [{ threadId: 'chat-conversation-conv-1', runId: 'core-run-1' }]);
+    const stop = next.chat.follow('conv-1', {
+      saveAnswer: async answer => { saved.push(answer); return true; },
+      showTasks: () => {},
+      callbacks: () => ({}),
+    });
+    status = 'completed';
+    await until(() => saved.length === 1);
+    expect(saved[0]).toMatchObject({ messageId: 'assistant-core-core-run-1', text: 'Finished later.' });
+    await until(() => storage.get('grimoire-core-pending-runs') === null);
+    stop();
+    await next.host.dispose();
+  });
+});
+
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !done(); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  expect(done()).toBe(true);
+}

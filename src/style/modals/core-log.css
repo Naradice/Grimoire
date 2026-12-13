@@ -1,0 +1,9 @@
+/* The launcher log, opened from the settings. */
+.grimoire-core-log {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--grimoire-mono);
+  font-size: var(--grimoire-text-xs);
+  user-select: text;
+}

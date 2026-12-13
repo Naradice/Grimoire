@@ -1855,6 +1855,29 @@
       "testing": "正在測試連線…",
       "success": "已連線到 {url}。",
       "failed": "無法連線到 {url}：{reason}"
+    },
+    "core": {
+      "heading": "Grimoire Core",
+      "status": "狀態",
+      "log": "記錄",
+      "showLog": "顯示記錄",
+      "start": "啟動",
+      "stop": "停止",
+      "restart": "重新啟動",
+      "refresh": "重新整理",
+      "state": {
+        "unconfigured": "尚未設定",
+        "stopped": "已停止",
+        "starting": "正在啟動…",
+        "running": "執行中",
+        "incompatible": "正在執行其他版本。請重新啟動後再使用此外掛版本。",
+        "unreachable": "未回應此儲存庫"
+      },
+      "setupHint": "請先在終端機執行一次 Core 啟動指令碼。之後外掛會自動啟動 Core。",
+      "confirmStop": "要停止 Grimoire Core 嗎？其中執行的所有代理都會停止。",
+      "logEmpty": "記錄是空的。",
+      "incompatibleNotice": "Grimoire Core 的版本與外掛不符。請在設定中重新啟動。",
+      "startFailedNotice": "Grimoire Core 啟動失敗：{reason}"
     }
   },
   "plugin": {

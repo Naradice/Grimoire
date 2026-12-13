@@ -6,6 +6,7 @@ patchSetMaxListenersForElectron();
 import './providers';
 
 import { randomUUID } from 'node:crypto';
+import * as nodePath from 'node:path';
 
 import type { Command, Editor, WorkspaceLeaf } from 'obsidian';
 import { addIcon, MarkdownView, Notice, Plugin, setTooltip } from 'obsidian';
@@ -28,7 +29,9 @@ import { parseChangelogRelease } from './app/changelog/parser';
 import { readBundledChangelog } from './app/changelog/source';
 import type { ChangelogRelease } from './app/changelog/types';
 import type { ChatExecutionComposition } from './app/chat/ChatExecutionComposition';
+import { CoreProcess } from './app/core-process/CoreProcess';
 import type { ExecutionKernelHost } from './app/execution/ExecutionKernelHost';
+import { delayThroughWindow } from './app/execution/hostTimers';
 import {
   type LocalShellCommandOutcome,
 } from './app/execution/local/LocalShellExecution';
@@ -311,7 +314,7 @@ export default class GrimoirePlugin extends Plugin {
 
       if (this.manifest.dir) {
         const coreConfigPath = `${this.manifest.dir}/core-connection.json`;
-        if (await this.app.vault.adapter.exists(coreConfigPath)) {
+        if (this.coreProcess || await this.app.vault.adapter.exists(coreConfigPath)) {
           this.registerView(CORE_WORKSPACE_VIEW, leaf => new CoreWorkspaceView(leaf, coreConfigPath));
           this.registerShellCommand({
             id: 'open-core-workspace',
@@ -510,10 +513,18 @@ export default class GrimoirePlugin extends Plugin {
   private async coreConnectionReader(): Promise<(() => Promise<CoreConnection>) | null> {
     if (!this.manifest?.dir) return null;
     const path = `${this.manifest.dir}/core-connection.json`;
+    const vaultPath = getVaultPath(this.app);
+    const core = vaultPath
+      ? new CoreProcess(nodePath.join(vaultPath, this.manifest.dir), delayThroughWindow)
+      : null;
+    const launchable = core?.configured() === true;
     // A vault that cannot be asked has no Core: the local providers stay in charge.
     const connected = await this.app.vault.adapter.exists?.(path).catch(() => false);
-    if (!connected) return null;
+    if (!connected && !launchable) return null;
+    this.coreProcess = core;
+    if (launchable) void this.startCore();
     return async () => {
+      await core?.settled();
       const config: unknown = JSON.parse(await this.app.vault.adapter.read(path));
       if (!config || typeof config !== 'object' || !('baseUrl' in config) || !('token' in config)
         || typeof config.baseUrl !== 'string' || typeof config.token !== 'string') {
@@ -521,6 +532,23 @@ export default class GrimoirePlugin extends Plugin {
       }
       return { baseUrl: config.baseUrl, token: config.token };
     };
+  }
+
+  private async startCore(): Promise<void> {
+    const status = await this.coreProcess?.start().catch((error: unknown) => ({
+      state: 'stopped' as const,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    if (!status || status.state === 'running') return;
+    this.recordDebugLog({
+      data: { state: status.state },
+      event: 'core.start.failed',
+      level: 'warn',
+      scope: 'core',
+    });
+    new Notice(status.state === 'incompatible'
+      ? t('settings.core.incompatibleNotice')
+      : t('settings.core.startFailedNotice', { reason: status.error ?? status.state }));
   }
 
   private async activateCoreWorkspace(): Promise<void> {
@@ -564,7 +592,17 @@ export default class GrimoirePlugin extends Plugin {
    * after them, so this is where the plugin first knows that a view closing is
    * the plugin stopping rather than the user closing that view.
    */
+  /** This vault's Grimoire Core, where it has one. Never stopped by an unload. */
+  coreProcess: CoreProcess | null = null;
+  private unloadStarted = false;
+
+  /** Set from the start of an unload, while the views are still being closed. */
+  isUnloadingPlugin(): boolean {
+    return this.unloadStarted;
+  }
+
   unload(): void {
+    this.unloadStarted = true;
     this.keepTabsWhileUnloading();
     super.unload();
   }
