@@ -39,6 +39,62 @@ pub(crate) fn fixture_path() -> Option<PathBuf> {
     Some(path)
 }
 
+pub(crate) fn validate_isolated_work_dir(path: &Path) -> Option<PathBuf> {
+    let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+    if !is_local_absolute(path) || !is_local_absolute(&local_app_data) {
+        return None;
+    }
+
+    let vault_root = local_app_data.join("Grimoire-next-dev").join("vault");
+    let within_vault = path.ancestors().any(|ancestor| {
+        #[cfg(windows)]
+        {
+            ancestor
+                .to_str()
+                .zip(vault_root.to_str())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        }
+        #[cfg(not(windows))]
+        {
+            ancestor.as_os_str() == vault_root.as_os_str()
+        }
+    });
+    if !within_vault {
+        return None;
+    }
+
+    let ancestors: Vec<_> = path.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        let metadata = fs::symlink_metadata(ancestor).ok()?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return None;
+        }
+    }
+    if !matches_canonical_path(path) {
+        return None;
+    }
+    Some(path.to_path_buf())
+}
+
+pub(crate) fn validate_executable_path(path: &Path) -> Option<PathBuf> {
+    if !is_local_absolute(path) {
+        return None;
+    }
+    let parent = path.parent()?;
+    let ancestors: Vec<_> = parent.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        let metadata = fs::symlink_metadata(ancestor).ok()?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return None;
+        }
+    }
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || is_link(&metadata) || !matches_canonical_path(path) {
+        return None;
+    }
+    Some(path.to_path_buf())
+}
+
 fn is_safe_file(path: &Path) -> bool {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {

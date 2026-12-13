@@ -1,0 +1,481 @@
+use crate::process_ownership::{self, TERMINATE_TIMEOUT};
+use crate::provider::{
+    FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
+    ProviderEvent, ProviderRunRequest, ProviderSink,
+};
+use serde_json::{Value, json};
+use std::env;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+pub(crate) const SYNTHETIC_SDK_WORKER_ARG: &str = "--synthetic-sdk-worker";
+
+pub(crate) struct SdkWorkerAdapter {
+    id: String,
+    executable: Option<PathBuf>,
+    args: Vec<String>,
+    capabilities: ProviderCapabilities,
+}
+
+impl SdkWorkerAdapter {
+    pub(crate) fn synthetic() -> Self {
+        Self {
+            id: "sdk-worker-synthetic".to_owned(),
+            executable: None,
+            args: vec![SYNTHETIC_SDK_WORKER_ARG.to_owned()],
+            capabilities: ProviderCapabilities {
+                protocol: ProtocolFamily::SdkStream,
+                auth_verified: true,
+                supports_cancel: true,
+                session_isolation: true,
+                supports_resume: true,
+                allowed_permission_modes: vec![
+                    PermissionMode::ReadOnly,
+                    PermissionMode::WorkspaceWrite,
+                    PermissionMode::ApprovalRequired,
+                ],
+            },
+        }
+    }
+
+    fn resolve_executable(&self) -> io::Result<PathBuf> {
+        match &self.executable {
+            Some(path) => Ok(path.clone()),
+            None => env::current_exe(),
+        }
+    }
+}
+
+impl ProviderAdapter for SdkWorkerAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn capabilities(&self) -> &ProviderCapabilities {
+        &self.capabilities
+    }
+
+    fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink) {
+        let exe = match self.resolve_executable() {
+            Ok(exe) => exe,
+            Err(err) => {
+                sink.on_event(ProviderEvent::Failed {
+                    kind: FailureKind::SpawnFailed,
+                    message: format!("Could not resolve SDK Worker executable: {err}"),
+                });
+                return;
+            }
+        };
+
+        let spawned = match process_ownership::spawn_owned_stdio_process(&exe, &self.args, None) {
+            Ok(proc) => proc,
+            Err(err) => {
+                sink.on_event(ProviderEvent::Failed {
+                    kind: FailureKind::SpawnFailed,
+                    message: format!("Could not spawn SDK Worker process: {err}"),
+                });
+                return;
+            }
+        };
+
+        let control = spawned.control;
+        sink.on_process_started(control.clone());
+
+        let mut writer = spawned.stdin;
+        let mut reader = BufReader::new(spawned.stdout);
+
+        let result = run_sdk_worker_session(&request, &mut writer, &mut reader, sink);
+        drop(writer);
+        drop(reader);
+
+        if sink.is_cancelled() {
+            control.terminate_and_reap(TERMINATE_TIMEOUT);
+            return;
+        }
+
+        match result {
+            Ok((session_id, output)) => {
+                let exit_code = control.wait_for_exit(Duration::from_secs(2)).ok().flatten();
+                control.terminate_and_reap(TERMINATE_TIMEOUT);
+                match exit_code {
+                    Some(0) | None => {
+                        sink.on_event(ProviderEvent::Completed {
+                            session_id: Some(session_id),
+                            output,
+                        });
+                    }
+                    Some(code) => {
+                        sink.on_event(ProviderEvent::Failed {
+                            kind: FailureKind::ProcessCrashed,
+                            message: format!("SDK Worker exited with non-zero status {code}."),
+                        });
+                    }
+                }
+            }
+            Err(WorkerError::Cancelled) => {
+                control.terminate_and_reap(TERMINATE_TIMEOUT);
+            }
+            Err(WorkerError::PermissionDenied(message)) => {
+                control.terminate_and_reap(TERMINATE_TIMEOUT);
+                sink.on_event(ProviderEvent::Failed {
+                    kind: FailureKind::PermissionDenied,
+                    message,
+                });
+            }
+            Err(WorkerError::WorkerCrashed(explicit_message)) => {
+                let exit_code = control.wait_for_exit(Duration::from_secs(2)).ok().flatten();
+                control.terminate_and_reap(TERMINATE_TIMEOUT);
+                let message = match (explicit_message, exit_code) {
+                    (Some(msg), _) => msg,
+                    (None, Some(code)) => format!("SDK Worker crashed with exit code {code}."),
+                    (None, None) => "SDK Worker terminated unexpectedly.".to_owned(),
+                };
+                sink.on_event(ProviderEvent::Failed {
+                    kind: FailureKind::ProcessCrashed,
+                    message,
+                });
+            }
+            Err(WorkerError::Protocol(message)) => {
+                control.terminate_and_reap(TERMINATE_TIMEOUT);
+                sink.on_event(ProviderEvent::Failed {
+                    kind: FailureKind::ProtocolError,
+                    message,
+                });
+            }
+        }
+    }
+}
+
+enum WorkerError {
+    Cancelled,
+    PermissionDenied(String),
+    WorkerCrashed(Option<String>),
+    Protocol(String),
+}
+
+fn send_worker_frame(
+    writer: &mut impl Write,
+    payload: &Value,
+    sink: &dyn ProviderSink,
+) -> Result<(), WorkerError> {
+    if sink.is_cancelled() {
+        return Err(WorkerError::Cancelled);
+    }
+    if writeln!(writer, "{payload}").is_err() || writer.flush().is_err() {
+        if sink.is_cancelled() {
+            return Err(WorkerError::Cancelled);
+        }
+        return Err(WorkerError::WorkerCrashed(None));
+    }
+    Ok(())
+}
+
+fn read_worker_frame(
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<Value, WorkerError> {
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => {
+            if sink.is_cancelled() {
+                Err(WorkerError::Cancelled)
+            } else {
+                Err(WorkerError::WorkerCrashed(None))
+            }
+        }
+        Ok(_) => serde_json::from_str::<Value>(line.trim_end())
+            .map_err(|err| WorkerError::Protocol(format!("Invalid SDK Worker JSON frame: {err}"))),
+        Err(_) => {
+            if sink.is_cancelled() {
+                Err(WorkerError::Cancelled)
+            } else {
+                Err(WorkerError::WorkerCrashed(None))
+            }
+        }
+    }
+}
+
+fn run_sdk_worker_session(
+    request: &ProviderRunRequest,
+    writer: &mut impl Write,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+) -> Result<(String, String), WorkerError> {
+    // 1. Initialize isolated SDK worker session
+    send_worker_frame(
+        writer,
+        &json!({
+            "type": "init",
+            "runId": request.run_id,
+            "threadId": request.thread_id,
+            "permissionMode": request.permission_mode.as_str(),
+            "resumeSessionId": request.resume_session_id,
+        }),
+        sink,
+    )?;
+    let ready = read_worker_frame(reader, sink)?;
+    if ready["type"].as_str() != Some("ready") {
+        let message = ready["message"]
+            .as_str()
+            .unwrap_or("SDK Worker failed during init.")
+            .to_owned();
+        return Err(WorkerError::Protocol(message));
+    }
+    let session_id = ready["sessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| WorkerError::Protocol("SDK Worker ready frame missing sessionId".to_owned()))?
+        .to_owned();
+    sink.on_event(ProviderEvent::SessionBound {
+        session_id: session_id.clone(),
+    });
+
+    // 2. Dispatch query to worker
+    send_worker_frame(
+        writer,
+        &json!({
+            "type": "query",
+            "sessionId": session_id,
+            "prompt": request.prompt,
+            "permissionMode": request.permission_mode.as_str(),
+        }),
+        sink,
+    )?;
+
+    let mut output = String::new();
+    loop {
+        let frame = read_worker_frame(reader, sink)?;
+        match frame["type"].as_str() {
+            Some("stream_delta") => {
+                if let Some(text) = frame["text"].as_str() {
+                    output.push_str(text);
+                    sink.on_event(ProviderEvent::Delta {
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            Some("can_use_tool") => {
+                let tool = frame["toolName"].as_str().unwrap_or("unknown");
+                let action = frame["action"].as_str().unwrap_or("write");
+                match request.permission_mode {
+                    PermissionMode::ReadOnly if action != "read" => {
+                        return Err(WorkerError::PermissionDenied(format!(
+                            "Tool '{tool}' ({action}) denied under read_only permission mode."
+                        )));
+                    }
+                    PermissionMode::ApprovalRequired => {
+                        return Err(WorkerError::PermissionDenied(format!(
+                            "Tool '{tool}' ({action}) denied fail-closed under approval_required permission mode."
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            Some("worker_error") => {
+                let code = frame["code"].as_str().unwrap_or("");
+                let message = frame["message"]
+                    .as_str()
+                    .unwrap_or("SDK Worker reported an error.")
+                    .to_owned();
+                match code {
+                    "permission_denied" => return Err(WorkerError::PermissionDenied(message)),
+                    "worker_crashed" => return Err(WorkerError::WorkerCrashed(Some(message))),
+                    _ => return Err(WorkerError::Protocol(message)),
+                }
+            }
+            Some("query_complete") => {
+                let final_session = frame["sessionId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or(session_id);
+                return Ok((final_session, output));
+            }
+            _ => {
+                return Err(WorkerError::Protocol(
+                    "Unexpected SDK Worker frame type.".to_owned(),
+                ));
+            }
+        }
+    }
+}
+
+pub(crate) fn maybe_run_synthetic_sdk_worker() -> Option<ExitCode> {
+    let mut args = env::args_os().skip(1);
+    let first = args.next()?.into_string().ok()?;
+    if args.next().is_some() || first != SYNTHETIC_SDK_WORKER_ARG {
+        return None;
+    }
+    Some(run_synthetic_sdk_worker())
+}
+
+fn run_synthetic_sdk_worker() -> ExitCode {
+    if process_ownership::has_sensitive_core_env() {
+        eprintln!("Synthetic SDK Worker refused to run with Core secret environment variables.");
+        return ExitCode::FAILURE;
+    }
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    let mut session_id = String::new();
+    let mut resumed = false;
+
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            let _ = write_frame(
+                &mut stdout,
+                &json!({
+                    "type": "worker_error",
+                    "code": "parse_error",
+                    "message": "Invalid SDK Worker frame"
+                }),
+            );
+            return ExitCode::FAILURE;
+        };
+
+        match frame["type"].as_str() {
+            Some("init") => {
+                let run_id = frame["runId"].as_str().unwrap_or("unknown");
+                let resume = frame["resumeSessionId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                match resume {
+                    Some(existing) => {
+                        session_id = existing;
+                        resumed = true;
+                    }
+                    None => {
+                        session_id = format!("sdk-sess-{run_id}");
+                        resumed = false;
+                    }
+                }
+                if write_frame(
+                    &mut stdout,
+                    &json!({ "type": "ready", "sessionId": session_id, "resumed": resumed }),
+                )
+                .is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+            }
+            Some("query") => {
+                let prompt = frame["prompt"].as_str().unwrap_or("");
+                let permission_mode = frame["permissionMode"]
+                    .as_str()
+                    .unwrap_or("workspace_write");
+
+                if prompt.contains("[request-tool]")
+                    || (permission_mode == "approval_required" && prompt.contains("[write-action]"))
+                {
+                    if write_frame(
+                        &mut stdout,
+                        &json!({
+                            "type": "can_use_tool",
+                            "toolName": "Write",
+                            "action": "write"
+                        }),
+                    )
+                    .is_err()
+                    {
+                        return ExitCode::FAILURE;
+                    }
+                }
+
+                if prompt.contains("[deny-permission]")
+                    || (permission_mode == "read_only" && prompt.contains("[write-action]"))
+                {
+                    let _ = write_frame(
+                        &mut stdout,
+                        &json!({
+                            "type": "worker_error",
+                            "code": "permission_denied",
+                            "message": "SDK Worker permission constraint violated"
+                        }),
+                    );
+                    return ExitCode::SUCCESS;
+                }
+
+                if prompt.contains("[crash-midstream]") {
+                    let _ = write_frame(
+                        &mut stdout,
+                        &json!({ "type": "stream_delta", "text": "sdk-partial-before-crash" }),
+                    );
+                    std::process::exit(45);
+                }
+
+                if prompt.contains("[slow-cancel]") {
+                    let grandchild_pid =
+                        process_ownership::spawn_synthetic_leaf_grandchild().unwrap_or(0);
+                    let _ = write_frame(
+                        &mut stdout,
+                        &json!({
+                            "type": "stream_delta",
+                            "text": format!("pids:{}:{}", std::process::id(), grandchild_pid)
+                        }),
+                    );
+                    loop {
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                }
+
+                let prefix = if resumed {
+                    format!("resumed({session_id}): ")
+                } else {
+                    "sdk-worker-echo: ".to_owned()
+                };
+                if write_frame(&mut stdout, &json!({ "type": "stream_delta", "text": prefix }))
+                    .is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+                if prompt.contains("[slow-stream]") {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                if write_frame(&mut stdout, &json!({ "type": "stream_delta", "text": prompt }))
+                    .is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+                if write_frame(
+                    &mut stdout,
+                    &json!({
+                        "type": "query_complete",
+                        "sessionId": session_id,
+                        "stopReason": "end_turn"
+                    }),
+                )
+                .is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+                return ExitCode::SUCCESS;
+            }
+            _ => {
+                let _ = write_frame(
+                    &mut stdout,
+                    &json!({
+                        "type": "worker_error",
+                        "code": "unknown_frame",
+                        "message": "Unknown SDK Worker frame"
+                    }),
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn write_frame(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
+    writeln!(stdout, "{payload}")?;
+    stdout.flush()
+}

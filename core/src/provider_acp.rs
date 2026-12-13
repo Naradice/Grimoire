@@ -6,8 +6,8 @@ use crate::provider::{
 use serde_json::{Value, json};
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 pub(crate) const SYNTHETIC_ACP_PROVIDER_ARG: &str = "--synthetic-acp-provider";
@@ -16,6 +16,7 @@ pub(crate) struct AcpAdapter {
     id: String,
     executable: Option<PathBuf>,
     args: Vec<String>,
+    working_dir: Option<PathBuf>,
     capabilities: ProviderCapabilities,
 }
 
@@ -25,6 +26,7 @@ impl AcpAdapter {
             id: "acp-synthetic".to_owned(),
             executable: None,
             args: vec![SYNTHETIC_ACP_PROVIDER_ARG.to_owned()],
+            working_dir: None,
             capabilities: ProviderCapabilities {
                 protocol: ProtocolFamily::Acp,
                 auth_verified: true,
@@ -38,6 +40,36 @@ impl AcpAdapter {
                 ],
             },
         }
+    }
+
+    pub(crate) fn real_cli(
+        id: impl Into<String>,
+        executable: PathBuf,
+        args: Vec<String>,
+        working_dir: PathBuf,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            executable: Some(executable),
+            args,
+            working_dir: Some(working_dir),
+            capabilities: ProviderCapabilities {
+                protocol: ProtocolFamily::Acp,
+                auth_verified: true,
+                supports_cancel: true,
+                session_isolation: true,
+                supports_resume: true,
+                allowed_permission_modes: vec![
+                    PermissionMode::ReadOnly,
+                    PermissionMode::WorkspaceWrite,
+                    PermissionMode::ApprovalRequired,
+                ],
+            },
+        }
+    }
+
+    fn is_real_cli(&self) -> bool {
+        self.executable.is_some()
     }
 
     fn resolve_executable(&self) -> io::Result<PathBuf> {
@@ -69,7 +101,11 @@ impl ProviderAdapter for AcpAdapter {
             }
         };
 
-        let spawned = match process_ownership::spawn_owned_stdio_process(&exe, &self.args) {
+        let spawned = match process_ownership::spawn_owned_stdio_process(
+            &exe,
+            &self.args,
+            self.working_dir.as_deref(),
+        ) {
             Ok(proc) => proc,
             Err(err) => {
                 sink.on_event(ProviderEvent::Failed {
@@ -86,7 +122,14 @@ impl ProviderAdapter for AcpAdapter {
         let mut writer = spawned.stdin;
         let mut reader = BufReader::new(spawned.stdout);
 
-        let result = run_acp_session(&request, &mut writer, &mut reader, sink);
+        let result = run_acp_session(
+            &request,
+            self.working_dir.as_deref(),
+            self.is_real_cli(),
+            &mut writer,
+            &mut reader,
+            sink,
+        );
         drop(writer);
         drop(reader);
 
@@ -169,33 +212,158 @@ fn send_json_line(writer: &mut impl Write, payload: &Value, sink: &dyn ProviderS
 }
 
 fn read_json_line(reader: &mut impl BufRead, sink: &dyn ProviderSink) -> Result<Value, AcpError> {
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(0) => {
-            if sink.is_cancelled() {
-                Err(AcpError::Cancelled)
-            } else {
-                Err(AcpError::UnexpectedEof)
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                return if sink.is_cancelled() {
+                    Err(AcpError::Cancelled)
+                } else {
+                    Err(AcpError::UnexpectedEof)
+                };
+            }
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                return serde_json::from_str::<Value>(trimmed)
+                    .map_err(|err| AcpError::Protocol(format!("Invalid ACP JSON frame: {err}")));
+            }
+            Err(_) => {
+                return if sink.is_cancelled() {
+                    Err(AcpError::Cancelled)
+                } else {
+                    Err(AcpError::UnexpectedEof)
+                };
             }
         }
-        Ok(_) => serde_json::from_str::<Value>(line.trim_end())
-            .map_err(|err| AcpError::Protocol(format!("Invalid ACP JSON frame: {err}"))),
-        Err(_) => {
-            if sink.is_cancelled() {
-                Err(AcpError::Cancelled)
-            } else {
-                Err(AcpError::UnexpectedEof)
+    }
+}
+
+fn extract_session_update_delta(params: &Value) -> Option<&str> {
+    if let Some(delta) = params["delta"].as_str() {
+        return Some(delta);
+    }
+    let update = params.get("update")?;
+    if update["sessionUpdate"].as_str() == Some("agent_message_chunk")
+        && update["content"]["type"].as_str() == Some("text")
+    {
+        return update["content"]["text"].as_str();
+    }
+    None
+}
+
+fn handle_server_message(
+    msg: &Value,
+    request: &ProviderRunRequest,
+    is_real_cli: bool,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+    output: &mut String,
+) -> Result<bool, AcpError> {
+    let Some(method) = msg["method"].as_str() else {
+        return Ok(false);
+    };
+    match method {
+        "session/update" | "sessionUpdate" => {
+            if let Some(delta) = extract_session_update_delta(&msg["params"]) {
+                if !delta.is_empty() {
+                    output.push_str(delta);
+                    sink.on_event(ProviderEvent::Delta {
+                        text: delta.to_owned(),
+                    });
+                }
             }
+        }
+        "session/request_permission" | "requestPermission" => {
+            if is_real_cli {
+                if let Some(req_id) = msg.get("id").filter(|id| !id.is_null()) {
+                    let _ = send_json_line(
+                        writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": { "outcome": { "outcome": "cancelled" } }
+                        }),
+                        sink,
+                    );
+                }
+                let action = msg["params"]["toolCall"]["title"]
+                    .as_str()
+                    .or_else(|| msg["params"]["toolCall"]["kind"].as_str())
+                    .or_else(|| msg["params"]["action"].as_str())
+                    .unwrap_or("unknown");
+                return Err(AcpError::PermissionDenied(format!(
+                    "ACP permission request for '{action}' denied fail-closed under {} mode.",
+                    request.permission_mode.as_str()
+                )));
+            }
+            let action = msg["params"]["action"].as_str().unwrap_or("unknown");
+            match request.permission_mode {
+                PermissionMode::ReadOnly if action != "read" => {
+                    return Err(AcpError::PermissionDenied(format!(
+                        "Action '{action}' denied under read_only permission mode."
+                    )));
+                }
+                PermissionMode::ApprovalRequired => {
+                    return Err(AcpError::PermissionDenied(format!(
+                        "Action '{action}' denied fail-closed under approval_required permission mode."
+                    )));
+                }
+                _ => {}
+            }
+        }
+        _ => {
+            if let Some(req_id) = msg.get("id").filter(|id| !id.is_null()) {
+                let _ = send_json_line(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32601,
+                            "message": format!("Unsupported client method '{method}'")
+                        }
+                    }),
+                    sink,
+                );
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn read_rpc_response(
+    expected_id: i64,
+    request: &ProviderRunRequest,
+    is_real_cli: bool,
+    writer: &mut impl Write,
+    reader: &mut impl BufRead,
+    sink: &dyn ProviderSink,
+    output: &mut String,
+) -> Result<Value, AcpError> {
+    loop {
+        let msg = read_json_line(reader, sink)?;
+        if handle_server_message(&msg, request, is_real_cli, writer, sink, output)? {
+            continue;
+        }
+        if msg["id"].as_i64() == Some(expected_id) {
+            return Ok(msg);
         }
     }
 }
 
 fn run_acp_session(
     request: &ProviderRunRequest,
+    working_dir: Option<&Path>,
+    is_real_cli: bool,
     writer: &mut impl Write,
     reader: &mut impl BufRead,
     sink: &dyn ProviderSink,
 ) -> Result<(String, String), AcpError> {
+    let mut output = String::new();
+
     // 1. initialize
     send_json_line(
         writer,
@@ -205,57 +373,155 @@ fn run_acp_session(
             "method": "initialize",
             "params": {
                 "protocolVersion": 1,
+                "clientCapabilities": {},
                 "clientInfo": { "name": "grimoire-core", "version": "0.1.0" }
             }
         }),
         sink,
     )?;
-    let init_resp = read_json_line(reader, sink)?;
-    if init_resp["id"].as_i64() != Some(1) || init_resp.get("result").is_none() {
+    let init_resp = read_rpc_response(1, request, is_real_cli, writer, reader, sink, &mut output)?;
+    if init_resp.get("result").is_none() {
         return Err(check_rpc_error(&init_resp, "ACP initialize failed"));
     }
 
-    // 2. session/new or session/resume
-    let session_req = match &request.resume_session_id {
-        Some(session_id) => json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/resume",
-            "params": {
-                "sessionId": session_id,
-                "threadId": request.thread_id,
-                "runId": request.run_id,
-                "permissionMode": request.permission_mode.as_str()
+    // 2. session/new or session/load (with session/resume fallback)
+    let session_id = if is_real_cli {
+        let cwd_str = working_dir
+            .and_then(|dir| dir.to_str())
+            .ok_or_else(|| AcpError::Protocol("Missing valid UTF-8 working_dir for ACP session.".to_owned()))?;
+        match &request.resume_session_id {
+            Some(requested_id) => {
+                send_json_line(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session/load",
+                        "params": {
+                            "sessionId": requested_id,
+                            "cwd": cwd_str,
+                            "mcpServers": []
+                        }
+                    }),
+                    sink,
+                )?;
+                let load_resp =
+                    read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+                if load_resp["error"]["code"].as_i64() == Some(-32601) {
+                    send_json_line(
+                        writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": 20,
+                            "method": "session/resume",
+                            "params": {
+                                "sessionId": requested_id,
+                                "cwd": cwd_str,
+                                "mcpServers": []
+                            }
+                        }),
+                        sink,
+                    )?;
+                    let resume_resp = read_rpc_response(
+                        20,
+                        request,
+                        is_real_cli,
+                        writer,
+                        reader,
+                        sink,
+                        &mut output,
+                    )?;
+                    if resume_resp.get("error").is_some() || resume_resp.get("result").is_none() {
+                        return Err(check_rpc_error(&resume_resp, "ACP session/resume failed"));
+                    }
+                    resume_resp["result"]["sessionId"]
+                        .as_str()
+                        .unwrap_or(requested_id)
+                        .to_owned()
+                } else if load_resp.get("error").is_some() || load_resp.get("result").is_none() {
+                    return Err(check_rpc_error(&load_resp, "ACP session/load failed"));
+                } else {
+                    load_resp["result"]["sessionId"]
+                        .as_str()
+                        .unwrap_or(requested_id)
+                        .to_owned()
+                }
             }
-        }),
-        None => json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": {
-                "threadId": request.thread_id,
-                "runId": request.run_id,
-                "permissionMode": request.permission_mode.as_str()
+            None => {
+                send_json_line(
+                    writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session/new",
+                        "params": {
+                            "cwd": cwd_str,
+                            "mcpServers": []
+                        }
+                    }),
+                    sink,
+                )?;
+                let session_resp =
+                    read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+                session_resp["result"]["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        check_rpc_error(&session_resp, "ACP session/new response missing sessionId")
+                    })?
+                    .to_owned()
             }
-        }),
+        }
+    } else {
+        let session_req = match &request.resume_session_id {
+            Some(session_id) => json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/resume",
+                "params": {
+                    "sessionId": session_id,
+                    "threadId": request.thread_id,
+                    "runId": request.run_id,
+                    "permissionMode": request.permission_mode.as_str()
+                }
+            }),
+            None => json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "threadId": request.thread_id,
+                    "runId": request.run_id,
+                    "permissionMode": request.permission_mode.as_str()
+                }
+            }),
+        };
+        send_json_line(writer, &session_req, sink)?;
+        let session_resp =
+            read_rpc_response(2, request, is_real_cli, writer, reader, sink, &mut output)?;
+        session_resp["result"]["sessionId"]
+            .as_str()
+            .ok_or_else(|| check_rpc_error(&session_resp, "ACP session response missing sessionId"))?
+            .to_owned()
     };
-    send_json_line(writer, &session_req, sink)?;
-    let session_resp = read_json_line(reader, sink)?;
-    if session_resp["id"].as_i64() != Some(2) {
-        return Err(check_rpc_error(&session_resp, "ACP session setup failed"));
-    }
-    let session_id = session_resp["result"]["sessionId"]
-        .as_str()
-        .ok_or_else(|| check_rpc_error(&session_resp, "ACP session response missing sessionId"))?
-        .to_owned();
     sink.on_event(ProviderEvent::SessionBound {
         session_id: session_id.clone(),
     });
 
     // 3. session/prompt
-    send_json_line(
-        writer,
-        &json!({
+    let prompt_req = if is_real_cli {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [
+                    { "type": "text", "text": request.prompt }
+                ]
+            }
+        })
+    } else {
+        json!({
             "jsonrpc": "2.0",
             "id": 3,
             "method": "session/prompt",
@@ -264,46 +530,19 @@ fn run_acp_session(
                 "prompt": request.prompt,
                 "permissionMode": request.permission_mode.as_str()
             }
-        }),
-        sink,
-    )?;
+        })
+    };
+    send_json_line(writer, &prompt_req, sink)?;
 
-    let mut output = String::new();
-    loop {
-        let msg = read_json_line(reader, sink)?;
-        if let Some(method) = msg["method"].as_str() {
-            match method {
-                "session/update" => {
-                    if let Some(delta) = msg["params"]["delta"].as_str() {
-                        output.push_str(delta);
-                        sink.on_event(ProviderEvent::Delta {
-                            text: delta.to_owned(),
-                        });
-                    }
-                }
-                "session/request_permission" => {
-                    let action = msg["params"]["action"].as_str().unwrap_or("unknown");
-                    if request.permission_mode == PermissionMode::ReadOnly && action != "read" {
-                        return Err(AcpError::PermissionDenied(format!(
-                            "Action '{action}' denied under read_only permission mode."
-                        )));
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if msg["id"].as_i64() == Some(3) {
-            if msg.get("error").is_some() {
-                return Err(check_rpc_error(&msg, "ACP prompt failed"));
-            }
-            let final_session_id = msg["result"]["sessionId"]
-                .as_str()
-                .map(ToOwned::to_owned)
-                .unwrap_or(session_id);
-            return Ok((final_session_id, output));
-        }
+    let prompt_resp = read_rpc_response(3, request, is_real_cli, writer, reader, sink, &mut output)?;
+    if prompt_resp.get("error").is_some() {
+        return Err(check_rpc_error(&prompt_resp, "ACP prompt failed"));
     }
+    let final_session_id = prompt_resp["result"]["sessionId"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .unwrap_or(session_id);
+    Ok((final_session_id, output))
 }
 
 fn check_rpc_error(msg: &Value, fallback: &str) -> AcpError {
@@ -428,6 +667,32 @@ fn run_synthetic_acp_provider() -> ExitCode {
                     .as_str()
                     .unwrap_or("workspace_write");
 
+                if prompt.contains("[write-stderr]") {
+                    eprintln!("synthetic-acp-stderr-noise");
+                }
+
+                if prompt.contains("[request-permission]")
+                    || (permission_mode == "approval_required" && prompt.contains("[write-action]"))
+                {
+                    let action = if prompt.contains("[read-action]") {
+                        "read"
+                    } else {
+                        "write"
+                    };
+                    if write_rpc(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/request_permission",
+                            "params": { "sessionId": session_id, "action": action }
+                        }),
+                    )
+                    .is_err()
+                    {
+                        return ExitCode::FAILURE;
+                    }
+                }
+
                 if prompt.contains("[deny-permission]")
                     || (permission_mode == "read_only" && prompt.contains("[write-action]"))
                 {
@@ -459,7 +724,8 @@ fn run_synthetic_acp_provider() -> ExitCode {
                 }
 
                 if prompt.contains("[slow-cancel]") {
-                    let grandchild_pid = spawn_synthetic_leaf_grandchild().unwrap_or(0);
+                    let grandchild_pid =
+                        process_ownership::spawn_synthetic_leaf_grandchild().unwrap_or(0);
                     let _ = write_rpc(
                         &mut stdout,
                         &json!({
@@ -540,25 +806,4 @@ fn run_synthetic_acp_provider() -> ExitCode {
 fn write_rpc(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
     writeln!(stdout, "{payload}")?;
     stdout.flush()
-}
-
-fn spawn_synthetic_leaf_grandchild() -> Option<u32> {
-    let exe = env::current_exe().ok()?;
-    let mut command = Command::new(exe);
-    command
-        .arg("--synthetic-leaf")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let child = command.spawn().ok()?;
-    let pid = child.id();
-    // Intentionally leak Child handle; parent's per-run Job Object owns and reaps both parent and grandchild.
-    std::mem::forget(child);
-    Some(pid)
 }

@@ -93,6 +93,28 @@ pub(crate) fn has_sensitive_core_env() -> bool {
     env::vars_os().any(|(key, _)| is_core_env_key(&key))
 }
 
+pub(crate) fn spawn_synthetic_leaf_grandchild() -> Option<u32> {
+    let exe = env::current_exe().ok()?;
+    let mut command = Command::new(exe);
+    command
+        .arg(SYNTHETIC_LEAF_ARG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    strip_core_env(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    // Intentionally leak Child handle; parent's per-run Job Object owns and reaps both parent and grandchild.
+    std::mem::forget(child);
+    Some(pid)
+}
+
 fn is_core_env_key(key: &std::ffi::OsStr) -> bool {
     key.to_string_lossy()
         .to_ascii_uppercase()
@@ -233,6 +255,10 @@ mod platform {
         SetHandleInformation, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -457,16 +483,41 @@ mod platform {
     pub(crate) fn spawn_owned_stdio_process(
         exe: &Path,
         args: &[String],
+        working_dir: Option<&Path>,
     ) -> io::Result<OwnedStdioProcess> {
+        let working_dir_wide = match working_dir {
+            Some(dir) => {
+                if !dir.is_absolute() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Working directory must be an absolute path.",
+                    ));
+                }
+                let meta = std::fs::metadata(dir)?;
+                if !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Working directory must be an existing directory.",
+                    ));
+                }
+                Some(to_wide_null(dir.as_os_str()))
+            }
+            None => None,
+        };
+
         let job = OwnedJob::new()?;
         let (stdin_read, stdin_write) = create_pipe_child_reads()?;
         let (stdout_read, stdout_write) = create_pipe_child_writes()?;
+        let stderr_nul = open_inheritable_nul_write()?;
 
         let exe_wide = to_wide_null(exe.as_os_str());
         let mut cmdline_wide = build_command_line_args(exe.as_os_str(), args);
         let env_block = build_sanitized_env_block();
+        let current_dir_ptr = working_dir_wide
+            .as_ref()
+            .map_or(null(), |wide| wide.as_ptr());
 
-        let inherit_handles = [stdin_read.raw(), stdout_write.raw()];
+        let inherit_handles = [stdin_read.raw(), stdout_write.raw(), stderr_nul.raw()];
         let attr_list = ProcThreadAttrList::with_handle_list(&inherit_handles)?;
 
         let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
@@ -474,7 +525,7 @@ mod platform {
         startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup_ex.StartupInfo.hStdInput = stdin_read.raw();
         startup_ex.StartupInfo.hStdOutput = stdout_write.raw();
-        startup_ex.StartupInfo.hStdError = null_mut();
+        startup_ex.StartupInfo.hStdError = stderr_nul.raw();
         startup_ex.lpAttributeList = attr_list.as_ptr();
 
         let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
@@ -490,15 +541,16 @@ mod platform {
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT,
                 env_block.as_ptr().cast(),
-                null(),
+                current_dir_ptr,
                 &startup_ex.StartupInfo,
                 &mut proc_info,
             )
         };
         drop(attr_list);
-        // Close child-side pipe ends in parent immediately so EOF is observed if child exits early.
+        // Close child-side stdio handles in parent immediately so EOF is observed and no handle leaks.
         drop(stdin_read);
         drop(stdout_write);
+        drop(stderr_nul);
         if created == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -656,6 +708,27 @@ mod platform {
         } else {
             Ok(count)
         }
+    }
+
+    fn open_inheritable_nul_write() -> io::Result<OwnedHandle> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(),
+            bInheritHandle: 1,
+        };
+        let nul_wide: [u16; 4] = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
+        let raw = unsafe {
+            CreateFileW(
+                nul_wide.as_ptr(),
+                FILE_GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        OwnedHandle::new(raw)
     }
 
     fn create_pipe_child_writes() -> io::Result<(OwnedHandle, OwnedHandle)> {
@@ -844,6 +917,7 @@ mod platform {
     pub(crate) fn spawn_owned_stdio_process(
         _exe: &Path,
         _args: &[String],
+        _working_dir: Option<&Path>,
     ) -> io::Result<OwnedStdioProcess> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

@@ -566,6 +566,56 @@ impl Runs {
         self.commit_with_event(transaction, event)?;
         Ok(state)
     }
+
+    /// Reconciles Provider Runs (`provider_id IS NOT NULL`) left in `queued` or `running`
+    /// when a previous Core instance exited abnormally, before HTTP serving begins.
+    /// Existing 7-stage synthetic fixture runs (`provider_id IS NULL`) are untouched.
+    pub(crate) fn reconcile_orphan_provider_runs(&self) -> rusqlite::Result<usize> {
+        const REASON: &str = "core_restarted_before_completion";
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let orphans: Vec<(String, String, String, String)> = {
+            let mut stmt = transaction.prepare(
+                "SELECT id, thread_id, provider_id, status
+                 FROM runs
+                 WHERE provider_id IS NOT NULL AND status IN ('queued', 'running')
+                 ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        for (run_id, thread_id, provider_id, previous_status) in &orphans {
+            transaction.execute(
+                "UPDATE runs SET status = 'failed', error_message = ?1
+                 WHERE id = ?2 AND provider_id IS NOT NULL AND status IN ('queued', 'running')",
+                params![REASON, run_id],
+            )?;
+            events::append(
+                &transaction,
+                "run_failed",
+                thread_id,
+                run_id,
+                json!({
+                    "status": "failed",
+                    "previousStatus": previous_status,
+                    "providerId": provider_id,
+                    "failureKind": REASON,
+                    "error": REASON,
+                }),
+            )?;
+        }
+
+        if !orphans.is_empty() {
+            events::prune(&transaction, self.retention)?;
+        }
+        transaction.commit()?;
+        Ok(orphans.len())
+    }
 }
 
 pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {

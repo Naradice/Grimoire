@@ -4,7 +4,10 @@ mod events;
 mod process_ownership;
 mod provider;
 mod provider_acp;
+mod provider_app_server;
+mod provider_cli_ndjson;
 mod provider_http;
+mod provider_sdk_worker;
 mod runs;
 mod workflow;
 mod workflow_http;
@@ -52,6 +55,15 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = provider_acp::maybe_run_synthetic_acp_provider() {
+        return code;
+    }
+    if let Some(code) = provider_cli_ndjson::maybe_run_synthetic_cli_ndjson_provider() {
+        return code;
+    }
+    if let Some(code) = provider_app_server::maybe_run_synthetic_app_server_provider() {
+        return code;
+    }
+    if let Some(code) = provider_sdk_worker::maybe_run_synthetic_sdk_worker() {
         return code;
     }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -105,16 +117,19 @@ async fn serve() -> Result<(), &'static str> {
     let db_path = database_path::fixture_path().ok_or(
         "Set GRIMOIRE_CORE_DB_PATH to a safe absolute file path directly in LOCALAPPDATA/Grimoire-next-dev/db.",
     )?;
+    let providers = provider::ProviderRegistry::from_env()?;
     let listener = bind_loopback(address)
         .await
         .map_err(|_| "Could not bind the loopback listener.")?;
     let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
+    runs.reconcile_orphan_provider_runs()
+        .map_err(|_| "Could not reconcile orphan provider runs.")?;
     let (shutdown_signal, mut shutdown_listener) = watch::channel(false);
     let state = Arc::new(AppState {
         token,
         runs,
         processes: ProcessRegistry::new(),
-        providers: provider::ProviderRegistry::with_defaults(),
+        providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
         shutdown: shutdown_signal,

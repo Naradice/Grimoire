@@ -1,12 +1,17 @@
+use crate::database_path;
 use crate::process_ownership::OwnedProcessControl;
 use crate::provider_acp::AcpAdapter;
+use crate::provider_app_server::AppServerAdapter;
+use crate::provider_cli_ndjson::CliNdjsonAdapter;
+use crate::provider_sdk_worker::SdkWorkerAdapter;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub(crate) enum ProtocolFamily {
     Acp,
     SdkStream,
@@ -173,16 +178,57 @@ impl ProviderAdapter for StubUnsupportedAdapter {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderDescriptor {
+    pub id: String,
+    pub protocol_family: ProtocolFamily,
+    pub verified: bool,
+    pub capabilities: ProviderCapabilities,
+    pub fallback_route: &'static str,
+}
+
 pub(crate) struct ProviderRegistry {
     adapters: BTreeMap<String, Arc<dyn ProviderAdapter>>,
 }
 
 impl ProviderRegistry {
+    pub(crate) fn from_env() -> Result<Self, &'static str> {
+        let mut registry = Self::with_defaults();
+        match env::var("GRIMOIRE_CORE_ENABLE_AGY_ACP") {
+            Err(env::VarError::NotPresent) => return Ok(registry),
+            Ok(value) if value.is_empty() || value == "0" => return Ok(registry),
+            Ok(value) if value == "1" => {}
+            _ => return Err("Set GRIMOIRE_CORE_ENABLE_AGY_ACP to 0 or 1."),
+        }
+
+        let bin_raw = env::var_os("GRIMOIRE_CORE_AGY_BIN")
+            .ok_or("Set GRIMOIRE_CORE_AGY_BIN to a valid local executable path.")?;
+        let bin_path = database_path::validate_executable_path(&PathBuf::from(bin_raw))
+            .ok_or("GRIMOIRE_CORE_AGY_BIN must be a safe local absolute executable path.")?;
+
+        let work_dir_raw = env::var_os("GRIMOIRE_CORE_WORK_DIR")
+            .ok_or("Set GRIMOIRE_CORE_WORK_DIR to a directory inside LOCALAPPDATA/Grimoire-next-dev/vault.")?;
+        let work_dir = database_path::validate_isolated_work_dir(&PathBuf::from(work_dir_raw))
+            .ok_or("GRIMOIRE_CORE_WORK_DIR must be a safe absolute directory inside LOCALAPPDATA/Grimoire-next-dev/vault.")?;
+
+        registry.register(Arc::new(AcpAdapter::real_cli(
+            "acp-agy",
+            bin_path,
+            vec!["acp".to_owned()],
+            work_dir,
+        )));
+        Ok(registry)
+    }
+
     pub(crate) fn with_defaults() -> Self {
         let mut registry = Self {
             adapters: BTreeMap::new(),
         };
         registry.register(Arc::new(AcpAdapter::synthetic()));
+        registry.register(Arc::new(CliNdjsonAdapter::synthetic()));
+        registry.register(Arc::new(AppServerAdapter::synthetic()));
+        registry.register(Arc::new(SdkWorkerAdapter::synthetic()));
         registry.register(Arc::new(StubUnsupportedAdapter {
             id: "acp-unverified".to_owned(),
             capabilities: ProviderCapabilities {
@@ -210,6 +256,23 @@ impl ProviderRegistry {
 
     pub(crate) fn register(&mut self, adapter: Arc<dyn ProviderAdapter>) {
         self.adapters.insert(adapter.id().to_owned(), adapter);
+    }
+
+    pub(crate) fn list_descriptors(&self) -> Vec<ProviderDescriptor> {
+        self.adapters
+            .values()
+            .map(|adapter| {
+                let capabilities = adapter.capabilities();
+                let verified = capabilities.validate_mandatory(adapter.id()).is_ok();
+                ProviderDescriptor {
+                    id: adapter.id().to_owned(),
+                    protocol_family: capabilities.protocol,
+                    verified,
+                    capabilities: capabilities.clone(),
+                    fallback_route: if verified { "none" } else { "legacy" },
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn resolve_and_validate(

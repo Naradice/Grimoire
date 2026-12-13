@@ -51,7 +51,10 @@ impl FixtureDirectory {
             .env_remove("GRIMOIRE_CORE_EVENT_RETENTION")
             .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND")
             .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS")
-            .env_remove("GRIMOIRE_CORE_DB_PATH");
+            .env_remove("GRIMOIRE_CORE_DB_PATH")
+            .env_remove("GRIMOIRE_CORE_ENABLE_AGY_ACP")
+            .env_remove("GRIMOIRE_CORE_AGY_BIN")
+            .env_remove("GRIMOIRE_CORE_WORK_DIR");
         command
     }
 }
@@ -1819,4 +1822,694 @@ fn parallel_acp_runs_isolate_pipes_require_auth_and_never_leak_tokens() {
     let db_bytes = fs::read(&db).unwrap();
     assert!(!db_bytes.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()));
     assert!(!db_bytes.windows(WRONG_TOKEN.len()).any(|w| w == WRONG_TOKEN.as_bytes()));
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_ndjson_adapter_streams_resumes_cancels_and_recovers_from_crash() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    // Synthetic CLI/NDJSON provider refuses to run with Core secret env vars.
+    let leaked = Command::new(env!("CARGO_BIN_EXE_grimoire-core"))
+        .arg("--synthetic-cli-ndjson-provider")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert!(!leaked.status.success());
+    assert!(leaked.stdout.is_empty());
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "cli-thread" })).0, 201);
+
+    // 1. Stream + Session binding
+    let (status, first) = post(
+        address,
+        "/threads/cli-thread/runs",
+        json!({
+            "operationId": "cli-op-1",
+            "providerId": "cli-ndjson-synthetic",
+            "prompt": "hello-cli"
+        }),
+    );
+    assert_eq!(status, 201);
+    let first_id = first["run"]["id"].as_str().unwrap().to_owned();
+    let first_done = wait_for_run_terminal(address, &first_id);
+    assert_eq!(first_done["status"], "completed");
+    let session_id = first_done["run"]["sessionId"].as_str().unwrap().to_owned();
+    assert!(session_id.starts_with("cli-sess-"));
+    assert_eq!(first_done["run"]["outputText"], "cli-ndjson-echo: hello-cli");
+
+    // 2. Session resume
+    let (status, resumed) = post(
+        address,
+        "/threads/cli-thread/runs",
+        json!({
+            "operationId": "cli-op-2",
+            "providerId": "cli-ndjson-synthetic",
+            "prompt": "follow-up-cli",
+            "resumeSessionId": session_id
+        }),
+    );
+    assert_eq!(status, 201);
+    let resumed_id = resumed["run"]["id"].as_str().unwrap().to_owned();
+    let resumed_done = wait_for_run_terminal(address, &resumed_id);
+    assert_eq!(resumed_done["status"], "completed");
+    assert_eq!(resumed_done["run"]["sessionId"], session_id);
+    assert_eq!(
+        resumed_done["run"]["outputText"],
+        format!("resumed({session_id}): follow-up-cli")
+    );
+
+    // 3. Cancel reaps owned child + grandchild
+    let mut stream = subscribe(address, 0, None);
+    let (status, slow) = post(
+        address,
+        "/threads/cli-thread/runs",
+        json!({
+            "operationId": "cli-op-cancel",
+            "providerId": "cli-ndjson-synthetic",
+            "prompt": "[slow-cancel] cli"
+        }),
+    );
+    assert_eq!(status, 201);
+    let cancel_id = slow["run"]["id"].as_str().unwrap().to_owned();
+    let (child_pid, grandchild_pid) = loop {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() == Some(cancel_id.as_str())
+            && event["eventType"] == "run_output_delta"
+        {
+            let delta = event["payload"]["delta"].as_str().unwrap();
+            if let Some(rest) = delta.strip_prefix("pids:") {
+                let (c, g) = rest.split_once(':').unwrap();
+                break (c.parse::<u32>().unwrap(), g.parse::<u32>().unwrap());
+            }
+        }
+    };
+    assert!(is_process_alive(child_pid));
+    assert!(is_process_alive(grandchild_pid));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{cancel_id}/cancel"));
+    assert_eq!(status, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+
+    let deadline = Instant::now() + TIMEOUT;
+    while read_handle_diagnostics(address).1 != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 4. Crash mid-stream -> failed + Core remains healthy
+    let (status, crash) = post(
+        address,
+        "/threads/cli-thread/runs",
+        json!({
+            "operationId": "cli-op-crash",
+            "providerId": "cli-ndjson-synthetic",
+            "prompt": "[crash-midstream]"
+        }),
+    );
+    assert_eq!(status, 201);
+    let crash_id = crash["run"]["id"].as_str().unwrap().to_owned();
+    let failed = wait_for_run_terminal(address, &crash_id);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["run"]["outputText"], "cli-partial-before-crash");
+    assert!(failed["run"]["errorMessage"].as_str().unwrap().contains("43"));
+
+    assert_eq!(call(address, "GET", "/health/ready").0, 200);
+    let (status, rec) = post(
+        address,
+        "/threads/cli-thread/runs",
+        json!({
+            "operationId": "cli-op-recovery",
+            "providerId": "cli-ndjson-synthetic",
+            "prompt": "recovered"
+        }),
+    );
+    assert_eq!(status, 201);
+    let rec_done = wait_for_run_terminal(address, rec["run"]["id"].as_str().unwrap());
+    assert_eq!(rec_done["status"], "completed");
+    assert_eq!(rec_done["run"]["outputText"], "cli-ndjson-echo: recovered");
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn app_server_adapter_streams_resumes_cancels_preserving_non_owned_peer_and_recovers() {
+    let (directory, db) = workflow_fixture();
+    let mut peer = NonOwnedPeer::spawn();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let leaked = Command::new(env!("CARGO_BIN_EXE_grimoire-core"))
+        .arg("--synthetic-app-server-provider")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert!(!leaked.status.success());
+    assert!(leaked.stdout.is_empty());
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "app-thread" })).0, 201);
+
+    // 1. Stream + Session binding
+    let (status, first) = post(
+        address,
+        "/threads/app-thread/runs",
+        json!({
+            "operationId": "app-op-1",
+            "providerId": "app-server-synthetic",
+            "prompt": "hello-app-server"
+        }),
+    );
+    assert_eq!(status, 201);
+    let first_id = first["run"]["id"].as_str().unwrap().to_owned();
+    let first_done = wait_for_run_terminal(address, &first_id);
+    assert_eq!(first_done["status"], "completed");
+    let session_id = first_done["run"]["sessionId"].as_str().unwrap().to_owned();
+    assert!(session_id.starts_with("app-sess-"));
+    assert_eq!(
+        first_done["run"]["outputText"],
+        "app-server-echo: hello-app-server"
+    );
+
+    // 2. Session resume
+    let (status, resumed) = post(
+        address,
+        "/threads/app-thread/runs",
+        json!({
+            "operationId": "app-op-2",
+            "providerId": "app-server-synthetic",
+            "prompt": "follow-up-app",
+            "resumeSessionId": session_id
+        }),
+    );
+    assert_eq!(status, 201);
+    let resumed_done = wait_for_run_terminal(address, resumed["run"]["id"].as_str().unwrap());
+    assert_eq!(resumed_done["status"], "completed");
+    assert_eq!(resumed_done["run"]["sessionId"], session_id);
+    assert_eq!(
+        resumed_done["run"]["outputText"],
+        format!("resumed({session_id}): follow-up-app")
+    );
+
+    // 3. Cancel reaps owned child + grandchild while non-owned shared daemon/peer survives
+    let mut stream = subscribe(address, 0, None);
+    let (status, slow) = post(
+        address,
+        "/threads/app-thread/runs",
+        json!({
+            "operationId": "app-op-cancel",
+            "providerId": "app-server-synthetic",
+            "prompt": "[slow-cancel] app"
+        }),
+    );
+    assert_eq!(status, 201);
+    let cancel_id = slow["run"]["id"].as_str().unwrap().to_owned();
+    let (child_pid, grandchild_pid) = loop {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() == Some(cancel_id.as_str())
+            && event["eventType"] == "run_output_delta"
+        {
+            let delta = event["payload"]["delta"].as_str().unwrap();
+            if let Some(rest) = delta.strip_prefix("pids:") {
+                let (c, g) = rest.split_once(':').unwrap();
+                break (c.parse::<u32>().unwrap(), g.parse::<u32>().unwrap());
+            }
+        }
+    };
+    assert!(is_process_alive(child_pid));
+    assert!(is_process_alive(grandchild_pid));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{cancel_id}/cancel"));
+    assert_eq!(status, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+    peer.assert_alive();
+
+    let deadline = Instant::now() + TIMEOUT;
+    while read_handle_diagnostics(address).1 != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 4. Crash mid-stream -> failed + recovery
+    let (status, crash) = post(
+        address,
+        "/threads/app-thread/runs",
+        json!({
+            "operationId": "app-op-crash",
+            "providerId": "app-server-synthetic",
+            "prompt": "[crash-midstream]"
+        }),
+    );
+    assert_eq!(status, 201);
+    let failed = wait_for_run_terminal(address, crash["run"]["id"].as_str().unwrap());
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["run"]["outputText"], "app-partial-before-crash");
+    assert!(failed["run"]["errorMessage"].as_str().unwrap().contains("44"));
+
+    let (status, rec) = post(
+        address,
+        "/threads/app-thread/runs",
+        json!({
+            "operationId": "app-op-recovery",
+            "providerId": "app-server-synthetic",
+            "prompt": "app-recovered"
+        }),
+    );
+    assert_eq!(status, 201);
+    let rec_done = wait_for_run_terminal(address, rec["run"]["id"].as_str().unwrap());
+    assert_eq!(rec_done["status"], "completed");
+    assert_eq!(rec_done["run"]["outputText"], "app-server-echo: app-recovered");
+
+    stop_core(&mut core, address);
+    peer.assert_alive();
+}
+
+#[cfg(windows)]
+#[test]
+fn sdk_worker_adapter_streams_resumes_enforces_permissions_cancels_and_isolates_crashes() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    let leaked = Command::new(env!("CARGO_BIN_EXE_grimoire-core"))
+        .arg("--synthetic-sdk-worker")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert!(!leaked.status.success());
+    assert!(leaked.stdout.is_empty());
+
+    assert_eq!(post(address, "/threads", json!({ "threadId": "sdk-thread" })).0, 201);
+
+    // 1. Stream + Session binding
+    let (status, first) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-1",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "hello-sdk"
+        }),
+    );
+    assert_eq!(status, 201);
+    let first_done = wait_for_run_terminal(address, first["run"]["id"].as_str().unwrap());
+    assert_eq!(first_done["status"], "completed");
+    let session_id = first_done["run"]["sessionId"].as_str().unwrap().to_owned();
+    assert!(session_id.starts_with("sdk-sess-"));
+    assert_eq!(first_done["run"]["outputText"], "sdk-worker-echo: hello-sdk");
+
+    // 2. Session resume
+    let (status, resumed) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-2",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "follow-up-sdk",
+            "resumeSessionId": session_id
+        }),
+    );
+    assert_eq!(status, 201);
+    let resumed_done = wait_for_run_terminal(address, resumed["run"]["id"].as_str().unwrap());
+    assert_eq!(resumed_done["status"], "completed");
+    assert_eq!(resumed_done["run"]["sessionId"], session_id);
+    assert_eq!(
+        resumed_done["run"]["outputText"],
+        format!("resumed({session_id}): follow-up-sdk")
+    );
+
+    // 3. Permission denial (read_only and approval_required fail-closed)
+    let (status, denied) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-deny-ro",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "[write-action] attempt",
+            "permissionMode": "read_only"
+        }),
+    );
+    assert_eq!(status, 201);
+    let denied_id = denied["run"]["id"].as_str().unwrap().to_owned();
+    let denied_done = wait_for_run_terminal(address, &denied_id);
+    assert_eq!(denied_done["status"], "failed");
+    let (_, events) = call(address, "GET", "/events?cursor=0");
+    assert!(events["events"].as_array().unwrap().iter().any(|e| {
+        e["runId"] == denied_id
+            && e["eventType"] == "run_status_changed"
+            && e["payload"]["status"] == "failed"
+            && e["payload"]["failureKind"] == "permission_denied"
+    }));
+
+    let (status, approval_denied) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-deny-approval",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "[request-tool] attempt",
+            "permissionMode": "approval_required"
+        }),
+    );
+    assert_eq!(status, 201);
+    let approval_id = approval_denied["run"]["id"].as_str().unwrap().to_owned();
+    let approval_done = wait_for_run_terminal(address, &approval_id);
+    assert_eq!(approval_done["status"], "failed");
+    assert!(approval_done["run"]["errorMessage"]
+        .as_str()
+        .unwrap()
+        .contains("approval_required"));
+
+    // 4. Cancel reaps owned child + grandchild
+    let mut stream = subscribe(address, 0, None);
+    let (status, slow) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-cancel",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "[slow-cancel] sdk"
+        }),
+    );
+    assert_eq!(status, 201);
+    let cancel_id = slow["run"]["id"].as_str().unwrap().to_owned();
+    let (child_pid, grandchild_pid) = loop {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() == Some(cancel_id.as_str())
+            && event["eventType"] == "run_output_delta"
+        {
+            let delta = event["payload"]["delta"].as_str().unwrap();
+            if let Some(rest) = delta.strip_prefix("pids:") {
+                let (c, g) = rest.split_once(':').unwrap();
+                break (c.parse::<u32>().unwrap(), g.parse::<u32>().unwrap());
+            }
+        }
+    };
+    assert!(is_process_alive(child_pid));
+    assert!(is_process_alive(grandchild_pid));
+    let (status, cancelled) = call(address, "POST", &format!("/runs/{cancel_id}/cancel"));
+    assert_eq!(status, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+
+    let deadline = Instant::now() + TIMEOUT;
+    while read_handle_diagnostics(address).1 != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 5. Worker crash isolation -> failed + Core stays healthy
+    let (status, crash) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-crash",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "[crash-midstream]"
+        }),
+    );
+    assert_eq!(status, 201);
+    let failed = wait_for_run_terminal(address, crash["run"]["id"].as_str().unwrap());
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["run"]["outputText"], "sdk-partial-before-crash");
+    assert!(failed["run"]["errorMessage"].as_str().unwrap().contains("45"));
+
+    assert_eq!(call(address, "GET", "/health/ready").0, 200);
+    let (status, rec) = post(
+        address,
+        "/threads/sdk-thread/runs",
+        json!({
+            "operationId": "sdk-op-recovery",
+            "providerId": "sdk-worker-synthetic",
+            "prompt": "sdk-recovered"
+        }),
+    );
+    assert_eq!(status, 201);
+    let rec_done = wait_for_run_terminal(address, rec["run"]["id"].as_str().unwrap());
+    assert_eq!(rec_done["status"], "completed");
+    assert_eq!(rec_done["run"]["outputText"], "sdk-worker-echo: sdk-recovered");
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn core_restart_reconciles_orphan_provider_runs_to_failed_without_touching_fixtures() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    // Create a 7-stage synthetic fixture run and advance it to 'running' (provider_id IS NULL).
+    create_root(address);
+    assert_eq!(call(address, "POST", ADVANCE).0, 200); // starting
+    let (status, fixture_running) = call(address, "POST", ADVANCE); // running
+    assert_eq!(status, 200);
+    assert_eq!(fixture_running["status"], "running");
+
+    // Start a Provider Run that stays in 'running' until Core is forcibly killed.
+    assert_eq!(post(address, "/threads", json!({ "threadId": "orphan-thread" })).0, 201);
+    let mut stream = subscribe(address, 0, None);
+    let (status, created) = post(
+        address,
+        "/threads/orphan-thread/runs",
+        json!({
+            "operationId": "orphan-op-1",
+            "providerId": "acp-synthetic",
+            "prompt": "[slow-cancel] orphan"
+        }),
+    );
+    assert_eq!(status, 201);
+    let orphan_run_id = created["run"]["id"].as_str().unwrap().to_owned();
+
+    let (child_pid, grandchild_pid) = loop {
+        let event = next_event(&mut stream).unwrap();
+        if event["runId"].as_str() == Some(orphan_run_id.as_str())
+            && event["eventType"] == "run_output_delta"
+        {
+            let delta = event["payload"]["delta"].as_str().unwrap();
+            if let Some(rest) = delta.strip_prefix("pids:") {
+                let (c, g) = rest.split_once(':').unwrap();
+                break (c.parse::<u32>().unwrap(), g.parse::<u32>().unwrap());
+            }
+        }
+    };
+    assert!(is_process_alive(child_pid));
+    assert!(is_process_alive(grandchild_pid));
+
+    // Abruptly kill Core (simulating crash / power loss) without graceful shutdown.
+    core.0.kill().unwrap();
+    let _ = core.0.wait();
+    wait_until_process_exits(child_pid);
+    wait_until_process_exits(grandchild_pid);
+
+    // Restart Core against the same SQLite database.
+    let (mut restarted, address) = start_core(&directory, &db);
+
+    // Orphan Provider Run must be reconciled to failed with durable run_failed event.
+    let (status, snap) = call(address, "GET", "/snapshot");
+    assert_eq!(status, 200);
+    let runs = snap["runs"].as_array().unwrap();
+    let reconciled = runs.iter().find(|r| r["id"] == orphan_run_id).unwrap();
+    assert_eq!(reconciled["status"], "failed");
+    assert_eq!(reconciled["errorMessage"], "core_restarted_before_completion");
+
+    // No zombie queued/running Provider Runs remain in /snapshot.
+    assert!(!runs.iter().any(|r| {
+        r.get("providerId").and_then(Value::as_str).is_some()
+            && matches!(r["status"].as_str(), Some("queued" | "running"))
+    }));
+
+    // Existing 7-stage synthetic fixture run (provider_id IS NULL) remains untouched in 'running'.
+    let fixture_after = runs.iter().find(|r| r["id"] == "synthetic-run").unwrap();
+    assert_eq!(fixture_after["status"], "running");
+
+    // /events contains the durable run_failed reconciliation event matching /snapshot.
+    let (status, events) = call(address, "GET", "/events?cursor=0");
+    assert_eq!(status, 200);
+    assert!(events["events"].as_array().unwrap().iter().any(|e| {
+        e["runId"] == orphan_run_id
+            && e["eventType"] == "run_failed"
+            && e["payload"]["status"] == "failed"
+            && e["payload"]["error"] == "core_restarted_before_completion"
+            && e["payload"]["previousStatus"] == "running"
+    }));
+
+    stop_core(&mut restarted, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn acp_approval_required_denies_permission_request_fail_closed_and_sinks_child_stderr() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    assert_eq!(
+        post(address, "/threads", json!({ "threadId": "approval-thread" })).0,
+        201
+    );
+
+    // 1. ACP PermissionMode::ApprovalRequired must deny session/request_permission fail-closed.
+    let (status, created) = post(
+        address,
+        "/threads/approval-thread/runs",
+        json!({
+            "operationId": "acp-approval-deny",
+            "providerId": "acp-synthetic",
+            "prompt": "[request-permission] [read-action] check fail-closed",
+            "permissionMode": "approval_required"
+        }),
+    );
+    assert_eq!(status, 201);
+    let run_id = created["run"]["id"].as_str().unwrap().to_owned();
+    let failed = wait_for_run_terminal(address, &run_id);
+    assert_eq!(failed["status"], "failed");
+    assert!(failed["run"]["errorMessage"]
+        .as_str()
+        .unwrap()
+        .contains("approval_required"));
+
+    let (_, events) = call(address, "GET", "/events?cursor=0");
+    assert!(events["events"].as_array().unwrap().iter().any(|e| {
+        e["runId"] == run_id
+            && e["eventType"] == "run_status_changed"
+            && e["payload"]["status"] == "failed"
+            && e["payload"]["failureKind"] == "permission_denied"
+    }));
+
+    // 2. Child writing to stderr succeeds (connected to NUL) and never leaks into Core's stderr.
+    let (status, stderr_run) = post(
+        address,
+        "/threads/approval-thread/runs",
+        json!({
+            "operationId": "acp-stderr-sink",
+            "providerId": "acp-synthetic",
+            "prompt": "[write-stderr] ok"
+        }),
+    );
+    assert_eq!(status, 201);
+    let done = wait_for_run_terminal(address, stderr_run["run"]["id"].as_str().unwrap());
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["run"]["outputText"], "acp-echo: [write-stderr] ok");
+
+    stop_core(&mut core, address);
+    let core_stderr = std::io::read_to_string(core.0.stderr.take().unwrap()).unwrap();
+    assert!(!core_stderr.contains("synthetic-acp-stderr-noise"));
+}
+
+#[test]
+fn providers_endpoint_requires_auth_and_lists_capabilities_and_fallback_routes() {
+    let (directory, db) = workflow_fixture();
+    let (mut core, address) = start_core(&directory, &db);
+
+    // Unauthenticated request is rejected.
+    let (unauth_status, _) = request(address, "GET", "/providers", None);
+    assert_eq!(unauth_status, 401);
+
+    // Authenticated request lists all default providers with capabilities and fallbackRoute.
+    let (status, body) = call(address, "GET", "/providers");
+    assert_eq!(status, 200);
+    let providers = body["providers"].as_array().unwrap();
+
+    // Real CLI provider is off by default.
+    assert!(!providers.iter().any(|p| p["id"] == "acp-agy"));
+
+    let acp_syn = providers.iter().find(|p| p["id"] == "acp-synthetic").unwrap();
+    assert_eq!(acp_syn["protocolFamily"], "acp");
+    assert_eq!(acp_syn["verified"], true);
+    assert_eq!(acp_syn["fallbackRoute"], "none");
+    assert_eq!(acp_syn["capabilities"]["authVerified"], true);
+    assert_eq!(acp_syn["capabilities"]["supportsCancel"], true);
+    assert_eq!(acp_syn["capabilities"]["sessionIsolation"], true);
+
+    let unverified = providers.iter().find(|p| p["id"] == "acp-unverified").unwrap();
+    assert_eq!(unverified["protocolFamily"], "acp");
+    assert_eq!(unverified["verified"], false);
+    assert_eq!(unverified["fallbackRoute"], "legacy");
+
+    let unsupported = providers.iter().find(|p| p["id"] == "cli-unsupported").unwrap();
+    assert_eq!(unsupported["protocolFamily"], "cli_ndjson");
+    assert_eq!(unsupported["verified"], false);
+    assert_eq!(unsupported["fallbackRoute"], "legacy");
+
+    // Unverified providers remain fail-closed rejected on run launch.
+    assert_eq!(
+        post(address, "/threads", json!({ "threadId": "prov-list-thread" })).0,
+        201
+    );
+    let (reject_status, reject_body) = post(
+        address,
+        "/threads/prov-list-thread/runs",
+        json!({
+            "operationId": "reject-unverified",
+            "providerId": "acp-unverified",
+            "prompt": "hello"
+        }),
+    );
+    assert_eq!(reject_status, 403);
+    assert_eq!(reject_body["error"], "unverified_capability");
+
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn real_acp_cli_registration_validates_env_and_isolated_work_dir() {
+    let (directory, db) = workflow_fixture();
+    let vault_dir = directory.0.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(&vault_dir).unwrap();
+    let test_exe = env!("CARGO_BIN_EXE_grimoire-core");
+
+    // 1. Rejects when GRIMOIRE_CORE_ENABLE_AGY_ACP=1 but GRIMOIRE_CORE_AGY_BIN is missing.
+    let status_missing_bin = directory
+        .command("127.0.0.1:0")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .env("GRIMOIRE_CORE_DB_PATH", &db)
+        .env("GRIMOIRE_CORE_ENABLE_AGY_ACP", "1")
+        .env("GRIMOIRE_CORE_WORK_DIR", &vault_dir)
+        .output()
+        .unwrap();
+    assert!(!status_missing_bin.status.success());
+
+    // 2. Rejects when GRIMOIRE_CORE_WORK_DIR is outside LOCALAPPDATA/Grimoire-next-dev/vault.
+    let status_outside_vault = directory
+        .command("127.0.0.1:0")
+        .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+        .env("GRIMOIRE_CORE_DB_PATH", &db)
+        .env("GRIMOIRE_CORE_ENABLE_AGY_ACP", "1")
+        .env("GRIMOIRE_CORE_AGY_BIN", test_exe)
+        .env("GRIMOIRE_CORE_WORK_DIR", &directory.0)
+        .output()
+        .unwrap();
+    assert!(!status_outside_vault.status.success());
+
+    // 3. Accepts valid executable + isolated vault work_dir and exposes acp-agy in GET /providers.
+    let mut child = Core(
+        directory
+            .command("127.0.0.1:0")
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", &db)
+            .env("GRIMOIRE_CORE_ENABLE_AGY_ACP", "1")
+            .env("GRIMOIRE_CORE_AGY_BIN", test_exe)
+            .env("GRIMOIRE_CORE_WORK_DIR", &vault_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address: SocketAddr = line.trim().parse().unwrap();
+
+    let (status, body) = call(address, "GET", "/providers");
+    assert_eq!(status, 200);
+    let providers = body["providers"].as_array().unwrap();
+    let agy = providers.iter().find(|p| p["id"] == "acp-agy").unwrap();
+    assert_eq!(agy["protocolFamily"], "acp");
+    assert_eq!(agy["verified"], true);
+    assert_eq!(agy["fallbackRoute"], "none");
+
+    stop_core(&mut child, address);
 }

@@ -1,14 +1,14 @@
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
-use crate::provider::{ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider::{ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, workflow};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,9 +47,22 @@ impl ActiveRunCancels {
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/providers", get(list_providers))
         .route("/threads", post(create_thread))
         .route("/threads/{id}/runs", post(start_run))
         .route("/runs/{id}/cancel", post(cancel_run))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProvidersResponse {
+    providers: Vec<ProviderDescriptor>,
+}
+
+async fn list_providers(State(state): State<Arc<AppState>>) -> Json<ProvidersResponse> {
+    Json(ProvidersResponse {
+        providers: state.providers.list_descriptors(),
+    })
 }
 
 #[derive(Deserialize)]
