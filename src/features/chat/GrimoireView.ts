@@ -163,6 +163,7 @@ export class GrimoireView extends ItemView {
   private historyButtonEl: HTMLElement | null = null;
   private inboxButton: InboxHeaderButton | null = null;
   /** Settles when this view has finished bringing back its tabs, or given up. Made on first ask. */
+  private closed = false;
   private restoredGate: { readonly promise: Promise<void>; readonly resolve: () => void } | null = null;
 
   // Header elements
@@ -310,6 +311,22 @@ export class GrimoireView extends ItemView {
   }
 
   async onOpen() {
+    this.closed = false;
+    const pending = this.plugin.pendingStartup?.();
+    if (!pending) {
+      await this.finishOpen();
+      return;
+    }
+    // Obsidian waits for this before it finishes restoring the layout, so the
+    // tabs are built once the plugin's services exist rather than here.
+    this.contentEl?.createDiv({ cls: 'grimoire-view-starting', text: t('chat.ui.starting') });
+    void pending.then(async () => {
+      if (!this.closed && this.plugin.getApplicationRuntimeOrNull()) await this.finishOpen();
+      else this.restoredSignal().resolve();
+    });
+  }
+
+  private async finishOpen(): Promise<void> {
     try {
       await this.openView();
     } finally {
@@ -449,6 +466,7 @@ export class GrimoireView extends ItemView {
   }
 
   async onClose() {
+    this.closed = true;
     if (this.pendingTabBarUpdate !== null) {
       cancelScheduledAnimationFrame(this.pendingTabBarUpdate);
       this.pendingTabBarUpdate = null;

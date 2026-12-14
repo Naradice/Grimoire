@@ -149,6 +149,46 @@ describe('MessageRenderer', () => {
     expect(welcomeEl.hasClass('grimoire-welcome')).toBe(true);
   });
 
+  describe('a long transcript', () => {
+    const transcript = Array.from({ length: 45 }, (_, i): ChatMessage => (
+      { id: `m${i}`, role: 'user', content: `text ${i}`, timestamp: i + 1 }
+    ));
+
+    function setup() {
+      const messagesEl = createMockEl();
+      const renderer = new MessageRenderer({} as any, createMockComponent() as any, messagesEl);
+      jest.spyOn(renderer, 'renderStoredMessage').mockImplementation(msg => {
+        messagesEl.createDiv({ cls: msg.id });
+      });
+      const shown = () => Array.from(messagesEl.children as ArrayLike<{ className: string }>)
+        .slice(1).map(child => child.className);
+      return { messagesEl, renderer, shown };
+    }
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('shows the newest messages first and fills in the older ones above them', () => {
+      const { renderer, shown } = setup();
+
+      renderer.renderMessages(transcript, () => 'Hello');
+
+      expect(shown()).toEqual(transcript.slice(25).map(msg => msg.id));
+      jest.runAllTimers();
+      expect(shown()).toEqual(transcript.map(msg => msg.id));
+    });
+
+    it('drops the older messages of a transcript that is no longer shown', () => {
+      const { renderer, shown } = setup();
+      renderer.renderMessages(transcript, () => 'Hello');
+
+      renderer.renderMessages(transcript.slice(0, 2), () => 'Hello');
+      jest.runAllTimers();
+
+      expect(shown()).toEqual(['m0', 'm1']);
+    });
+  });
+
   describe('the row that says why a transcript is short', () => {
     /**
      * A conversation whose history could not be loaded used to look exactly

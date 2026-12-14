@@ -100,6 +100,14 @@ export interface ExecutionLifecycleRegistryOptions {
    * finished turn. `0` keeps every process for the life of the session.
    */
   readonly idleSuspendMs?: () => number;
+  /** Spares startup from reading again the runs it already found finished. */
+  readonly finishedRuns?: FinishedRunIndex;
+}
+
+/** Run id to session id, for stored runs that have ended. */
+export interface FinishedRunIndex {
+  load(): Promise<ReadonlyMap<string, string>>;
+  save(runs: ReadonlyMap<string, string>): Promise<void>;
 }
 
 export interface ExecutionLifecycleScheduler {
@@ -258,7 +266,9 @@ export class ExecutionLifecycleRegistry {
   private migrationRequired: UnreadableControlRecordError | null = null;
   private activeAdmissions = 0;
 
+  private readonly finishedRuns: FinishedRunIndex | undefined;
   constructor(options: ExecutionLifecycleRegistryOptions) {
+    this.finishedRuns = options.finishedRuns;
     this.repositories = options.repositories;
     this.controlTransactions = options.controlTransactions;
     this.nextTransactionId = options.nextTransactionId;
@@ -1554,10 +1564,22 @@ export class ExecutionLifecycleRegistry {
       .filter(current => current.payload.status !== 'disposed')
       .map(current => current.payload.executionSessionId));
     const kept = new Set<string>();
+    // A run that has ended stays ended, so one indexed for a session nobody is
+    // reopening needs no second read.
+    const indexed = await this.finishedRuns?.load() ?? new Map<string, string>();
+    const finished = new Map<string, string>();
+    let unindexed = false;
     for (const id of await this.repositories.runs.listRecordIds()) {
+      const indexedSession = indexed.get(id);
+      if (indexedSession !== undefined && !reopening.has(indexedSession)) {
+        finished.set(id, indexedSession);
+        continue;
+      }
       const current = await requireCurrent(this.repositories.runs.read(id));
       const record = current.payload;
       if (record.terminal && !reopening.has(record.executionSessionId)) {
+        finished.set(id, record.executionSessionId);
+        unindexed = true;
         continue;
       }
       kept.add(record.runId);
@@ -1565,6 +1587,9 @@ export class ExecutionLifecycleRegistry {
         record,
         revision: current.revision,
       });
+    }
+    if (unindexed) {
+      await this.finishedRuns?.save(finished);
     }
     for (const id of await this.repositories.interactions.listRecordIds()) {
       const current = await requireCurrent(this.repositories.interactions.read(id));

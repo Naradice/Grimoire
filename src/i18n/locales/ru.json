@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "Запуск Grimoire…",
       "coreTasks": {
         "running": "Выполняются фоновые задачи: {count}",
         "stop": "Остановить",

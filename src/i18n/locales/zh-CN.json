@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "正在启动 Grimoire…",
       "coreTasks": {
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",

@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "Grimoire wird gestartet…",
       "coreTasks": {
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",
