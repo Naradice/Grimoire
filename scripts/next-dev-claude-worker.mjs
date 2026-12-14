@@ -237,6 +237,7 @@ function start(turn) {
       pathToClaudeCodeExecutable: process.argv[2],
       resume: turn.resumeSessionId ?? undefined,
       model: turn.model ?? undefined,
+      effort: turn.reasoning ?? undefined,
       includePartialMessages: true,
       settingSources: ownSettings() ? ['user', 'project', 'local'] : [],
       // Loaded settings bring CLAUDE.md with them.

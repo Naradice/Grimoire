@@ -85,6 +85,8 @@ type CreateTabOptions = {
   deferProjection?: boolean;
   /** The draft is the tab's alone and is not saved as the person's choice. */
   keepSavedSettings?: boolean;
+  /** Reasoning level of this thread alone, as the thread that started it asked. */
+  reasoning?: string;
 };
 
 /** How a saved tab is mounted again: not shown, and kept whatever the tab limit now is. */
@@ -472,6 +474,7 @@ export class TabManager implements TabManagerInterface {
       draftModel,
       draftSettings,
       keepSavedSettings,
+      reasoning,
       orchestratorMode,
       role,
       providerId,
@@ -516,6 +519,7 @@ export class TabManager implements TabManagerInterface {
       ...(orchestratorMode === true ? { orchestratorMode } : {}),
       ...(role ? { role } : {}),
       ...(keepSavedSettings ? { keepSavedSettings } : {}),
+      ...(reasoning ? { reasoning } : {}),
       defaultProviderId,
       onStreamingChanged: (isStreaming) => {
         this.callbacks.onTabStreamingChanged?.(tab.id, isStreaming);

@@ -86,6 +86,8 @@ export interface PreparedChatTurn {
 export interface ChatRuntimeQueryOptions {
   allowedTools?: string[];
   model?: string;
+  /** A level for this thread alone; absent keeps what the provider would use. */
+  reasoning?: string;
   mcpMentions?: Set<string>;
   enabledMcpServers?: Set<string>;
   forceColdStart?: boolean;

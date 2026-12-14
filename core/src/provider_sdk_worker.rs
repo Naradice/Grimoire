@@ -353,6 +353,7 @@ fn run_sdk_worker_session(
             "sessionId": session_id,
             "prompt": request.prompt,
             "model": request.model,
+            "reasoning": request.reasoning,
             "mcpServers": request.mcp_servers.iter()
                 .map(|server| (server.name.clone(), json!({
                     "type": "stdio", "command": server.command,

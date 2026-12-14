@@ -148,6 +148,8 @@ export interface Conversation {
   sessionId: string | null;
   /** Model selected for this bound conversation. */
   model?: string;
+  /** A reasoning level of this conversation alone, set when a thread started it. */
+  reasoning?: string;
   /** Opaque provider-owned state bag (session tracking, fork metadata, etc.). */
   providerState?: Record<string, unknown>;
   messages: ChatMessage[];
@@ -230,6 +232,8 @@ export interface SessionMetadata {
   sessionId?: string | null;
   /** Model selected for this bound conversation. */
   model?: string;
+  /** A reasoning level of this conversation alone, set when a thread started it. */
+  reasoning?: string;
   /** Opaque provider-owned state bag. */
   providerState?: Record<string, unknown>;
   /** Display fallback used when provider-native history cannot be hydrated. */

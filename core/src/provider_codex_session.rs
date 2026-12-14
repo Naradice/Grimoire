@@ -244,6 +244,7 @@ impl CodexSession {
         reader: &mut Reader,
         prompt: &str,
         model: Option<&str>,
+        reasoning: Option<&str>,
         sink: &dyn ProviderSink,
     ) -> io::Result<TurnOutcome> {
         let thread = reader.thread.clone().ok_or_else(protocol_error)?;
@@ -254,6 +255,9 @@ impl CodexSession {
         });
         if let Some(model) = model {
             params["model"] = json!(model);
+        }
+        if let Some(reasoning) = reasoning {
+            params["effort"] = json!(reasoning);
         }
         let id = reader.id();
         self.send(&json!({ "id": id, "method": "turn/start", "params": params }))?;
@@ -344,7 +348,7 @@ impl CodexSession {
             host.task_status(&command.process, status);
         }
         self.begin_speaking(reader, &run_id);
-        let outcome = self.drive(reader, &report_prompt(&done), None, sink.as_ref());
+        let outcome = self.drive(reader, &report_prompt(&done), None, None, sink.as_ref());
         self.end_speaking();
         match outcome {
             Ok(outcome) => {
@@ -429,7 +433,7 @@ impl LiveSession for CodexSession {
             self.end_speaking();
             return Ok(None);
         }
-        let outcome = self.drive(&mut reader, &request.prompt, request.model.as_deref(), sink);
+        let outcome = self.drive(&mut reader, &request.prompt, request.model.as_deref(), request.reasoning.as_deref(), sink);
         self.end_speaking();
         outcome.map(Some)
     }

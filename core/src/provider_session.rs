@@ -329,6 +329,7 @@ impl LiveSession for ProviderSession {
                 "resumeSessionId": request.resume_session_id,
                 "permissionMode": request.permission_mode.as_str(),
                 "model": request.model,
+                "reasoning": request.reasoning,
                 "mcpServers": request.mcp_servers.iter()
                     .map(|server| (server.name.clone(), json!({
                         "type": "stdio", "command": server.command,

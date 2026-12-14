@@ -21,6 +21,7 @@ export type ChildModelChoice =
     readonly providerId: ProviderId;
     readonly draftModel: string;
     readonly draftSettings: Record<string, unknown>;
+    readonly reasoning?: string;
   }
   | { readonly ok: false; readonly message: string };
 
@@ -30,6 +31,7 @@ export interface ChildModelRequest {
   readonly projectId: string | null;
   readonly provider?: string;
   readonly model?: string;
+  readonly reasoning?: string;
 }
 
 function refuse(message: string): ChildModelChoice {
@@ -81,10 +83,28 @@ export function resolveChildModel(plugin: GrimoirePlugin, request: ChildModelReq
     snapshot.model = model;
     catalog.declarations(providerId).chatUI.models.applyDefaults(model, snapshot);
   }
+  const reasoning = request.reasoning?.trim().toLowerCase();
+  if (reasoning) {
+    // Only Core's Claude and Codex runs carry a level to the CLI for one thread.
+    const carried = (providerId === 'claude' || providerId === 'codex')
+      && plugin.getApplicationRuntimeOrNull()?.runsOnCore(providerId) === true;
+    if (!carried) {
+      return refuse('A reasoning level can only be set for Claude and Codex threads run by Grimoire Core.');
+    }
+    const control = catalog.declarations(providerId).chatUI.reasoning;
+    const levels = control?.isTiered(model, snapshot)
+      ? control.options(model, snapshot).map(option => option.value)
+      : [];
+    if (!levels.includes(reasoning)) {
+      return refuse(`"${model}" has no reasoning level "${reasoning}". Its levels: ${levels.join(', ') || 'none'}.`);
+    }
+    snapshot.effortLevel = reasoning;
+  }
   return {
     ok: true,
     providerId,
     draftModel: model,
     draftSettings: createDraftSettingsSnapshot(snapshot),
+    ...(reasoning ? { reasoning } : {}),
   };
 }

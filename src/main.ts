@@ -1613,6 +1613,7 @@ export default class GrimoirePlugin extends Plugin {
     providerId?: ProviderId;
     sessionId?: string;
     model?: string;
+    reasoning?: string;
     /** Omitted: the selected project. `null`: no project. */
     projectId?: string | null;
   }): Promise<Conversation> {
@@ -1630,6 +1631,7 @@ export default class GrimoirePlugin extends Plugin {
       updatedAt: Date.now(),
       sessionId: sessionId ?? null,
       model: options?.model,
+      ...(options?.reasoning ? { reasoning: options.reasoning } : {}),
       messages: [],
     });
 

@@ -94,6 +94,8 @@ export interface InputControllerDeps {
   /** The project a conversation created here belongs to. Absent: the selection decides. */
   getProjectId?: () => string | null;
   getThreadRole?: () => ThreadRole | undefined;
+  /** A reasoning level set for this thread alone. */
+  getPinnedReasoning?: () => string | undefined;
   /** The agent has answered a turn that carried this revision of the role. */
   markThreadRoleDelivered?: (revision: string) => void;
   state: ChatState;
@@ -526,6 +528,8 @@ export class InputController {
         ...workspaceQueryOptions,
         model: workspaceQueryOptions?.model ?? (typeof activeModel === 'string' ? activeModel : undefined),
       };
+      const reasoning = this.deps.getPinnedReasoning?.();
+      if (reasoning) queryOptions.reasoning = reasoning;
     } catch (error) {
       restoreUnsent();
       if (error instanceof ProjectWorkspaceRoutingError || error instanceof ThreadRoleUnavailableError
@@ -1553,6 +1557,7 @@ export class InputController {
         model: typeof this.deps.getActiveProviderSettings?.().model === 'string'
           ? this.deps.getActiveProviderSettings?.().model as string
           : undefined,
+        reasoning: this.deps.getPinnedReasoning?.(),
       });
       state.currentConversationId = conversation.id;
       // Written at once, so a reload during the first turn keeps it.

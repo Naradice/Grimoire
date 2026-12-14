@@ -351,6 +351,7 @@ export const CONVERSATION_METADATA_FIELDS = [
   'lastResponseAt',
   'sessionId',
   'model',
+  'reasoning',
   'providerState',
   'messages',
   'currentNote',
@@ -664,6 +665,7 @@ export class SessionStorage {
       // is a binding that was deliberately cleared.
       sessionId: metadata.sessionId !== undefined ? metadata.sessionId : metadata.id,
       model: metadata.model,
+      reasoning: metadata.reasoning,
       providerState: metadata.providerState,
       messages: clonePersistedMessages(metadata.messages),
       currentNote: metadata.currentNote,
@@ -704,6 +706,7 @@ export class SessionStorage {
       lastResponseAt: conversation.lastResponseAt,
       sessionId: conversation.sessionId,
       model: conversation.model,
+      reasoning: conversation.reasoning,
       providerState: buildPersistedProviderState(conversation),
       messages: messagesForWholeRecord(conversation.messages),
       currentNote: conversation.currentNote,
