@@ -72,7 +72,10 @@ if (require.main === module) {
     if (result.status !== 0) throw new Error(`wordstation ${args[0]} failed (exit ${result.status}).`);
     return JSON.parse(result.stdout.slice(result.stdout.indexOf('{')));
   };
-  if (!fs.existsSync(paths.coreToken)) {
+  if (fs.existsSync(paths.coreToken)) {
+    // What the first run printed is not kept anywhere, so it cannot be shown again.
+    process.stdout.write(`Already set up, so nothing new is issued. To start over, stop this and delete ${paths.directory}\n`);
+  } else {
     const { pairingCode, pluginToken } = setUp(root, cli);
     process.stdout.write([
       '',
