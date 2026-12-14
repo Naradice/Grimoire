@@ -61,6 +61,7 @@ import {
   testWordstationConnection,
   type WordstationConnectionTestResult,
 } from './core/inbox/wordstationClient';
+import { WordstationHumanSessionStore, type WordstationPairResult } from './core/inbox/wordstationHumanSession';
 import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
@@ -1738,19 +1739,27 @@ export default class GrimoirePlugin extends Plugin {
     return this.createWordstationTokenStore().getToken();
   }
 
-  /** Reads only the token stored in Obsidian SecretStorage (for the settings input). */
-  getStoredWordstationToken(): string {
-    return this.createWordstationTokenStore().readStoredSecret();
+  /** Whether the person has paired this device with the configured server. */
+  isWordstationPaired(): boolean {
+    return this.createWordstationHumanSessionStore().getToken(this.wordstationBaseUrl()) !== '';
   }
 
-  /** Saves or rotates the wordstation adapter token in Obsidian SecretStorage. */
-  setWordstationToken(token: string): boolean {
-    return this.createWordstationTokenStore().setToken(token);
+  /** Exchanges a one-time connection code for this device's credentials. */
+  pairWordstation(code: string): Promise<WordstationPairResult> {
+    return this.createWordstationHumanSessionStore()
+      .pair(this.wordstationBaseUrl(), code, `Grimoire (${this.app.vault.getName()})`);
   }
 
-  /** Clears the wordstation adapter token from Obsidian SecretStorage. */
-  clearWordstationToken(): boolean {
-    return this.createWordstationTokenStore().clearToken();
+  unpairWordstation(): Promise<void> {
+    return this.createWordstationHumanSessionStore().unpair();
+  }
+
+  private wordstationBaseUrl(): string {
+    return this.settings.wordstationUrl || 'http://127.0.0.1:3840';
+  }
+
+  private createWordstationHumanSessionStore(): WordstationHumanSessionStore {
+    return new WordstationHumanSessionStore(this.app.secretStorage ?? null);
   }
 
   private createWordstationTokenStore(): WordstationTokenStore {
@@ -1814,6 +1823,7 @@ export default class GrimoirePlugin extends Plugin {
       ? new WordstationInboxStore(durableStorage, {
         baseUrl: this.settings.wordstationUrl || 'http://127.0.0.1:3840',
         token: this.getWordstationToken(),
+        getHumanToken: () => this.createWordstationHumanSessionStore().getToken(this.wordstationBaseUrl()),
         vaultName: this.app.vault.getName(),
       })
       : new InboxStore(durableStorage);

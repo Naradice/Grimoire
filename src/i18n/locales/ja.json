@@ -1193,9 +1193,15 @@
       "name": "Wordstation サーバー URL",
       "desc": "接続先 wordstation サーバーのベース URL（例：http://127.0.0.1:3840）。"
     },
-    "wordstationToken": {
-      "name": "Wordstation アダプタートークン",
-      "desc": "Grimoire アダプター用の Bearer トークン。Vault 外の Obsidian SecretStorage（または環境変数 WORDSTATION_ADAPTER_TOKEN）に保管され、Vault 設定ファイルやログには保存されません。"
+    "wordstationPairing": {
+      "name": "接続コード",
+      "desc": "wordstationのWeb UI（端末管理）でGrimoire接続コードを発行して入力してください。入力はこれだけで、受信箱ビューから回答でき、接続に期限はありません。認証情報はVaultの外に保存しますが、このPCでコマンドを実行できるAIツールからは完全には守れません。",
+      "paired": "接続済みです。終了するには、ここで切断するか、wordstationのWeb UIで失効させてください。",
+      "placeholder": "接続コード",
+      "pair": "接続",
+      "unpair": "切断",
+      "failed": "接続できませんでした: {message}",
+      "wrongCode": "Grimoire接続コードではありません。wordstationのWeb UIの「Grimoire 接続コード発行」を使ってください。"
     },
     "wordstationConnectionTest": {
       "name": "wordstation 接続テスト",

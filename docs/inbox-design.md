@@ -754,6 +754,21 @@ Add to the Storage Boundaries table in `AGENTS.md`:
 - `src/features/chat/InboxView.ts` — the `ItemView`.
 - `src/providers/claude/tools/` — the `ask_human` tool definition only (§11).
 
+### 7.3 Connecting to the wordstation backend
+
+The person enters one connection code, issued in the wordstation web UI. It yields two credentials
+that stay apart (`wordstationHumanSession.ts`): the adapter token, which registers and delivers and
+which the server refuses for answers so that no AI can approve its own question, and the person's own
+session, which only `answer` and `dismiss` in the Inbox view use. Neither expires; disconnecting, or
+revoking in the web UI, ends them.
+
+- Both are kept in Obsidian SecretStorage. The person's session is bound to the server that issued it
+  and has no environment fallback. A code that yields only one of the two is not kept.
+- This is weaker than answering only in the web UI: a tool that can run commands on the same computer
+  is not fully kept from a locally stored credential. The person chose this over a read-only view.
+- `dangerConfirmed` is never sent and the session has no `dangerous:approve`, so a high-danger item is
+  decided in the web UI.
+
 ## 8. The Todo notes: replaced, not synced
 
 ### 8.1 Decision

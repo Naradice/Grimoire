@@ -1035,9 +1035,7 @@ describe('GrimoireSettingTab settings hub', () => {
       });
       plugin.testWordstationConnection = testWordstationConnection;
       plugin.reloadHumanInbox = reloadHumanInbox;
-      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_secret_token');
-      plugin.setWordstationToken = jest.fn();
-      plugin.clearWordstationToken = jest.fn();
+      plugin.getWordstationToken = jest.fn().mockReturnValue('ws_adp_secret_token');
 
       const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
       const container = createMockEl('div');
@@ -1098,7 +1096,7 @@ describe('GrimoireSettingTab settings hub', () => {
         inboxBackend: 'wordstation',
         wordstationUrl: 'https://alice:topsecret@wordstation.example.com/',
       });
-      plugin.getStoredWordstationToken = jest.fn().mockReturnValue(secretToken);
+      plugin.getWordstationToken = jest.fn().mockReturnValue(secretToken);
       plugin.testWordstationConnection = jest.fn().mockRejectedValue(
         new Error(`Request to https://alice:topsecret@wordstation.example.com failed with Bearer ${secretToken} (${secretToken})`),
       );
@@ -1126,7 +1124,7 @@ describe('GrimoireSettingTab settings hub', () => {
         inboxBackend: 'wordstation',
         wordstationUrl: 'https://wordstation.example.com/?token=secret_query_val#secret_hash_val',
       });
-      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
+      plugin.getWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
       plugin.testWordstationConnection = jest.fn()
         .mockResolvedValueOnce({
           ok: false,
@@ -1173,9 +1171,7 @@ describe('GrimoireSettingTab settings hub', () => {
         wordstationUrl: 'http://127.0.0.1:3840',
       });
       plugin.testWordstationConnection = testWordstationConnection;
-      plugin.getStoredWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
-      plugin.setWordstationToken = jest.fn();
-      plugin.clearWordstationToken = jest.fn();
+      plugin.getWordstationToken = jest.fn().mockReturnValue('ws_adp_token');
 
       const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
       const container = createMockEl('div');
