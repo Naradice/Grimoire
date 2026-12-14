@@ -7,6 +7,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { debuglog } = require('node:util');
 const { checkDevelopmentEnvironment } = require('./next-dev-preflight.cjs');
+const { testWordstationEnv } = require('./next-dev-wordstation.cjs');
 
 const WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire-next';
 const TIMEOUT = 5000;
@@ -143,6 +144,7 @@ async function withDevelopmentCore(useCore, {
     GRIMOIRE_CORE_ENABLE_AGY_ACP: '1',
     GRIMOIRE_CORE_AGY_BIN: env.GRIMOIRE_CORE_AGY_BIN || path.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.EXE'),
     GRIMOIRE_CORE_WORK_DIR: providerWorkDir(manifest, workDir),
+    ...testWordstationEnv(manifest, fs.realpathSync.native(process.execPath)),
   } : {};
   if (workspace) {
     // Tools a provider runs should find the same Node the launcher was started with.

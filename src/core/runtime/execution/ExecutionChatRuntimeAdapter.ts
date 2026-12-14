@@ -16,6 +16,7 @@ import type {
 } from '../../execution/ExecutionIds';
 import type { ExecutionLifecycleRegistry } from '../../execution/ExecutionLifecycleRegistry';
 import type { ChildInboxReader, HumanAsker } from '../../inbox/askHuman';
+import type { InboxOrigin } from '../../inbox/types';
 import { toLegacyCapabilities } from '../../providers/legacyCapabilities';
 import type {
   ProviderCapabilityDescriptor,
@@ -1504,6 +1505,8 @@ export interface ExecutionInteractionCallbacks {
    * may start none (no role note) or the inbox is off.
    */
   readonly childInboxReader?: () => ChildInboxReader | null;
+  /** Who is asking when this tab registers an inbox item, for a runtime that registers elsewhere. */
+  readonly inboxOrigin?: () => InboxOrigin | null;
 }
 
 /** The same names, writable, for the one object that owns them. */

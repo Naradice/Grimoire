@@ -1,5 +1,7 @@
 import * as http from 'node:http';
 
+import type { InboxOrigin } from '@/core/inbox/types';
+
 export type CoreRunStatus =
   | 'queued'
   | 'starting'
@@ -436,6 +438,17 @@ export interface CoreCreateThreadInput {
   agentId?: string;
 }
 
+/** A thread as Core's `grimoire` tool server needs to know it. */
+export interface CoreGrimoireThread {
+  vaultName?: string;
+  pluginServerUrl?: string;
+  /** None takes the server back from the thread. */
+  tools: string[];
+  origin: InboxOrigin;
+  openItems: { id: string; question: string }[];
+  openInVault: number;
+}
+
 export interface CoreStartRunInput {
   mcpServers?: CoreMcpServer[];
   model?: string;
@@ -743,6 +756,13 @@ export class CoreHttpClient {
       }
     }
     return this.requestJson<CoreThread>('POST', '/threads', body);
+  }
+
+  async describeGrimoireTools(
+    threadId: string,
+    thread: CoreGrimoireThread,
+  ): Promise<{ key: string; servesTools: boolean }> {
+    return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
   }
 
   async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {

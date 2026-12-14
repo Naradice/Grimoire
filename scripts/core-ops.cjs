@@ -35,6 +35,18 @@ function coreEnv(config, root, inherited, token) {
     GRIMOIRE_CORE_OPERATIONAL_VAULT: config.vault,
     GRIMOIRE_CORE_WORK_DIR: config.vault,
   });
+  if (config.wordstationUrl) {
+    result.GRIMOIRE_CORE_WORDSTATION_URL = config.wordstationUrl;
+    result.GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE = path.join(root, 'wordstation.token');
+    const tools = path.join(__dirname, '..', 'dist', 'core-tools', 'grimoire-tools.cjs');
+    if (fs.existsSync(tools)) {
+      result.GRIMOIRE_CORE_TOOLS_NODE = fs.realpathSync.native(process.execPath);
+      result.GRIMOIRE_CORE_TOOLS_SCRIPT = tools;
+      result.GRIMOIRE_CORE_TOOLS_CONNECTION_FILE = path.join(
+        config.vault, '.obsidian', 'plugins', 'grimoire', 'core-connection.json',
+      );
+    }
+  }
   if (config.codexBin) result.GRIMOIRE_CORE_CODEX_BIN = config.codexBin;
   if (config.claudeBin) {
     result.GRIMOIRE_CORE_CLAUDE_BIN = config.claudeBin;

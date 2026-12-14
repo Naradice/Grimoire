@@ -311,6 +311,10 @@ describe('diagnostic redaction (D7)', () => {
       'execution.setMode.refused',
       'execution.shutdown.failed',
       'execution.start.failed',
+      // Core refused a thread's description: the error text is sanitized by the client.
+      'inbox.describeFailed',
+      // One of three fixed words: which server takes a thread's tools, and why.
+      'inbox.described',
     ]);
   });
 

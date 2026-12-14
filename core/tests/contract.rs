@@ -57,7 +57,9 @@ impl FixtureDirectory {
             .env_remove("GRIMOIRE_CORE_DB_PATH")
             .env_remove("GRIMOIRE_CORE_ENABLE_AGY_ACP")
             .env_remove("GRIMOIRE_CORE_AGY_BIN")
-            .env_remove("GRIMOIRE_CORE_WORK_DIR");
+            .env_remove("GRIMOIRE_CORE_WORK_DIR")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_URL")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE");
         command
     }
 }
@@ -4768,4 +4770,184 @@ fn an_operational_core_keeps_its_own_data_and_works_only_in_the_named_vault() {
     let (status, body) = request(address, "GET", "/providers", Some(TOKEN));
     assert_eq!(status, 200);
     assert!(body.to_string().contains("codex"), "{body}");
+}
+
+const INBOX_TOKEN: &str = "wordstation-token-for-core-only";
+
+/// A stand-in for the wordstation server, recording what Core asks of it.
+struct Wordstation {
+    requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+}
+
+impl Wordstation {
+    fn serve(listener: TcpListener) -> Self {
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().enumerate() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let length = head.lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_owned))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let route = head.lines().next().unwrap().to_owned();
+                let answer = json!({ "item": { "id": format!("itm_{}", index + 1) }, "deduplicated": false })
+                    .to_string();
+                seen.lock().unwrap().push((route, head, serde_json::from_slice(&body).unwrap()));
+                write!(reader.get_mut(), "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+            }
+        });
+        Self { requests }
+    }
+
+    fn received(&self) -> Vec<(String, String, Value)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn start_core_with_inbox(directory: &FixtureDirectory, server: SocketAddr) -> (Core, SocketAddr) {
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let token_file = directory.0.join("wordstation.token");
+    fs::write(&token_file, format!("{INBOX_TOKEN}\n")).unwrap();
+    let mut command = directory.command("127.0.0.1:0");
+    command
+        .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{server}"))
+        .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", token_file);
+    spawn_core(command, &db.join("core.sqlite3"))
+}
+
+fn grimoire_tools_key(address: SocketAddr, thread: &str, conversation: &str) -> String {
+    let (status, body) = request_with_body(address, "PUT", &format!("/threads/{thread}/grimoire-tools"), Some(TOKEN), Some(json!({
+        "vaultName": "notebooks",
+        "tools": ["ask_human", "withdraw_human_request"],
+        "origin": { "conversationId": conversation, "providerId": "claude", "threadTitle": "A thread", "parentConversationId": "conv-parent" },
+        "openItems": [],
+        "openInVault": 0
+    })));
+    assert_eq!(status, 200, "{body}");
+    body["key"].as_str().unwrap().to_owned()
+}
+
+fn inbox_question(operation: &str, conversation: &str) -> Value {
+    json!({ "operationId": operation, "request": {
+        "type": "decision",
+        "question": "Which colour?",
+        "options": [{ "id": "a", "label": "Red" }, { "id": "b", "label": "Blue" }],
+        "allowFreeform": true,
+        "dangerLevel": "high",
+        "source": { "system": "other", "key": format!("grimoire:{conversation}:abc"), "displayName": "forged" },
+        "deliverTo": { "mode": "webhook" }
+    } })
+}
+
+#[test]
+fn a_thread_key_registers_a_question_in_the_threads_own_name() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let wordstation = Wordstation::serve(listener);
+    let (_core, address) = start_core_with_inbox(&directory, server);
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    assert_eq!(grimoire_tools_key(address, "thread-a", "conv-a"), key);
+
+    let question = inbox_question("op-1", "conv-a");
+    let route = "/tools/inbox/items";
+    for refused in [None, Some(TOKEN), Some(WRONG_TOKEN)] {
+        assert_eq!(request_with_body(address, "POST", route, refused, Some(question.clone())).0, 401);
+    }
+    assert_eq!(request(address, "GET", "/snapshot", Some(&key)).0, 401);
+    let (status, body) = request_with_body(address, "POST", route, Some(&key), Some(question.clone()));
+    assert_eq!((status, &body["status"], &body["id"]), (200, &json!("registered"), &json!("itm_1")), "{body}");
+    // Asked again, it is the same question.
+    let (_, again) = request_with_body(address, "POST", route, Some(&key), Some(question));
+    assert_eq!(again["id"], "itm_1");
+
+    let received = wordstation.received();
+    assert_eq!(received.len(), 1);
+    let (line, head, sent) = &received[0];
+    assert!(line.starts_with("POST /api/v1/items "), "{line}");
+    assert!(head.contains(&format!("Authorization: Bearer {INBOX_TOKEN}\r\n")));
+    assert!(head.to_ascii_lowercase().contains("idempotency-key: grimoire-core-"));
+    assert_eq!(sent["source"]["system"], "grimoire");
+    assert_eq!(sent["source"]["displayName"], "A thread");
+    assert_eq!(sent["source"]["parentRef"], "conv-parent");
+    assert_eq!(sent["source"]["ref"]["conversationId"], "conv-a");
+    assert_eq!(sent["source"]["ref"]["vaultName"], "notebooks");
+    assert_eq!(sent["deliverTo"]["adapter"], "grimoire");
+    assert_eq!(sent["deliverTo"]["target"]["conversationId"], "conv-a");
+    assert_eq!(sent["dangerLevel"], "normal");
+
+    // A source key naming another conversation is refused.
+    let (status, _) = request_with_body(address, "POST", route, Some(&key), Some(inbox_question("op-2", "conv-b")));
+    assert_eq!(status, 400);
+}
+
+#[test]
+fn a_thread_withdraws_only_its_own_question() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let wordstation = Wordstation::serve(listener);
+    let (_core, address) = start_core_with_inbox(&directory, server);
+    let owner = grimoire_tools_key(address, "thread-a", "conv-a");
+    let other = grimoire_tools_key(address, "thread-b", "conv-b");
+    request_with_body(address, "POST", "/tools/inbox/items", Some(&owner), Some(inbox_question("op-1", "conv-a")));
+
+    let route = "/tools/inbox/items/itm_1/withdraw";
+    assert_eq!(request_with_body(address, "POST", route, Some(&other), Some(json!({}))).0, 404);
+    let (status, body) = request_with_body(address, "POST", route, Some(&owner), Some(json!({})));
+    assert_eq!((status, &body["status"]), (200, &json!("withdrawn")), "{body}");
+
+    let received = wordstation.received();
+    assert!(received[1].0.starts_with("POST /api/v1/items/itm_1/withdraw "));
+    assert_eq!(received[1].2["by"], "source");
+}
+
+#[test]
+fn a_question_waits_in_core_while_wordstation_is_down() {
+    let directory = FixtureDirectory::new();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, server);
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    let ask = |operation: &str, suffix: &str| {
+        let mut question = inbox_question(operation, "conv-a");
+        question["request"]["source"]["key"] = json!(format!("grimoire:conv-a:{suffix}"));
+        request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(question)).1
+    };
+    let kept = ask("op-1", "kept");
+    let dropped = ask("op-2", "dropped");
+    assert_eq!(kept["status"], "queued", "{kept}");
+    let route = format!("/tools/inbox/items/{}/withdraw", dropped["id"].as_str().unwrap());
+    assert_eq!(request_with_body(address, "POST", &route, Some(&key), Some(json!({}))).1["status"], "withdrawn");
+
+    let wordstation = Wordstation::serve(TcpListener::bind(server).unwrap());
+    let deadline = Instant::now() + TIMEOUT * 2;
+    while wordstation.received().is_empty() {
+        assert!(Instant::now() < deadline, "Core never retried");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    let received = wordstation.received();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].2["source"]["key"], "grimoire:conv-a:kept");
+}
+
+#[test]
+fn inbox_tools_are_off_without_a_wordstation() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let (_core, address) = start_core(&directory, &db.join("core.sqlite3"));
+    let body = json!({ "tools": [], "origin": { "conversationId": "c", "providerId": "claude", "threadTitle": "t" }, "openItems": [], "openInVault": 0 });
+    assert_eq!(request_with_body(address, "PUT", "/threads/thread-a/grimoire-tools", Some(TOKEN), Some(body)).0, 503);
 }

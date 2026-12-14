@@ -155,7 +155,7 @@ async fn start_run(
     Path(thread_id): Path<String>,
     input: Result<Json<StartRunRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ThreadRun>), Response> {
-    let req = match input {
+    let mut req = match input {
         Ok(Json(req)) => req,
         Err(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
     };
@@ -212,6 +212,20 @@ async fn start_run(
         {
             return Err(StatusCode::BAD_REQUEST.into_response());
         }
+    }
+
+    // A thread the plugin described gets Core's `grimoire` server, in place of one it sent.
+    let tool_state = state.clone();
+    let tool_thread = thread_id.clone();
+    let grimoire = tokio::task::spawn_blocking(move || {
+        tool_state.inbox_tools.server_for(&tool_state.runs, &tool_thread)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    if let Some(grimoire) = grimoire {
+        req.mcp_servers.retain(|server| server.name != grimoire.name);
+        req.mcp_servers.push(grimoire);
     }
 
     let db_state = state.clone();

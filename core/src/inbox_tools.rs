@@ -1,0 +1,691 @@
+//! `ask_human` for runs Core owns: the grimoire tool script asks here with a key
+//! of its thread, and Core registers with wordstation, which runs apart from
+//! Obsidian. See `core/docs/inbox-mailbox.md`.
+
+use crate::{AppState, provider::McpServer, runs::Runs};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::env;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// A refused loopback connection takes about two seconds on Windows.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+
+/// The wordstation server, and the file holding Core's own token for it.
+struct Server {
+    address: SocketAddr,
+    token_file: PathBuf,
+}
+
+/// How a run Core owns starts the `grimoire` tool server.
+struct Script {
+    node: String,
+    script: String,
+    connection_file: String,
+}
+
+impl Script {
+    fn server(&self, key: String) -> McpServer {
+        McpServer {
+            name: "grimoire".to_owned(),
+            command: self.node.clone(),
+            args: vec![self.script.clone(), self.connection_file.clone(), key],
+            env: Default::default(),
+        }
+    }
+
+    fn from_env() -> Result<Option<Self>, &'static str> {
+        const INVALID: &str = "Set GRIMOIRE_CORE_TOOLS_NODE, GRIMOIRE_CORE_TOOLS_SCRIPT and \
+            GRIMOIRE_CORE_TOOLS_CONNECTION_FILE to absolute paths, or none of them.";
+        let paths = [
+            "GRIMOIRE_CORE_TOOLS_NODE",
+            "GRIMOIRE_CORE_TOOLS_SCRIPT",
+            "GRIMOIRE_CORE_TOOLS_CONNECTION_FILE",
+        ]
+        .map(env::var_os);
+        match paths {
+            [None, None, None] => Ok(None),
+            [Some(node), Some(script), Some(connection_file)] => {
+                let absolute = |path: std::ffi::OsString| {
+                    path.into_string().ok()
+                        .filter(|path| std::path::Path::new(path).is_absolute())
+                        .ok_or(INVALID)
+                };
+                Ok(Some(Self {
+                    node: absolute(node)?,
+                    script: absolute(script)?,
+                    connection_file: absolute(connection_file)?,
+                }))
+            }
+            _ => Err(INVALID),
+        }
+    }
+}
+
+pub(crate) struct InboxTools {
+    server: Option<Server>,
+    script: Option<Script>,
+    /// Held while the server is spoken to, so a retry and a withdrawal of the
+    /// same item cannot cross.
+    sending: Mutex<()>,
+}
+
+enum Sent {
+    /// The server has it: its answer.
+    Done(Value),
+    /// Worth asking again: unreachable, busy, or a token to be put right.
+    Later,
+    /// The server will never take it. Carries its reason and code.
+    Refused(String, String),
+}
+
+impl InboxTools {
+    pub(crate) fn from_env() -> Result<Self, &'static str> {
+        const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port>) \
+            and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
+        let url = env::var_os("GRIMOIRE_CORE_WORDSTATION_URL");
+        let token_file = env::var_os("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE");
+        let server = match (url, token_file) {
+            (None, None) => None,
+            (Some(url), Some(token_file)) => {
+                let address = url.to_str()
+                    .and_then(|url| url.strip_prefix("http://"))
+                    .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
+                    .filter(|address| address.ip().is_loopback())
+                    .ok_or(INVALID)?;
+                let token_file = PathBuf::from(token_file);
+                if !token_file.is_absolute() {
+                    return Err(INVALID);
+                }
+                Some(Server { address, token_file })
+            }
+            _ => return Err(INVALID),
+        };
+        let script = Script::from_env()?;
+        if script.is_some() && server.is_none() {
+            return Err("The grimoire tool script needs a wordstation to register with.");
+        }
+        Ok(Self { server, script, sending: Mutex::default() })
+    }
+
+    pub(crate) fn configured(&self) -> bool {
+        self.server.is_some()
+    }
+
+    /// The `grimoire` server of a thread the plugin has described, when Core can run one.
+    pub(crate) fn server_for(&self, runs: &Runs, thread: &str) -> rusqlite::Result<Option<McpServer>> {
+        let Some(script) = &self.script else {
+            return Ok(None);
+        };
+        Ok(runs.tool_key(thread)?.map(|key| script.server(key)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.sending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn post(&self, path: &str, idempotency_key: &str, body: &Value) -> Sent {
+        let Some(server) = &self.server else {
+            return Sent::Later;
+        };
+        match server.post(path, idempotency_key, body) {
+            Ok((200..=299, body)) => Sent::Done(body),
+            Ok((401 | 403 | 408 | 429 | 500.., _)) | Err(_) => Sent::Later,
+            Ok((status, body)) => Sent::Refused(
+                body["error"]["message"].as_str()
+                    .map_or_else(|| format!("HTTP {status}"), str::to_owned),
+                body["error"]["code"].as_str().unwrap_or("").to_owned(),
+            ),
+        }
+    }
+
+    /// Registers one item. A question that was asked and closed before has used
+    /// its source key up, so it goes again under one of this record's own.
+    fn register(&self, id: &str, request: &Value) -> Sent {
+        let sent = self.post("/api/v1/items", &format!("grimoire-core-{id}"), request);
+        match &sent {
+            Sent::Refused(_, code) if code == "SOURCE_KEY_ALREADY_CLOSED" => {
+                let mut request = request.clone();
+                let key = request["source"]["key"].as_str().unwrap_or("");
+                request["source"]["key"] = json!(format!("{key}:{}", &id[..8]));
+                self.post("/api/v1/items", &format!("grimoire-core-{id}-2"), &request)
+            }
+            _ => sent,
+        }
+    }
+
+    fn withdraw(&self, server_id: &str) -> Sent {
+        self.post(
+            &format!("/api/v1/items/{server_id}/withdraw"),
+            &format!("grimoire-core-wd-{server_id}"),
+            &json!({ "by": "source" }),
+        )
+    }
+}
+
+impl Server {
+    fn post(&self, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
+        let token = std::fs::read_to_string(&self.token_file)?;
+        let token = token.trim();
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let body = body.to_string();
+        let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        // HTTP/1.0: the answer is never chunked and ends with the connection.
+        write!(
+            stream,
+            "POST {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+             Idempotency-Key: {idempotency_key}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            self.address,
+            body.len(),
+        )?;
+        let mut response = Vec::new();
+        stream.take(MAX_RESPONSE_BYTES).read_to_end(&mut response)?;
+        let response = String::from_utf8_lossy(&response);
+        let (head, body) = response.split_once("\r\n\r\n").ok_or(io::ErrorKind::UnexpectedEof)?;
+        let status = head.split_whitespace().nth(1)
+            .and_then(|status| status.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Origin {
+    conversation_id: String,
+    provider_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
+    thread_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role_note_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_conversation_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenItem {
+    id: String,
+    question: String,
+}
+
+/// What the plugin knows about a thread and a tool script cannot be trusted with.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Context {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault_name: Option<String>,
+    /// Where the plugin's own tool server answers while Obsidian runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_server_url: Option<String>,
+    tools: Vec<String>,
+    origin: Origin,
+    open_items: Vec<OpenItem>,
+    open_in_vault: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Ask {
+    operation_id: String,
+    request: Map<String, Value>,
+}
+
+pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS grimoire_tool_threads (
+            thread_id TEXT PRIMARY KEY NOT NULL,
+            key TEXT NOT NULL UNIQUE,
+            context TEXT NOT NULL,
+            registered_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS grimoire_tool_items (
+            id TEXT PRIMARY KEY NOT NULL,
+            thread_id TEXT NOT NULL,
+            operation_id TEXT,
+            source_key TEXT,
+            request TEXT,
+            server_id TEXT,
+            state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'withdraw_queued', 'withdrawn')),
+            created_at INTEGER NOT NULL,
+            UNIQUE (thread_id, operation_id)
+        );",
+    )
+}
+
+struct Item {
+    id: String,
+    server_id: Option<String>,
+    request: Option<String>,
+    state: String,
+}
+
+fn item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    Ok(Item { id: row.get(0)?, server_id: row.get(1)?, request: row.get(2)?, state: row.get(3)? })
+}
+
+const ITEM: &str = "SELECT id, server_id, request, state FROM grimoire_tool_items";
+
+impl Runs {
+    fn db(&self) -> MutexGuard<'_, rusqlite::Connection> {
+        self.connection.lock().unwrap()
+    }
+
+    /// Stores what a thread's tools may say, keeping the key it already has.
+    fn put_tool_context(&self, thread: &str, context: &str, key: &str) -> rusqlite::Result<String> {
+        self.db().query_row(
+            "INSERT INTO grimoire_tool_threads (thread_id, key, context, registered_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (thread_id) DO UPDATE SET context = ?3, registered_at = ?4
+             RETURNING key",
+            params![thread, key, context, now()],
+            |row| row.get(0),
+        )
+    }
+
+    /// The key of a thread that may use any tool.
+    fn tool_key(&self, thread: &str) -> rusqlite::Result<Option<String>> {
+        self.db().query_row(
+            "SELECT key FROM grimoire_tool_threads
+             WHERE thread_id = ?1 AND json_array_length(context, '$.tools') > 0",
+            [thread],
+            |row| row.get(0),
+        ).optional()
+    }
+
+    fn tool_thread(&self, key: &str) -> rusqlite::Result<Option<(String, String, i64)>> {
+        self.db().query_row(
+            "SELECT thread_id, context, registered_at FROM grimoire_tool_threads WHERE key = ?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()
+    }
+
+    /// Items added since the plugin last described the thread.
+    fn added_items(&self, thread: &str, since: i64) -> rusqlite::Result<Vec<Value>> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT COALESCE(server_id, id), source_key, state FROM grimoire_tool_items
+             WHERE thread_id = ?1 AND created_at >= ?2 AND state IN ('queued', 'sent')
+             ORDER BY created_at",
+        )?;
+        statement.query_map(params![thread, since], |row| Ok(json!({
+            "id": row.get::<_, String>(0)?,
+            "sourceKey": row.get::<_, Option<String>>(1)?,
+            "state": row.get::<_, String>(2)?,
+        })))?.collect()
+    }
+
+    /// The item an earlier call with this operation made, or one still waiting
+    /// to be sent that asks the same question.
+    fn known_item(&self, thread: &str, operation: &str, source_key: &str) -> rusqlite::Result<Option<Item>> {
+        self.db().query_row(
+            &format!("{ITEM} WHERE thread_id = ?1 AND (operation_id = ?2 OR (source_key = ?3 AND state = 'queued'))"),
+            params![thread, operation, source_key],
+            item,
+        ).optional()
+    }
+
+    fn owned_item(&self, thread: &str, id: &str) -> rusqlite::Result<Option<Item>> {
+        self.db().query_row(
+            &format!("{ITEM} WHERE thread_id = ?1 AND (id = ?2 OR server_id = ?2) AND state != 'withdrawn'"),
+            params![thread, id],
+            item,
+        ).optional()
+    }
+
+    fn waiting_items(&self) -> rusqlite::Result<Vec<Item>> {
+        let db = self.db();
+        let mut statement = db.prepare(
+            &format!("{ITEM} WHERE state IN ('queued', 'withdraw_queued') ORDER BY created_at"),
+        )?;
+        statement.query_map([], item)?.collect()
+    }
+
+    fn queue_item(
+        &self, id: &str, thread: &str, operation: Option<&str>, source_key: Option<&str>,
+        request: Option<&str>, server_id: Option<&str>, state: &str,
+    ) -> rusqlite::Result<()> {
+        self.db().execute(
+            "INSERT INTO grimoire_tool_items
+             (id, thread_id, operation_id, source_key, request, server_id, state, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, thread, operation, source_key, request, server_id, state, now()],
+        ).map(drop)
+    }
+
+    /// Records where an item got to. Its question is not kept once it left.
+    fn settle_item(&self, id: &str, state: &str, server_id: Option<&str>) -> rusqlite::Result<()> {
+        self.db().execute(
+            "UPDATE grimoire_tool_items
+             SET state = ?2, server_id = COALESCE(?3, server_id), request = NULL WHERE id = ?1",
+            params![id, state, server_id],
+        ).map(drop)
+    }
+
+    fn forget_item(&self, id: &str) -> rusqlite::Result<()> {
+        self.db().execute("DELETE FROM grimoire_tool_items WHERE id = ?1", [id]).map(drop)
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
+}
+
+fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buffer = vec![0u8; bytes];
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+        // The buffer outlives the call and its length is what is passed.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(), buffer.as_mut_ptr(), buffer.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(io::ErrorKind::Other.into());
+        }
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buffer)?;
+    Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A server id goes into a request line.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn internal<E>(_: E) -> StatusCode {
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn blocking<T: Send + 'static>(
+    call: impl FnOnce() -> Result<T, StatusCode> + Send + 'static,
+) -> Result<T, StatusCode> {
+    tokio::task::spawn_blocking(call).await.map_err(internal)?
+}
+
+/// The thread whose key the request carries.
+fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Context, i64), StatusCode> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let key = values.next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|_| values.next().is_none())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let (thread, context, since) = state.runs.tool_thread(key).map_err(internal)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    Ok((thread, serde_json::from_str(&context).map_err(internal)?, since))
+}
+
+/// The routes the plugin calls, behind Core's token.
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new().route("/threads/{thread}/grimoire-tools", put(describe_thread))
+}
+
+/// The routes the tool script calls, behind a thread's key instead.
+pub(crate) fn tool_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/tools/inbox/context", get(read_context))
+        .route("/tools/inbox/items", post(ask))
+        .route("/tools/inbox/items/{id}/withdraw", post(withdraw))
+}
+
+async fn describe_thread(
+    State(state): State<Arc<AppState>>,
+    Path(thread): Path<String>,
+    Json(context): Json<Context>,
+) -> Result<Json<Value>, StatusCode> {
+    // The script sends a thread's tool calls there, so it stays on this machine.
+    let elsewhere = context.plugin_server_url.as_deref()
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    if !safe_id(&thread) || context.origin.conversation_id.is_empty() || elsewhere {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !state.inbox_tools.configured() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    blocking(move || {
+        let context = serde_json::to_string(&context).map_err(internal)?;
+        let key = random_hex(32).map_err(internal)?;
+        let key = state.runs.put_tool_context(&thread, &context, &key).map_err(internal)?;
+        Ok(Json(json!({ "key": key, "servesTools": state.inbox_tools.script.is_some() })))
+    }).await
+}
+
+async fn read_context(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    blocking(move || {
+        let (thread, context, since) = keyed_thread(&state, &headers)?;
+        let mut body = serde_json::to_value(context).map_err(internal)?;
+        body["added"] = json!(state.runs.added_items(&thread, since).map_err(internal)?);
+        Ok(Json(body))
+    }).await
+}
+
+/// The item as wordstation takes it. The script chooses what is asked; who asks
+/// and where the answer goes come from what the plugin stored.
+fn item_request(mut asked: Map<String, Value>, context: &Context) -> Result<(String, Value), StatusCode> {
+    let origin = &context.origin;
+    let key = asked.get("source")
+        .and_then(|source| source["key"].as_str())
+        .filter(|key| {
+            key.strip_prefix("grimoire:")
+                .and_then(|rest| rest.strip_prefix(&origin.conversation_id))
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_owned();
+    if !matches!(asked.get("type").and_then(Value::as_str), Some("decision" | "task"))
+        || asked.get("question").and_then(Value::as_str).is_none_or(|question| question.trim().is_empty())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let mut target = Map::new();
+    target.insert("conversationId".to_owned(), json!(origin.conversation_id));
+    target.insert("providerId".to_owned(), json!(origin.provider_id));
+    for (name, value) in [
+        ("projectId", &origin.project_id),
+        ("roleNotePath", &origin.role_note_path),
+        ("vaultName", &context.vault_name),
+    ] {
+        if let Some(value) = value {
+            target.insert(name.to_owned(), json!(value));
+        }
+    }
+    let mut source = json!({
+        "system": "grimoire",
+        "key": key,
+        "displayName": origin.thread_title.chars().take(200).collect::<String>(),
+        "ref": target,
+    });
+    if let Some(parent) = &origin.parent_conversation_id {
+        source["parentRef"] = json!(parent);
+    }
+    let mut request = json!({
+        "source": source,
+        "deliverTo": {
+            "mode": "adapter",
+            "adapter": "grimoire",
+            "target": target,
+            "idempotencyGuarantee": "guaranteed",
+        },
+        "dangerLevel": "normal",
+    });
+    for name in ["type", "title", "question", "detail", "options", "allowFreeform", "links", "dueAt"] {
+        if let Some(value) = asked.remove(name) {
+            request[name] = value;
+        }
+    }
+    Ok((key, request))
+}
+
+async fn ask(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(input): Json<Ask>,
+) -> Result<Json<Value>, StatusCode> {
+    blocking(move || {
+        let (thread, context, _) = keyed_thread(&state, &headers)?;
+        if !safe_id(&input.operation_id) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let (source_key, request) = item_request(input.request, &context)?;
+        let _sending = state.inbox_tools.lock();
+        if let Some(known) = state.runs.known_item(&thread, &input.operation_id, &source_key).map_err(internal)? {
+            let status = if known.state == "queued" { "queued" } else { "registered" };
+            return Ok(Json(json!({ "status": status, "id": known.server_id.unwrap_or(known.id) })));
+        }
+        let id = random_hex(16).map_err(internal)?;
+        state.runs.queue_item(
+            &id, &thread, Some(&input.operation_id), Some(&source_key),
+            Some(&request.to_string()), None, "queued",
+        ).map_err(internal)?;
+        Ok(Json(match state.inbox_tools.register(&id, &request) {
+            Sent::Done(body) => {
+                let server_id = body["item"]["id"].as_str().filter(|id| safe_id(id))
+                    .ok_or(StatusCode::BAD_GATEWAY)?;
+                state.runs.settle_item(&id, "sent", Some(server_id)).map_err(internal)?;
+                json!({ "status": "registered", "id": server_id, "deduplicated": body["deduplicated"] == true })
+            }
+            Sent::Later => json!({ "status": "queued", "id": id }),
+            Sent::Refused(message, _) => {
+                state.runs.forget_item(&id).map_err(internal)?;
+                json!({ "status": "refused", "message": message })
+            }
+        }))
+    }).await
+}
+
+async fn withdraw(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    blocking(move || {
+        let (thread, context, _) = keyed_thread(&state, &headers)?;
+        if !safe_id(&id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let _sending = state.inbox_tools.lock();
+        let owned = state.runs.owned_item(&thread, &id).map_err(internal)?;
+        // An item the plugin listed as this conversation's own is the thread's too.
+        if owned.is_none() && !context.open_items.iter().any(|item| item.id == id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let (record, server_id) = match owned {
+            Some(item) if item.server_id.is_none() => {
+                state.runs.settle_item(&item.id, "withdrawn", None).map_err(internal)?;
+                return Ok(Json(json!({ "status": "withdrawn" })));
+            }
+            Some(item) => (Some(item.id), item.server_id.unwrap_or_default()),
+            None => (None, id),
+        };
+        let (next, answer) = match state.inbox_tools.withdraw(&server_id) {
+            Sent::Done(_) => ("withdrawn", json!({ "status": "withdrawn" })),
+            Sent::Later => ("withdraw_queued", json!({ "status": "queued" })),
+            Sent::Refused(message, _) => {
+                return Ok(Json(json!({ "status": "refused", "message": message })));
+            }
+        };
+        match record {
+            Some(record) => state.runs.settle_item(&record, next, None),
+            None => random_hex(16).map_err(rusqlite_io).and_then(|record| {
+                state.runs.queue_item(&record, &thread, None, None, None, Some(&server_id), next)
+            }),
+        }.map_err(internal)?;
+        Ok(Json(answer))
+    }).await
+}
+
+fn rusqlite_io(error: io::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+}
+
+/// Sends what waits, oldest first, and stops at the first the server cannot take now.
+pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
+    let _sending = state.inbox_tools.lock();
+    for item in state.runs.waiting_items()? {
+        let (sent, done) = match (item.state.as_str(), &item.server_id, &item.request) {
+            ("withdraw_queued", Some(server_id), _) => (state.inbox_tools.withdraw(server_id), "withdrawn"),
+            ("queued", _, Some(request)) => match serde_json::from_str(request) {
+                Ok(request) => (state.inbox_tools.register(&item.id, &request), "sent"),
+                Err(_) => (Sent::Refused(String::new(), String::new()), "sent"),
+            },
+            _ => (Sent::Refused(String::new(), String::new()), "sent"),
+        };
+        match sent {
+            Sent::Done(body) => {
+                let server_id = body["item"]["id"].as_str().filter(|id| safe_id(id));
+                state.runs.settle_item(&item.id, done, server_id)?;
+            }
+            Sent::Later => break,
+            Sent::Refused(..) => {
+                eprintln!("Wordstation refused a waiting inbox request; it was dropped.");
+                state.runs.forget_item(&item.id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Retries until Core stops.
+pub(crate) async fn keep_retrying(state: Arc<AppState>) {
+    let mut stopping = state.shutdown.subscribe();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => return,
+            () = tokio::time::sleep(RETRY_INTERVAL) => {}
+        }
+        let worker = state.clone();
+        if !matches!(tokio::task::spawn_blocking(move || retry_waiting(&worker)).await, Ok(Ok(()))) {
+            eprintln!("Could not retry waiting inbox requests.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_starts_the_tool_script_with_its_threads_key() {
+        let script = Script {
+            node: "node".to_owned(), script: "tools.cjs".to_owned(), connection_file: "c.json".to_owned(),
+        };
+
+        let server = script.server("key".to_owned());
+
+        assert_eq!(server.name, "grimoire");
+        assert_eq!(server.command, "node");
+        assert_eq!(server.args, ["tools.cjs", "c.json", "key"]);
+    }
+}
