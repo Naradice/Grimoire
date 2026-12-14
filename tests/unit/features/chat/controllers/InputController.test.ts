@@ -228,6 +228,34 @@ describe('InputController on the projection path', () => {
     expect(deps.state.currentConversationId).not.toBe('conv-restored');
   });
 
+  it('has closed the answer’s last text before the turn reads as over', async () => {
+    // Stopping is what tells a parent thread this one finished, and it reads the
+    // reply then; the last block must already be on the message.
+    const projection = projectionOf();
+    deps.getProjectionExecution = () => projection as never;
+    let streamingAtClose: boolean | undefined;
+    (deps.streamController.finalizeCurrentTextBlock as jest.Mock).mockImplementation(async () => {
+      streamingAtClose = deps.state.isStreaming;
+    });
+    deps.getInputEl().value = 'go';
+
+    await new InputController(deps).sendMessage();
+
+    expect(streamingAtClose).toBe(true);
+    expect(deps.state.isStreaming).toBe(false);
+  });
+
+  it('forgets the previous turn’s failure when the next one starts', async () => {
+    const projection = projectionOf();
+    deps.getProjectionExecution = () => projection as never;
+    deps.state.turnFailure = 'Old failure.';
+    deps.getInputEl().value = 'again';
+
+    await new InputController(deps).sendMessage();
+
+    expect(deps.state.turnFailure).toBeNull();
+  });
+
   it('asks the kernel to stop, and does not also cancel the runtime', async () => {
     const projection = projectionOf();
     deps.getProjectionExecution = () => projection as never;

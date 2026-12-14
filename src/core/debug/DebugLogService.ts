@@ -47,7 +47,7 @@ function truncate(value: string): string {
     : `${value.slice(0, MAX_STRING_LENGTH)}...`;
 }
 
-function redactSensitiveText(value: string): string {
+export function redactSensitiveText(value: string): string {
   return truncate(value)
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]')
     .replace(/\b(?:sk|rk|pk|api|key|token)[-_][A-Za-z0-9._-]{8,}\b/gi, '[redacted-secret]')

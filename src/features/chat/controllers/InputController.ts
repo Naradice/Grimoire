@@ -427,6 +427,7 @@ export class InputController {
     }
     state.isStreaming = true;
     state.cancelRequested = false;
+    state.turnFailure = null;
     state.ignoreUsageUpdates = false; // Allow usage updates for new query
     this.deps.getSubagentManager().resetSpawnedCount();
     state.autoScrollEnabled = plugin.settings.enableAutoScroll ?? true; // Reset auto-scroll based on setting
@@ -738,6 +739,7 @@ export class InputController {
         rawErrorMessage,
         providerCatalog().displayName(providerId),
       ).message;
+      state.turnFailure = errorMsg;
       // **The turn may have failed before it had a bubble to fail in.** A throw
       // out of `send` — no encoder, a conversation that could not be created, a
       // backend that refused before dispatch — happens before the projection
@@ -833,8 +835,6 @@ export class InputController {
           );
         }
         streamController.hideThinkingIndicator();
-        state.isStreaming = false;
-        state.cancelRequested = false;
 
         // Capture response duration before resetting state (skip for interrupted responses and compaction)
         const hasCompactBoundary = finalAssistantMsg.contentBlocks?.some(b => b.type === 'context_compacted');
@@ -862,6 +862,10 @@ export class InputController {
           renderer.renderResponseFooter(state.currentContentEl, finalAssistantMsg);
         }
         renderer.updateMessageCompletionTime(finalAssistantMsg);
+        // Only now: stopping is what tells a parent thread this one finished,
+        // and it reads the reply from the message's closed blocks.
+        state.isStreaming = false;
+        state.cancelRequested = false;
         state.currentContentEl = null;
         this.deps.getSubagentManager().resetStreamingState();
 

@@ -1117,6 +1117,8 @@ export class TabManager implements TabManagerInterface {
       // that reply has, or its parent reads a half-written report.
       const replyEnded = wait.answering && !answering;
       if (answering && !wait.answering) {
+        // A new reply: how the turn before it ended is not how this one does.
+        tab.state.turnFailure = null;
         wait.recallDue = false;
       } else if (count < wait.count - (replyEnded ? 1 : 0)) {
         // A command or sub agent ended, and calls for a reply of its own.

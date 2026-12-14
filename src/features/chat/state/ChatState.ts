@@ -37,6 +37,7 @@ function createInitialState(): ChatStateData {
     needsAttention: false,
     autoScrollEnabled: true, // Default; controllers will override based on settings
     responseStartTime: null,
+    turnFailure: null,
     flavorTimerInterval: null,
     planFilePath: null,
     prePlanPermissionMode: null,
@@ -321,6 +322,14 @@ export class ChatState {
 
   set responseStartTime(value: number | null) {
     this.state.responseStartTime = value;
+  }
+
+  get turnFailure(): string | null {
+    return this.state.turnFailure;
+  }
+
+  set turnFailure(value: string | null) {
+    this.state.turnFailure = value;
   }
 
   get flavorTimerInterval(): number | null {

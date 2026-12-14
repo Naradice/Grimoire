@@ -185,6 +185,24 @@ describe('chat over Grimoire Core', () => {
     });
   });
 
+  it('says why a run failed in Core’s words, without its secrets', async () => {
+    const core = fakeCore();
+    core.client.getRun = async () => ({
+      status: 'failed',
+      run: { id: 'core-run-1', errorMessage: 'You hit your usage limit.\nkey sk-abcdefgh12345678' },
+    }) as never;
+    const { host, runtime } = await createRuntime(core.client);
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hello' })));
+
+    expect(chunks).toContainEqual({
+      type: 'error',
+      content: 'You hit your usage limit. key [redacted-secret]',
+    });
+    await runtime.cleanup();
+    await host.dispose();
+  });
+
   it('fails the turn when Core refuses it, with no local fallback', async () => {
     const core = fakeCore();
     core.client.startRun = async () => { throw new CoreHttpError('refused', 403); };

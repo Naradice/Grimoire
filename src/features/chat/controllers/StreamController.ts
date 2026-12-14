@@ -364,10 +364,11 @@ export class StreamController {
   async renderTurnFailure(content: string): Promise<void> {
     // Pending tools go first, so the reason lands after what was in flight.
     this.flushPendingTools();
-    await this.appendText(
-      `\n\n❌ **${t('chat.ui.messages.errorLabel')}:** `
-      + `${this.normalizeErrorMessage(content)}`,
-    );
+    const reason = this.normalizeErrorMessage(content);
+    // Kept beside the drawing: a turn can fail with no bubble to draw in, and a
+    // thread's parent is still told why.
+    this.deps.state.turnFailure = reason;
+    await this.appendText(`\n\n❌ **${t('chat.ui.messages.errorLabel')}:** ${reason}`);
   }
 
   /** Closes out a turn's message. The other half of the pair above. */

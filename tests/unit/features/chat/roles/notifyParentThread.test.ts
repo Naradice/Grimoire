@@ -83,6 +83,32 @@ describe('telling a parent its children finished', () => {
     });
   });
 
+  it('says a child failed and why, not that it finished', () => {
+    const { plugin, sendMessage, child } = setup();
+    const failed = { ...child('T-001 QA'), state: { turnFailure: 'Usage limit.\nTry again later.', messages: [] } };
+
+    notifyParentOfFinishedChild(plugin as never, failed as never);
+    jest.advanceTimersByTime(2000);
+
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content).toContain('The thread "T-001 QA" that you started failed');
+    expect(content).toContain('> Usage limit. Try again later.');
+    expect(content).not.toContain('finished its turn');
+  });
+
+  it('tells apart the failed one among several children', () => {
+    const { plugin, sendMessage, child } = setup();
+
+    notifyParentOfFinishedChild(plugin as never, child('A') as never);
+    notifyParentOfFinishedChild(plugin as never, { ...child('B'), state: { turnFailure: 'Boom.' } } as never);
+    jest.advanceTimersByTime(2000);
+
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content).not.toContain('have finished their turns');
+    expect(content).toContain('"B" failed');
+    expect(content).not.toContain('"A" failed');
+  });
+
   const replying = (title: string, ...messages: object[]) => ({
     title,
     role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },

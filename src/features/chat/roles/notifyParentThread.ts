@@ -21,7 +21,9 @@ import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
  * behind its turn.
  *
  * The notice quotes each child's last reply: a parent has no other way to read a
- * child that was given no file to report in.
+ * child that was given no file to report in. A child whose turn failed is said to
+ * have failed, with the reason: told it finished, a parent reads a half-done or
+ * empty report as the result.
  */
 const GATHER_MS = 1500;
 
@@ -37,11 +39,14 @@ const BIND_WAIT_MS = 60_000;
 /** The most quoted of one reply, and of all the replies in one notice. */
 const REPLY_CHARS = 4000;
 const NOTICE_CHARS = 12_000;
+const FAILURE_CHARS = 500;
 
 interface FinishedChild {
   readonly title: string;
   /** What it said last in the turn that finished; empty where it said nothing. */
   readonly reply: string;
+  /** Why its turn failed, on one line; absent where it did not. */
+  readonly failure?: string;
 }
 
 /**
@@ -136,15 +141,30 @@ function quoted(child: FinishedChild, limit: number): string {
     + (cut ? `\n(cut here; the rest is in the thread's tab)` : '');
 }
 
+/** Quoted, as a reply is: the wording is the provider's. */
+function failureLine(child: FinishedChild): string {
+  return `\n\n"${child.title}" failed:\n> ${child.failure}`;
+}
+
 function noticeText(children: readonly FinishedChild[]): string {
   const titles = [...new Set(children.map(child => child.title))];
   const replied = children.filter(child => child.reply);
   const limit = Math.min(REPLY_CHARS, Math.floor(NOTICE_CHARS / Math.max(replied.length, 1)));
   const replies = replied.map(child => quoted(child, limit)).join('');
   const named = titles.map(title => `"${title}"`).join(', ');
-  return titles.length === 1
-    ? `${GRIMOIRE_NOTICE_PREFIX}The thread ${named} that you started has finished its turn. `
-      + `Read its report before relying on it.${replies}`
+  const failed = children.filter(child => child.failure);
+  const failures = failed.map(failureLine).join('');
+  if (titles.length === 1) {
+    return failed.length > 0
+      ? `${GRIMOIRE_NOTICE_PREFIX}The thread ${named} that you started failed: its turn ended with an error `
+        + `and its work may be incomplete.${failures}${replies}`
+      : `${GRIMOIRE_NOTICE_PREFIX}The thread ${named} that you started has finished its turn. `
+        + `Read its report before relying on it.${replies}`;
+  }
+  return failed.length > 0
+    ? `${GRIMOIRE_NOTICE_PREFIX}These threads that you started have stopped: ${named}. `
+      + `Some failed, and their work may be incomplete. Read their reports before relying on them.`
+      + `${failures}${replies}`
     : `${GRIMOIRE_NOTICE_PREFIX}These threads that you started have finished their turns: ${named}. `
       + `Read their reports before relying on them.${replies}`;
 }
@@ -263,7 +283,8 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   if (!parentConversationId) return;
   const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
   const titles = pending.get(parentConversationId) ?? new Map<string, FinishedChild>();
-  titles.set(childKey(child, title), { title, reply: lastReply(child) });
+  const failure = child.state?.turnFailure?.replace(/\s+/g, ' ').trim().slice(0, FAILURE_CHARS);
+  titles.set(childKey(child, title), { title, reply: lastReply(child), ...(failure ? { failure } : {}) });
   pending.set(parentConversationId, titles);
   scheduleFlush(plugin, parentConversationId);
 }
