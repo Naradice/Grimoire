@@ -62,6 +62,8 @@ export interface CoreExecutionBackendOptions {
   readonly pollMs?: number;
   /** Told why Core refused to start a run. */
   refused?(code: string | undefined): void;
+  /** Told what Core recorded about a run that failed, before its terminal. */
+  failed?(threadId: string, message: string): void;
 }
 
 export interface CoreInteraction {
@@ -373,6 +375,8 @@ class CoreRun implements ExecutionRun {
           });
           this.finish('succeeded', 'completed');
         } else if (state.status === 'failed') {
+          const message = state.run.errorMessage?.trim();
+          if (message) this.options.failed?.(this.session.threadId, message);
           this.finish('failed', 'provider-failure');
         } else if (state.status === 'cancelled') {
           this.emit({ kind: 'cancellation-acknowledged' });

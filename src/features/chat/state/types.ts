@@ -99,6 +99,8 @@ export interface ChatStateData {
 
   // Response timer state
   responseStartTime: number | null;
+  /** Why the latest turn failed; null while it runs and where it did not. */
+  turnFailure: string | null;
   flavorTimerInterval: number | null;
 
   // Plan file path captured from Write tool calls to provider plan directory during plan mode

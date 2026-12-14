@@ -486,6 +486,14 @@ describe('StreamController - Text Content', () => {
   });
 
   describe('Error and notice handling', () => {
+    it('keeps why a turn failed, even with no bubble to draw it in', async () => {
+      deps.state.currentContentEl = null;
+
+      await controller.renderTurnFailure('Usage limit.');
+
+      expect(deps.state.turnFailure).toBe('Usage limit.');
+    });
+
     it('should append error message on error chunk', async () => {
       const msg = createTestMessage();
       deps.state.currentTextEl = createMockEl();

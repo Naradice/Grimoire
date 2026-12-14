@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
 import { delayThroughWindow } from '@/app/execution/hostTimers';
+import { redactSensitiveText } from '@/core/debug/DebugLogService';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
-import type { InteractionRequest } from '@/core/execution/ExecutionContracts';
+import type { ExecutionOwner, InteractionRequest } from '@/core/execution/ExecutionContracts';
 import {
   executionSessionId,
   type InteractionId,
@@ -132,6 +133,8 @@ export class CoreChatExecution {
   private readonly turns = new Map<string, PendingTurn>();
   private readonly backend: CoreExecutionBackend;
   private refusal: string | undefined;
+  /** What Core said about each thread's failed run, until the chat shows it. */
+  private readonly runFailures = new Map<string, string>();
   /** Why the last turn's project folder could not be used, in words for the person. */
   private projectRefusal: string | undefined;
 
@@ -141,6 +144,7 @@ export class CoreChatExecution {
       coreProviderId: CORE_PROVIDER_IDS[options.providerId],
       client: () => this.client(),
       refused: code => { this.refusal = code; },
+      failed: (threadId, message) => { this.runFailures.set(threadId, message); },
       detaching: () => options.plugin.isUnloadingPlugin?.() === true,
       ledger: {
         started: (threadId, id) => this.savePendingRuns([...this.pendingRuns(), { threadId, runId: id, startedAtMs: Date.now() }]),
@@ -437,6 +441,9 @@ export class CoreChatExecution {
     const { plugin, providerId } = this.options;
     const tabId = opaqueId('coretab');
     let conversation: BoundConversation | null = null;
+    const owner = (): ExecutionOwner => (conversation?.id
+      ? { kind: 'conversation', ownerId: conversation.id }
+      : { kind: 'internal-service', ownerId: tabId });
     let sessionId: string | null = null;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
     const presenter = new CoreInteractionPresenter(this.backend,
@@ -497,6 +504,13 @@ export class CoreChatExecution {
         });
       },
       describeFailure: reason => {
+        if (reason === 'provider-failure') {
+          const threadId = coreThreadId(owner());
+          const message = this.runFailures.get(threadId);
+          this.runFailures.delete(threadId);
+          // A usage limit or an expired login is only in these words.
+          if (message) return redactSensitiveText(message.replace(/\s+/g, ' '));
+        }
         if (reason === 'spawn-failed' && this.projectRefusal) {
           const refusal = this.projectRefusal;
           this.projectRefusal = undefined;
@@ -524,9 +538,7 @@ export class CoreChatExecution {
         registry: this.options.registry,
         backendId: this.options.descriptor.backendId,
         capabilities: this.options.capabilities,
-        owner: () => (conversation?.id
-          ? { kind: 'conversation', ownerId: conversation.id }
-          : { kind: 'internal-service', ownerId: tabId }),
+        owner,
         nextExecutionSessionId: () => executionSessionId(opaqueId('es')),
         nextRunId: () => runId(opaqueId('run')),
       },
