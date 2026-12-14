@@ -1448,6 +1448,28 @@ describe('ExecutionLifecycleRegistry — deleting a conversation', () => {
     created.mockRestore();
   });
 
+  it('reads each stored record once while starting', async () => {
+    const storage = new TestDurableStorage();
+    const first = await startedFixture(storage);
+    await first.registry.createSession(sessionCommand());
+    await first.registry.startRun(SESSION_ID, request(RUN_ID, 'none'));
+    first.backend.emit(RUN_ID, { kind: 'terminal', terminal: 'succeeded', reason: 'completed' }, {
+      deliveryId: `terminal-${RUN_ID}`,
+      destination: 'both',
+    });
+    await settle(first.registry);
+    await first.registry.disposeSession(SESSION_ID);
+    const read = jest.spyOn(storage, 'read');
+
+    await createFixture(storage, { transactionOffset: 7_000, instanceOffset: 70 }).registry.start();
+
+    const records = read.mock.calls
+      .map(([path]) => path)
+      .filter(path => /\/execution-(sessions|runs)\//.test(path));
+    expect(records.length).toBeGreaterThan(0);
+    expect(records).toEqual([...new Set(records)]);
+  });
+
   it('sweeps records a tab owned rather than a conversation', async () => {
     const storage = new TestDurableStorage();
     const first = await startedFixture(storage);

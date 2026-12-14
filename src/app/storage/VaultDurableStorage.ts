@@ -97,9 +97,13 @@ export class VaultDurableStorage implements DurableStorage {
    * record as gone. What it does not need is the *content* — this used to read
    * every file in full just to decide it existed, which on a heavy vault is the
    * whole control store read on every startup.
+   *
+   * Only a record with a sibling can be torn, and the listing already shows the
+   * siblings, so the rest are not asked about again one file at a time.
    */
   async list(prefix: string): Promise<string[]> {
     const files = await this.adapter.listFilesRecursive(prefix);
+    const listed = new Set(files);
     const basePaths = new Set(files.map(path => (
       path.endsWith('.pending')
         ? path.slice(0, -'.pending'.length)
@@ -109,6 +113,14 @@ export class VaultDurableStorage implements DurableStorage {
     )));
     const recovered: string[] = [];
     for (const path of [...basePaths].sort()) {
+      // A queued operation can be changing the file this listing saw.
+      if (listed.has(path)
+        && !listed.has(getPendingPath(path))
+        && !listed.has(getBackupPath(path))
+        && !this.queues.has(path)) {
+        recovered.push(path);
+        continue;
+      }
       const present = await this.enqueue(path, async () => {
         await this.recover(path);
         return this.adapter.exists(path);
