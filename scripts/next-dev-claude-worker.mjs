@@ -128,8 +128,11 @@ function awaitAnswers() {
   }
 }
 
-function fail() {
-  send({ type: 'worker_error', code: 'worker_crashed', message: 'Claude SDK query failed.' });
+// Core records this as the run's error, so only Claude's own words go in it: a parse error
+// would quote the frame, and with it the prompt.
+function fail(reason) {
+  const said = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
+  send({ type: 'worker_error', code: 'worker_crashed', message: said || 'Claude SDK query failed.' });
   process.exit(1);
 }
 
@@ -173,7 +176,9 @@ function beginTurn(mine) {
 
 function endTurn(result) {
   const { woken, streamed, interrupted } = current;
-  if (!interrupted && (result.subtype !== 'success' || result.is_error)) fail();
+  if (!interrupted && (result.subtype !== 'success' || result.is_error)) {
+    fail(result.result || result.errors?.join(' '));
+  }
   sessionId = result.session_id ?? sessionId;
   if (!interrupted && !streamed && result.result) send({ type: 'delta', text: result.result });
   current = undefined;
@@ -276,7 +281,7 @@ function start(turn) {
     for await (const message of sdk) onMessage(message);
     if (!inputClosed) fail();
     process.exit(0);
-  })().catch(fail);
+  })().catch(error => fail(error?.message));
 }
 
 async function onFrame(frame) {

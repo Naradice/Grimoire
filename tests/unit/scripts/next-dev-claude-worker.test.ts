@@ -52,6 +52,13 @@ const FAKE_SDK = dataUrl(`
           await new Promise(resolve => { release = resolve; });
           emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 's', ...mine });
           continue;
+        } else if (said === 'limit') {
+          result({ ...mine, is_error: true, result: "You've hit your 5-hour limit" });
+          continue;
+        } else if (said === 'broken') {
+          result({ ...mine, subtype: 'error_during_execution', is_error: true,
+            errors: ['API Error: overloaded', 'x'.repeat(900)] });
+          continue;
         } else {
           text('notes: ' + notes.join('|'), mine);
         }
@@ -156,6 +163,20 @@ describe('next dev Claude worker', () => {
     expect(said(woken)).toEqual(['finished']);
     expect(woken[2].liveTasks).toEqual([]);
     await worker.close();
+  });
+
+  it('reports the reason Claude gave for a failed turn, bounded', async () => {
+    const limited = startWorker();
+    limited.turn('r1', 'limit');
+    expect((await limited.until('worker_error')).pop()).toMatchObject({
+      code: 'worker_crashed', message: "You've hit your 5-hour limit",
+    });
+
+    const broken = startWorker();
+    broken.turn('r1', 'broken');
+    const message = (await broken.until('worker_error')).pop()?.message as string;
+    expect(message.startsWith('API Error: overloaded x')).toBe(true);
+    expect(message).toHaveLength(500);
   });
 
   it('tells Claude that a cancelled request is not to be carried out', async () => {

@@ -4326,6 +4326,24 @@ fn a_session_without_background_tasks_ends_with_its_run() {
 
 #[cfg(windows)]
 #[test]
+fn a_turn_the_provider_fails_records_the_providers_reason() {
+    let (directory, db) = session_fixture("session-failed");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "failed");
+
+    let (status, created) = turn(address, "failed", "failed-1", "[limit] go", json!({}));
+    assert_eq!(status, 201, "{created}");
+    let run = wait_for_run_status(address, created["run"]["id"].as_str().unwrap(), "failed");
+
+    assert_eq!(
+        run["run"]["errorMessage"],
+        "The provider session ended during the turn: You've hit your 5-hour limit"
+    );
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_background_task_keeps_the_process_and_lease_for_the_next_turn() {
     let (directory, db) = session_fixture("session-live");
     let (mut core, address) = start_core(&directory, &db);

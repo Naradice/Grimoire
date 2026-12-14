@@ -6,7 +6,7 @@ use crate::process_ownership::{self, OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::provider::{FailureKind, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::provider_app_server::{self, AppServerError};
 use crate::provider_session::{
-    FrameWriter, LiveSession, Pipe, SessionHost, TurnOutcome, json_frames, lock,
+    FrameWriter, LiveSession, Pipe, SessionHost, TurnOutcome, ended_message, json_frames, lock,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -355,11 +355,11 @@ impl CodexSession {
         self.end_speaking();
         match outcome {
             Ok(outcome) => {
-                host.finish_woken(sink.as_ref(), &run_id, Some(outcome));
+                host.finish_woken(sink.as_ref(), &run_id, Ok(outcome));
                 Ok(())
             }
             Err(error) => {
-                host.finish_woken(sink.as_ref(), &run_id, None);
+                host.finish_woken(sink.as_ref(), &run_id, Err(ended_message(None)));
                 Err(error)
             }
         }
