@@ -57,6 +57,14 @@ pub(crate) fn fixture_path() -> Option<PathBuf> {
     Some(path)
 }
 
+/// The folder providers work in unless a run names a project folder inside it.
+pub(crate) fn resolve_provider_root() -> Option<PathBuf> {
+    match env::var_os("GRIMOIRE_CORE_WORK_DIR") {
+        Some(raw) => validate_provider_work_dir(&PathBuf::from(raw)),
+        None => resolve_isolated_vault_root(),
+    }
+}
+
 pub(crate) fn validate_isolated_work_dir(path: &Path) -> Option<PathBuf> {
     validate_isolated_dir(path, "vault")
 }

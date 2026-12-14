@@ -1,7 +1,9 @@
 use crate::agents_http::check_memory_ref_list;
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
-use crate::profiles::ResolveRunInput;
+use crate::profiles::{self, ResolveRunInput};
 use crate::profiles_http::map_profile_error;
+use crate::project_launch::{self, ProjectInput, ProjectLaunch};
+use crate::database_path;
 use crate::provider::{Answer, Decision, McpServer, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, sessions_http, workflow};
@@ -98,6 +100,7 @@ struct StartRunRequest {
     mcp_servers: Vec<McpServer>,
     model: Option<String>,
     reasoning: Option<String>,
+    project: Option<ProjectInput>,
 }
 
 async fn create_thread(
@@ -224,6 +227,23 @@ async fn start_run(
         }
     }
 
+    let project = match &req.project {
+        Some(input) => Some(
+            database_path::resolve_provider_root()
+                .and_then(|root| project_launch::resolve(input, &root))
+                .ok_or_else(|| {
+                    map_profile_error(profiles::ProfileError::Forbidden(
+                        "working_folder_invalid",
+                        format!(
+                            "'{}' is not a folder this Core may work in.",
+                            input.working_folder
+                        ),
+                    ))
+                })?,
+        ),
+        None => None,
+    };
+
     // A thread the plugin described gets Core's `grimoire` server, in place of one it sent.
     let tool_state = state.clone();
     let tool_thread = thread_id.clone();
@@ -250,7 +270,9 @@ async fn start_run(
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
-    let db_settings = launch_fingerprint(req.model.as_deref(), req.reasoning.as_deref(), &req.mcp_servers);
+    let db_settings = launch_fingerprint(
+        req.model.as_deref(), req.reasoning.as_deref(), &req.mcp_servers, project.as_ref(),
+    );
 
     let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
         let resolve_input = ResolveRunInput {
@@ -298,6 +320,7 @@ async fn start_run(
         mcp_servers: req.mcp_servers,
         model: req.model,
         reasoning: req.reasoning,
+        project,
     };
 
     std::thread::spawn(move || {
@@ -453,7 +476,9 @@ impl ProviderSink for CoreProviderSink {
 
 /// Stands for everything a session's process was started with, without keeping it:
 /// MCP environments can hold secrets.
-fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, servers: &[McpServer]) -> String {
+fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, servers: &[McpServer],
+    project: Option<&ProjectLaunch>,
+) -> String {
     let mut hasher = std::hash::DefaultHasher::new();
     model.hash(&mut hasher);
     // Hashed only when set, so sessions started without one keep theirs.
@@ -462,6 +487,10 @@ fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, servers: &[M
     }
     for server in servers {
         (&server.name, &server.command, &server.args, &server.env).hash(&mut hasher);
+    }
+    // A live process cannot move to another folder or take other rules.
+    if let Some(project) = project {
+        project.hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
 }

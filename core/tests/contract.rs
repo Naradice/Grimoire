@@ -4951,3 +4951,29 @@ fn inbox_tools_are_off_without_a_wordstation() {
     let body = json!({ "tools": [], "origin": { "conversationId": "c", "providerId": "claude", "threadTitle": "t" }, "openItems": [], "openInVault": 0 });
     assert_eq!(request_with_body(address, "PUT", "/threads/thread-a/grimoire-tools", Some(TOKEN), Some(body)).0, 503);
 }
+
+#[test]
+fn a_run_works_only_in_a_folder_that_exists_inside_the_vault() {
+    let directory = FixtureDirectory::new();
+    let vault = directory.0.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(vault.join("Development")).unwrap();
+    fs::create_dir_all(directory.db_dir()).unwrap();
+    let (_core, address) = start_core(&directory, &directory.db_dir().join("core.sqlite3"));
+    let post = |path: &str, body: Value| {
+        request_with_body(address, "POST", path, Some(TOKEN), Some(body))
+    };
+    assert_eq!(post("/threads", json!({ "threadId": "project-thread" })).0, 201);
+    let run = |operation: &str, folder: &str| {
+        post("/threads/project-thread/runs", json!({
+            "operationId": operation, "providerId": "acp-synthetic", "prompt": "hello",
+            "project": { "workingFolder": folder },
+        }))
+    };
+
+    for (operation, folder) in [("outside", ".."), ("missing", "Development/none")] {
+        let (status, body) = run(operation, folder);
+        assert_eq!(status, 403, "{folder}");
+        assert!(body.to_string().contains("working_folder_invalid"), "{body}");
+    }
+    assert_eq!(run("inside", "Development").0, 201);
+}

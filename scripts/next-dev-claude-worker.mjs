@@ -101,6 +101,12 @@ function projectInstructions(root) {
   return readInside('CLAUDE.md').replace(/^@(\S+)[ \t]*\r?$/gm, (line, file) => readInside(file) || line);
 }
 
+// In a project folder, the vault's own instructions come before the folder's.
+function instructionsFor(vaultRoot, folder) {
+  const roots = vaultRoot && path.resolve(vaultRoot) !== path.resolve(folder) ? [vaultRoot, folder] : [folder];
+  return roots.map(projectInstructions).filter(Boolean).join('\n\n');
+}
+
 const liveTasks = () => [...tasks.keys()];
 
 function reportEnded(id) {
@@ -243,12 +249,18 @@ function start(turn) {
       // Loaded settings bring CLAUDE.md with them.
       systemPrompt: ownSettings()
         ? { type: 'preset', preset: 'claude_code' }
-        : { type: 'preset', preset: 'claude_code', append: projectInstructions(process.cwd()) },
+        : {
+          type: 'preset', preset: 'claude_code',
+          append: instructionsFor(turn.vaultRoot, process.cwd()),
+        },
       tools: permissionMode === 'read_only'
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
         : { type: 'preset', preset: 'claude_code' },
       mcpServers: turn.mcpServers ?? {},
       strictMcpConfig: !ownSettings(),
+      // A project turn runs below the vault root, whose rules Claude would not read there.
+      ...(turn.permissionRules ? { settings: { permissions: turn.permissionRules } } : {}),
+      ...(turn.additionalDirectories?.length ? { additionalDirectories: turn.additionalDirectories } : {}),
       permissionMode: SDK_MODES[permissionMode],
       canUseTool: decide,
     },

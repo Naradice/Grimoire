@@ -49,6 +49,7 @@ import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { decodeAntigravityModelId } from '@/providers/antigravity/models';
 import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
+import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 import { appendBrowserContext } from '@/utils/browser';
 import { appendCanvasContext } from '@/utils/canvas';
 import {
@@ -60,6 +61,8 @@ import {
   appendVaultSearchContext,
 } from '@/utils/context';
 import { appendEditorContext } from '@/utils/editor';
+
+import { coreRunProject } from './coreProject';
 
 /** The providers Core can run today, under the id Core knows each one by. */
 export const CORE_PROVIDER_IDS = {
@@ -129,6 +132,8 @@ export class CoreChatExecution {
   private readonly turns = new Map<string, PendingTurn>();
   private readonly backend: CoreExecutionBackend;
   private refusal: string | undefined;
+  /** Why the last turn's project folder could not be used, in words for the person. */
+  private projectRefusal: string | undefined;
 
   constructor(private readonly options: CoreChatExecutionOptions) {
     this.backend = new CoreExecutionBackend({
@@ -345,6 +350,12 @@ export class CoreChatExecution {
         }
       }
     }
+    // Before anything else: a turn whose folder cannot be used does not run.
+    this.projectRefusal = undefined;
+    const project = await coreRunProject(plugin, providerId, turn.projectId).catch((error: unknown) => {
+      if (error instanceof ProjectLaunchRefusedError) this.projectRefusal = error.message;
+      throw error;
+    });
     let prompt = turn.prompt;
     const tools = turn.capabilities ? getGrimoireToolDefinitions(turn.capabilities) : [];
     const server = plugin.grimoireMcpServer;
@@ -373,6 +384,7 @@ export class CoreChatExecution {
       mcpServers,
       model: turn.model,
       ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+      ...(project ? { project } : {}),
     };
   }
 
@@ -466,6 +478,7 @@ export class CoreChatExecution {
           mentions: turn.mcpMentions,
           capabilities: toolCapabilities(adapter),
           scopeKey: conversation?.id ?? tabId,
+          projectId: queryOptions?.projectId ?? conversation?.projectId,
           conversationId: conversation?.id,
           origin: (adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined)
             ?.inboxOrigin?.() ?? undefined,
@@ -484,6 +497,11 @@ export class CoreChatExecution {
         });
       },
       describeFailure: reason => {
+        if (reason === 'spawn-failed' && this.projectRefusal) {
+          const refusal = this.projectRefusal;
+          this.projectRefusal = undefined;
+          return refusal;
+        }
         if (reason === 'pre-dispatch-rejected' && this.refusal === 'session_settings_changed') {
           this.refusal = undefined;
           return t('chat.ui.coreTasks.settingsChanged');
@@ -531,6 +549,7 @@ interface PendingTurn {
   readonly mentions: Set<string>;
   readonly capabilities: GrimoireToolCapabilities | undefined;
   readonly scopeKey: string;
+  readonly projectId: string | undefined;
   readonly conversationId: string | undefined;
   readonly origin: InboxOrigin | undefined;
 }

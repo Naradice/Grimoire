@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use crate::provider_session::{LiveSession, ProviderSession};
+use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -86,10 +87,12 @@ impl ProviderAdapter for SdkWorkerAdapter {
     }
 
     /// Claude's worker keeps its session; the synthetic one runs once per run.
-    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let node = self.executable.as_ref()?;
         let spawned = process_ownership::spawn_owned_stdio_process(
-            node, &self.args, self.working_dir.as_deref(),
+            node,
+            &self.args,
+            project.map(|project| project.working_dir.as_path()).or(self.working_dir.as_deref()),
         );
         Some(spawned.map(|process| Arc::new(ProviderSession::new(process.control, process.stdin, process.stdout)) as Arc<dyn LiveSession>))
     }
@@ -107,7 +110,7 @@ impl ProviderAdapter for SdkWorkerAdapter {
         };
 
         let spawned = match process_ownership::spawn_owned_stdio_process(
-            &exe, &self.args, self.working_dir.as_deref(),
+            &exe, &self.args, request.working_dir(self.working_dir.as_deref()),
         ) {
             Ok(proc) => proc,
             Err(err) => {

@@ -10,6 +10,7 @@ mod migration;
 #[cfg(windows)]
 mod process_descendants;
 mod process_ownership;
+mod project_launch;
 mod profiles;
 mod profiles_http;
 mod provider;

@@ -464,6 +464,17 @@ export interface CoreStartRunInput {
   prompt: string;
   resumeSessionId?: string;
   permissionMode?: CorePermissionMode;
+  project?: CoreRunProject;
+}
+
+/** Where a project's run works. Folders are relative to the folder Core serves. */
+export interface CoreRunProject {
+  workingFolder: string;
+  additionalFolders?: string[];
+  /** Permission rules of the vault root, which a run in a folder would not read. */
+  deny?: string[];
+  ask?: string[];
+  rootMarker?: string;
 }
 
 export interface CoreSpawnChildOptions {
@@ -774,6 +785,9 @@ export class CoreHttpClient {
     };
     if (input.model !== undefined) {
       payload.model = input.model;
+    }
+    if (input.project !== undefined) {
+      payload.project = input.project;
     }
     if (input.reasoning !== undefined) {
       payload.reasoning = input.reasoning;

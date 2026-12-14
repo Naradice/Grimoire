@@ -1,6 +1,7 @@
 use crate::provider_session::{LiveSession, SyntheticSessionAdapter};
 use std::io;
 use crate::database_path;
+use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::OwnedProcessControl;
 use crate::provider_acp::AcpAdapter;
 use crate::provider_app_server::AppServerAdapter;
@@ -9,7 +10,7 @@ use crate::provider_sdk_worker::SdkWorkerAdapter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -122,6 +123,15 @@ pub(crate) struct ProviderRunRequest {
     pub model: Option<String>,
     /// A reasoning level for this thread; `None` leaves the CLI's own default.
     pub reasoning: Option<String>,
+    /// The project folder this run works in; `None` for the adapter's own.
+    pub project: Option<ProjectLaunch>,
+}
+
+impl ProviderRunRequest {
+    /// Where the run works, given where the adapter works otherwise.
+    pub(crate) fn working_dir<'a>(&'a self, default: Option<&'a Path>) -> Option<&'a Path> {
+        self.project.as_ref().map(|project| project.working_dir.as_path()).or(default)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -223,7 +233,7 @@ pub(crate) trait ProviderAdapter: Send + Sync {
     fn capabilities(&self) -> &ProviderCapabilities;
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink);
     /// A process that takes several turns. `None` for one process per run.
-    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, _project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         None
     }
 }
@@ -467,6 +477,7 @@ impl ProviderRunRequest {
             mcp_servers: Vec::new(),
             model: None,
             reasoning: None,
+            project: None,
         }
     }
 }
