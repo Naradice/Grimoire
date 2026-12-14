@@ -1,6 +1,8 @@
 # Questions asked while Obsidian is closed
 
-Status: steps 1 to 3 are implemented. Step 4, against a real wordstation, is not done.
+Status: steps 1 to 3 are implemented. On 2026-12-14 a Codex thread in the
+development vault asked with Obsidian closed, against a real test wordstation,
+and got the answer after reopening. The everyday copy is not updated.
 
 ## Problem
 
