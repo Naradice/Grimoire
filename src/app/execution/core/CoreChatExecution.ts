@@ -401,12 +401,16 @@ export class CoreChatExecution {
           openInVault: open.length,
         },
       );
+      // Which server takes the tools decides whether they work with Obsidian closed.
+      plugin.recordDebugLog({
+        data: { reason: !wanted ? 'not-wanted' : servesTools ? 'core' : 'no-tool-script' },
+        event: 'inbox.described',
+        level: 'debug',
+        scope: 'core',
+      });
       return wanted && servesTools;
     } catch (error) {
-      // A Core without a wordstation, or from before this route, has nothing to take.
-      if (!(error instanceof CoreHttpError && (error.status === 404 || error.status === 503))) {
-        plugin.recordDebugLog({ error, event: 'inbox.describeFailed', level: 'warn', scope: 'core' });
-      }
+      plugin.recordDebugLog({ error, event: 'inbox.describeFailed', level: 'warn', scope: 'core' });
       return false;
     }
   }
