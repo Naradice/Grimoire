@@ -201,6 +201,7 @@ export class GeminiExecutionRequests {
     const capabilityFingerprint = request.capabilities ? [
       Boolean(request.capabilities.threadSpawner),
       Boolean(request.capabilities.threadCloser),
+      Boolean(request.capabilities.threadSender),
       Boolean(request.capabilities.humanAsker),
       Boolean(request.capabilities.childInboxReader),
       // Only when not known to be trusted, so a trusted folder keeps the
@@ -381,6 +382,11 @@ function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities, trustUnknow
     parts.push(
       '- `start_thread`: Use this tool to start a background child chat thread. '
       + 'Do NOT implement this tool; invoke it with `role` (vault note path) and `message`.',
+    );
+  }
+  if (capabilities.threadSender) {
+    parts.push(
+      '- `send_to_thread`: Use this tool to send a follow-up to a child thread you started that has finished its turn.',
     );
   }
   if (capabilities.threadCloser) {

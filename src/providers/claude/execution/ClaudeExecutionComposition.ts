@@ -66,6 +66,7 @@ import { getVaultPath } from '@/utils/path';
 
 import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
 import type { ThreadCloser } from '../../../core/threads/threadClose';
+import type { ThreadSender } from '../../../core/threads/threadSend';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import { t } from '../../../i18n/i18n';
 import { isRecord } from '../../../utils/records';
@@ -742,15 +743,21 @@ function threadSpawnerFor(
     interactionCallbacks(): {
       readonly threadSpawner?: () => ThreadSpawner | null;
       readonly threadCloser?: () => ThreadCloser | null;
+      readonly threadSender?: () => ThreadSender | null;
     };
   } | undefined,
-): { threadSpawner?: ThreadSpawner; threadCloser?: ThreadCloser } {
+): { threadSpawner?: ThreadSpawner; threadCloser?: ThreadCloser; threadSender?: ThreadSender } {
   const callbacks = adapter?.interactionCallbacks();
   const spawner = callbacks?.threadSpawner?.();
   if (!spawner) return {};
-  // Closing goes with starting: a thread that cannot start others has none to close.
+  // Closing and writing go with starting: a thread that cannot start others has no children.
   const closer = callbacks?.threadCloser?.();
-  return closer ? { threadSpawner: spawner, threadCloser: closer } : { threadSpawner: spawner };
+  const sender = callbacks?.threadSender?.();
+  return {
+    threadSpawner: spawner,
+    ...(closer ? { threadCloser: closer } : {}),
+    ...(sender ? { threadSender: sender } : {}),
+  };
 }
 
 function inboxToolsFor(

@@ -158,6 +158,7 @@ export class AntigravityAcpRequests {
     const capabilityFingerprint = request.capabilities ? [
       Boolean(request.capabilities.threadSpawner),
       Boolean(request.capabilities.threadCloser),
+      Boolean(request.capabilities.threadSender),
       Boolean(request.capabilities.humanAsker),
       Boolean(request.capabilities.childInboxReader),
       ...(toolsUnavailable ? ['unavailable'] : []),
@@ -317,6 +318,11 @@ function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities): string {
     parts.push(
       '- `start_thread`: Use this tool to start a background child chat thread. '
       + 'Do NOT implement this tool; invoke it with `role` (vault note path) and `message`.',
+    );
+  }
+  if (capabilities.threadSender) {
+    parts.push(
+      '- `send_to_thread`: Use this tool to send a follow-up to a child thread you started that has finished its turn.',
     );
   }
   if (capabilities.threadCloser) {

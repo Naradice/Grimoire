@@ -24,6 +24,7 @@ import type {
   PreparedChatTurn,
 } from '@/core/runtime/types';
 import type { ThreadCloser } from '@/core/threads/threadClose';
+import type { ThreadSender } from '@/core/threads/threadSend';
 import type { ThreadSpawner } from '@/core/threads/threadSpawn';
 import type { ChatMessage } from '@/core/types';
 import {
@@ -769,6 +770,7 @@ function grimoireToolCapabilitiesFor(
     interactionCallbacks(): {
       readonly threadSpawner?: () => ThreadSpawner | null;
       readonly threadCloser?: () => ThreadCloser | null;
+      readonly threadSender?: () => ThreadSender | null;
       readonly humanAsker?: () => HumanAsker | null;
       readonly childInboxReader?: () => ChildInboxReader | null;
     };
@@ -776,12 +778,14 @@ function grimoireToolCapabilitiesFor(
 ): GrimoireToolCapabilities | undefined {
   const spawner = adapter?.interactionCallbacks().threadSpawner?.();
   const closer = adapter?.interactionCallbacks().threadCloser?.();
+  const sender = adapter?.interactionCallbacks().threadSender?.();
   const asker = adapter?.interactionCallbacks().humanAsker?.();
   const reader = adapter?.interactionCallbacks().childInboxReader?.();
-  if (!spawner && !closer && !asker && !reader) return undefined;
+  if (!spawner && !closer && !sender && !asker && !reader) return undefined;
   return {
     ...(spawner ? { threadSpawner: spawner } : {}),
     ...(closer ? { threadCloser: closer } : {}),
+    ...(sender ? { threadSender: sender } : {}),
     ...(asker ? { humanAsker: asker } : {}),
     ...(reader ? { childInboxReader: reader } : {}),
   };

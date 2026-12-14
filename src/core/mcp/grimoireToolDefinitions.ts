@@ -5,11 +5,13 @@ import type {
   HumanAsker,
 } from '../inbox/askHuman';
 import type { ThreadCloser } from '../threads/threadClose';
+import type { ThreadSender } from '../threads/threadSend';
 import type { ThreadSpawner } from '../threads/threadSpawn';
 
 export const GRIMOIRE_TOOL_SERVER_NAME = 'grimoire';
 export const START_THREAD_TOOL_NAME = 'start_thread';
 export const CLOSE_THREAD_TOOL_NAME = 'close_thread';
+export const SEND_TO_THREAD_TOOL_NAME = 'send_to_thread';
 export const ASK_HUMAN_TOOL_NAME = 'ask_human';
 export const WITHDRAW_HUMAN_REQUEST_TOOL_NAME = 'withdraw_human_request';
 export const CLARIFY_HUMAN_REQUEST_TOOL_NAME = 'clarify_human_request';
@@ -18,6 +20,7 @@ export const INBOX_STATUS_TOOL_NAME = 'inbox_status';
 export interface GrimoireToolCapabilities {
   readonly threadSpawner?: ThreadSpawner;
   readonly threadCloser?: ThreadCloser;
+  readonly threadSender?: ThreadSender;
   readonly humanAsker?: HumanAsker;
   readonly childInboxReader?: ChildInboxReader;
 }
@@ -228,6 +231,28 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
   },
 };
 
+export const SEND_TO_THREAD_DEFINITION: McpToolDefinition = {
+  name: SEND_TO_THREAD_TOOL_NAME,
+  description:
+    'Send a follow-up to a thread you started that has finished its turn, for example what a '
+    + 'review found. It keeps its conversation. The call returns at once; you are told when it '
+    + 'finishes. A thread that is working or closed is not written to.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      thread: {
+        type: 'string',
+        description: 'The id start_thread returned, or the thread title.',
+      },
+      message: {
+        type: 'string',
+        description: 'What to tell the thread.',
+      },
+    },
+    required: ['thread', 'message'],
+  },
+};
+
 export const CLOSE_THREAD_DEFINITION: McpToolDefinition = {
   name: CLOSE_THREAD_TOOL_NAME,
   description:
@@ -250,6 +275,9 @@ export function getGrimoireToolDefinitions(capabilities: GrimoireToolCapabilitie
   const tools: McpToolDefinition[] = [];
   if (capabilities.threadSpawner) {
     tools.push(START_THREAD_DEFINITION);
+  }
+  if (capabilities.threadSender) {
+    tools.push(SEND_TO_THREAD_DEFINITION);
   }
   if (capabilities.threadCloser) {
     tools.push(CLOSE_THREAD_DEFINITION);
@@ -292,6 +320,17 @@ export async function executeGrimoireTool(
       });
       return outcome.ok
         ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`)
+        : errorResult(outcome.message);
+    }
+    case SEND_TO_THREAD_TOOL_NAME: {
+      if (!capabilities.threadSender) {
+        return errorResult('The send_to_thread tool is not available in this conversation.');
+      }
+      const thread = typeof args.thread === 'string' ? args.thread : '';
+      const message = typeof args.message === 'string' ? args.message : '';
+      const outcome = await capabilities.threadSender({ thread, message });
+      return outcome.ok
+        ? textResult(`Sent to "${outcome.title}". It is working in its own tab.`)
         : errorResult(outcome.message);
     }
     case CLOSE_THREAD_TOOL_NAME: {

@@ -1,0 +1,135 @@
+import { sendToChildThread } from '@/features/chat/roles/sendToChildThread';
+import { resetSpawnBudget } from '@/features/chat/roles/spawnChildThread';
+
+jest.mock('@/features/chat/tabs/Tab', () => ({
+  getTabTitle: (tab: { title?: string }) => tab.title ?? '',
+}));
+
+const PM_NOTE = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 1\nspawn_budget: 2\n---\n# PM';
+
+let pmNote = PM_NOTE;
+
+beforeEach(() => {
+  pmNote = PM_NOTE;
+  resetSpawnBudget('conv-parent');
+});
+
+function childTab(id: string, title: string, overrides: { bound?: boolean; streaming?: boolean } = {}) {
+  const conversationId = `conv-${id}`;
+  const state = {
+    currentConversationId: overrides.bound === false ? null as string | null : conversationId,
+    isStreaming: overrides.streaming === true,
+    isSwitchingConversation: false,
+    isCreatingConversation: false,
+    queue: { size: 0 },
+  };
+  const sendMessage = jest.fn(async (_options: { content: string }) => {
+    state.isStreaming = true;
+  });
+  const switchTo = jest.fn(async (next: string) => { state.currentConversationId = next; });
+  return {
+    id: `tab-${id}`,
+    title,
+    conversationId,
+    state,
+    role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
+    controllers: { inputController: { sendMessage }, conversationController: { switchTo } },
+    sendMessage,
+    switchTo,
+  };
+}
+
+function setup(children = [childTab('dev', 'T-001')]) {
+  const parent = {
+    id: 'tab-parent',
+    conversationId: 'conv-parent',
+    role: { notePath: 'Roles/PM.md' },
+    state: { currentConversationId: 'conv-parent', isStreaming: true },
+  };
+  const stranger = { ...childTab('other', 'Other'), role: { notePath: 'Roles/Developer.md' } };
+  const manager = {
+    getAllTabs: () => [parent, stranger, ...children],
+    isWorkingInBackground: () => false,
+  };
+  const plugin = {
+    app: {
+      vault: {
+        getFileByPath: (path: string) => ({ path }),
+        cachedRead: async () => pmNote,
+      },
+    },
+    getAllViews: () => [{ getTabManager: () => manager }],
+  };
+  const send = (thread: string, message = 'QA failed: fix it') => (
+    sendToChildThread(plugin as never, parent as never, { thread, message })
+  );
+  return { send, stranger, child: children[0] };
+}
+
+describe('writing to a thread this one started', () => {
+  it('sends the message into the child as a notice, not as the person', async () => {
+    const { send, child } = setup();
+
+    expect(await send('conv-dev')).toEqual({ ok: true, title: 'T-001' });
+    expect(child.sendMessage).toHaveBeenCalledWith({
+      content: '[Grimoire] A follow-up from the thread that started you (an agent, not the person):\n\nQA failed: fix it',
+    });
+  });
+
+  it('loads a child that has not read its conversation before sending', async () => {
+    const { send, child } = setup([childTab('dev', 'T-001', { bound: false })]);
+
+    expect(await send('t-001')).toMatchObject({ ok: true });
+    expect(child.switchTo).toHaveBeenCalledWith('conv-dev');
+    expect(child.sendMessage).toHaveBeenCalled();
+  });
+
+  it('refuses a thread it did not start', async () => {
+    const { send, stranger } = setup();
+
+    expect(await send('Other')).toMatchObject({ ok: false, reason: 'not-yours' });
+    expect(stranger.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a child that is working', async () => {
+    const { send, child } = setup([childTab('dev', 'T-001', { streaming: true })]);
+
+    expect(await send('conv-dev')).toMatchObject({ ok: false, reason: 'working' });
+    expect(child.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('sends once when asked twice at the same time', async () => {
+    const { send, child } = setup();
+
+    const outcomes = await Promise.all([send('conv-dev'), send('conv-dev')]);
+
+    expect(outcomes.filter(outcome => outcome.ok)).toHaveLength(1);
+    expect(child.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds to the role limit on threads working at once', async () => {
+    const second = childTab('dev2', 'T-002');
+    const { send } = setup([childTab('dev', 'T-001', { streaming: true }), second]);
+
+    expect(await send('conv-dev2')).toMatchObject({ ok: false, reason: 'limit' });
+    expect(second.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('spends the spawn budget', async () => {
+    const { send, child } = setup();
+
+    for (let i = 0; i < 2; i++) {
+      expect(await send('conv-dev')).toMatchObject({ ok: true });
+      child.state.isStreaming = false;
+    }
+
+    expect(await send('conv-dev')).toMatchObject({ ok: false, reason: 'budget' });
+  });
+
+  it('refuses once the parent role no longer allows the child role', async () => {
+    pmNote = '# PM';
+    const { send } = setup();
+
+    expect(await send('conv-dev')).toMatchObject({ ok: false, reason: 'not-allowed' });
+  });
+});

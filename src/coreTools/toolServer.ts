@@ -113,6 +113,7 @@ function capabilitiesOf(
   const elsewhere = () => Promise.reject(new Error('This tool runs in the plugin.'));
   return {
     ...(offered('start_thread') ? { threadSpawner: elsewhere } : {}),
+    ...(offered('send_to_thread') ? { threadSender: elsewhere } : {}),
     ...(offered('close_thread') ? { threadCloser: elsewhere } : {}),
     ...(offered(ASK_HUMAN_TOOL_NAME) ? { humanAsker: askerFor(context, environment, onQueued) } : {}),
     ...(offered('inbox_status') ? { childInboxReader: elsewhere } : {}),

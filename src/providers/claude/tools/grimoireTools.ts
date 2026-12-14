@@ -3,6 +3,7 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 
 import type { ChildInboxReader, HumanAsker } from '../../../core/inbox/askHuman';
 import type { ThreadCloser } from '../../../core/threads/threadClose';
+import type { ThreadSender } from '../../../core/threads/threadSend';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import {
   ASK_HUMAN_TOOL,
@@ -17,6 +18,8 @@ import {
 import {
   CLOSE_THREAD_TOOL,
   closeThreadTool,
+  SEND_TO_THREAD_TOOL,
+  sendToThreadTool,
   START_THREAD_TOOL,
   startThreadTool,
   THREAD_TOOL_SERVER_NAME,
@@ -26,6 +29,7 @@ import {
 export interface GrimoireToolCapabilities {
   readonly threadSpawner?: ThreadSpawner;
   readonly threadCloser?: ThreadCloser;
+  readonly threadSender?: ThreadSender;
   readonly humanAsker?: HumanAsker;
   readonly childInboxReader?: ChildInboxReader;
 }
@@ -40,6 +44,7 @@ export function createGrimoireToolServer(
 ): McpSdkServerConfigWithInstance | null {
   const tools = [
     ...(capabilities.threadSpawner ? [startThreadTool(capabilities.threadSpawner)] : []),
+    ...(capabilities.threadSender ? [sendToThreadTool(capabilities.threadSender)] : []),
     ...(capabilities.threadCloser ? [closeThreadTool(capabilities.threadCloser)] : []),
     ...(capabilities.humanAsker
       ? [
@@ -64,6 +69,7 @@ export function createGrimoireToolServer(
 export function grimoireAllowedTools(capabilities: GrimoireToolCapabilities): string[] {
   return [
     ...(capabilities.threadSpawner ? [START_THREAD_TOOL] : []),
+    ...(capabilities.threadSender ? [SEND_TO_THREAD_TOOL] : []),
     ...(capabilities.threadCloser ? [CLOSE_THREAD_TOOL] : []),
     ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL, CLARIFY_HUMAN_REQUEST_TOOL] : []),
     ...(capabilities.childInboxReader ? [INBOX_STATUS_TOOL] : []),
