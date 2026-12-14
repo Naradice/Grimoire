@@ -23,6 +23,7 @@ import {
   type CoreInboxQuestion,
   type CoreMcpServer,
   type CorePermissionMode,
+  type CoreRunProject,
 } from './CoreHttpClient';
 
 /** What one chat turn asks Core to run. Resolved from the opaque request reference. */
@@ -32,6 +33,7 @@ export interface CoreTurn {
   readonly mcpServers?: CoreMcpServer[];
   readonly model?: string;
   readonly reasoning?: string;
+  readonly project?: CoreRunProject;
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
@@ -310,6 +312,7 @@ class CoreRun implements ExecutionRun {
         mcpServers: turn.mcpServers,
         model: turn.model,
         ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+        ...(turn.project ? { project: turn.project } : {}),
       };
       for (;;) {
         try {

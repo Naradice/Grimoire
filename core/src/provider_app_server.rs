@@ -1,5 +1,6 @@
 use crate::provider_codex_session::{CodexSession, SYNTHETIC_CODEX_SESSION_ARG};
 use crate::provider_session::LiveSession;
+use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -96,12 +97,16 @@ impl ProviderAdapter for AppServerAdapter {
         &self.capabilities
     }
 
-    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         if !self.capabilities.supports_background_tasks {
             return None;
         }
         let opened = self.resolve_executable().and_then(|exe| {
-            CodexSession::open(&exe, &self.args, self.working_dir.clone())
+            CodexSession::open(
+                &exe,
+                &self.args,
+                project.map(|project| project.working_dir.clone()).or_else(|| self.working_dir.clone()),
+            )
         });
         Some(opened.map(|session| Arc::new(session) as Arc<dyn LiveSession>))
     }
@@ -120,7 +125,7 @@ impl ProviderAdapter for AppServerAdapter {
 
         // Per-run Job Object owns only this child App Server process tree, never non-owned shared daemons.
         let spawned = match process_ownership::spawn_owned_stdio_process(
-            &exe, &self.args, self.working_dir.as_deref(),
+            &exe, &self.args, request.working_dir(self.working_dir.as_deref()),
         ) {
             Ok(proc) => proc,
             Err(err) => {
@@ -138,7 +143,7 @@ impl ProviderAdapter for AppServerAdapter {
         let mut writer = spawned.stdin;
         let mut reader = BufReader::new(spawned.stdout);
 
-        let result = match &self.working_dir {
+        let result = match request.working_dir(self.working_dir.as_deref()) {
             Some(cwd) => run_codex_session(&request, cwd, &mut writer, &mut reader, sink),
             None => run_app_server_session(&request, &mut writer, &mut reader, sink),
         };
@@ -294,6 +299,7 @@ pub(crate) fn codex_thread_request(
         PermissionMode::ApprovalRequired => ("workspace-write", "untrusted"),
         PermissionMode::FullAccess => ("danger-full-access", "never"),
     };
+    let cwd = request.working_dir(cwd);
     let mut params = json!({ "cwd": cwd, "sandbox": sandbox, "approvalPolicy": approval_policy });
     if let Some(model) = &request.model {
         params["model"] = json!(model);
@@ -313,6 +319,10 @@ pub(crate) fn codex_thread_request(
             })
             .collect();
         params["config"] = json!({ "mcp_servers": servers });
+    }
+    // The root's own instructions are still found from a folder below it.
+    if let Some(marker) = request.project.as_ref().and_then(|project| project.root_marker.as_deref()) {
+        params["config"]["project_root_markers"] = json!([marker]);
     }
     let method = if let Some(session) = &request.resume_session_id {
         params["threadId"] = json!(session);
@@ -913,6 +923,25 @@ mod tests {
     use super::*;
     use crate::provider::NeverAsked;
     use crate::provider::McpServer;
+
+    #[test]
+    fn a_project_run_works_in_its_folder_and_still_finds_the_root() {
+        let folder = PathBuf::from("vault").join("Development");
+        let request = ProviderRunRequest {
+            project: Some(ProjectLaunch {
+                root: PathBuf::from("vault"),
+                working_dir: folder.clone(),
+                additional_dirs: Vec::new(),
+                deny: Vec::new(),
+                ask: Vec::new(),
+                root_marker: Some(".obsidian".to_owned()),
+            }),
+            ..ProviderRunRequest::full_access()
+        };
+        let (_, params) = codex_thread_request(&request, Some(Path::new("vault")));
+        assert_eq!(params["cwd"], json!(folder));
+        assert_eq!(params["config"]["project_root_markers"], json!([".obsidian"]));
+    }
 
     #[test]
     fn codex_is_told_to_run_grimoires_own_tools_without_approval() {

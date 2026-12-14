@@ -1,5 +1,6 @@
 use crate::provider_acp_session::{AcpSession, SYNTHETIC_ACP_SESSION_ARG, Silences};
 use crate::provider_session::LiveSession;
+use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
 use crate::provider::{
     Decision, DecisionOption, FailureKind, PermissionMode, ProtocolFamily, ProviderAdapter, ProviderCapabilities,
@@ -104,7 +105,7 @@ impl ProviderAdapter for AcpAdapter {
         &self.capabilities
     }
 
-    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         if !self.capabilities.supports_background_tasks {
             return None;
         }
@@ -119,7 +120,12 @@ impl ProviderAdapter for AcpAdapter {
             }
         };
         let opened = self.resolve_executable().and_then(|exe| {
-            AcpSession::open(&exe, &self.args, self.working_dir.clone(), silences)
+            AcpSession::open(
+                &exe,
+                &self.args,
+                project.map(|project| project.working_dir.clone()).or_else(|| self.working_dir.clone()),
+                silences,
+            )
         });
         Some(opened.map(|session| Arc::new(session) as Arc<dyn LiveSession>))
     }
@@ -139,7 +145,7 @@ impl ProviderAdapter for AcpAdapter {
         let spawned = match process_ownership::spawn_owned_stdio_process(
             &exe,
             &self.args,
-            self.working_dir.as_deref(),
+            request.working_dir(self.working_dir.as_deref()),
         ) {
             Ok(proc) => proc,
             Err(err) => {
@@ -159,7 +165,7 @@ impl ProviderAdapter for AcpAdapter {
 
         let result = run_acp_session(
             &request,
-            self.working_dir.as_deref(),
+            request.working_dir(self.working_dir.as_deref()),
             self.is_real_cli(),
             &mut writer,
             &mut reader,

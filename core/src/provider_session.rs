@@ -6,6 +6,7 @@
 //! its own `turn_complete`. A process that answers the end of a task reports that
 //! end inside the woken turn, not before it.
 
+use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::{self, OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::provider_sdk_worker::{self, WorkerError};
 use crate::provider::{
@@ -321,7 +322,7 @@ impl LiveSession for ProviderSession {
                 return Ok(None);
             }
             *lock(&self.permission_mode) = request.permission_mode;
-            self.send(&json!({
+            let mut frame = json!({
                 "type": "turn",
                 "turnId": request.run_id,
                 "threadId": request.thread_id,
@@ -336,7 +337,11 @@ impl LiveSession for ProviderSession {
                         "args": server.args, "env": server.env,
                     })))
                     .collect::<serde_json::Map<String, Value>>(),
-            }))?;
+            });
+            if let Some(project) = &request.project {
+                project.add_to_frame(&mut frame);
+            }
+            self.send(&frame)?;
             turns.sent = Some(request.run_id.clone());
         }
         let outcome = loop {
@@ -476,7 +481,7 @@ impl ProviderAdapter for SyntheticSessionAdapter {
         &self.capabilities
     }
 
-    fn open_session(&self) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, _project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let spawned = env::current_exe().and_then(|exe| {
             process_ownership::spawn_owned_stdio_process(&exe, &[SYNTHETIC_SESSION_ARG.to_owned()], None)
         });

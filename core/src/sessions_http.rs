@@ -175,7 +175,7 @@ pub(crate) fn run_turn(
     };
     let session = match state.sessions.get(session_id) {
         Some(session) => session,
-        None => match adapter.open_session() {
+        None => match adapter.open_session(request.project.as_ref()) {
             Some(Ok(session)) => {
                 state.sessions.insert(session_id, session.clone());
                 listen(host());

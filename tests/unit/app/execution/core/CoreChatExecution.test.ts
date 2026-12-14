@@ -1,5 +1,9 @@
 import '@/providers';
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
 import { CoreChatExecution, type CoreWokenAnswer, type CoreWorkingRun } from '@/app/execution/core/CoreChatExecution';
@@ -112,6 +116,73 @@ describe('chat over Grimoire Core', () => {
     expect(core.started[0][1]).toMatchObject({ permissionMode: 'full_access' });
     await runtime.cleanup();
     await host.dispose();
+  });
+
+  describe('in a project', () => {
+    let vault: string;
+    const plugin = () => ({
+      app: { vault: { adapter: { basePath: vault }, configDir: '.obsidian' } },
+      settings: {
+        permissionMode: 'normal',
+        contextEngine: {
+          projectWorkspaces: [{
+            id: 'p1', name: '', workingFolder: 'Development/finance', vaultFolders: ['Development/policy'],
+          }],
+        },
+      },
+    });
+
+    beforeEach(() => {
+      vault = mkdtempSync(path.join(tmpdir(), 'grimoire-core-'));
+      for (const folder of ['.claude', 'Development/finance', 'Development/policy']) {
+        mkdirSync(path.join(vault, folder), { recursive: true });
+      }
+      writeFileSync(path.join(vault, '.claude', 'settings.json'), JSON.stringify({
+        permissions: { deny: ['Read(./secret.md)'], ask: ['Bash(git push:*)'] },
+      }));
+    });
+    afterEach(() => rmSync(vault, { recursive: true, force: true }));
+
+    const run = async (projectId?: string) => {
+      const core = fakeCore();
+      const { host, runtime } = await createRuntime(core.client, 'normal', plugin());
+      runtime.installInteractions({ approval: async () => ({ type: 'select-option', value: 'allow' }) });
+      const chunks = await collect(runtime.query(
+        runtime.prepareTurn({ text: 'hello' }), [], projectId ? { projectId } : {},
+      ));
+      await runtime.cleanup();
+      await host.dispose();
+      return { started: core.started, chunks };
+    };
+
+    it('tells Core the project folder and what the vault root forbids', async () => {
+      const { started } = await run('p1');
+
+      expect(started[0][1].project).toEqual({
+        workingFolder: 'Development/finance',
+        additionalFolders: ['Development/policy'],
+        deny: [expect.stringMatching(/secret\.md\)$/)],
+        ask: ['Bash(git push:*)'],
+        rootMarker: '.obsidian',
+      });
+    });
+
+    it('sends no project for a chat that is in none', async () => {
+      const { started } = await run();
+
+      expect(started[0][1]).not.toHaveProperty('project');
+    });
+
+    it('does not run at the vault root when the folder is gone', async () => {
+      rmSync(path.join(vault, 'Development', 'finance'), { recursive: true });
+
+      const { started, chunks } = await run('p1');
+
+      expect(started).toEqual([]);
+      expect(chunks).toContainEqual(expect.objectContaining({
+        type: 'error', content: expect.stringContaining('Development/finance'),
+      }));
+    });
   });
 
   it('fails the turn when Core refuses it, with no local fallback', async () => {

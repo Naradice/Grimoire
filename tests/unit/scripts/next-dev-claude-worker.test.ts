@@ -25,7 +25,9 @@ const FAKE_SDK = dataUrl(`
         const said = message.message.content;
         if (message.shouldQuery === false) { notes.push(said); result({ result: '' }); continue; }
         const mine = { user_message_uuid: message.uuid };
-        if (said === 'tool') {
+        if (said === 'options') {
+          text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories }), mine);
+        } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
         } else if (said === 'task') {
@@ -102,6 +104,19 @@ const said = (frames: Frame[]) => frames.filter(frame => frame.type === 'delta')
 
 describe('next dev Claude worker', () => {
   jest.setTimeout(20_000);
+
+  it('starts Claude with the vault rules and folders of a project turn', async () => {
+    const worker = startWorker();
+    const permissionRules = { deny: ['Read(//v/secret.md)'], ask: ['Bash(git push:*)'] };
+    worker.send({
+      type: 'turn', turnId: 'r1', prompt: 'options', permissionMode: 'workspace_write',
+      vaultRoot: 'C:/v', additionalDirectories: ['C:/v/policy'], permissionRules,
+    });
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string)).toEqual({
+      settings: { permissions: permissionRules }, dirs: ['C:/v/policy'],
+    });
+    await worker.close();
+  });
 
   it('runs tools without asking Core only under full access', async () => {
     const unasked = startWorker();
