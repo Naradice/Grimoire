@@ -452,6 +452,7 @@ export interface CoreGrimoireThread {
 export interface CoreStartRunInput {
   mcpServers?: CoreMcpServer[];
   model?: string;
+  reasoning?: string;
   operationId: string;
   providerId?: string;
   roleId?: string;
@@ -773,6 +774,9 @@ export class CoreHttpClient {
     };
     if (input.model !== undefined) {
       payload.model = input.model;
+    }
+    if (input.reasoning !== undefined) {
+      payload.reasoning = input.reasoning;
     }
     if (input.mcpServers?.length) {
       payload.mcpServers = input.mcpServers;

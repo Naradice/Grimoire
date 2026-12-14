@@ -349,6 +349,9 @@ fn run_codex_session(
     if let Some(model) = &request.model {
         turn["model"] = json!(model);
     }
+    if let Some(reasoning) = &request.reasoning {
+        turn["effort"] = json!(reasoning);
+    }
     send_rpc_line(writer, &json!({ "id": 3, "method": "turn/start", "params": turn }), sink)?;
     let mut output = String::new();
     // File change approvals name only an item, so keep what each item would change.

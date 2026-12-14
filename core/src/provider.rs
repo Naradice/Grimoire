@@ -120,6 +120,8 @@ pub(crate) struct ProviderRunRequest {
     pub mcp_servers: Vec<McpServer>,
     /// The model the person picked; `None` leaves the CLI's own default.
     pub model: Option<String>,
+    /// A reasoning level for this thread; `None` leaves the CLI's own default.
+    pub reasoning: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -464,6 +466,7 @@ impl ProviderRunRequest {
             permission_mode: PermissionMode::FullAccess,
             mcp_servers: Vec::new(),
             model: None,
+            reasoning: None,
         }
     }
 }

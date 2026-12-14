@@ -172,6 +172,10 @@ export class ApplicationRuntime {
 
   private readonly coreChat = new Map<ProviderId, CoreChatExecution>();
 
+  runsOnCore(providerId: ProviderId): boolean {
+    return this.coreChat.has(providerId);
+  }
+
   constructor(private readonly options: ApplicationRuntimeOptions) {
     const { plugin } = options;
     this.kernel = new ExecutionKernelHost({

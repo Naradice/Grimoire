@@ -45,6 +45,8 @@ export interface ThreadSpawnArgs {
   readonly provider?: string;
   /** Model of that provider. Left out, the one a new chat of it starts with. */
   readonly model?: string;
+  /** Reasoning level of that model. Left out, the CLI's own default. */
+  readonly reasoning?: string;
 }
 
 export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'unavailable';

@@ -96,11 +96,11 @@ describe('grimoireToolDefinitions', () => {
       await executeGrimoireTool(
         { threadSpawner: spawner },
         START_THREAD_TOOL_NAME,
-        { role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x' },
+        { role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x', reasoning: 'high' },
       );
 
       expect(spawner).toHaveBeenCalledWith({
-        role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x',
+        role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x', reasoning: 'high',
       });
     });
 

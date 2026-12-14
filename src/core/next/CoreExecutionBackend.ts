@@ -31,6 +31,7 @@ export interface CoreTurn {
   readonly permissionMode: CorePermissionMode;
   readonly mcpServers?: CoreMcpServer[];
   readonly model?: string;
+  readonly reasoning?: string;
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
@@ -308,6 +309,7 @@ class CoreRun implements ExecutionRun {
         prompt: turn.prompt,
         mcpServers: turn.mcpServers,
         model: turn.model,
+        ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
       };
       for (;;) {
         try {

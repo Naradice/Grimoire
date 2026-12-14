@@ -156,6 +156,8 @@ export interface TabCreateOptions {
   draftSettings?: Record<string, unknown> | null;
   /** The draft is this tab's alone and is not saved as the person's choice. */
   keepSavedSettings?: boolean;
+  /** Reasoning level of this thread alone, as the thread that started it asked. */
+  reasoning?: string;
   /** Restored tab-scoped orchestrator mode for blank tabs. */
   orchestratorMode?: boolean;
   /** Restored role for blank tabs. */
@@ -174,6 +176,11 @@ export interface TabCreateOptions {
 
 
 
+
+function getPinnedReasoning(tab: TabData, plugin: GrimoirePlugin): string | undefined {
+  return tab.reasoning
+    ?? (tab.conversationId ? plugin.getConversationSync(tab.conversationId)?.reasoning : undefined);
+}
 
 /**
  * Creates a new Tab instance with all required state.
@@ -301,6 +308,7 @@ export function createTab(options: TabCreateOptions): TabData {
       || (!isBound && options.orchestratorMode === true),
     role: conversation ? conversation.role : options.role,
     ...(options.keepSavedSettings ? { keepSavedSettings: true } : {}),
+    ...(options.reasoning ? { reasoning: options.reasoning } : {}),
   };
 
   return tab;
@@ -640,7 +648,13 @@ function initializeInputToolbar(
   const toolbarComponents = createInputToolbar(inputToolbar, {
     getChatUI: () => mixedModelChatUIProxy(),
     getCapabilities: () => getTabCapabilities(tab, plugin),
-    getSettings: () => getTabSettingsSnapshot(tab, plugin),
+    // Shown, not merged into the snapshot: a toolbar change saves the whole
+    // snapshot, and this level is the thread's alone.
+    getSettings: () => {
+      const settings = getTabSettingsSnapshot(tab, plugin);
+      const pinned = getPinnedReasoning(tab, plugin);
+      return pinned ? { ...settings, effortLevel: pinned } : settings;
+    },
     getEnvironmentVariables: () => plugin.getActiveEnvironmentVariables(),
     refreshModelOptions: () => refreshTabModelOptions(tab, plugin),
     getProviderId: () => getTabProviderId(tab, plugin),
@@ -845,6 +859,10 @@ function initializeInputToolbar(
       syncContextSummary(tab, plugin);
     },
     onEffortLevelChange: async (effort: string) => {
+      if (getPinnedReasoning(tab, plugin)) {
+        tab.reasoning = effort;
+        if (tab.conversationId) await plugin.updateConversation(tab.conversationId, { reasoning: effort });
+      }
       await updateTabProviderSettings(
         tab,
         plugin,
@@ -1570,6 +1588,7 @@ export function initializeTabControllers(
     getTabProviderId: () => getTabProviderId(tab, plugin),
     getOrchestratorMode: () => tab.orchestratorMode,
     getThreadRole: () => tab.role,
+    getPinnedReasoning: () => getPinnedReasoning(tab, plugin),
     markThreadRoleDelivered: (revision) => {
       if (tab.role) tab.role = { ...tab.role, delivered: revision };
     },

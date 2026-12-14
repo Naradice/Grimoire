@@ -217,6 +217,12 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
           'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
           + 'provider or model is refused with the list of those available.',
       },
+      reasoning: {
+        type: 'string',
+        description:
+          'Reasoning level of the model, for example "high" or "xhigh". Claude and Codex only. '
+          + 'Leave out for the default.',
+      },
     },
     required: ['role', 'message'],
   },
@@ -274,6 +280,7 @@ export async function executeGrimoireTool(
       const folder = typeof args.folder === 'string' ? args.folder : undefined;
       const provider = typeof args.provider === 'string' ? args.provider : undefined;
       const model = typeof args.model === 'string' ? args.model : undefined;
+      const reasoning = typeof args.reasoning === 'string' ? args.reasoning : undefined;
       const outcome = await capabilities.threadSpawner({
         role,
         message,
@@ -281,6 +288,7 @@ export async function executeGrimoireTool(
         ...(folder ? { folder } : {}),
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),
+        ...(reasoning ? { reasoning } : {}),
       });
       return outcome.ok
         ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`)

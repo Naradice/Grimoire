@@ -43,6 +43,10 @@ export function startThreadTool(spawn: ThreadSpawner) {
         'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
         + 'provider or model is refused with the list of those available.',
       ),
+      reasoning: z.string().optional().describe(
+        'Reasoning level of the model, for example "high" or "xhigh". Claude and Codex only. '
+        + 'Leave out for the default.',
+      ),
     },
     async (args) => {
       const outcome = await spawn({
@@ -52,6 +56,7 @@ export function startThreadTool(spawn: ThreadSpawner) {
         ...(args.folder ? { folder: args.folder } : {}),
         ...(args.provider ? { provider: args.provider } : {}),
         ...(args.model ? { model: args.model } : {}),
+        ...(args.reasoning ? { reasoning: args.reasoning } : {}),
       });
       return outcome.ok
         ? {

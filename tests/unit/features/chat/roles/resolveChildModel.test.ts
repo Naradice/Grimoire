@@ -4,7 +4,7 @@ import { providerCatalog } from '@/core/providers/ProviderCatalog';
 import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { getBlankTabModelOptions, resolveBlankTabModel } from '@/features/chat/tabs/tabSettings';
 
-function setup(workspace: Record<string, unknown> = {}) {
+function setup(workspace: Record<string, unknown> = {}, onCore = true) {
   const settings = {
     settingsProvider: 'claude',
     model: 'sonnet',
@@ -15,7 +15,8 @@ function setup(workspace: Record<string, unknown> = {}) {
     providerConfigs: { claude: { enabled: true }, codex: { enabled: true } },
     contextEngine: { projectWorkspaces: [{ id: 'project-1', ...workspace }] },
   };
-  return { plugin: { settings } as never, settings };
+  const getApplicationRuntimeOrNull = () => ({ runsOnCore: () => onCore });
+  return { plugin: { settings, getApplicationRuntimeOrNull } as never, settings };
 }
 
 function modelsOf(settings: Record<string, unknown>, providerId: string): string[] {
@@ -68,6 +69,26 @@ describe('choosing the provider and model of a child thread', () => {
     const choice = resolveChildModel(plugin, ask({ model: codexModel }));
 
     expect(choice).toMatchObject({ ok: false, message: expect.stringContaining('sonnet') });
+  });
+
+  it('pins a reasoning level of the model without saving it', () => {
+    const { plugin, settings } = setup();
+    const before = JSON.stringify(settings);
+
+    const choice = resolveChildModel(plugin, ask({ model: 'opus', reasoning: 'low' }));
+
+    expect(choice).toMatchObject({ ok: true, reasoning: 'low', draftSettings: { effortLevel: 'low' } });
+    expect(JSON.stringify(settings)).toBe(before);
+  });
+
+  it('lists the levels when the model has no such one', () => {
+    expect(resolveChildModel(setup().plugin, ask({ model: 'opus', reasoning: 'huge' })))
+      .toMatchObject({ ok: false, message: expect.stringContaining('low') });
+  });
+
+  it('refuses a reasoning level that would not reach the CLI', () => {
+    expect(resolveChildModel(setup({}, false).plugin, ask({ reasoning: 'low' })))
+      .toMatchObject({ ok: false, message: expect.stringContaining('Core') });
   });
 
   it('refuses a choice the project setting would override', () => {

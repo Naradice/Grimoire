@@ -97,6 +97,7 @@ struct StartRunRequest {
     #[serde(default)]
     mcp_servers: Vec<McpServer>,
     model: Option<String>,
+    reasoning: Option<String>,
 }
 
 async fn create_thread(
@@ -202,6 +203,15 @@ async fn start_run(
             return Err(StatusCode::BAD_REQUEST.into_response());
         }
     }
+    if let Some(ref reasoning) = req.reasoning {
+        // A level name such as `high`; it reaches CLI options and protocol fields.
+        if reasoning.is_empty()
+            || reasoning.len() > 32
+            || !reasoning.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        }
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256
@@ -240,7 +250,7 @@ async fn start_run(
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
-    let db_settings = launch_fingerprint(req.model.as_deref(), &req.mcp_servers);
+    let db_settings = launch_fingerprint(req.model.as_deref(), req.reasoning.as_deref(), &req.mcp_servers);
 
     let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
         let resolve_input = ResolveRunInput {
@@ -287,6 +297,7 @@ async fn start_run(
         permission_mode: resolved.permission_mode,
         mcp_servers: req.mcp_servers,
         model: req.model,
+        reasoning: req.reasoning,
     };
 
     std::thread::spawn(move || {
@@ -442,9 +453,13 @@ impl ProviderSink for CoreProviderSink {
 
 /// Stands for everything a session's process was started with, without keeping it:
 /// MCP environments can hold secrets.
-fn launch_fingerprint(model: Option<&str>, servers: &[McpServer]) -> String {
+fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, servers: &[McpServer]) -> String {
     let mut hasher = std::hash::DefaultHasher::new();
     model.hash(&mut hasher);
+    // Hashed only when set, so sessions started without one keep theirs.
+    if let Some(reasoning) = reasoning {
+        reasoning.hash(&mut hasher);
+    }
     for server in servers {
         (&server.name, &server.command, &server.args, &server.env).hash(&mut hasher);
     }

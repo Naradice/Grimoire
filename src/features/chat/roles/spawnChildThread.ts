@@ -121,12 +121,13 @@ export async function spawnChildThread(
   }
 
   // Asked for neither, the thread is opened as it always was.
-  const choice = args.provider?.trim() || args.model?.trim()
+  const choice = args.provider?.trim() || args.model?.trim() || args.reasoning?.trim()
     ? resolveChildModel(plugin, {
       parentProviderId: parent.providerId,
       projectId,
       ...(args.provider ? { provider: args.provider } : {}),
       ...(args.model ? { model: args.model } : {}),
+      ...(args.reasoning ? { reasoning: args.reasoning } : {}),
     })
     : null;
   if (choice && !choice.ok) return { ok: false, reason: 'unavailable', message: choice.message };
@@ -146,7 +147,9 @@ export async function spawnChildThread(
       projectId,
       providerId: choice?.providerId ?? parent.providerId,
       ...(choice
-        ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true }
+        ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true,
+          ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),
+        }
         : {}),
       role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
       ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),

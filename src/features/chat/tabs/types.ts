@@ -246,6 +246,8 @@ export interface TabData {
 
   /** The draft is this tab's alone and is not saved as the person's choice. */
   keepSavedSettings?: boolean;
+  /** Reasoning level of this thread alone, as the thread that started it asked. */
+  reasoning?: string;
 
   /**
    * Draft model selected in a blank tab (before first send).

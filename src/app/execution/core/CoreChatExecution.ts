@@ -367,7 +367,13 @@ export class CoreChatExecution {
       prompt += `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
         + `${offered.join(', ')}.`;
     }
-    return { prompt, permissionMode: turn.permissionMode, mcpServers, model: turn.model };
+    return {
+      prompt,
+      permissionMode: turn.permissionMode,
+      mcpServers,
+      model: turn.model,
+      ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+    };
   }
 
   /**
@@ -456,6 +462,7 @@ export class CoreChatExecution {
           prompt: ports.currentSessionId() ? turn.prompt : withHistory(turn.prompt, history),
           permissionMode: corePermissionMode(plugin, providerId),
           model: coreModel(plugin, providerId, queryOptions?.model),
+          reasoning: queryOptions?.reasoning,
           mentions: turn.mcpMentions,
           capabilities: toolCapabilities(adapter),
           scopeKey: conversation?.id ?? tabId,
@@ -520,6 +527,7 @@ interface PendingTurn {
   readonly prompt: string;
   readonly permissionMode: CorePermissionMode;
   readonly model: string | undefined;
+  readonly reasoning: string | undefined;
   readonly mentions: Set<string>;
   readonly capabilities: GrimoireToolCapabilities | undefined;
   readonly scopeKey: string;
