@@ -82,10 +82,12 @@ acknowledgement. It is never logged.
 The plugin reads the mailbox on load and while it follows Core. For each
 operation it applies it to the `InboxBackend`, then acknowledges it.
 
-- The item id is chosen by the script and kept by the inbox, so the id the agent
-  was told stays valid and a repeated import changes nothing. `InboxBackend`
-  needs a way to register with a given id; `WordstationInboxStore` needs that id
-  in its idempotency key.
+- The script gives each question an id, and the agent is told that id. The
+  local store keeps it, so a repeated import changes nothing. `InboxBackend`
+  needs a way to register with a given id.
+- The wordstation server assigns its own item ids. There the mailbox id is the
+  registration's idempotency key, and Core keeps the pair of ids so a later
+  `withdraw` or `clarify` naming the mailbox id reaches the right item.
 - `createdAt` is the time of the deposit, not of the import.
 - The limits are checked against a snapshot. The person may have answered since;
   an import is never refused for a limit the script already passed.
@@ -123,7 +125,7 @@ are what it would send, so nothing above has to be undone.
 
 ## Open questions
 
-- Whether the wordstation server accepts a caller's idempotency key long enough
-  to cover a mailbox that waited for days.
+- How long the wordstation server remembers an idempotency key: a mailbox may
+  have waited for days.
 - Where the script is built to, so that the everyday copy of Core and its script
   are updated together.
