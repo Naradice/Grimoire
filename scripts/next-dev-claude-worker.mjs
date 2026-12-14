@@ -12,6 +12,9 @@ const send = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
 
 const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
 const SDK_MODES = { read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default', full_access: 'default' };
+// Put between what Claude says before a tool and after it. Core keeps a turn's prose as one
+// string, and the plugin takes what follows the last of these as the reply.
+const MESSAGE_BREAK = '\n\n\u001e\n\n';
 const CANCELLED_NOTE = 'I cancelled my previous request. Do not carry it out, now or later.';
 // How long an ended task waits for the turn that answers it before it is reported.
 const ANSWER_GRACE_MS = Number(process.env.GRIMOIRE_CLAUDE_TASK_GRACE_MS) || 15_000;
@@ -210,7 +213,11 @@ function onMessage(message) {
       const ended = [...tasks.values()].some(task => !task.live);
       beginTurn(Boolean(person?.pushed) && (stamped ? answers(message) : !ended));
     }
-    if (message.event.type === 'content_block_delta' && message.event.delta.type === 'text_delta') {
+    if (message.event.type === 'content_block_start' && message.event.content_block?.type === 'tool_use') {
+      current.usedTool = current.streamed;
+    } else if (message.event.type === 'content_block_delta' && message.event.delta.type === 'text_delta') {
+      if (current.usedTool) send({ type: 'delta', text: MESSAGE_BREAK });
+      current.usedTool = false;
       current.streamed = true;
       send({ type: 'delta', text: message.event.delta.text });
     }

@@ -481,3 +481,37 @@ impl ProviderRunRequest {
         }
     }
 }
+
+/// Put between two messages of one turn. A run keeps a turn's prose as one string, and the
+/// plugin takes what follows the last of these as the reply.
+const MESSAGE_BREAK: &str = "\n\n\u{1e}\n\n";
+
+/// Appends a Codex `item/agentMessage/delta` to the turn's prose, starting a new message
+/// where its item differs from the last one's. Returns what was appended.
+pub(crate) fn append_message_delta(
+    output: &mut String,
+    last_item: &mut Option<String>,
+    item: Option<&str>,
+    delta: &str,
+) -> String {
+    let next = item.map(ToOwned::to_owned);
+    let starts = !output.is_empty() && *last_item != next;
+    *last_item = next;
+    let text = if starts { format!("{MESSAGE_BREAK}{delta}") } else { delta.to_owned() };
+    output.push_str(&text);
+    text
+}
+
+#[cfg(test)]
+mod message_break_tests {
+    use super::{append_message_delta, MESSAGE_BREAK};
+
+    #[test]
+    fn breaks_only_between_messages() {
+        let (mut output, mut last) = (String::new(), None);
+        append_message_delta(&mut output, &mut last, Some("a"), "Read");
+        append_message_delta(&mut output, &mut last, Some("a"), "ing.");
+        assert_eq!(append_message_delta(&mut output, &mut last, Some("b"), "Done."), format!("{MESSAGE_BREAK}Done."));
+        assert_eq!(output, format!("Reading.{MESSAGE_BREAK}Done."));
+    }
+}

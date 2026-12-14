@@ -266,6 +266,7 @@ impl CodexSession {
             Err(protocol_error())
         };
         let mut output = String::new();
+        let mut last_item = None;
         loop {
             let msg = reader.receive()?;
             if msg.get("method").is_some() && msg.get("id").is_some() {
@@ -306,8 +307,10 @@ impl CodexSession {
             match msg["method"].as_str() {
                 Some("item/agentMessage/delta") => {
                     if let Some(delta) = params["delta"].as_str() {
-                        output.push_str(delta);
-                        sink.on_event(ProviderEvent::Delta { text: delta.to_owned() });
+                        let text = crate::provider::append_message_delta(
+                            &mut output, &mut last_item, params["itemId"].as_str(), delta,
+                        );
+                        sink.on_event(ProviderEvent::Delta { text });
                     }
                 }
                 Some("turn/completed") => {
