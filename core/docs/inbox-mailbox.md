@@ -1,6 +1,6 @@
 # Questions asked while Obsidian is closed
 
-Status: proposal (2026-12-14). Not implemented.
+Status: step 1 (Core's side) is implemented; the script and the plugin are not.
 
 ## Problem
 
@@ -52,8 +52,9 @@ requests and does not learn the rules.
 
 ### What a run carries
 
-The plugin stops passing a ready-made `grimoire` MCP server and sends
-`grimoireTools` with the run:
+The plugin stops passing a ready-made `grimoire` MCP server. Before a run it
+describes the thread with `PUT /threads/{id}/grimoire-tools` and gets the
+thread's key back:
 
 - which tools this thread may have (as `GrimoireToolCapabilities` decides now);
 - `origin` (`InboxOrigin`) and the vault name;
@@ -61,7 +62,8 @@ The plugin stops passing a ready-made `grimoire` MCP server and sends
   server does not enforce these limits, so the script does, against this
   snapshot and what it has added since.
 
-Core stores this per thread and builds the MCP server entry itself. It writes
+Core stores this per thread and, once the script exists, builds the MCP server
+entry itself. It writes
 `source.system`, the parent reference and the conversation into each request
 from what it stored, so a model cannot ask in another thread's name.
 
@@ -74,6 +76,7 @@ keeps. The key opens Core's two tool routes for that thread and nothing else.
 
 | Route | Does |
 |---|---|
+| `GET /tools/inbox/context` | Returns the stored description and what was added since. |
 | `POST /tools/inbox/items` | Registers one item. |
 | `POST /tools/inbox/items/{id}/withdraw` | Withdraws an item this thread registered. |
 
@@ -87,7 +90,9 @@ wordstation-cli token create --principal grimoire-core --type adapter
 
 The person runs this once and puts the token in a file in Core's data folder
 (`%LOCALAPPDATA%\Grimoire-ops`), not in the vault, which syncs. The server URL
-goes in `ops.json`. Only a loopback address is accepted at first. Neither the
+goes in `ops.json`. Core reads them from `GRIMOIRE_CORE_WORDSTATION_URL` and
+`GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE`; the launcher does not set these yet.
+Only a loopback address is accepted at first. Neither the
 token nor a question is logged.
 
 `items:write` can withdraw any open `grimoire` item. Core narrows that to the

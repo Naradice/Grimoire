@@ -2,7 +2,7 @@ use crate::agents;
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
 use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
 use crate::provider::ProviderRegistry;
-use crate::{delivery, sessions, workflow};
+use crate::{delivery, inbox_tools, sessions, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::json;
@@ -126,6 +126,7 @@ impl Runs {
         profiles::initialize(&transaction)?;
         agents::initialize(&transaction)?;
         sessions::initialize(&transaction)?;
+        inbox_tools::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
