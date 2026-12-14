@@ -1,0 +1,81 @@
+import '@/providers';
+
+import { providerCatalog } from '@/core/providers/ProviderCatalog';
+import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
+import { getBlankTabModelOptions, resolveBlankTabModel } from '@/features/chat/tabs/tabSettings';
+
+function setup(workspace: Record<string, unknown> = {}) {
+  const settings = {
+    settingsProvider: 'claude',
+    model: 'sonnet',
+    effortLevel: 'high',
+    thinkingBudget: 'off',
+    serviceTier: 'default',
+    permissionMode: 'normal',
+    providerConfigs: { claude: { enabled: true }, codex: { enabled: true } },
+    contextEngine: { projectWorkspaces: [{ id: 'project-1', ...workspace }] },
+  };
+  return { plugin: { settings } as never, settings };
+}
+
+function modelsOf(settings: Record<string, unknown>, providerId: string): string[] {
+  return getBlankTabModelOptions(settings)
+    .filter(option => option.providerId === providerId)
+    .map(option => option.value);
+}
+
+const ask = (overrides: Record<string, unknown> = {}) => ({
+  parentProviderId: 'claude' as const,
+  projectId: null as string | null,
+  ...overrides,
+});
+
+describe('choosing the provider and model of a child thread', () => {
+  it('uses the saved model of a provider asked for by id', () => {
+    const { plugin, settings } = setup();
+    expect(providerCatalog().isEnabled(settings, 'codex')).toBe(true);
+
+    const choice = resolveChildModel(plugin, ask({ provider: 'Codex' }));
+
+    expect(choice).toMatchObject({
+      ok: true, providerId: 'codex', draftModel: resolveBlankTabModel(plugin, 'codex'),
+    });
+  });
+
+  it('takes a model of the parent provider without changing the saved settings', () => {
+    const { plugin, settings } = setup();
+    const before = JSON.stringify(settings);
+    const model = modelsOf(settings, 'claude').find(value => value !== 'sonnet') as string;
+
+    const choice = resolveChildModel(plugin, ask({ model }));
+
+    expect(choice).toMatchObject({
+      ok: true, providerId: 'claude', draftModel: model, draftSettings: { model },
+    });
+    expect(JSON.stringify(settings)).toBe(before);
+  });
+
+  it('lists the enabled providers when the one asked for is not among them', () => {
+    const choice = resolveChildModel(setup().plugin, ask({ provider: 'nope' }));
+
+    expect(choice).toMatchObject({ ok: false, message: expect.stringMatching(/Enabled providers: (claude, codex|codex, claude)/) });
+  });
+
+  it('lists the provider models when the model is not one of them', () => {
+    const { plugin, settings } = setup();
+    const codexModel = modelsOf(settings, 'codex')[0];
+
+    const choice = resolveChildModel(plugin, ask({ model: codexModel }));
+
+    expect(choice).toMatchObject({ ok: false, message: expect.stringContaining('sonnet') });
+  });
+
+  it('refuses a choice the project setting would override', () => {
+    const pinned = setup({ providerId: 'claude' });
+
+    expect(resolveChildModel(pinned.plugin, ask({ provider: 'codex', projectId: 'project-1' })))
+      .toMatchObject({ ok: false, message: expect.stringContaining('project') });
+    expect(resolveChildModel(setup({ model: 'sonnet' }).plugin, ask({ model: 'opus', projectId: 'project-1' })))
+      .toMatchObject({ ok: false, message: expect.stringContaining('project') });
+  });
+});

@@ -1,4 +1,7 @@
+import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { resetSpawnBudget, spawnChildThread } from '@/features/chat/roles/spawnChildThread';
+
+jest.mock('@/features/chat/roles/resolveChildModel', () => ({ resolveChildModel: jest.fn() }));
 
 const PM_NOTE = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 1\n---\n# PM';
 
@@ -7,6 +10,7 @@ let pmNote = PM_NOTE;
 beforeEach(() => {
   pmNote = PM_NOTE;
   resetSpawnBudget('conv-parent');
+  jest.mocked(resolveChildModel).mockReset();
 });
 
 function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
@@ -68,6 +72,48 @@ describe('starting a thread below another', () => {
       role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
     }));
     expect(sendMessage).toHaveBeenCalledWith({ content: 'Build it' });
+  });
+
+  it('keeps the parent provider and leaves the model alone when neither is asked for', async () => {
+    const { plugin, parent, createTab } = setup();
+
+    await spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer', message: 'Go' });
+
+    expect(resolveChildModel).not.toHaveBeenCalled();
+    expect(createTab).toHaveBeenCalledWith(null, undefined, expect.objectContaining({ providerId: 'claude' }));
+    const [, , options] = createTab.mock.calls[0] as unknown as [null, undefined, Record<string, unknown>];
+    expect(options).not.toHaveProperty('draftModel');
+    expect(options).not.toHaveProperty('draftSettings');
+  });
+
+  it('opens the thread on the provider and model asked for without saving them', async () => {
+    jest.mocked(resolveChildModel).mockReturnValue({
+      ok: true, providerId: 'codex', draftModel: 'gpt-x', draftSettings: { model: 'gpt-x' },
+    });
+    const { plugin, parent, createTab } = setup();
+
+    await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: 'Go', provider: 'codex', model: 'gpt-x',
+    });
+
+    expect(createTab).toHaveBeenCalledWith(null, undefined, expect.objectContaining({
+      providerId: 'codex',
+      draftModel: 'gpt-x',
+      draftSettings: { model: 'gpt-x' },
+      keepSavedSettings: true,
+    }));
+  });
+
+  it('starts nothing when the provider or model cannot be used', async () => {
+    jest.mocked(resolveChildModel).mockReturnValue({ ok: false, message: 'No such model.' });
+    const { plugin, parent, createTab } = setup();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: 'Go', model: 'nope',
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'unavailable', message: 'No such model.' });
+    expect(createTab).not.toHaveBeenCalled();
   });
 
   it('starts the thread in the project of the folder it is given', async () => {

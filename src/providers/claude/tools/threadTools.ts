@@ -35,6 +35,14 @@ export function startThreadTool(spawn: ThreadSpawner) {
         'Vault-relative folder of an open project tab to start the thread in, for example '
         + '"Development/finance". Without it, the new thread is in this thread\'s project.',
       ),
+      provider: z.string().optional().describe(
+        'Id of the provider to run the thread on, for example "codex". Leave out to use this '
+        + 'thread\'s. Set it only when the person or your instructions name one.',
+      ),
+      model: z.string().optional().describe(
+        'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
+        + 'provider or model is refused with the list of those available.',
+      ),
     },
     async (args) => {
       const outcome = await spawn({
@@ -42,6 +50,8 @@ export function startThreadTool(spawn: ThreadSpawner) {
         message: args.message,
         ...(args.title ? { title: args.title } : {}),
         ...(args.folder ? { folder: args.folder } : {}),
+        ...(args.provider ? { provider: args.provider } : {}),
+        ...(args.model ? { model: args.model } : {}),
       });
       return outcome.ok
         ? {

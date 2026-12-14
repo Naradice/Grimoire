@@ -83,6 +83,8 @@ type CreateTabOptions = {
    * projection unopened until the tab is bound (`TabData.projectionDeferred`).
    */
   deferProjection?: boolean;
+  /** The draft is the tab's alone and is not saved as the person's choice. */
+  keepSavedSettings?: boolean;
 };
 
 /** How a saved tab is mounted again: not shown, and kept whatever the tab limit now is. */
@@ -469,6 +471,7 @@ export class TabManager implements TabManagerInterface {
       activate = true,
       draftModel,
       draftSettings,
+      keepSavedSettings,
       orchestratorMode,
       role,
       providerId,
@@ -512,6 +515,7 @@ export class TabManager implements TabManagerInterface {
       ...(draftSettings && typeof draftSettings === 'object' ? { draftSettings } : {}),
       ...(orchestratorMode === true ? { orchestratorMode } : {}),
       ...(role ? { role } : {}),
+      ...(keepSavedSettings ? { keepSavedSettings } : {}),
       defaultProviderId,
       onStreamingChanged: (isStreaming) => {
         this.callbacks.onTabStreamingChanged?.(tab.id, isStreaming);

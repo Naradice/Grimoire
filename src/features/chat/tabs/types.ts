@@ -244,6 +244,9 @@ export interface TabData {
   /** Explicit lifecycle state. */
   lifecycleState: TabLifecycleState;
 
+  /** The draft is this tab's alone and is not saved as the person's choice. */
+  keepSavedSettings?: boolean;
+
   /**
    * Draft model selected in a blank tab (before first send).
    * Used to derive provider on first send. Null after binding.

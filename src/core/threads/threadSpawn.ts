@@ -41,6 +41,10 @@ export interface ThreadSpawnArgs {
    * the thread is filed where the one that started it is.
    */
   readonly folder?: string;
+  /** Id of the provider to run the thread on. Left out, the caller's. */
+  readonly provider?: string;
+  /** Model of that provider. Left out, the one a new chat of it starts with. */
+  readonly model?: string;
 }
 
 export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'unavailable';

@@ -209,7 +209,7 @@ export async function applyBlankDraftSettings(
   plugin: GrimoirePlugin,
   providerId: ProviderId,
 ): Promise<void> {
-  if (tab.lifecycleState !== 'blank' || !tab.draftSettings) {
+  if (tab.lifecycleState !== 'blank' || !tab.draftSettings || tab.keepSavedSettings) {
     return;
   }
 

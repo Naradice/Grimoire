@@ -90,6 +90,20 @@ describe('grimoireToolDefinitions', () => {
       });
     });
 
+    it('passes the provider and model of start_thread on', async () => {
+      const spawner = jest.fn().mockResolvedValue({ ok: true, threadId: 't', title: 'T' });
+
+      await executeGrimoireTool(
+        { threadSpawner: spawner },
+        START_THREAD_TOOL_NAME,
+        { role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x' },
+      );
+
+      expect(spawner).toHaveBeenCalledWith({
+        role: 'Roles/Dev.md', message: 'Do work', provider: 'codex', model: 'gpt-x',
+      });
+    });
+
     it('returns error when start_thread refuses', async () => {
       const spawner = jest.fn().mockResolvedValue({
         ok: false,

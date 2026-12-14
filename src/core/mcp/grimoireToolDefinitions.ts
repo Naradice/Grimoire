@@ -205,6 +205,18 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
           'Vault-relative folder of an open project tab to start the thread in, for example '
           + '"Development/finance". Without it, the new thread is in this thread\'s project.',
       },
+      provider: {
+        type: 'string',
+        description:
+          'Id of the provider to run the thread on, for example "codex". Leave out to use this '
+          + 'thread\'s. Set it only when the person or your instructions name one.',
+      },
+      model: {
+        type: 'string',
+        description:
+          'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
+          + 'provider or model is refused with the list of those available.',
+      },
     },
     required: ['role', 'message'],
   },
@@ -260,11 +272,15 @@ export async function executeGrimoireTool(
       const message = typeof args.message === 'string' ? args.message : '';
       const title = typeof args.title === 'string' ? args.title : undefined;
       const folder = typeof args.folder === 'string' ? args.folder : undefined;
+      const provider = typeof args.provider === 'string' ? args.provider : undefined;
+      const model = typeof args.model === 'string' ? args.model : undefined;
       const outcome = await capabilities.threadSpawner({
         role,
         message,
         ...(title ? { title } : {}),
         ...(folder ? { folder } : {}),
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
       });
       return outcome.ok
         ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`)

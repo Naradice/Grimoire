@@ -154,6 +154,8 @@ export interface TabCreateOptions {
   draftModel?: string | null;
   /** Restored draft provider settings for blank tabs. */
   draftSettings?: Record<string, unknown> | null;
+  /** The draft is this tab's alone and is not saved as the person's choice. */
+  keepSavedSettings?: boolean;
   /** Restored tab-scoped orchestrator mode for blank tabs. */
   orchestratorMode?: boolean;
   /** Restored role for blank tabs. */
@@ -298,6 +300,7 @@ export function createTab(options: TabCreateOptions): TabData {
     orchestratorMode: conversation?.orchestratorMode === true
       || (!isBound && options.orchestratorMode === true),
     role: conversation ? conversation.role : options.role,
+    ...(options.keepSavedSettings ? { keepSavedSettings: true } : {}),
   };
 
   return tab;
