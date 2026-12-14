@@ -11,23 +11,25 @@ reply. A plugin reload also moves the server's address and token.
 
 ## Goal
 
-`ask_human`, `withdraw_human_request` and `clarify_human_request` succeed
-whether or not the plugin is loaded, and the item reaches the Inbox view the
-next time it is.
+With the wordstation backend, `ask_human` and `withdraw_human_request` succeed
+whether or not the plugin is loaded. The item is on the server at once, so it can
+be read and answered in wordstation's own screen; the answer reaches the thread
+when Obsidian next runs.
 
-Not goals: reading or answering the inbox while Obsidian is closed; starting or
-closing threads without the plugin; local (non-Core) providers, which stop with
-Obsidian anyway.
+Not goals: starting a turn while Obsidian is closed; starting or closing threads
+without the plugin; local (non-Core) providers, which stop with Obsidian anyway;
+the vault-file backend (see "Not built").
 
-## Choice: Core holds a mailbox, the inbox stays where it is
+## Choice: Core registers with wordstation itself
 
-The plugin's `InboxBackend` (vault files, or wordstation) remains the only
-inbox. Core stores what an agent asked until the plugin has taken it.
+wordstation runs apart from Obsidian, and the plugin already delivers whatever
+delivery the server holds for the `grimoire` adapter, whoever registered the
+item. So nothing needs to pass through the plugin.
 
 | Alternative | Why not |
 |---|---|
-| Core writes `.grimoire/inbox/*.json` | Two writers of one record, the rules repeated in Rust, and nothing for the wordstation backend. |
-| Core becomes the inbox | A second inbox to migrate to and from, against the plan for one inbox server. |
+| Core holds a mailbox the plugin imports | The question stays unseen until Obsidian is opened, though the server was there all along. |
+| The tool script calls wordstation itself | The server token would be in the environment or arguments of a process the agent's CLI starts. |
 | Give the plugin's server a fixed port and token | Survives a reload, not a closed Obsidian. |
 
 ## Design
@@ -36,13 +38,17 @@ inbox. Core stores what an agent asked until the plugin has taken it.
 
 For a Core run, `grimoire` is a small Node script started by the provider CLI,
 built from the same TypeScript as the plugin: tool definitions
-(`grimoireToolDefinitions`) and registration rules (`planInboxRegistration`,
-which already is pure). Rust stores records and does not learn the rules.
+(`grimoireToolDefinitions`), the argument and limit rules
+(`planInboxRegistration`) and the request body
+(`buildWordstationCreateItemPayload`, `deriveSourceKey`). Rust forwards
+requests and does not learn the rules.
 
-- Inbox tools are decided by the script and deposited in Core.
+- `ask_human` and `withdraw_human_request` go to Core.
 - `start_thread`, `close_thread` and `inbox_status` need the plugin. The script
-  forwards them to the plugin's server when it answers, and otherwise returns
-  "Obsidian is closed; try again later or say so in your reply."
+  forwards them to the plugin's server when it answers, and otherwise says that
+  Obsidian is closed.
+- `clarify_human_request` is not offered: the wordstation backend does not
+  support it.
 
 ### What a run carries
 
@@ -50,82 +56,87 @@ The plugin stops passing a ready-made `grimoire` MCP server and sends
 `grimoireTools` with the run:
 
 - which tools this thread may have (as `GrimoireToolCapabilities` decides now);
-- `origin` (`InboxOrigin`: conversation, title, project, role, parent);
-- the conversation's open items (id, question) and the vault's open count, for
-  the limits and duplicate check.
+- `origin` (`InboxOrigin`) and the vault name;
+- the conversation's open items (id, question) and the vault's open count. The
+  server does not enforce these limits, so the script does, against this
+  snapshot and what it has added since.
 
-Core stores this per thread and builds the MCP server entry itself. The model
-never supplies the origin, so it cannot ask in another thread's name.
+Core stores this per thread and builds the MCP server entry itself. It writes
+`source.system`, the parent reference and the conversation into each request
+from what it stored, so a model cannot ask in another thread's name.
 
 The entry's arguments must not change between turns: Core fingerprints a run's
-MCP servers, and a changed fingerprint restarts the live session. They are
-therefore the path of `core-connection.json` (which follows Core's address and
-token across restarts), the thread id and a per-thread key that Core keeps.
+MCP servers, and a changed fingerprint restarts the live session. They are the
+path of `core-connection.json`, the thread id and a per-thread key that Core
+keeps. The key opens Core's two tool routes for that thread and nothing else.
 
-### Mailbox
+### Core's side
 
-| Route | Caller | Does |
-|---|---|---|
-| `GET /mailbox/context` | script (thread key) | Returns the stored context and what waits undelivered. |
-| `POST /mailbox` | script (thread key) | Appends one operation: `register`, `withdraw` or `clarify`, with an operation id. |
-| `GET /mailbox` | plugin (bearer) | Lists operations in order. |
-| `POST /mailbox/{id}/ack` | plugin (bearer) | Removes an operation the inbox has taken. |
+| Route | Does |
+|---|---|
+| `POST /tools/inbox/items` | Registers one item. |
+| `POST /tools/inbox/items/{id}/withdraw` | Withdraws an item this thread registered. |
 
-A thread key opens the two script routes for that thread only. It can add a
-question and nothing else.
+Core calls wordstation with a token of its own, so the plugin's token is never
+copied out of Obsidian's secret storage:
 
-A record holds the question as the inbox would and is deleted on
-acknowledgement. It is never logged.
+```
+wordstation-cli token create --principal grimoire-core --type adapter
+  --source-system grimoire --scopes items:register,items:write
+```
 
-### Taking items in
+The person runs this once and puts the token in a file in Core's data folder
+(`%LOCALAPPDATA%\Grimoire-ops`), not in the vault, which syncs. The server URL
+goes in `ops.json`. Only a loopback address is accepted at first. Neither the
+token nor a question is logged.
 
-The plugin reads the mailbox on load and while it follows Core. For each
-operation it applies it to the `InboxBackend`, then acknowledges it.
+`items:write` can withdraw any open `grimoire` item. Core narrows that to the
+ids it registered for the calling thread.
 
-- The script gives each question an id, and the agent is told that id. The
-  local store keeps it, so a repeated import changes nothing. `InboxBackend`
-  needs a way to register with a given id.
-- The wordstation server assigns its own item ids. There the mailbox id is the
-  registration's idempotency key, and Core keeps the pair of ids so a later
-  `withdraw` or `clarify` naming the mailbox id reaches the right item.
-- `createdAt` is the time of the deposit, not of the import.
-- The limits are checked against a snapshot. The person may have answered since;
-  an import is never refused for a limit the script already passed.
-- An operation the inbox cannot take (the item is already answered, say) is
-  acknowledged and written to the debug log without its text. A failure to save
-  is retried.
+### When the server is down
 
-With the plugin loaded this is also the path, so there is one behaviour: the
-item appears within one follow interval.
+Core keeps the request and retries, and tells the agent that the question is
+saved and not yet on the server. `deriveSourceKey` is made from the conversation
+and the question, and the server keeps one item per source key, so a retry after
+any delay cannot make a second one. A record is deleted once the server has it.
 
-### Waiting is not new
+The id an agent gets in this case is Core's own; Core keeps the pair so that a
+later withdraw reaches the server's item.
 
-Delivery of an answer is unchanged: it needs Obsidian, and starts a turn in the
-origin conversation. Approvals and questions a Core run itself raises already
-wait in Core and are shown on reopening.
+### What does not change
+
+The plugin's `InboxBackend` sees these items through the server's events and
+pending deliveries, as it sees its own. An answer needs Obsidian to start a turn
+in the origin conversation.
+
+## A risk to settle before testing
+
+Pending deliveries are read by adapter, not by vault. A second vault connected to
+the same server receives the first vault's answers, finds no such conversation
+and marks them orphaned. So the development vault must not be pointed at the
+everyday server: verify against a second wordstation with its own data. Filtering
+delivery by vault name is worth doing on its own, whatever becomes of this
+proposal.
 
 ## Steps
 
-1. Core: mailbox table and routes, thread keys, `grimoireTools` on a run.
-   Contract tests, including a key refused for another thread.
+1. Core: tool routes, thread keys, retry store, the wordstation call. Contract
+   tests against a stand-in server, including a key refused for another thread.
 2. Script: bundle it, with tests that run it against a real Core with the plugin
    absent.
-3. Plugin: send `grimoireTools`, import the mailbox, register with a given id.
-   Both backends.
-4. Verify in the dev vault: ask, close Obsidian before the call, reopen, answer,
-   see the answer arrive. Then update the everyday copy.
+3. Plugin: send `grimoireTools` when the backend is wordstation.
+4. Verify with a second wordstation: ask, close Obsidian before the call, answer
+   on the server's screen, reopen, see the answer arrive. Then update the
+   everyday copy.
 
-Steps 1 and 2 change nothing for the plugin until step 3 uses them.
+## Not built
 
-## Later, not designed here
-
-Answering from a phone while Obsidian is closed needs the items on a server.
-Core could then forward the mailbox to wordstation itself. The mailbox records
-are what it would send, so nothing above has to be undone.
+The vault-file backend keeps today's behaviour: the tools need the plugin. If it
+ever needs this too, the retry store can become a mailbox the plugin imports.
 
 ## Open questions
 
-- How long the wordstation server remembers an idempotency key: a mailbox may
-  have waited for days.
+- Whether an item registered without the plugin is delivered as expected. The
+  code reads that way; step 4 is the proof.
 - Where the script is built to, so that the everyday copy of Core and its script
   are updated together.
