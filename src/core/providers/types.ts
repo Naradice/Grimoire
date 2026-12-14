@@ -166,6 +166,8 @@ export interface ProviderUIOption {
   /** Optional compact label for constrained toolbar controls. */
   buttonLabel?: string;
   description?: string;
+  /** The model id an alias such as `opus` stands for at present. */
+  resolvedModel?: string;
   /** Optional group label for visual separators in dropdowns. */
   group?: string;
   /** Provider owner for mixed-provider selectors. */

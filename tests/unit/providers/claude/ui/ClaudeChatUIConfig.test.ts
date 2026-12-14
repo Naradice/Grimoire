@@ -225,6 +225,7 @@ describe('claudeChatUIConfig', () => {
         value: 'sonnet',
         label: 'Sonnet 5',
         description: 'Daily coding · 1M context',
+        resolvedModel: 'claude-sonnet-5',
       }]);
     });
 

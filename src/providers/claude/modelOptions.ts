@@ -85,6 +85,10 @@ export function getClaudeModelOptions(settings: Record<string, unknown>): Provid
       value: model.id,
       label: customModelAliases[model.id] ?? model.displayName,
       description: formatDiscoveredModelDescription(model),
+      // `default` follows the account, so naming a model never means it.
+      ...(model.id !== 'default' && model.resolvedModel && model.resolvedModel !== model.id
+        ? { resolvedModel: model.resolvedModel }
+        : {}),
     });
   }
 

@@ -71,6 +71,21 @@ describe('choosing the provider and model of a child thread', () => {
     expect(choice).toMatchObject({ ok: false, message: expect.stringContaining('sonnet') });
   });
 
+  it('takes the id an alias stands for, and opens the thread on that alias', () => {
+    const { plugin, settings } = setup();
+    const discovered = (id: string) => ({
+      id, displayName: id, resolvedModel: 'claude-opus-9', source: 'sdk',
+    });
+    Object.assign(settings.providerConfigs.claude, {
+      discoveredModels: [discovered('default'), discovered('opus')],
+    });
+
+    expect(resolveChildModel(plugin, ask({ model: 'claude-opus-9' })))
+      .toMatchObject({ ok: true, draftModel: 'opus' });
+    expect(resolveChildModel(plugin, ask({ model: 'claude-opus-1' })))
+      .toMatchObject({ ok: false, message: expect.stringContaining('opus (claude-opus-9)') });
+  });
+
   it('pins a reasoning level of the model without saving it', () => {
     const { plugin, settings } = setup();
     const before = JSON.stringify(settings);
