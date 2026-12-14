@@ -1,0 +1,90 @@
+import { getEnabledProviderForModel } from '../../../core/providers/modelRouting';
+import { providerCatalog } from '../../../core/providers/ProviderCatalog';
+import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
+import type { ProviderId } from '../../../core/providers/types';
+import type GrimoirePlugin from '../../../main';
+import {
+  createDraftSettingsSnapshot,
+  getBlankTabModelOptions,
+  resolveBlankTabModel,
+} from '../tabs/tabSettings';
+
+/**
+ * What a child thread runs on, when the thread starting it says.
+ *
+ * The choice is the child's alone: it travels as the tab's draft, and the
+ * person's saved provider and model stay as they were.
+ */
+export type ChildModelChoice =
+  | {
+    readonly ok: true;
+    readonly providerId: ProviderId;
+    readonly draftModel: string;
+    readonly draftSettings: Record<string, unknown>;
+  }
+  | { readonly ok: false; readonly message: string };
+
+export interface ChildModelRequest {
+  readonly parentProviderId: ProviderId;
+  /** The project the child is filed under, whose settings may fix its model. */
+  readonly projectId: string | null;
+  readonly provider?: string;
+  readonly model?: string;
+}
+
+function refuse(message: string): ChildModelChoice {
+  return { ok: false, message };
+}
+
+export function resolveChildModel(plugin: GrimoirePlugin, request: ChildModelRequest): ChildModelChoice {
+  const settings = plugin.settings as unknown as Record<string, unknown>;
+  const catalog = providerCatalog();
+  const enabled = catalog.enabledIds(settings);
+  const wanted = request.provider?.trim().toLowerCase() || request.parentProviderId;
+  const providerId = enabled.find(id => id === wanted);
+  if (!providerId) {
+    return refuse(`The provider "${wanted}" is not enabled. Enabled providers: ${enabled.join(', ')}.`);
+  }
+  const name = catalog.displayName(providerId);
+
+  const listed = getBlankTabModelOptions(settings)
+    .filter(option => option.providerId === providerId)
+    .map(option => option.value);
+  // A blank tab takes its provider from its model, so a model that routes to
+  // another provider would open the thread there.
+  const runsHere = (model: string) => getEnabledProviderForModel(model, settings) === providerId;
+  const asked = request.model?.trim();
+  let model = asked || resolveBlankTabModel(plugin, providerId);
+  if (asked && (!listed.includes(asked) || !runsHere(asked))) {
+    return refuse(`${name} has no model "${asked}". Its models: ${listed.join(', ') || 'none'}.`);
+  }
+  if (!runsHere(model)) {
+    const fallback = listed.find(runsHere);
+    if (!fallback) return refuse(`${name} has no model to start a thread with.`);
+    model = fallback;
+  }
+
+  // A project that fixes a provider or model reroutes or refuses the turns of
+  // its threads, so a different choice would not survive the first one.
+  const project = plugin.settings.contextEngine.projectWorkspaces
+    ?.find(candidate => candidate.id === request.projectId);
+  const fixedProvider = project?.providerId?.trim();
+  const fixedModel = project?.model?.trim();
+  if ((fixedProvider && fixedProvider !== providerId) || (fixedModel && fixedModel !== model)) {
+    const fixed = [fixedProvider && `provider "${fixedProvider}"`, fixedModel && `model "${fixedModel}"`]
+      .filter(Boolean).join(' and ');
+    return refuse(`The project of the new thread fixes its ${fixed}. Leave provider and model out.`);
+  }
+
+  const snapshot = ProviderSettingsCoordinator.getProviderSettingsSnapshot(settings, providerId);
+  if (snapshot.model !== model) {
+    snapshot.model = model;
+    catalog.declarations(providerId).chatUI.models.applyDefaults(model, snapshot);
+  }
+  return {
+    ok: true,
+    providerId,
+    draftModel: model,
+    draftSettings: createDraftSettingsSnapshot(snapshot),
+  };
+}

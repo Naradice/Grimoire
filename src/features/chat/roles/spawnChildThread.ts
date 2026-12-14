@@ -11,6 +11,7 @@ import {
 } from '../../../core/threads/threadSpawn';
 import type GrimoirePlugin from '../../../main';
 import type { TabData } from '../tabs/types';
+import { resolveChildModel } from './resolveChildModel';
 
 /**
  * Starts a thread below the one that asked, as its role allows.
@@ -119,6 +120,17 @@ export async function spawnChildThread(
     projectId = project.id;
   }
 
+  // Asked for neither, the thread is opened as it always was.
+  const choice = args.provider?.trim() || args.model?.trim()
+    ? resolveChildModel(plugin, {
+      parentProviderId: parent.providerId,
+      projectId,
+      ...(args.provider ? { provider: args.provider } : {}),
+      ...(args.model ? { model: args.model } : {}),
+    })
+    : null;
+  if (choice && !choice.ok) return { ok: false, reason: 'unavailable', message: choice.message };
+
   const manager = managers.find(candidate => candidate.getAllTabs().some(tab => tab.id === parent.id));
   if (!manager) {
     return { ok: false, reason: 'unavailable', message: 'The chat that asked is no longer open.' };
@@ -132,7 +144,10 @@ export async function spawnChildThread(
       // would leave the parent with a limit only the person can see.
       bypassTabLimit: true,
       projectId,
-      providerId: parent.providerId,
+      providerId: choice?.providerId ?? parent.providerId,
+      ...(choice
+        ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true }
+        : {}),
       role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
       ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),
     });
