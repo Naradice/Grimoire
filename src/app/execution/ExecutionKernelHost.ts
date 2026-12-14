@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { FinishedRunIndexFile } from '@/app/execution/FinishedRunIndexFile';
 import { ExecutionControlRepositories } from '@/core/execution/ExecutionControlRepositories';
 import { ExecutionControlTransactionCoordinator } from '@/core/execution/ExecutionControlTransactionCoordinator';
 import {
@@ -51,6 +52,7 @@ export class ExecutionKernelHost {
       ),
       nextTransactionId: () => `tx-${randomUUID().replaceAll('-', '')}`,
       now,
+      finishedRuns: new FinishedRunIndexFile(options.storage),
       scheduler: options.scheduler ?? {
         setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
         clearTimeout: handle => window.clearTimeout(handle as ReturnType<typeof setTimeout>),

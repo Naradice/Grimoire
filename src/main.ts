@@ -208,6 +208,7 @@ export default class GrimoirePlugin extends Plugin {
    */
   private applicationRuntime: ApplicationRuntime | null = null;
   private unloading = false;
+  private startup: Promise<void> | null = null;
   private debugLogService: DebugLogService | null = null;
   private lastKnownTabManagerState: AppTabManagerState | null = null;
   /**
@@ -249,10 +250,16 @@ export default class GrimoirePlugin extends Plugin {
   async onload() {
     try {
       await this.loadSettings();
-      await this.startHumanInbox();
       this.followRenamedProjectFolders();
-      await this.startExecutionKernel();
-      this.startProviderWorkspaces();
+      // Obsidian shows no file until every plugin has loaded, so while the app
+      // is starting the services wait for its layout. Turned on in a running
+      // workspace there is nothing to hold up.
+      const startsInBackground = this.app.workspace.layoutReady === false;
+      if (startsInBackground) {
+        this.startServicesAfterLayout();
+      } else {
+        await this.startServices();
+      }
       await this.writeDebugLog({
         data: {
           providerCount: providerCatalog().ids().length,
@@ -345,6 +352,7 @@ export default class GrimoirePlugin extends Plugin {
         id: 'inline-edit',
         name: t('plugin.inlineEdit'),
         editorCallback: async (editor: Editor, ctx) => {
+          if (this.pendingStartup()) await this.pendingStartup();
           const view = ctx instanceof MarkdownView
             ? ctx
             : this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -484,19 +492,16 @@ export default class GrimoirePlugin extends Plugin {
         scope: 'plugin.onload',
       });
 
-      this.addSettingTab(new GrimoireSettingTab(this.app, this));
-      await this.writeDebugLog({
-        event: 'settings-tab.registered',
-        level: 'info',
-        scope: 'plugin.onload',
-      });
+      if (!startsInBackground) {
+        await this.registerSettingTab();
+      }
       await this.maybeShowWhatsNew();
       // Answers that did not reach their thread before the last close go now:
       // last, so the kernel and the views exist, and on layout-ready, which
       // runs at once when the plugin is turned on in a running workspace.
       // Delivery itself waits for the chat views to bring back their tabs (§6.3).
       const workspace = this.app.workspace;
-      if (typeof workspace.onLayoutReady === 'function') {
+      if (!startsInBackground && typeof workspace.onLayoutReady === 'function') {
         workspace.onLayoutReady(() => { void this.deliverWaitingInboxAnswers(); });
       }
     } catch (error) {
@@ -508,6 +513,67 @@ export default class GrimoirePlugin extends Plugin {
       });
       throw error;
     }
+  }
+
+  private async startServices(): Promise<void> {
+    await this.startHumanInbox();
+    await this.startExecutionKernel();
+    this.startProviderWorkspaces();
+  }
+
+  private async registerSettingTab(): Promise<void> {
+    this.addSettingTab(new GrimoireSettingTab(this.app, this));
+    await this.writeDebugLog({
+      event: 'settings-tab.registered',
+      level: 'info',
+      scope: 'plugin.onload',
+    });
+  }
+
+  private startServicesAfterLayout(): void {
+    let finished: () => void = () => undefined;
+    this.startup = new Promise<void>(resolve => { finished = resolve; });
+    this.app.workspace.onLayoutReady(() => {
+      // One turn of the event loop first, so the restored file is painted.
+      window.setTimeout(() => {
+        void this.finishStartup().finally(() => {
+          this.startup = null;
+          finished();
+          if (!this.unloading) void this.deliverWaitingInboxAnswers();
+        });
+      }, 0);
+    });
+  }
+
+  private async finishStartup(): Promise<void> {
+    if (this.unloading) return;
+    try {
+      await this.startServices();
+      if (this.unloading) return;
+      await this.registerSettingTab();
+      this.refreshInboxViews();
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error), 0);
+      await this.writeDebugLog({
+        event: 'onload.failed',
+        level: 'error',
+        scope: 'plugin.onload',
+        error,
+      });
+    }
+  }
+
+  /** Settles once services started after the layout exist, or null when nothing is pending. */
+  pendingStartup(): Promise<void> | null {
+    return this.startup;
+  }
+
+  /** A chat view opened during startup has no tabs until it is over. */
+  private async whenStartupViewRestored(): Promise<void> {
+    const pending = this.pendingStartup();
+    if (!pending) return;
+    await pending;
+    await this.getView()?.whenRestored();
   }
 
   /** Reads the Core connection file afresh, since a restarted Core has a new token. */
@@ -980,6 +1046,7 @@ export default class GrimoirePlugin extends Plugin {
 
     if (leaf) {
       await revealWorkspaceLeaf(workspace, leaf);
+      await this.whenStartupViewRestored();
     }
   }
 
@@ -1187,6 +1254,7 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   private async openNewTab(): Promise<void> {
+    if (this.pendingStartup()) await this.whenStartupViewRestored();
     const existingView = this.getView();
     if (existingView) {
       await existingView.createNewTab();

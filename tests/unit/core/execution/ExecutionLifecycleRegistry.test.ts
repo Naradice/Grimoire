@@ -16,6 +16,7 @@ import {
 import {
   ExecutionLifecycleRegistry,
   type ExecutionLifecycleScheduler,
+  type FinishedRunIndex,
 } from '@/core/execution/ExecutionLifecycleRegistry';
 import { DeterministicFakeBackend } from '@/core/execution/testing/DeterministicFakeBackend';
 import type { DurableStorage } from '@/core/persistence/DurableStorage';
@@ -1470,6 +1471,33 @@ describe('ExecutionLifecycleRegistry — deleting a conversation', () => {
     expect(records).toEqual([...new Set(records)]);
   });
 
+  it('does not read a finished run again once it is indexed', async () => {
+    const storage = new TestDurableStorage();
+    const first = await startedFixture(storage);
+    await first.registry.createSession(sessionCommand());
+    await first.registry.startRun(SESSION_ID, request(RUN_ID, 'none'));
+    first.backend.emit(RUN_ID, { kind: 'terminal', terminal: 'succeeded', reason: 'completed' }, {
+      deliveryId: `terminal-${RUN_ID}`,
+      destination: 'both',
+    });
+    await settle(first.registry);
+    await first.registry.disposeSession(SESSION_ID);
+    let saved = new Map<string, string>();
+    const finishedRuns = {
+      load: async () => saved,
+      save: async (runs: ReadonlyMap<string, string>) => { saved = new Map(runs); },
+    };
+    await createFixture(storage, { transactionOffset: 7_000, instanceOffset: 70, finishedRuns })
+      .registry.start();
+    expect([...saved]).toEqual([[RUN_ID, SESSION_ID]]);
+    const read = jest.spyOn(storage, 'read');
+
+    await createFixture(storage, { transactionOffset: 8_000, instanceOffset: 80, finishedRuns })
+      .registry.start();
+
+    expect(read.mock.calls.filter(([path]) => path.includes('/execution-runs/'))).toEqual([]);
+  });
+
   it('sweeps records a tab owned rather than a conversation', async () => {
     const storage = new TestDurableStorage();
     const first = await startedFixture(storage);
@@ -1843,6 +1871,7 @@ interface FixtureOptions {
   readonly scheduler?: ExecutionLifecycleScheduler;
   readonly crashInjector?: (point: TransactionCrashPoint) => void;
   readonly idleSuspendMs?: number;
+  readonly finishedRuns?: FinishedRunIndex;
 }
 
 function createFixture(
@@ -1872,6 +1901,7 @@ function createFixture(
     now,
     scheduler: options.scheduler ?? new PassiveScheduler(),
     shutdownGracePeriodMs: 10,
+    finishedRuns: options.finishedRuns,
     ...(options.idleSuspendMs !== undefined ? { idleSuspendMs: () => options.idleSuspendMs! } : {}),
   });
   registry.registerBackend({

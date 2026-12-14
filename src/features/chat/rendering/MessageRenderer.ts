@@ -168,11 +168,15 @@ function normalizePipeTablesForMarkdown(markdown: string): string {
   return normalized.join('\n');
 }
 
+const DEFER_RENDER_ABOVE = 30;
+const RENDER_BATCH = 20;
+
 export class MessageRenderer {
   private app: App;
   private plugin: GrimoirePlugin;
   private component: Component;
   private messagesEl: HTMLElement;
+  private renderGeneration = 0;
   private rewindCallback?: (messageId: string, mode?: ChatRewindMode) => Promise<void>;
   private getCapabilities: () => ProviderCapabilities;
   private forkCallback?: (messageId: string) => Promise<void>;
@@ -403,12 +407,51 @@ export class MessageRenderer {
     // reopened tomorrow is missing exactly as much as it is today.
     this.renderHydrationNotice(hydration);
 
-    for (let i = 0; i < messages.length; i++) {
+    // A long transcript is shown from its end, which is what is looked at, and
+    // the rest is filled in above it without holding the window.
+    const headerCount = this.messagesEl.children.length;
+    const start = messages.length > DEFER_RENDER_ABOVE ? messages.length - RENDER_BATCH : 0;
+    for (let i = start; i < messages.length; i++) {
       this.renderStoredMessage(messages[i], messages, i);
     }
 
     this.scrollToBottom();
+    const generation = ++this.renderGeneration;
+    if (start > 0) {
+      this.renderEarlierMessages(messages, start, headerCount, newWelcomeEl, generation);
+    }
     return newWelcomeEl;
+  }
+
+  private renderEarlierMessages(
+    messages: ChatMessage[],
+    end: number,
+    headerCount: number,
+    welcomeEl: HTMLElement,
+    generation: number,
+  ): void {
+    window.setTimeout(() => {
+      // Another transcript was drawn, or this one cleared away.
+      if (generation !== this.renderGeneration
+        || !Array.from(this.messagesEl.children).includes(welcomeEl)) {
+        return;
+      }
+      const scrollEl = this.getScrollEl();
+      const fromBottom = scrollEl.scrollHeight - scrollEl.scrollTop;
+      const before = this.messagesEl.children[headerCount] ?? null;
+      const rendered = this.messagesEl.children.length;
+      const start = Math.max(0, end - RENDER_BATCH);
+      for (let i = start; i < end; i++) {
+        this.renderStoredMessage(messages[i], messages, i);
+      }
+      for (const element of Array.from(this.messagesEl.children).slice(rendered)) {
+        this.messagesEl.insertBefore(element, before);
+      }
+      scrollEl.scrollTop = scrollEl.scrollHeight - fromBottom;
+      if (start > 0) {
+        this.renderEarlierMessages(messages, start, headerCount, welcomeEl, generation);
+      }
+    }, 0);
   }
 
   /**

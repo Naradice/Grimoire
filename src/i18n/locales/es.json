@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "Iniciando Grimoire…",
       "coreTasks": {
         "running": "Tareas en segundo plano en curso: {count}",
         "stop": "Detener",

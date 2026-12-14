@@ -4,6 +4,10 @@ User-facing changes by release.
 
 ## 2.0.17 - Unreleased
 
+### Changed
+
+- Obsidian no longer waits for Grimoire to finish starting before it shows your files; the chat view says it is starting until then. Long chats appear from their newest messages first, and startup no longer reads finished run records again.
+
 ### Added
 
 - With the wordstation inbox, answer and dismiss items in the Inbox view. Settings now takes one connection code, issued by “Grimoire connection code” in the wordstation web UI, instead of an adapter token; the connection does not expire. Needs a wordstation that issues these codes.

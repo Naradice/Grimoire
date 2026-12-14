@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "Grimoire를 시작하는 중…",
       "coreTasks": {
         "running": "백그라운드 작업 실행 중: {count}개",
         "stop": "중지",

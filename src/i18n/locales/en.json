@@ -238,6 +238,7 @@
       }
     },
     "ui": {
+      "starting": "Starting Grimoire…",
       "coreTasks": {
         "running": "Background tasks running: {count}",
         "stop": "Stop",

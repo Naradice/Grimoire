@@ -164,6 +164,40 @@ describe('GrimoirePlugin', () => {
       expect(deliverWaiting).toHaveBeenCalledTimes(1);
     });
 
+    it('does not keep Obsidian waiting for its services while the app starts', async () => {
+      const callbacks: Array<() => void> = [];
+      mockApp.workspace.layoutReady = false;
+      mockApp.workspace.onLayoutReady = jest.fn((callback: () => void) => { callbacks.push(callback); });
+      const registerView = jest.spyOn(plugin, 'registerView');
+
+      await plugin.onload();
+
+      expect(registerView).toHaveBeenCalled();
+      expect(plugin.getApplicationRuntimeOrNull()).toBeNull();
+      const pending = plugin.pendingStartup();
+      expect(pending).not.toBeNull();
+
+      callbacks.forEach(callback => callback());
+      await pending;
+
+      expect(plugin.getApplicationRuntimeOrNull()).not.toBeNull();
+      expect(plugin.pendingStartup()).toBeNull();
+    });
+
+    it('starts no service when it is unloaded before the layout is ready', async () => {
+      const callbacks: Array<() => void> = [];
+      mockApp.workspace.layoutReady = false;
+      mockApp.workspace.onLayoutReady = jest.fn((callback: () => void) => { callbacks.push(callback); });
+      await plugin.onload();
+      const pending = plugin.pendingStartup();
+
+      plugin.onunload();
+      callbacks.forEach(callback => callback());
+      await pending;
+
+      expect(plugin.getApplicationRuntimeOrNull()).toBeNull();
+    });
+
     it('should initialize settings with defaults', async () => {
       await plugin.onload();
 
