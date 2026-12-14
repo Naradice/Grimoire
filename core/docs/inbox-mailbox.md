@@ -1,6 +1,6 @@
 # Questions asked while Obsidian is closed
 
-Status: step 1 (Core's side) is implemented; the script and the plugin are not.
+Status: steps 1 and 2 (Core and the script) are implemented; the plugin is not.
 
 ## Problem
 
@@ -69,7 +69,7 @@ from what it stored, so a model cannot ask in another thread's name.
 
 The entry's arguments must not change between turns: Core fingerprints a run's
 MCP servers, and a changed fingerprint restarts the live session. They are the
-path of `core-connection.json`, the thread id and a per-thread key that Core
+script, the path of `core-connection.json` and a per-thread key that Core
 keeps. The key opens Core's two tool routes for that thread and nothing else.
 
 ### Core's side
@@ -97,6 +97,9 @@ token nor a question is logged.
 
 `items:write` can withdraw any open `grimoire` item. Core narrows that to the
 ids it registered for the calling thread.
+
+The script is built by `npm run build:core-tools` into
+`dist/core-tools/grimoire-tools.cjs`, beside the launcher that names it.
 
 ### When the server is down
 
@@ -143,5 +146,4 @@ ever needs this too, the retry store can become a mailbox the plugin imports.
 
 - Whether an item registered without the plugin is delivered as expected. The
   code reads that way; step 4 is the proof.
-- Where the script is built to, so that the everyday copy of Core and its script
-  are updated together.
+- The development launcher does not set up the tool server yet.

@@ -2,7 +2,7 @@
 //! of its thread, and Core registers with wordstation, which runs apart from
 //! Obsidian. See `core/docs/inbox-mailbox.md`.
 
-use crate::{AppState, runs::Runs};
+use crate::{AppState, provider::McpServer, runs::Runs};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
@@ -29,8 +29,54 @@ struct Server {
     token_file: PathBuf,
 }
 
+/// How a run Core owns starts the `grimoire` tool server.
+struct Script {
+    node: String,
+    script: String,
+    connection_file: String,
+}
+
+impl Script {
+    fn server(&self, key: String) -> McpServer {
+        McpServer {
+            name: "grimoire".to_owned(),
+            command: self.node.clone(),
+            args: vec![self.script.clone(), self.connection_file.clone(), key],
+            env: Default::default(),
+        }
+    }
+
+    fn from_env() -> Result<Option<Self>, &'static str> {
+        const INVALID: &str = "Set GRIMOIRE_CORE_TOOLS_NODE, GRIMOIRE_CORE_TOOLS_SCRIPT and \
+            GRIMOIRE_CORE_TOOLS_CONNECTION_FILE to absolute paths, or none of them.";
+        let paths = [
+            "GRIMOIRE_CORE_TOOLS_NODE",
+            "GRIMOIRE_CORE_TOOLS_SCRIPT",
+            "GRIMOIRE_CORE_TOOLS_CONNECTION_FILE",
+        ]
+        .map(env::var_os);
+        match paths {
+            [None, None, None] => Ok(None),
+            [Some(node), Some(script), Some(connection_file)] => {
+                let absolute = |path: std::ffi::OsString| {
+                    path.into_string().ok()
+                        .filter(|path| std::path::Path::new(path).is_absolute())
+                        .ok_or(INVALID)
+                };
+                Ok(Some(Self {
+                    node: absolute(node)?,
+                    script: absolute(script)?,
+                    connection_file: absolute(connection_file)?,
+                }))
+            }
+            _ => Err(INVALID),
+        }
+    }
+}
+
 pub(crate) struct InboxTools {
     server: Option<Server>,
+    script: Option<Script>,
     /// Held while the server is spoken to, so a retry and a withdrawal of the
     /// same item cannot cross.
     sending: Mutex<()>,
@@ -67,11 +113,23 @@ impl InboxTools {
             }
             _ => return Err(INVALID),
         };
-        Ok(Self { server, sending: Mutex::default() })
+        let script = Script::from_env()?;
+        if script.is_some() && server.is_none() {
+            return Err("The grimoire tool script needs a wordstation to register with.");
+        }
+        Ok(Self { server, script, sending: Mutex::default() })
     }
 
     pub(crate) fn configured(&self) -> bool {
         self.server.is_some()
+    }
+
+    /// The `grimoire` server of a thread the plugin has described, when Core can run one.
+    pub(crate) fn server_for(&self, runs: &Runs, thread: &str) -> rusqlite::Result<Option<McpServer>> {
+        let Some(script) = &self.script else {
+            return Ok(None);
+        };
+        Ok(runs.tool_key(thread)?.map(|key| script.server(key)))
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -175,6 +233,9 @@ struct OpenItem {
 struct Context {
     #[serde(skip_serializing_if = "Option::is_none")]
     vault_name: Option<String>,
+    /// Where the plugin's own tool server answers while Obsidian runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_server_url: Option<String>,
     tools: Vec<String>,
     origin: Origin,
     open_items: Vec<OpenItem>,
@@ -238,6 +299,16 @@ impl Runs {
             params![thread, key, context, now()],
             |row| row.get(0),
         )
+    }
+
+    /// The key of a thread that may use any tool.
+    fn tool_key(&self, thread: &str) -> rusqlite::Result<Option<String>> {
+        self.db().query_row(
+            "SELECT key FROM grimoire_tool_threads
+             WHERE thread_id = ?1 AND json_array_length(context, '$.tools') > 0",
+            [thread],
+            |row| row.get(0),
+        ).optional()
     }
 
     fn tool_thread(&self, key: &str) -> rusqlite::Result<Option<(String, String, i64)>> {
@@ -389,7 +460,10 @@ async fn describe_thread(
     Path(thread): Path<String>,
     Json(context): Json<Context>,
 ) -> Result<Json<Value>, StatusCode> {
-    if !safe_id(&thread) || context.origin.conversation_id.is_empty() {
+    // The script sends a thread's tool calls there, so it stays on this machine.
+    let elsewhere = context.plugin_server_url.as_deref()
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    if !safe_id(&thread) || context.origin.conversation_id.is_empty() || elsewhere {
         return Err(StatusCode::BAD_REQUEST);
     }
     if !state.inbox_tools.configured() {
@@ -595,5 +669,23 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
         if !matches!(tokio::task::spawn_blocking(move || retry_waiting(&worker)).await, Ok(Ok(()))) {
             eprintln!("Could not retry waiting inbox requests.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_starts_the_tool_script_with_its_threads_key() {
+        let script = Script {
+            node: "node".to_owned(), script: "tools.cjs".to_owned(), connection_file: "c.json".to_owned(),
+        };
+
+        let server = script.server("key".to_owned());
+
+        assert_eq!(server.name, "grimoire");
+        assert_eq!(server.command, "node");
+        assert_eq!(server.args, ["tools.cjs", "c.json", "key"]);
     }
 }
