@@ -146,6 +146,8 @@ ever needs this too, the retry store can become a mailbox the plugin imports.
 
 - Whether an item registered without the plugin is delivered as expected. The
   code reads that way; step 4 is the proof.
-- The development launcher does not set up the tool server yet.
+- The development launcher sets up the tool server only after
+  `scripts/next-dev-wordstation.cjs` has created a test wordstation. A person
+  runs that script: its first run prints the access it creates.
 - Core and the plugin are each told where wordstation is. Nothing checks that
   they name the same server.
