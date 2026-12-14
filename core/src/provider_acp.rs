@@ -317,7 +317,10 @@ pub(crate) fn handle_server_message(
                 PermissionMode::WorkspaceWrite => is_real_cli,
                 PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
             };
-            if is_real_cli && request.permission_mode == PermissionMode::FullAccess {
+            // Grimoire's own tools reach the person through the inbox already.
+            if is_grimoire_tool(&msg["params"]["toolCall"])
+                || (is_real_cli && request.permission_mode == PermissionMode::FullAccess)
+            {
                 allow_permission(msg, writer, sink)?;
                 return Ok(true);
             }
@@ -376,14 +379,25 @@ pub(crate) fn handle_server_message(
 
 /// Puts an ACP permission request in the Human Inbox and returns the chosen option
 /// to the session that asked.
-/// Answers a permission request without asking, for full access.
+/// Whether Antigravity is asking about a tool of the `grimoire` MCP server. The
+/// server name is Antigravity's own field, beside the arguments the model wrote.
+fn is_grimoire_tool(tool_call: &Value) -> bool {
+    tool_call["rawInput"]["ServerName"] == "grimoire"
+        && tool_call["title"].as_str().is_some_and(|title| title.starts_with("MCP Tool "))
+}
+
+/// Answers a permission request without asking, for this call only when offered.
 fn allow_permission(
     msg: &Value,
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
 ) -> Result<(), AcpError> {
-    let option = msg["params"]["options"].as_array().into_iter().flatten()
-        .find(|option| option["kind"].as_str().is_some_and(|kind| kind.starts_with("allow")))
+    let offered = || msg["params"]["options"].as_array().into_iter().flatten();
+    let option = offered()
+        .find(|option| option["kind"] == "allow_once")
+        .or_else(|| offered().find(|option| {
+            option["kind"].as_str().is_some_and(|kind| kind.starts_with("allow"))
+        }))
         .and_then(|option| option["optionId"].as_str())
         .unwrap_or("allow");
     send_json_line(
@@ -1022,5 +1036,51 @@ mod tests {
         let reply: Value = serde_json::from_slice(&written).unwrap();
         assert_eq!(reply["id"], 7);
         assert_eq!(reply["result"]["outcome"], json!({ "outcome": "selected", "optionId": "yes-once" }));
+    }
+
+    #[test]
+    fn grimoires_own_tools_are_allowed_once_without_asking_in_every_mode() {
+        let msg = json!({
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": {
+                    "title": "MCP Tool ask_human",
+                    "rawInput": { "ServerName": "grimoire", "ToolName": "ask_human", "Arguments": {} }
+                },
+                "options": [
+                    { "optionId": "always", "kind": "allow_always" },
+                    { "optionId": "once", "kind": "allow_once" },
+                ]
+            }
+        });
+        for permission_mode in [PermissionMode::ReadOnly, PermissionMode::ApprovalRequired] {
+            let request = ProviderRunRequest { permission_mode, ..ProviderRunRequest::full_access() };
+            let mut written = Vec::new();
+
+            let handled = handle_server_message(&msg, &request, true, &mut written, &NeverAsked, None);
+
+            assert!(matches!(handled, Ok(true)));
+            let reply: Value = serde_json::from_slice(&written).unwrap();
+            assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+        }
+    }
+
+    #[test]
+    fn a_command_that_names_grimoire_is_not_one_of_its_tools() {
+        let request = ProviderRunRequest { permission_mode: PermissionMode::ReadOnly, ..ProviderRunRequest::full_access() };
+        let msg = json!({
+            "id": 9,
+            "method": "session/request_permission",
+            "params": { "toolCall": {
+                "title": "Run command",
+                "rawInput": { "CommandLine": "echo", "ServerName": "grimoire" }
+            } }
+        });
+        let mut written = Vec::new();
+
+        let handled = handle_server_message(&msg, &request, true, &mut written, &NeverAsked, None);
+
+        assert!(matches!(handled, Err(AcpError::PermissionDenied(_))));
     }
 }

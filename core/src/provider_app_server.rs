@@ -300,9 +300,17 @@ pub(crate) fn codex_thread_request(
     }
     if !request.mcp_servers.is_empty() {
         let servers: serde_json::Map<String, Value> = request.mcp_servers.iter()
-            .map(|server| (server.name.clone(), json!({
-                "command": server.command, "args": server.args, "env": server.env,
-            })))
+            .map(|server| {
+                let mut entry = json!({
+                    "command": server.command, "args": server.args, "env": server.env,
+                });
+                // Without approvals Codex refuses a tool call outright, so it would
+                // never reach the elicitation that trusts Grimoire's own tools.
+                if server.name == "grimoire" {
+                    entry["default_tools_approval_mode"] = json!("approve");
+                }
+                (server.name.clone(), entry)
+            })
             .collect();
         params["config"] = json!({ "mcp_servers": servers });
     }
@@ -901,6 +909,25 @@ fn write_rpc(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::provider::NeverAsked;
+    use crate::provider::McpServer;
+
+    #[test]
+    fn codex_is_told_to_run_grimoires_own_tools_without_approval() {
+        let server = |name: &str| McpServer {
+            name: name.to_owned(), command: "node".to_owned(), args: Vec::new(), env: Default::default(),
+        };
+        let request = ProviderRunRequest {
+            permission_mode: PermissionMode::ReadOnly,
+            mcp_servers: vec![server("grimoire"), server("other")],
+            ..ProviderRunRequest::full_access()
+        };
+
+        let (_, params) = codex_thread_request(&request, None);
+
+        let servers = &params["config"]["mcp_servers"];
+        assert_eq!(servers["grimoire"]["default_tools_approval_mode"], "approve");
+        assert!(servers["other"].get("default_tools_approval_mode").is_none());
+    }
 
     #[test]
     fn full_access_accepts_codex_requests_without_asking() {
