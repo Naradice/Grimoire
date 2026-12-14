@@ -40,6 +40,11 @@ const BIND_WAIT_MS = 60_000;
 const REPLY_CHARS = 4000;
 const NOTICE_CHARS = 12_000;
 const FAILURE_CHARS = 500;
+/**
+ * What Core puts between the messages of one turn, whose prose it keeps as one
+ * string (`scripts/next-dev-claude-worker.mjs`, `core/src/provider.rs`).
+ */
+const MESSAGE_BREAK = '\u001e';
 
 interface FinishedChild {
   readonly title: string;
@@ -129,7 +134,8 @@ function lastReply(child: TabData): string {
   if (last?.role !== 'assistant') return '';
   const closing = [...(last.contentBlocks ?? [])].reverse()
     .find(block => block.type === 'text' && block.content.trim());
-  return (closing?.type === 'text' ? closing.content : last.content).trim();
+  const text = closing?.type === 'text' ? closing.content : last.content;
+  return text.split(MESSAGE_BREAK).map(part => part.trim()).filter(Boolean).pop() ?? '';
 }
 
 /** Quoted line by line, so a reply cannot pass for the notice or the person. */

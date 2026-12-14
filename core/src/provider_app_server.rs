@@ -364,6 +364,7 @@ fn run_codex_session(
     }
     send_rpc_line(writer, &json!({ "id": 3, "method": "turn/start", "params": turn }), sink)?;
     let mut output = String::new();
+    let mut last_item = None;
     // File change approvals name only an item, so keep what each item would change.
     let mut file_changes: BTreeMap<String, String> = BTreeMap::new();
     loop {
@@ -391,8 +392,10 @@ fn run_codex_session(
             }
             Some("item/agentMessage/delta") => {
                 if let Some(delta) = params["delta"].as_str() {
-                    output.push_str(delta);
-                    sink.on_event(ProviderEvent::Delta { text: delta.to_owned() });
+                    let text = crate::provider::append_message_delta(
+                        &mut output, &mut last_item, params["itemId"].as_str(), delta,
+                    );
+                    sink.on_event(ProviderEvent::Delta { text });
                 }
             }
             Some("turn/completed") => {
@@ -593,16 +596,17 @@ fn run_app_server_session(
     )?;
 
     let mut output = String::new();
+    let mut last_item = None;
     loop {
         let msg = read_rpc_line(reader, sink)?;
         if let Some(method) = msg["method"].as_str() {
             match method {
                 "item/agentMessage/delta" => {
                     if let Some(delta) = msg["params"]["delta"].as_str() {
-                        output.push_str(delta);
-                        sink.on_event(ProviderEvent::Delta {
-                            text: delta.to_owned(),
-                        });
+                        let text = crate::provider::append_message_delta(
+                            &mut output, &mut last_item, msg["params"]["itemId"].as_str(), delta,
+                        );
+                        sink.on_event(ProviderEvent::Delta { text });
                     }
                 }
                 "item/commandExecution/requestApproval"

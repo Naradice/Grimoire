@@ -30,6 +30,12 @@ const FAKE_SDK = dataUrl(`
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
+        } else if (said === 'narrated') {
+          text('Reading.', mine);
+          emit({ type: 'stream_event', ...mine,
+            event: { type: 'content_block_start', content_block: { type: 'tool_use' } } });
+          text('Done', mine);
+          text('.', mine);
         } else if (said === 'task') {
           level('t1');
           text('started', mine);
@@ -104,6 +110,13 @@ const said = (frames: Frame[]) => frames.filter(frame => frame.type === 'delta')
 
 describe('next dev Claude worker', () => {
   jest.setTimeout(20_000);
+
+  it('breaks the prose where Claude used a tool', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'narrated');
+    expect(said(await worker.until('turn_complete')).join('')).toBe('Reading.\n\n\u001e\n\nDone.');
+    await worker.close();
+  });
 
   it('starts Claude with the vault rules and folders of a project turn', async () => {
     const worker = startWorker();

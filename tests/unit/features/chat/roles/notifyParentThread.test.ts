@@ -138,6 +138,23 @@ describe('telling a parent its children finished', () => {
     expect(content).not.toContain('Looking.');
   });
 
+  it('quotes only the last message where Core sent the turn as one text', () => {
+    const { plugin, sendMessage, conversationId } = setup();
+    const whole = "I'll start.\n\n\u001e\n\nNow the tests.\n\n\u001e\n\nOutcome: fixed";
+    const child = replying('T-001',
+      { role: 'user', content: 'Go' },
+      { role: 'assistant', content: whole, contentBlocks: [{ type: 'text', content: whole }] });
+    child.role.parent.conversationId = conversationId;
+
+    notifyParentOfFinishedChild(plugin as never, child as never);
+    jest.advanceTimersByTime(2000);
+
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content).toContain('> Outcome: fixed');
+    expect(content).not.toContain("I'll start");
+    expect(content).not.toContain('Now the tests');
+  });
+
   it('cuts a long reply and says so, and quotes none from before the last message', () => {
     const { plugin, sendMessage, conversationId } = setup();
     const long = replying('long', { role: 'assistant', content: 'x'.repeat(9000) });
