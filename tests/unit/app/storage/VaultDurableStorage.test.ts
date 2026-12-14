@@ -106,3 +106,38 @@ describe('VaultDurableStorage with a file another process holds', () => {
     expect(waits).toEqual([]);
   });
 });
+
+describe('VaultDurableStorage listing', () => {
+  const PREFIX = '.grimoire/control/execution-runs';
+
+  it('touches no record whose listing shows no interrupted write', async () => {
+    const adapter = createDurableInMemoryVaultAdapter({
+      [`${PREFIX}/a.json`]: 'a',
+      [`${PREFIX}/b.json`]: 'b',
+    });
+    const exists = jest.spyOn(adapter, 'exists');
+    const remove = jest.spyOn(adapter, 'delete');
+
+    await expect(new VaultDurableStorage(adapter).list(PREFIX))
+      .resolves.toEqual([`${PREFIX}/a.json`, `${PREFIX}/b.json`]);
+    expect(exists).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('still recovers the records the listing shows as torn', async () => {
+    const adapter = createDurableInMemoryVaultAdapter({
+      [`${PREFIX}/clean.json`]: 'clean',
+      [`${PREFIX}/left.json`]: 'new',
+      [`${PREFIX}/left.json.backup`]: 'old',
+      [`${PREFIX}/torn.json.backup`]: 'old',
+      [`${PREFIX}/unpublished.json.pending`]: 'new',
+    });
+
+    await expect(new VaultDurableStorage(adapter).list(PREFIX)).resolves.toEqual(
+      ['clean', 'left', 'torn', 'unpublished'].map(name => `${PREFIX}/${name}.json`),
+    );
+    expect([...adapter.files.keys()].sort()).toEqual(
+      ['clean', 'left', 'torn', 'unpublished'].map(name => `${PREFIX}/${name}.json`),
+    );
+  });
+});

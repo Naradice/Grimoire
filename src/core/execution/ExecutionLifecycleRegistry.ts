@@ -304,8 +304,8 @@ export class ExecutionLifecycleRegistry {
     }
     try {
       await this.controlTransactions.recoverPending();
-      await this.sweepTabScopedRecords();
-      await this.loadPersistedControls();
+      const sessionRecords = await this.sweepTabScopedRecords();
+      await this.loadPersistedControls(sessionRecords);
       await this.recoverPersistedInteractions();
       await this.recoverPersistedRuns();
       await this.completeRecoveredShutdownCheckpoints();
@@ -1545,9 +1545,14 @@ export class ExecutionLifecycleRegistry {
    * honest history read it, and this process reads it again if it is ever
    * asked.
    */
-  private async loadPersistedControls(): Promise<void> {
+  private async loadPersistedControls(
+    sessionRecords: readonly VersionedRecord<ExecutionSessionRecord>[],
+  ): Promise<void> {
     await this.loadPersistedSettingsTransitions();
-    const reopening = await this.findReopeningSessionIds();
+    // The sessions this start will reopen, known before anything is kept for them.
+    const reopening = new Set(sessionRecords
+      .filter(current => current.payload.status !== 'disposed')
+      .map(current => current.payload.executionSessionId));
     const kept = new Set<string>();
     for (const id of await this.repositories.runs.listRecordIds()) {
       const current = await requireCurrent(this.repositories.runs.read(id));
@@ -1573,8 +1578,7 @@ export class ExecutionLifecycleRegistry {
         revision: current.revision,
       });
     }
-    for (const id of await this.repositories.sessions.listRecordIds()) {
-      const current = await requireCurrent(this.repositories.sessions.read(id));
+    for (const current of sessionRecords) {
       if (current.payload.status === 'disposed') {
         continue;
       }
@@ -1660,7 +1664,8 @@ export class ExecutionLifecycleRegistry {
    * belongs to a process that is gone: nothing in this one can resume it, and
    * anything still holding it would have to be in this process to do so.
    */
-  private async sweepTabScopedRecords(): Promise<void> {
+  private async sweepTabScopedRecords(): Promise<VersionedRecord<ExecutionSessionRecord>[]> {
+    const survivors: VersionedRecord<ExecutionSessionRecord>[] = [];
     const owners = new Map<string, ExecutionOwner>();
     for (const id of await this.repositories.sessions.listRecordIds()) {
       const read = await this.repositories.sessions.read(id);
@@ -1679,23 +1684,14 @@ export class ExecutionLifecycleRegistry {
       const owner = record.payload.owner;
       if (owner.kind === 'internal-service') {
         owners.set(`${owner.kind}:${owner.ownerId}`, owner);
+      } else {
+        survivors.push(record);
       }
     }
     for (const owner of owners.values()) {
       await this.deleteOwnedRecordsUnlocked(owner);
     }
-  }
-
-  /** The sessions this start will reopen, read before anything is kept for them. */
-  private async findReopeningSessionIds(): Promise<Set<string>> {
-    const reopening = new Set<string>();
-    for (const id of await this.repositories.sessions.listRecordIds()) {
-      const current = await requireCurrent(this.repositories.sessions.read(id));
-      if (current.payload.status !== 'disposed') {
-        reopening.add(current.payload.executionSessionId);
-      }
-    }
-    return reopening;
+    return survivors;
   }
 
   private async loadPersistedSettingsTransitions(): Promise<void> {
