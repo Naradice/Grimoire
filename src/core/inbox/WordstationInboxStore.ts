@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { DurableStorage } from '../persistence/DurableStorage';
 import type {
@@ -57,6 +57,11 @@ import {
 export interface WordstationInboxStoreOptions {
   readonly baseUrl: string;
   readonly token: string;
+  /**
+   * The person's paired session, read at each use so that pairing takes effect
+   * without a reload. Used by `answer` and `dismiss` only.
+   */
+  readonly getHumanToken?: () => string;
   readonly vaultName?: string;
   readonly leaseOwner?: string;
   readonly now?: () => number;
@@ -110,6 +115,10 @@ function registeredOutcome(item: InboxItem, duplicate: boolean): AskHumanOutcome
   };
 }
 
+const PAIRING_NEEDED_MESSAGE =
+  'Connect Grimoire to wordstation to answer here (Grimoire settings, "Connection code"), '
+  + 'or answer in the wordstation web UI.';
+
 /**
  * Remote `InboxBackend` connected to a wordstation server over HTTP + SSE.
  *
@@ -123,6 +132,8 @@ export class WordstationInboxStore implements InboxBackend {
   private readonly sse: WordstationSseClient | null;
   private readonly baseUrl: string;
   private readonly token: string;
+  private readonly getHumanToken: () => string;
+  private readonly requestTimeoutMs: number | undefined;
   private readonly vaultName?: string;
   private readonly leaseOwner: string;
   private readonly now: () => number;
@@ -152,6 +163,8 @@ export class WordstationInboxStore implements InboxBackend {
     this.newId = options.newId ?? randomUUID;
     this.baseUrl = sanitizeWordstationDisplayUrl(options.baseUrl);
     this.token = options.token;
+    this.getHumanToken = options.getHumanToken ?? (() => '');
+    this.requestTimeoutMs = options.requestTimeoutMs;
     this.vaultName = options.vaultName;
     this.leaseOwner = options.leaseOwner ?? `grimoire-${this.newId().slice(0, 8)}`;
     this.outboxRetryMs = options.outboxRetryMs ?? DEFAULT_OUTBOX_RETRY_MS;
@@ -386,20 +399,17 @@ export class WordstationInboxStore implements InboxBackend {
     });
   }
 
-  answer(_id: string, _answer: { readonly optionId?: string; readonly text?: string }): Promise<InboxChangeResult> {
-    return Promise.resolve({
-      ok: false,
-      reason: 'unavailable',
-      message: 'Please answer items in the wordstation web UI when using the wordstation backend.',
-    });
+  answer(id: string, answer: { readonly optionId?: string; readonly text?: string }): Promise<InboxChangeResult> {
+    const text = answer.text?.trim();
+    const body = {
+      ...(answer.optionId ? { optionId: answer.optionId } : {}),
+      ...(text ? { text } : {}),
+    };
+    return this.actAsPerson(id, 'answers', body);
   }
 
-  dismiss(_id: string): Promise<InboxChangeResult> {
-    return Promise.resolve({
-      ok: false,
-      reason: 'unavailable',
-      message: 'Please dismiss items in the wordstation web UI when using the wordstation backend.',
-    });
+  dismiss(id: string): Promise<InboxChangeResult> {
+    return this.actAsPerson(id, 'withdraw', { by: 'person' });
   }
 
   async beginDelivery(id: string): Promise<InboxChangeResult> {
@@ -979,6 +989,66 @@ export class WordstationInboxStore implements InboxBackend {
       return { ok: false, reason: 'not-found', message: `There is no inbox item ${itemId}.` };
     }
     return { ok: true, item: updated };
+  }
+
+  /**
+   * Writes what the person did in the Inbox view, with the person's session and
+   * never the adapter token. The revision is the one the person was looking at,
+   * so an item that changed underneath them is refused rather than answered.
+   * High-danger items are never confirmed from here: the server refuses them
+   * without `dangerConfirmed`, and they are decided in the web UI.
+   */
+  private async actAsPerson(
+    id: string,
+    action: 'answers' | 'withdraw',
+    body: Record<string, unknown>,
+  ): Promise<InboxChangeResult> {
+    if (!this.loaded) {
+      return { ok: false, reason: 'unavailable', message: 'The inbox is not ready yet.' };
+    }
+    const cached = this.cache.get(id);
+    if (!cached) {
+      return this.get(id)
+        ? { ok: false, reason: 'unavailable', message: 'This item has not reached the wordstation server yet.' }
+        : { ok: false, reason: 'not-found', message: `There is no inbox item ${id}.` };
+    }
+    const token = this.getHumanToken();
+    if (!token) {
+      return { ok: false, reason: 'unavailable', message: PAIRING_NEEDED_MESSAGE };
+    }
+
+    const payload = { ...body, expectedRevision: cached.revision };
+    const digest = createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex').slice(0, 16);
+    const res = await new WordstationHttpClient({
+      baseUrl: this.baseUrl,
+      token,
+      ...(this.requestTimeoutMs !== undefined ? { timeoutMs: this.requestTimeoutMs } : {}),
+    }).request<unknown>('POST', `/api/v1/items/${encodeURIComponent(id)}/${action}`, {
+      // The same act on the same revision is the same request, so a retry after
+      // a lost response does not answer twice.
+      idempotencyKey: `grimoire-person-${action}-${id}-${digest}`,
+      body: payload,
+    });
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        return { ok: false, reason: 'unavailable', message: PAIRING_NEEDED_MESSAGE };
+      }
+      if (res.status === 409) {
+        await this.refreshItemDetail(id);
+        this.notify();
+        return { ok: false, reason: 'not-open', message: res.message };
+      }
+      return {
+        ok: false,
+        reason: res.status === 404 ? 'not-found' : 'unavailable',
+        message: res.message,
+      };
+    }
+
+    const item = await this.refreshItemDetail(id);
+    this.notify();
+    return { ok: true, item: item ?? cached.item };
   }
 
   private async request<T>(

@@ -1844,9 +1844,15 @@
       "name": "URL del servidor Wordstation",
       "desc": "URL base de tu servidor wordstation (por ejemplo, http://127.0.0.1:3840)."
     },
-    "wordstationToken": {
-      "name": "Token de adaptador Wordstation",
-      "desc": "Token Bearer emitido para el adaptador de Grimoire. Se guarda en los ajustes del plugin y nunca se escribe en los registros."
+    "wordstationPairing": {
+      "name": "Código de conexión",
+      "desc": "Genera un código de conexión de Grimoire en la interfaz web de wordstation (gestión de dispositivos) e introdúcelo aquí. No hace falta nada más: podrás responder en la vista de la bandeja y la conexión no caduca. Las credenciales se guardan fuera del vault; no quedan totalmente protegidas de herramientas de IA capaces de ejecutar comandos en este equipo.",
+      "paired": "Conectado. Para terminar la conexión, desconecta aquí o revócala en la interfaz web de wordstation.",
+      "placeholder": "Código de conexión",
+      "pair": "Conectar",
+      "unpair": "Desconectar",
+      "failed": "No se pudo conectar: {message}",
+      "wrongCode": "Ese no es un código de conexión de Grimoire. Usa el que se genera para Grimoire en la interfaz web de wordstation."
     },
     "wordstationConnectionTest": {
       "name": "Probar conexión con wordstation",

@@ -1193,9 +1193,15 @@
       "name": "Wordstation server URL",
       "desc": "Base URL of your wordstation server (for example http://127.0.0.1:3840)."
     },
-    "wordstationToken": {
-      "name": "Wordstation adapter token",
-      "desc": "Bearer token issued for the Grimoire adapter. Stored in Obsidian SecretStorage (outside the vault) with WORDSTATION_ADAPTER_TOKEN env fallback, and never written to vault settings or logs."
+    "wordstationPairing": {
+      "name": "Connection code",
+      "desc": "Issue a Grimoire connection code in the wordstation web UI (device management) and enter it here. It is all that is needed: you can answer in the Inbox view, and the connection does not expire. Credentials are stored outside the vault; AI tools able to run commands on this computer are not fully kept from them.",
+      "paired": "Connected. To end the connection, disconnect here or revoke it in the wordstation web UI.",
+      "placeholder": "Connection code",
+      "pair": "Connect",
+      "unpair": "Disconnect",
+      "failed": "Could not connect: {message}",
+      "wrongCode": "That is not a Grimoire connection code. Use “Grimoire connection code” in the wordstation web UI."
     },
     "wordstationConnectionTest": {
       "name": "Test wordstation connection",

@@ -401,7 +401,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.humanInboxNotice.name',
   'settings.inboxBackend.name',
   'settings.wordstationUrl.name',
-  'settings.wordstationToken.name',
+  'settings.wordstationPairing.name',
   'settings.wordstationConnectionTest.name',
   'settings.content',
   'settings.userName.name',
@@ -2128,34 +2128,54 @@ export class GrimoireSettingTab extends PluginSettingTab {
           });
         });
 
-      new Setting(container)
-        .setName(t('settings.wordstationToken.name'))
-        .setDesc(t('settings.wordstationToken.desc'))
-        .addText((text) => {
-          text.inputEl.type = 'password';
-          text.inputEl.autocomplete = 'off';
-          text
-            .setPlaceholder('ws_adp_...')
-            .setValue(this.plugin.getStoredWordstationToken?.() ?? '')
-            .onChange((value) => {
-              this.plugin.setWordstationToken?.(value.trim());
-              resetConnectionTestState();
-            });
-          text.inputEl.addEventListener('blur', () => {
-            void this.plugin.reloadHumanInbox?.();
-          });
-        })
-        .addExtraButton((button) => {
+      let pairingCode = '';
+      const paired = this.plugin.isWordstationPaired?.() ?? false;
+      const pairing = new Setting(container)
+        .setName(t('settings.wordstationPairing.name'))
+        .setDesc(paired
+          ? t('settings.wordstationPairing.paired')
+          : t('settings.wordstationPairing.desc'));
+      if (paired) {
+        pairing.addButton((button) => {
           button
-            .setIcon('x')
-            .setTooltip(t('common.clear'))
+            .setButtonText(t('settings.wordstationPairing.unpair'))
             .onClick(async () => {
-              this.plugin.clearWordstationToken?.();
-              resetConnectionTestState();
-              await this.plugin.reloadHumanInbox?.();
+              await this.plugin.unpairWordstation?.();
               this.update();
             });
         });
+      } else {
+        pairing
+          .addText((text) => {
+            text.inputEl.type = 'password';
+            text.inputEl.autocomplete = 'off';
+            text
+              .setPlaceholder(t('settings.wordstationPairing.placeholder'))
+              .onChange((value) => {
+                pairingCode = value.trim();
+              });
+          })
+          .addButton((button) => {
+            button
+              .setButtonText(t('settings.wordstationPairing.pair'))
+              .onClick(async () => {
+                if (!pairingCode) return;
+                button.setDisabled(true);
+                const result = await this.plugin.pairWordstation?.(pairingCode);
+                if (result?.ok) {
+                  resetConnectionTestState();
+                  await this.plugin.reloadHumanInbox?.();
+                } else if (result) {
+                  button.setDisabled(false);
+                  pairing.setDesc(result.reason === 'wrong-code'
+                    ? t('settings.wordstationPairing.wrongCode')
+                    : t('settings.wordstationPairing.failed', { message: result.message }));
+                  return;
+                }
+                this.update();
+              });
+          });
+      }
 
       connectionTestSetting = new Setting(container)
         .setName(t('settings.wordstationConnectionTest.name'))
@@ -2179,7 +2199,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
             try {
               const result = await this.plugin.testWordstationConnection?.();
               if (generation !== this.wordstationConnectionTestGeneration) return;
-              const token = this.plugin.getStoredWordstationToken?.() ?? '';
+              const token = this.plugin.getWordstationToken?.() ?? '';
               if (!result) {
                 this.wordstationConnectionTestState = { kind: 'idle' };
               } else if (result.ok) {
@@ -2198,7 +2218,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
               if (generation !== this.wordstationConnectionTestGeneration) return;
               const rawUrl = (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
                 || 'http://127.0.0.1:3840';
-              const token = this.plugin.getStoredWordstationToken?.() ?? '';
+              const token = this.plugin.getWordstationToken?.() ?? '';
               const rawMessage = error instanceof Error ? error.message : String(error);
               this.wordstationConnectionTestState = {
                 kind: 'error',

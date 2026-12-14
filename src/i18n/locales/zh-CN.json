@@ -1844,9 +1844,15 @@
       "name": "Wordstation 服务器 URL",
       "desc": "wordstation 服务器的基础 URL（例如 http://127.0.0.1:3840）。"
     },
-    "wordstationToken": {
-      "name": "Wordstation 适配器令牌",
-      "desc": "为 Grimoire 适配器签发的 Bearer 令牌。保存在插件设置中，绝不会写入日志。"
+    "wordstationPairing": {
+      "name": "连接码",
+      "desc": "在 wordstation 网页界面（设备管理）中生成 Grimoire 连接码并在此输入。只需这一项：即可在收件箱视图中回答，且连接不会过期。凭据保存在库之外，但无法完全避免被可在本机执行命令的 AI 工具获取。",
+      "paired": "已连接。要结束连接，请在此断开，或在 wordstation 网页界面中撤销。",
+      "placeholder": "连接码",
+      "pair": "连接",
+      "unpair": "断开连接",
+      "failed": "连接失败：{message}",
+      "wrongCode": "这不是 Grimoire 连接码。请在 wordstation 网页界面中生成 Grimoire 连接码。"
     },
     "wordstationConnectionTest": {
       "name": "测试 wordstation 连接",

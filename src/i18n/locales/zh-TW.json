@@ -1844,9 +1844,15 @@
       "name": "Wordstation 伺服器 URL",
       "desc": "wordstation 伺服器的基礎 URL（例如 http://127.0.0.1:3840）。"
     },
-    "wordstationToken": {
-      "name": "Wordstation 配接器權杖",
-      "desc": "為 Grimoire 配接器核發的 Bearer 權杖。儲存在外掛設定中，絕不會寫入日誌。"
+    "wordstationPairing": {
+      "name": "連線碼",
+      "desc": "在 wordstation 網頁介面（裝置管理）中產生 Grimoire 連線碼並在此輸入。只需這一項：即可在收件匣檢視中回答，且連線不會過期。憑證儲存在保存庫之外，但無法完全避免被可在本機執行指令的 AI 工具取得。",
+      "paired": "已連線。要結束連線，請在此中斷，或在 wordstation 網頁介面中撤銷。",
+      "placeholder": "連線碼",
+      "pair": "連線",
+      "unpair": "中斷連線",
+      "failed": "連線失敗：{message}",
+      "wrongCode": "這不是 Grimoire 連線碼。請在 wordstation 網頁介面中產生 Grimoire 連線碼。"
     },
     "wordstationConnectionTest": {
       "name": "測試 wordstation 連線",
