@@ -3,7 +3,7 @@
 use crate::AppState;
 use crate::provider::{FailureKind, ProviderAdapter, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::provider_http::CoreProviderSink;
-use crate::provider_session::{SessionHost, TurnOutcome};
+use crate::provider_session::{SessionHost, TurnOutcome, ended_message};
 use crate::sessions::{SessionRecord, WokenRun};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -74,9 +74,9 @@ impl SessionHost for Host {
         Some((run_id, Box::new(sink)))
     }
 
-    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Option<TurnOutcome>) {
+    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Result<TurnOutcome, String>) {
         match outcome {
-            Some(outcome) => {
+            Ok(outcome) => {
                 let sent = self
                     .state
                     .sessions
@@ -84,9 +84,9 @@ impl SessionHost for Host {
                     .is_some_and(|session| session.has_sent_turn());
                 self.finish(sink, outcome, sent);
             }
-            None => sink.on_event(ProviderEvent::Failed {
+            Err(message) => sink.on_event(ProviderEvent::Failed {
                 kind: FailureKind::ProcessCrashed,
-                message: "The provider session ended during the turn.".to_owned(),
+                message,
             }),
         }
         self.state.run_cancels.unregister(run_id);
@@ -202,9 +202,9 @@ pub(crate) fn run_turn(
             }
         }
         Ok(Some(outcome)) => host.finish(sink, outcome, false),
-        Err(_) => {
+        Err(error) => {
             crashed(state, session_id);
-            fail(FailureKind::ProcessCrashed, "The provider session ended during the turn.");
+            fail(FailureKind::ProcessCrashed, &ended_message(Some(&error)));
         }
     }
 }

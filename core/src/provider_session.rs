@@ -36,6 +36,26 @@ pub(crate) struct TurnOutcome {
     pub live_tasks: Vec<String>,
 }
 
+/// What a provider process said went wrong, as opposed to how reading it failed.
+#[derive(Debug)]
+struct ProviderReason(String);
+
+impl std::fmt::Display for ProviderReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProviderReason {}
+
+/// The message of a run whose session ended during its turn.
+pub(crate) fn ended_message(error: Option<&io::Error>) -> String {
+    match error.and_then(io::Error::get_ref).and_then(|inner| inner.downcast_ref::<ProviderReason>()) {
+        Some(reason) => format!("The provider session ended during the turn: {}", reason.0),
+        None => "The provider session ended during the turn.".to_owned(),
+    }
+}
+
 /// A process's standard input, which closing its session drops.
 pub(crate) struct Pipe(pub(crate) Option<File>);
 
@@ -100,8 +120,8 @@ pub(crate) trait LiveSession: Send + Sync {
 pub(crate) trait SessionHost {
     /// Opens a run for a turn the process began, and the sink that records it.
     fn start_woken(&self) -> Option<(String, Box<dyn ProviderSink>)>;
-    /// `None` when the process stopped answering during the turn.
-    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Option<TurnOutcome>);
+    /// The error is the run's message when the session ended during the turn.
+    fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Result<TurnOutcome, String>);
     fn task_status(&self, task_id: &str, status: &str);
     /// Takes an idle session for a turn Core starts; `false` when it is in use.
     fn claim_idle(&self) -> bool;
@@ -233,6 +253,14 @@ impl ProviderSession {
                         live_tasks: task_ids(&frame),
                     }));
                 }
+                "worker_error" => {
+                    let message = frame["message"].as_str().unwrap_or_default();
+                    let words = message.split_whitespace().collect::<Vec<_>>().join(" ");
+                    return Err(match words.chars().take(500).collect::<String>() {
+                        reason if reason.is_empty() => io::ErrorKind::InvalidData.into(),
+                        reason => io::Error::other(ProviderReason(reason)),
+                    });
+                }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
@@ -268,12 +296,13 @@ impl ProviderSession {
         lock(&self.turns).speaking = None;
         match outcome {
             Ok(Some(outcome)) => {
-                host.finish_woken(sink.as_ref(), &run_id, Some(outcome));
+                host.finish_woken(sink.as_ref(), &run_id, Ok(outcome));
                 Ok(())
             }
             other => {
-                host.finish_woken(sink.as_ref(), &run_id, None);
-                Err(other.err().unwrap_or_else(|| io::ErrorKind::InvalidData.into()))
+                let error = other.err().unwrap_or_else(|| io::ErrorKind::InvalidData.into());
+                host.finish_woken(sink.as_ref(), &run_id, Err(ended_message(Some(&error))));
+                Err(error)
             }
         }
     }
@@ -523,6 +552,11 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                     .as_str()
                     .map_or_else(|| format!("sess-{pid}"), ToOwned::to_owned);
                 send(json!({ "type": "session_bound", "sessionId": session }));
+                if prompt.contains("[limit]") {
+                    send(json!({ "type": "worker_error", "code": "worker_crashed",
+                        "message": "You've hit your\n5-hour limit" }));
+                    break;
+                }
                 if prompt.contains("[task]") {
                     started += 1;
                     tasks.push(format!("task-{started}"));
