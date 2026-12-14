@@ -83,6 +83,53 @@ describe('telling a parent its children finished', () => {
     });
   });
 
+  const replying = (title: string, ...messages: object[]) => ({
+    title,
+    role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
+    state: { currentConversationId: `conv-${title}`, messages },
+  });
+
+  it('quotes what the child said last, not what it said while working', () => {
+    const { plugin, sendMessage, conversationId } = setup();
+    const child = replying('T-001',
+      { role: 'user', content: 'Go' },
+      {
+        role: 'assistant',
+        content: 'Looking.Developer started OK',
+        contentBlocks: [
+          { type: 'text', content: 'Looking.' },
+          { type: 'tool_use', toolId: 't' },
+          { type: 'text', content: 'Developer started\nOK' },
+        ],
+      });
+    child.role.parent.conversationId = conversationId;
+
+    notifyParentOfFinishedChild(plugin as never, child as never);
+    jest.advanceTimersByTime(2000);
+
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content).toContain('> Developer started\n> OK');
+    expect(content).not.toContain('Looking.');
+  });
+
+  it('cuts a long reply and says so, and quotes none from before the last message', () => {
+    const { plugin, sendMessage, conversationId } = setup();
+    const long = replying('long', { role: 'assistant', content: 'x'.repeat(9000) });
+    const silent = replying('silent',
+      { role: 'assistant', content: 'an earlier answer' },
+      { role: 'user', content: 'again' });
+    for (const child of [long, silent]) child.role.parent.conversationId = conversationId;
+
+    notifyParentOfFinishedChild(plugin as never, long as never);
+    notifyParentOfFinishedChild(plugin as never, silent as never);
+    jest.advanceTimersByTime(2000);
+
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content.length).toBeLessThan(5000);
+    expect(content).toContain('cut here');
+    expect(content).not.toContain('an earlier answer');
+  });
+
   it('tells children that end together in one message', () => {
     const { plugin, sendMessage, child } = setup();
 

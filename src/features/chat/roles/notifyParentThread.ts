@@ -19,6 +19,9 @@ import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
  * told as one. A short wait gathers those that end together; a parent that is
  * itself working is told only when it stops, rather than having notices queue up
  * behind its turn.
+ *
+ * The notice quotes each child's last reply: a parent has no other way to read a
+ * child that was given no file to report in.
  */
 const GATHER_MS = 1500;
 
@@ -31,11 +34,21 @@ const GATHER_MS = 1500;
  */
 const BIND_WAIT_MS = 60_000;
 
+/** The most quoted of one reply, and of all the replies in one notice. */
+const REPLY_CHARS = 4000;
+const NOTICE_CHARS = 12_000;
+
+interface FinishedChild {
+  readonly title: string;
+  /** What it said last in the turn that finished; empty where it said nothing. */
+  readonly reply: string;
+}
+
 /**
  * Finished children not yet told, per parent conversation: each child's title,
  * by the child, so that closing one forgets it and not another of that title.
  */
-const pending = new Map<string, Map<string, string>>();
+const pending = new Map<string, Map<string, FinishedChild>>();
 const timers = new Map<string, number>();
 /** Parents whose tab is being bound before the notice goes; a second flush waits for it. */
 const binding = new Set<string>();
@@ -104,13 +117,36 @@ function keepForReopenedParent(plugin: GrimoirePlugin, parentConversationId: str
   });
 }
 
-function noticeText(titles: readonly string[]): string {
+/** The closing text of the last turn, without the narration before its tools. */
+function lastReply(child: TabData): string {
+  const messages = child.state?.messages ?? [];
+  const last = messages[messages.length - 1];
+  if (last?.role !== 'assistant') return '';
+  const closing = [...(last.contentBlocks ?? [])].reverse()
+    .find(block => block.type === 'text' && block.content.trim());
+  return (closing?.type === 'text' ? closing.content : last.content).trim();
+}
+
+/** Quoted line by line, so a reply cannot pass for the notice or the person. */
+function quoted(child: FinishedChild, limit: number): string {
+  const cut = child.reply.length > limit;
+  const lines = (cut ? child.reply.slice(0, limit) : child.reply)
+    .split('\n').map(line => `> ${line}`).join('\n');
+  return `\n\nLast reply of "${child.title}":\n${lines}`
+    + (cut ? `\n(cut here; the rest is in the thread's tab)` : '');
+}
+
+function noticeText(children: readonly FinishedChild[]): string {
+  const titles = [...new Set(children.map(child => child.title))];
+  const replied = children.filter(child => child.reply);
+  const limit = Math.min(REPLY_CHARS, Math.floor(NOTICE_CHARS / Math.max(replied.length, 1)));
+  const replies = replied.map(child => quoted(child, limit)).join('');
   const named = titles.map(title => `"${title}"`).join(', ');
   return titles.length === 1
     ? `${GRIMOIRE_NOTICE_PREFIX}The thread ${named} that you started has finished its turn. `
-      + 'Read its report before relying on it.'
+      + `Read its report before relying on it.${replies}`
     : `${GRIMOIRE_NOTICE_PREFIX}These threads that you started have finished their turns: ${named}. `
-      + 'Read their reports before relying on them.';
+      + `Read their reports before relying on them.${replies}`;
 }
 
 function flush(plugin: GrimoirePlugin, parentConversationId: string): void {
@@ -205,7 +241,7 @@ function send(parentConversationId: string, parent: TabData): void {
   const titles = pending.get(parentConversationId);
   pending.delete(parentConversationId);
   if (!titles || titles.size === 0) return;
-  void parent.controllers.inputController?.sendMessage({ content: noticeText([...new Set(titles.values())]) })
+  void parent.controllers.inputController?.sendMessage({ content: noticeText([...titles.values()]) })
     .catch(() => undefined);
 }
 
@@ -226,8 +262,8 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   const parentConversationId = child.role?.parent?.conversationId;
   if (!parentConversationId) return;
   const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
-  const titles = pending.get(parentConversationId) ?? new Map<string, string>();
-  titles.set(childKey(child, title), title);
+  const titles = pending.get(parentConversationId) ?? new Map<string, FinishedChild>();
+  titles.set(childKey(child, title), { title, reply: lastReply(child) });
   pending.set(parentConversationId, titles);
   scheduleFlush(plugin, parentConversationId);
 }
