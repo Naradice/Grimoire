@@ -13,6 +13,7 @@ import {
 } from '../../../core/prompt/mainAgent';
 import type { AppPluginManager } from '../../../core/providers/types';
 import type { ThreadCloser } from '../../../core/threads/threadClose';
+import type { ThreadSender } from '../../../core/threads/threadSend';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 import type { GrimoireSettings, PermissionMode } from '../../../core/types/settings';
 import {
@@ -50,6 +51,8 @@ export interface QueryOptionsContext {
   threadSpawner?: ThreadSpawner;
   /** Present where `threadSpawner` is: `close_thread`. */
   threadCloser?: ThreadCloser;
+  /** Present where `threadSpawner` is: `send_to_thread`. */
+  threadSender?: ThreadSender;
   /** Present while the human inbox is on: `ask_human` and `withdraw_human_request`. */
   humanAsker?: HumanAsker;
   /** Present where the thread may start others and the inbox is on: `inbox_status`. */
@@ -184,6 +187,7 @@ export class QueryOptionsBuilder {
     const capabilities = {
       ...(ctx.threadSpawner ? { threadSpawner: ctx.threadSpawner } : {}),
       ...(ctx.threadCloser ? { threadCloser: ctx.threadCloser } : {}),
+      ...(ctx.threadSender ? { threadSender: ctx.threadSender } : {}),
       ...(ctx.humanAsker ? { humanAsker: ctx.humanAsker } : {}),
       ...(ctx.childInboxReader ? { childInboxReader: ctx.childInboxReader } : {}),
     };

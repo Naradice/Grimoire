@@ -2,6 +2,7 @@ import type { ThreadCloseArgs, ThreadCloseOutcome } from '../../../core/threads/
 import type GrimoirePlugin from '../../../main';
 import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
+import { conversationOf, findChildThread } from './findChildThread';
 import { forgetFinishedChild } from './notifyParentThread';
 
 /**
@@ -31,10 +32,6 @@ interface ClosingManager {
   closeTab(tabId: string, force?: boolean, stillClosable?: () => boolean): Promise<boolean>;
   isWorkingInBackground(tabId: string): boolean;
   getActiveTabId(): string | null;
-}
-
-function conversationOf(tab: TabData): string | null {
-  return tab.state.currentConversationId ?? tab.conversationId;
 }
 
 function openInboxItemsOf(plugin: GrimoirePlugin, conversationId: string | null): number {
@@ -75,31 +72,9 @@ export async function closeChildThread(
     return { ok: false, reason: 'not-found', message: 'Name the thread to close: its id or its title.' };
   }
 
-  const open: { tab: TabData; manager: ClosingManager }[] = [];
-  for (const view of plugin.getAllViews()) {
-    const manager: ClosingManager | null = view.getTabManager();
-    if (!manager) continue;
-    for (const tab of manager.getAllTabs()) open.push({ tab, manager });
-  }
-
-  const byId = open.filter(({ tab }) => conversationOf(tab) === wanted || tab.id === wanted);
-  const lowered = wanted.toLowerCase();
-  const matches = byId.length > 0
-    ? byId
-    : open.filter(({ tab }) => titleOf(tab).trim().toLowerCase() === lowered);
-  const children = matches.filter(({ tab }) => tab.role?.parent?.conversationId === parentConversationId);
-
-  if (children.length === 0) {
-    return matches.length > 0
-      ? { ok: false, reason: 'not-yours', message: `"${wanted}" is not a thread this one started; only those can be closed from here.` }
-      : { ok: false, reason: 'not-found', message: `No open thread matches "${wanted}". It may be closed already.` };
-  }
-  if (children.length > 1) {
-    const ids = children.map(({ tab }) => conversationOf(tab) ?? tab.id).join(', ');
-    return { ok: false, reason: 'ambiguous', message: `Several threads are titled "${wanted}". Name one by id: ${ids}.` };
-  }
-
-  const [{ tab, manager }] = children;
+  const found = findChildThread<ClosingManager>(plugin, parentConversationId, wanted, titleOf, 'closed from here');
+  if (!found.ok) return found;
+  const { tab, manager } = found;
   const title = titleOf(tab);
   const isWorking = (): boolean => (
     tab.state.isStreaming

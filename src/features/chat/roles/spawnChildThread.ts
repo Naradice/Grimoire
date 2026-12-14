@@ -75,17 +75,39 @@ export async function spawnChildThread(
     return { ok: false, reason: 'unavailable', message: 'The first message for the new thread is empty.' };
   }
 
+  const rolePath = normalizeRolePath(args.role);
+  const admitted = await admitChildTurn(plugin, parentConversationId, parentRole.notePath, rolePath);
+  if (!admitted.ok) return admitted;
+  try {
+    return await openChildThread(plugin, parent, args, parentConversationId, rolePath, message, admitted.spend);
+  } finally {
+    admitted.release();
+  }
+}
+
+type ChildTurnAdmission =
+  | { readonly ok: true; readonly spend: () => void; readonly release: () => void }
+  | { readonly ok: false; readonly reason: 'not-allowed' | 'limit' | 'budget'; readonly message: string };
+
+/**
+ * Whether the parent may set one more child of this role working, holding its
+ * place until `release`. `spend` counts it against `spawn_budget`, once the
+ * child has actually been given something to do.
+ */
+export async function admitChildTurn(
+  plugin: GrimoirePlugin,
+  parentConversationId: string,
+  parentNotePath: string,
+  childNotePath: string,
+): Promise<ChildTurnAdmission> {
   const { vault } = plugin.app;
-  const parentNote = vault.getFileByPath(parentRole.notePath);
+  const parentNote = vault.getFileByPath(parentNotePath);
   const policy = parentNote ? parseThreadSpawnPolicy(await vault.cachedRead(parentNote)) : null;
 
-  const rolePath = normalizeRolePath(args.role);
-  const managers = plugin.getAllViews()
-    .map(view => view.getTabManager())
-    .filter((manager): manager is NonNullable<typeof manager> => !!manager);
+  const rolePath = normalizeRolePath(childNotePath);
   const working = new Map<string, number>();
-  for (const manager of managers) {
-    for (const tab of manager.getAllTabs()) {
+  for (const view of plugin.getAllViews()) {
+    for (const tab of view.getTabManager()?.getAllTabs() ?? []) {
       const childOf = tab.role?.parent?.conversationId;
       if (childOf !== parentConversationId || !tab.role?.notePath || !tab.state.isStreaming) continue;
       const path = normalizeRolePath(tab.role.notePath);
@@ -99,6 +121,31 @@ export async function spawnChildThread(
   if (!check.ok) return { ok: false, reason: check.reason, message: check.message };
   const budget = checkThreadSpawnBudget(policy, startedSinceHuman.get(parentConversationId) ?? 0);
   if (!budget.ok) return { ok: false, reason: 'budget', message: budget.message };
+
+  starting.set(key, (starting.get(key) ?? 0) + 1);
+  return {
+    ok: true,
+    spend: () => {
+      startedSinceHuman.set(parentConversationId, (startedSinceHuman.get(parentConversationId) ?? 0) + 1);
+    },
+    release: () => {
+      const left = (starting.get(key) ?? 1) - 1;
+      if (left > 0) starting.set(key, left);
+      else starting.delete(key);
+    },
+  };
+}
+
+async function openChildThread(
+  plugin: GrimoirePlugin,
+  parent: TabData,
+  args: ThreadSpawnArgs,
+  parentConversationId: string,
+  rolePath: string,
+  message: string,
+  spend: () => void,
+): Promise<ThreadSpawnOutcome> {
+  const { vault } = plugin.app;
   if (!vault.getFileByPath(rolePath)) {
     return { ok: false, reason: 'role-missing', message: `The role note ${rolePath} does not exist.` };
   }
@@ -132,42 +179,38 @@ export async function spawnChildThread(
     : null;
   if (choice && !choice.ok) return { ok: false, reason: 'unavailable', message: choice.message };
 
-  const manager = managers.find(candidate => candidate.getAllTabs().some(tab => tab.id === parent.id));
+  const manager = plugin.getAllViews()
+    .map(view => view.getTabManager())
+    .filter((candidate): candidate is NonNullable<typeof candidate> => !!candidate)
+    .find(candidate => candidate.getAllTabs().some(tab => tab.id === parent.id));
   if (!manager) {
     return { ok: false, reason: 'unavailable', message: 'The chat that asked is no longer open.' };
   }
 
-  starting.set(key, (starting.get(key) ?? 0) + 1);
-  try {
-    const child = await manager.createTab(null, undefined, {
-      activate: false,
-      // A thread that was asked for is not refused for lack of room, which
-      // would leave the parent with a limit only the person can see.
-      bypassTabLimit: true,
-      projectId,
-      providerId: choice?.providerId ?? parent.providerId,
-      ...(choice
-        ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true,
-          ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),
-        }
-        : {}),
-      role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
-      ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),
-    });
-    if (!child) {
-      return { ok: false, reason: 'unavailable', message: 'The new thread could not be opened.' };
-    }
-    startedSinceHuman.set(parentConversationId, (startedSinceHuman.get(parentConversationId) ?? 0) + 1);
-    void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
-    const threadId = await waitForConversation(child, 3000) ?? child.id;
-    return {
-      ok: true,
-      threadId,
-      title: args.title?.trim() || getThreadRoleName({ notePath: rolePath }),
-    };
-  } finally {
-    const left = (starting.get(key) ?? 1) - 1;
-    if (left > 0) starting.set(key, left);
-    else starting.delete(key);
+  const child = await manager.createTab(null, undefined, {
+    activate: false,
+    // A thread that was asked for is not refused for lack of room, which
+    // would leave the parent with a limit only the person can see.
+    bypassTabLimit: true,
+    projectId,
+    providerId: choice?.providerId ?? parent.providerId,
+    ...(choice
+      ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true,
+        ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),
+      }
+      : {}),
+    role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
+    ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),
+  });
+  if (!child) {
+    return { ok: false, reason: 'unavailable', message: 'The new thread could not be opened.' };
   }
+  spend();
+  void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
+  const threadId = await waitForConversation(child, 3000) ?? child.id;
+  return {
+    ok: true,
+    threadId,
+    title: args.title?.trim() || getThreadRoleName({ notePath: rolePath }),
+  };
 }

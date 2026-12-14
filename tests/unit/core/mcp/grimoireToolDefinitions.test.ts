@@ -295,3 +295,15 @@ describe('grimoireToolDefinitions', () => {
     });
   });
 });
+
+describe('send_to_thread', () => {
+  it('is offered with a sender and passes the thread and message on', async () => {
+    const threadSender = jest.fn().mockResolvedValue({ ok: true, title: 'T-001' });
+
+    expect(getGrimoireToolDefinitions({ threadSender }).map(tool => tool.name)).toEqual(['send_to_thread']);
+    const result = await executeGrimoireTool({ threadSender }, 'send_to_thread', { thread: 'c1', message: 'fix' });
+
+    expect(threadSender).toHaveBeenCalledWith({ thread: 'c1', message: 'fix' });
+    expect(result.content[0]).toMatchObject({ text: 'Sent to "T-001". It is working in its own tab.' });
+  });
+});

@@ -580,12 +580,14 @@ function toolCapabilities(
   const callbacks = adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined;
   const threadSpawner = callbacks?.threadSpawner?.();
   const threadCloser = callbacks?.threadCloser?.();
+  const threadSender = callbacks?.threadSender?.();
   const humanAsker = callbacks?.humanAsker?.();
   const childInboxReader = callbacks?.childInboxReader?.();
-  if (!threadSpawner && !threadCloser && !humanAsker && !childInboxReader) return undefined;
+  if (!threadSpawner && !threadCloser && !threadSender && !humanAsker && !childInboxReader) return undefined;
   return {
     ...(threadSpawner ? { threadSpawner } : {}),
     ...(threadCloser ? { threadCloser } : {}),
+    ...(threadSender ? { threadSender } : {}),
     ...(humanAsker ? { humanAsker } : {}),
     ...(childInboxReader ? { childInboxReader } : {}),
   };

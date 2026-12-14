@@ -2,6 +2,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
 import type { ThreadCloser } from '../../../core/threads/threadClose';
+import type { ThreadSender } from '../../../core/threads/threadSend';
 import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
 
 /**
@@ -15,6 +16,7 @@ import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
  */
 export const THREAD_TOOL_SERVER_NAME = 'grimoire';
 export const START_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__start_thread`;
+export const SEND_TO_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__send_to_thread`;
 export const CLOSE_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__close_thread`;
 
 /** The `start_thread` definition; `createGrimoireToolServer` puts it on the server. */
@@ -94,6 +96,26 @@ export function closeThreadTool(close: ThreadCloser) {
         ? ` It has ${outcome.openInboxItems} open inbox item(s); an answer reopens it.`
         : '';
       return { content: [{ type: 'text' as const, text: `Closed "${outcome.title}".${inbox}` }] };
+    },
+  );
+}
+
+/** The `send_to_thread` definition, offered where `start_thread` is. */
+export function sendToThreadTool(send: ThreadSender) {
+  return tool(
+    'send_to_thread',
+    'Send a follow-up to a thread you started that has finished its turn, for example what a '
+    + 'review found. It keeps its conversation. The call returns at once; you are told when it '
+    + 'finishes. A thread that is working or closed is not written to.',
+    {
+      thread: z.string().describe('The id start_thread returned, or the thread title.'),
+      message: z.string().describe('What to tell the thread.'),
+    },
+    async (args) => {
+      const outcome = await send({ thread: args.thread, message: args.message });
+      return outcome.ok
+        ? { content: [{ type: 'text' as const, text: `Sent to "${outcome.title}". It is working in its own tab.` }] }
+        : { content: [{ type: 'text' as const, text: outcome.message }], isError: true };
     },
   );
 }
