@@ -473,7 +473,7 @@ async fn describe_thread(
         let context = serde_json::to_string(&context).map_err(internal)?;
         let key = random_hex(32).map_err(internal)?;
         let key = state.runs.put_tool_context(&thread, &context, &key).map_err(internal)?;
-        Ok(Json(json!({ "key": key })))
+        Ok(Json(json!({ "key": key, "servesTools": state.inbox_tools.script.is_some() })))
     }).await
 }
 

@@ -49,6 +49,7 @@ function fakeCore() {
     },
     getThreadBackground: async () => ({ sessions: [], runs: [] }),
     stopBackgroundTask: async () => {},
+    describeGrimoireTools: async () => ({ key: 'k', servesTools: false }),
   };
   return { client, started };
 }
@@ -314,3 +315,67 @@ async function until(done: () => boolean): Promise<void> {
   }
   expect(done()).toBe(true);
 }
+
+describe('Grimoire tools for a Core run', () => {
+  const origin = { conversationId: 'conv-1', providerId: 'claude', threadTitle: 'A thread' };
+  const open = (id: string, conversationId: string) => ({
+    item: { id, status: 'open', question: `q-${id}`, origin: { conversationId } },
+  });
+
+  async function send(backend: 'local' | 'wordstation', servesTools: boolean) {
+    const core = fakeCore();
+    const describe = jest.fn(async () => ({ key: 'k', servesTools }));
+    core.client.describeGrimoireTools = describe;
+    core.client.listInboxQuestions = async () => [];
+    core.client.getRun = async () => ({ status: 'completed', run: { id: 'core-run-1', outputText: 'ok' } }) as never;
+    const { host, runtime } = await createRuntime(core.client, 'normal', {
+      settings: { permissionMode: 'normal', inboxBackend: backend },
+      app: { vault: { getName: () => 'notebooks' } },
+      inbox: { isReady: () => true, entries: () => [open('itm_1', 'conv-1'), open('itm_2', 'other')] },
+      grimoireMcpServer: {
+        start: async () => {},
+        registerSession: () => {},
+        getMcpServerConfig: () => ({ name: 'grimoire', command: 'node', args: ['relay.cjs', 'http://127.0.0.1:5/mcp'] }),
+      },
+    });
+    runtime.installInteractions({
+      humanAsker: () => ({}) as never,
+      inboxOrigin: () => origin,
+    });
+    runtime.syncConversationState({ id: 'conv-1', sessionId: null, providerState: {} });
+    await collect(runtime.query(runtime.prepareTurn({ text: 'ask me' })));
+    await runtime.cleanup();
+    await host.dispose();
+    return { describe, input: core.started[0][1] };
+  }
+
+  it('leaves the tools of a wordstation thread to Core', async () => {
+    const { describe, input } = await send('wordstation', true);
+
+    expect(describe).toHaveBeenCalledWith('chat-conversation-conv-1', {
+      vaultName: 'notebooks',
+      pluginServerUrl: 'http://127.0.0.1:5/mcp',
+      tools: ['ask_human', 'withdraw_human_request'],
+      origin,
+      openItems: [{ id: 'itm_1', question: 'q-itm_1' }],
+      openInVault: 2,
+    });
+    expect(input.mcpServers).toEqual([]);
+    expect(input.prompt).toContain('ask_human, withdraw_human_request.');
+    expect(input.prompt).not.toContain('clarify_human_request');
+  });
+
+  it('keeps its own server when Core cannot serve them', async () => {
+    const { input } = await send('wordstation', false);
+
+    expect(input.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire', args: ['relay.cjs', 'http://127.0.0.1:5/mcp'] })]);
+    expect(input.prompt).toContain('clarify_human_request');
+  });
+
+  it('takes the tools back from Core when the inbox is the vault’s own', async () => {
+    const { describe, input } = await send('local', true);
+
+    expect(describe).toHaveBeenCalledWith('chat-conversation-conv-1', expect.objectContaining({ tools: [] }));
+    expect(input.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire' })]);
+  });
+});

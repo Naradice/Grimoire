@@ -34,7 +34,7 @@ export interface CoreTurn {
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
-  'createThread' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
+  'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>;
 
 /** Core runs this plugin instance started and has not seen end. */

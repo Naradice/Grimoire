@@ -1,6 +1,6 @@
 # Questions asked while Obsidian is closed
 
-Status: steps 1 and 2 (Core and the script) are implemented; the plugin is not.
+Status: steps 1 to 3 are implemented. Step 4, against a real wordstation, is not done.
 
 ## Problem
 
@@ -147,3 +147,5 @@ ever needs this too, the retry store can become a mailbox the plugin imports.
 - Whether an item registered without the plugin is delivered as expected. The
   code reads that way; step 4 is the proof.
 - The development launcher does not set up the tool server yet.
+- Core and the plugin are each told where wordstation is. Nothing checks that
+  they name the same server.

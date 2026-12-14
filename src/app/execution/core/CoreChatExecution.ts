@@ -11,7 +11,14 @@ import {
   sessionInstanceId,
 } from '@/core/execution/ExecutionIds';
 import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
-import { getGrimoireToolDefinitions, type GrimoireToolCapabilities } from '@/core/mcp/grimoireToolDefinitions';
+import type { InboxOrigin } from '@/core/inbox/types';
+import {
+  ASK_HUMAN_TOOL_NAME,
+  CLARIFY_HUMAN_REQUEST_TOOL_NAME,
+  getGrimoireToolDefinitions,
+  GRIMOIRE_TOOL_SERVER_NAME,
+  type GrimoireToolCapabilities,
+} from '@/core/mcp/grimoireToolDefinitions';
 import {
   type CoreBackendClient,
   CoreExecutionBackend,
@@ -341,15 +348,67 @@ export class CoreChatExecution {
     let prompt = turn.prompt;
     const tools = turn.capabilities ? getGrimoireToolDefinitions(turn.capabilities) : [];
     const server = plugin.grimoireMcpServer;
+    let config: ReturnType<NonNullable<typeof server>['getMcpServerConfig']> | undefined;
     if (turn.capabilities && tools.length && server) {
       await server.start();
       server.registerSession(turn.scopeKey, turn.capabilities);
-      const config = server.getMcpServerConfig(turn.scopeKey);
+      config = server.getMcpServerConfig(turn.scopeKey);
+    }
+    let offered = tools.map(tool => tool.name);
+    if (await this.leaveToCore(turn, offered, config?.args[1])) {
+      // The wordstation inbox takes no clarification.
+      offered = offered.filter(name => name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME);
+    } else if (config) {
       mcpServers.push({ name: config.name, command: config.command, args: [...config.args] });
-      prompt += `\n\nThe MCP server \`${config.name}\` offers these Grimoire tools: `
-        + `${tools.map(tool => tool.name).join(', ')}.`;
+    } else {
+      offered = [];
+    }
+    if (offered.length) {
+      prompt += `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
+        + `${offered.join(', ')}.`;
     }
     return { prompt, permissionMode: turn.permissionMode, mcpServers, model: turn.model };
+  }
+
+  /**
+   * Describes the thread to Core, and says whether Core's own `grimoire` server
+   * takes this run's tools. It does for a wordstation inbox, which Core can
+   * register with while Obsidian is closed.
+   */
+  private async leaveToCore(turn: PendingTurn, tools: string[], pluginServerUrl?: string): Promise<boolean> {
+    const { plugin, providerId } = this.options;
+    const { conversationId, origin } = turn;
+    if (!conversationId) return false;
+    const inbox = plugin.inbox;
+    const wanted = plugin.settings.inboxBackend === 'wordstation'
+      && !!inbox?.isReady() && !!origin && tools.includes(ASK_HUMAN_TOOL_NAME);
+    const open = wanted && inbox
+      ? inbox.entries().map(entry => entry.item).filter(item => item.status === 'open')
+      : [];
+    try {
+      const client = await this.client();
+      // Told with no tools too: Core would go on serving what it was told before.
+      const { servesTools } = await client.describeGrimoireTools(
+        coreThreadId({ kind: 'conversation', ownerId: conversationId }),
+        {
+          ...(wanted ? { vaultName: plugin.app.vault.getName() } : {}),
+          ...(wanted && pluginServerUrl ? { pluginServerUrl } : {}),
+          tools: wanted ? tools.filter(name => name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME) : [],
+          origin: origin ?? { conversationId, providerId, threadTitle: '' },
+          openItems: open
+            .filter(item => item.origin.conversationId === conversationId)
+            .map(({ id, question }) => ({ id, question })),
+          openInVault: open.length,
+        },
+      );
+      return wanted && servesTools;
+    } catch (error) {
+      // A Core without a wordstation, or from before this route, has nothing to take.
+      if (!(error instanceof CoreHttpError && (error.status === 404 || error.status === 503))) {
+        plugin.recordDebugLog({ error, event: 'inbox.describeFailed', level: 'warn', scope: 'core' });
+      }
+      return false;
+    }
   }
 
   createRuntime(): ExecutionChatRuntimeAdapter {
@@ -396,6 +455,9 @@ export class CoreChatExecution {
           mentions: turn.mcpMentions,
           capabilities: toolCapabilities(adapter),
           scopeKey: conversation?.id ?? tabId,
+          conversationId: conversation?.id,
+          origin: (adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined)
+            ?.inboxOrigin?.() ?? undefined,
         });
         return requestRef;
       },
@@ -457,6 +519,8 @@ interface PendingTurn {
   readonly mentions: Set<string>;
   readonly capabilities: GrimoireToolCapabilities | undefined;
   readonly scopeKey: string;
+  readonly conversationId: string | undefined;
+  readonly origin: InboxOrigin | undefined;
 }
 
 /** The picked model as the CLI names it, or `undefined` to keep the CLI's default. */

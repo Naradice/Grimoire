@@ -82,6 +82,8 @@ describe('presentation parity', () => {
 
   it('attributes every unreachable module to a manifest entry', () => {
     const attributed = new Set([
+      // The tool server Core starts is a second bundle with its own entry point.
+      ...findReachableModules({ entryPoint: resolve(process.cwd(), 'src/coreTools/main.ts') }),
       ...orphanModules,
       ...PARITY_SURFACES.filter(surface => surface.state !== 'wired').flatMap(
         surface => surface.modules,
