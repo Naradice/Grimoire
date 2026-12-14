@@ -49,16 +49,22 @@ export function resolveChildModel(plugin: GrimoirePlugin, request: ChildModelReq
   }
   const name = catalog.displayName(providerId);
 
-  const listed = getBlankTabModelOptions(settings)
-    .filter(option => option.providerId === providerId)
-    .map(option => option.value);
+  const options = getBlankTabModelOptions(settings)
+    .filter(option => option.providerId === providerId);
+  const listed = options.map(option => option.value);
   // A blank tab takes its provider from its model, so a model that routes to
   // another provider would open the thread there.
   const runsHere = (model: string) => getEnabledProviderForModel(model, settings) === providerId;
-  const asked = request.model?.trim();
+  const named = request.model?.trim();
+  // A listed name, or the id one of them stands for.
+  const asked = named && !listed.includes(named)
+    ? options.find(option => option.resolvedModel === named)?.value ?? named
+    : named;
   let model = asked || resolveBlankTabModel(plugin, providerId);
   if (asked && (!listed.includes(asked) || !runsHere(asked))) {
-    return refuse(`${name} has no model "${asked}". Its models: ${listed.join(', ') || 'none'}.`);
+    return refuse(`${name} has no model "${asked}". Its models: ${options
+      .map(option => option.resolvedModel ? `${option.value} (${option.resolvedModel})` : option.value)
+      .join(', ') || 'none'}.`);
   }
   if (!runsHere(model)) {
     const fallback = listed.find(runsHere);
