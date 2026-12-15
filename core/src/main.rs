@@ -229,6 +229,7 @@ async fn serve() -> Result<(), &'static str> {
         .merge(knowledge_http::routes())
         .merge(migration::routes())
         .merge(inbox_tools::routes())
+        .merge(services_http::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())

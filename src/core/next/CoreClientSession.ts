@@ -27,6 +27,8 @@ import type {
   CoreRunSnapshot,
   CoreRunState,
   CoreRunStatus,
+  CoreService,
+  CoreServiceStop,
   CoreSessionLease,
   CoreSnapshot,
   CoreSpawnChildOptions,
@@ -311,6 +313,14 @@ export class CoreClientSession {
 
   async createProfile(input: CoreCreateProfileInput): Promise<CoreProfile> {
     return this.http.createProfile(input);
+  }
+
+  async listServices(projectId: string): Promise<CoreService[]> {
+    return (await this.http.listServices(projectId)).services;
+  }
+
+  async stopService(projectId: string, name: string): Promise<CoreServiceStop> {
+    return this.http.stopService(projectId, name);
   }
 
   async listProfiles(): Promise<CoreProfile[]> {

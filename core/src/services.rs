@@ -290,12 +290,16 @@ impl Services {
     }
 
     pub(crate) fn stop(&self, runs: &Runs, project: &str, name: &str) -> rusqlite::Result<Value> {
+        self.stop_as(runs, project, name, "stopped by a thread")
+    }
+
+    pub(crate) fn stop_as(&self, runs: &Runs, project: &str, name: &str, reason: &str) -> rusqlite::Result<Value> {
         let _changing = self.lock();
         self.refresh(runs, project)?;
         let Some(service) = self.live(runs, project, name)? else {
             return Ok(json!({ "status": "not_running", "message": format!("{name} is not running.") }));
         };
-        if !self.stop_row(runs, &service, "stopped by a thread") {
+        if !self.stop_row(runs, &service, reason) {
             return Ok(json!({ "status": "failed", "id": service.id, "message": "The process did not stop in time." }));
         }
         Ok(json!({ "status": "stopped", "id": service.id, "state": self.state_of(runs, &service.id)? }))

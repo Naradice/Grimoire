@@ -5265,3 +5265,30 @@ fn a_service_that_died_while_core_was_down_is_recorded_as_lost() {
         (&json!("lost"), &json!("process not found")), "{listed}",
     );
 }
+
+#[test]
+#[cfg(windows)]
+fn a_person_lists_and_stops_the_services_of_a_project_with_cores_token() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let started = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "ping -n 7776 127.0.0.1 > nul"]));
+    let pid = started["pid"].as_u64().unwrap();
+
+    assert_eq!(request(address, "GET", "/projects/project-a/services", None).0, 401);
+    assert_eq!(request(address, "GET", "/projects/project-a/services", Some(&key)).0, 401);
+    let (status, listed) = request(address, "GET", "/projects/project-a/services", Some(TOKEN));
+    assert_eq!((status, &listed["services"][0]["name"], &listed["services"][0]["state"]), (200, &json!("web"), &json!("running")), "{listed}");
+    assert_eq!(request(address, "GET", "/projects/project-b/services", Some(TOKEN)).1["services"], json!([]));
+
+    let (_, other) = request(address, "POST", "/projects/project-b/services/web/stop", Some(TOKEN));
+    assert_eq!(other["status"], "not_running");
+    assert!(process_running(pid));
+    let (_, stopped) = request(address, "POST", "/projects/project-a/services/web/stop", Some(TOKEN));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert!(!process_running(pid));
+    let (_, after) = request(address, "GET", "/projects/project-a/services", Some(TOKEN));
+    assert_eq!(after["services"][0]["stopReason"], "stopped by a person", "{after}");
+    wait_until("the child to go", || processes_with("7776") == 0);
+}

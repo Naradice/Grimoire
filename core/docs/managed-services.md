@@ -124,6 +124,15 @@ without the change.
 - Tests: `a_service_*` and `services_need_*` in `tests/contract.rs`. Not tested: surviving a run's end
   or cancel, which holds by construction (the parent is Core and the process is in no run's job).
 
+## Phase 3 as built
+
+- Core routes behind Core's token: `GET /projects/{project}/services` and
+  `POST /projects/{project}/services/{name}/stop` (recorded as "stopped by a person"). A thread's key does not open them.
+- The plugin's Core workspace view has a Services section: list for the selected project, and Stop by name.
+- Not built: the inbox item for an exit nobody asked for. Core only learns of an exit when something
+  asks (refresh); an inbox item needs eager detection, which the waiting thread can feed, and a decision
+  on which conversation the item is addressed to, since the starting thread may be closed.
+
 ## Stopgap until phase 1
 
 Start the service through WMI so it is outside the run's tree:

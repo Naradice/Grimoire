@@ -4,13 +4,33 @@
 use crate::inbox_tools::{blocking, internal, project_of};
 use crate::services::StartRequest;
 use crate::AppState;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// The routes the plugin calls, behind Core's token: a person's view of a project's services.
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/projects/{project}/services", get(list))
+        .route("/projects/{project}/services/{name}/stop", post(stop_named))
+}
+
+async fn list(State(state): State<Arc<AppState>>, Path(project): Path<String>) -> Result<Json<Value>, StatusCode> {
+    blocking(move || state.services.status(&state.runs, &project, None).map(Json).map_err(internal)).await
+}
+
+async fn stop_named(
+    State(state): State<Arc<AppState>>,
+    Path((project, name)): Path<(String, String)>,
+) -> Result<Json<Value>, StatusCode> {
+    blocking(move || {
+        state.services.stop_as(&state.runs, &project, &name, "stopped by a person").map(Json).map_err(internal)
+    }).await
+}
 
 pub(crate) fn tool_routes() -> Router<Arc<AppState>> {
     Router::new()

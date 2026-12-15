@@ -100,6 +100,27 @@ export interface CoreMigrationImportSummary {
   inboxSkipped: number;
 }
 
+/** A process a thread asked Core to keep running beyond its run. */
+export interface CoreService {
+  id: string;
+  name: string;
+  pid: number | null;
+  state: 'starting' | 'running' | 'exited' | 'stopped' | 'lost';
+  startedAt: number;
+  endedAt: number | null;
+  exitCode: number | null;
+  stopReason: string | null;
+}
+
+export interface CoreServiceList {
+  services: CoreService[];
+}
+
+export interface CoreServiceStop {
+  status: 'stopped' | 'not_running' | 'failed';
+  message?: string;
+}
+
 export interface CoreHealthResponse {
   status: string;
 }
@@ -1102,6 +1123,17 @@ export class CoreHttpClient {
       threads: input.threads ?? [],
       inbox: input.inbox ?? [],
     });
+  }
+
+  async listServices(projectId: string): Promise<CoreServiceList> {
+    const encoded = assertNonEmptyPathSegment(projectId, 'projectId');
+    return this.requestJson<CoreServiceList>('GET', `/projects/${encoded}/services`);
+  }
+
+  async stopService(projectId: string, name: string): Promise<CoreServiceStop> {
+    const project = assertNonEmptyPathSegment(projectId, 'projectId');
+    const service = assertNonEmptyPathSegment(name, 'name');
+    return this.requestJson<CoreServiceStop>('POST', `/projects/${project}/services/${service}/stop`);
   }
 
   async shutdown(): Promise<CoreHealthResponse> {

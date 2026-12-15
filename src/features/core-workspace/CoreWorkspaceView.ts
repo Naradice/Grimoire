@@ -258,6 +258,27 @@ export class CoreWorkspaceView extends ItemView {
       configuration.setText(JSON.stringify(snapshot, null, 2));
     }, () => !!selectedRun);
 
+    new Setting(content).setName('Services').setHeading()
+      .setDesc('Processes a thread started that keep running after its run. Listed for the selected project.');
+    const services = content.createEl('pre', { attr: { 'aria-label': 'Services', tabindex: '0' } });
+    const serviceName = text('Service name');
+    button('Show services', async () => {
+      const projectId = project.getValue();
+      if (!projectId) throw new Error('Select a project first.');
+      const rows = await session.listServices(projectId);
+      services.setText(rows.length === 0 ? 'No services.' : rows.map(row => {
+        const ended = row.state === 'running' ? '' : ` (${row.stopReason ?? row.state}${row.exitCode === null ? '' : `, exit ${row.exitCode}`})`;
+        return `${row.name}  ${row.state}  pid ${row.pid ?? '-'}${ended}`;
+      }).join('\n'));
+    }, () => !!project.getValue());
+    button('Stop service', async () => {
+      const projectId = project.getValue();
+      const name = serviceName.value.trim();
+      if (!projectId || !name) throw new Error('Select a project and name the service.');
+      const result = await session.stopService(projectId, name);
+      services.setText(result.status === 'stopped' ? `${name} stopped.` : result.message ?? `${name}: ${result.status}`);
+    }, () => !!project.getValue());
+
     new Setting(content).setName('Human inbox').setHeading()
       .setDesc('Approvals and questions from running providers, and local questions for a thread.');
     const question = text('Question');
