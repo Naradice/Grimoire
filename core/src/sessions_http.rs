@@ -92,6 +92,10 @@ impl SessionHost for Host {
         self.state.run_cancels.unregister(run_id);
     }
 
+    fn rate_limit(&self, window: &str, payload: &serde_json::Value) {
+        self.state.usage.record(&self.provider_id, window, payload);
+    }
+
     fn task_status(&self, task_id: &str, status: &str) {
         let _ = self.state.runs.end_background_task(
             &self.session_id,

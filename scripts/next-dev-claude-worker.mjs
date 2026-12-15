@@ -202,6 +202,9 @@ function endTurn(result) {
 function onMessage(message) {
   if (message.type === 'system' && message.subtype === 'init') {
     sessionId = message.session_id;
+  } else if (message.type === 'rate_limit_event') {
+    const info = message.rate_limit_info;
+    if (info) send({ type: 'rate_limit', key: info.rateLimitType ?? 'unknown', info });
   } else if (message.type === 'system' && message.subtype === 'background_tasks_changed') {
     const live = new Set(message.tasks.filter(task => !task.ambient).map(task => task.task_id));
     for (const id of live) {

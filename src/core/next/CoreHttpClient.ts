@@ -736,6 +736,14 @@ export class CoreHttpClient {
     return this.requestJson<CoreSnapshot>('GET', '/snapshot');
   }
 
+  /** What each provider last reported of its rate limits, oldest first, by Core provider id. */
+  async getProviderUsage(): Promise<Record<string, Array<{ payload: unknown; observedAt: number }>>> {
+    const response = await this.requestJson<{
+      providers: Record<string, Array<{ payload: unknown; observedAt: number }>>;
+    }>('GET', '/provider-usage');
+    return response.providers;
+  }
+
   async listProviders(): Promise<CoreProviderDescriptor[]> {
     const response = await this.requestJson<CoreProvidersResponse>('GET', '/providers');
     return response.providers;

@@ -123,6 +123,8 @@ pub(crate) trait SessionHost {
     /// The error is the run's message when the session ended during the turn.
     fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Result<TurnOutcome, String>);
     fn task_status(&self, task_id: &str, status: &str);
+    /// Keeps what the process said about the account's rate limits.
+    fn rate_limit(&self, window: &str, payload: &Value);
     /// Takes an idle session for a turn Core starts; `false` when it is in use.
     fn claim_idle(&self) -> bool;
 }
@@ -232,6 +234,10 @@ impl ProviderSession {
                 Self::report_task(&frame, host);
                 continue;
             }
+            if kind == "rate_limit" {
+                Self::report_rate_limit(&frame, host);
+                continue;
+            }
             spoke = true;
             lock(&self.turns).speaking = Some(run_id.to_owned());
             match kind {
@@ -284,6 +290,12 @@ impl ProviderSession {
             (frame["taskId"].as_str(), frame["status"].as_str())
         {
             host.task_status(task, status);
+        }
+    }
+
+    fn report_rate_limit(frame: &Value, host: &dyn SessionHost) {
+        if let Some(window) = frame["key"].as_str() {
+            host.rate_limit(window, &frame["info"]);
         }
     }
 
@@ -396,6 +408,10 @@ impl LiveSession for ProviderSession {
                     Self::report_task(&frame, host);
                     Ok(())
                 }
+                Some("rate_limit") => {
+                    Self::report_rate_limit(&frame, host);
+                    Ok(())
+                }
                 _ => Ok(()),
             },
             Err(RecvTimeoutError::Timeout) => Ok(()),
@@ -425,6 +441,7 @@ impl LiveSession for ProviderSession {
                     return Ok(task_ids(&frame));
                 }
                 Some("task_status") => Self::report_task(&frame, host),
+                Some("rate_limit") => Self::report_rate_limit(&frame, host),
                 Some("woken_started") => self.woken(&frames, host)?,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
@@ -560,6 +577,12 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                 if prompt.contains("[task]") {
                     started += 1;
                     tasks.push(format!("task-{started}"));
+                }
+                if prompt.contains("[rate]") {
+                    for utilization in [0.5, 0.9] {
+                        send(json!({ "type": "rate_limit", "key": "five_hour",
+                            "info": { "utilization": utilization } }));
+                    }
                 }
                 send(json!({ "type": "delta", "text": format!("pid={pid} {prompt}") }));
                 if prompt.contains("[slow]") && lines.next().is_none() {

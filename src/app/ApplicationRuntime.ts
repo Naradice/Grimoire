@@ -26,8 +26,10 @@ import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { antigravityProviderModule } from '@/providers/antigravity/AntigravityProviderModule';
 import { AntigravityExecution } from '@/providers/antigravity/execution/AntigravityExecutionComposition';
+import { claudePlanUsageStore } from '@/providers/claude/app/ClaudePlanUsageStore';
 import { claudeProviderModule } from '@/providers/claude/ClaudeProviderModule';
 import { ClaudeExecution } from '@/providers/claude/execution/ClaudeExecutionComposition';
+import { codexPlanUsageStore } from '@/providers/codex/app/CodexPlanUsageStore';
 import { codexProviderModule } from '@/providers/codex/CodexProviderModule';
 import { CodexExecution } from '@/providers/codex/execution/CodexExecutionComposition';
 import { CommandcodeExecution } from '@/providers/commandcode/execution/CommandcodeExecutionComposition';
@@ -216,6 +218,12 @@ export class ApplicationRuntime {
         this.kernel.registerBackend(core.createBackendRegistration());
       }
     }
+
+    // A turn Core runs reports its limits to Core, so the meters ask there.
+    const coreCodex = this.coreChat.get('codex');
+    codexPlanUsageStore.setCoreRateLimitsReader(coreCodex ? () => coreCodex.rateLimits() : null);
+    const coreClaude = this.coreChat.get('claude');
+    claudePlanUsageStore.setCoreRateLimitsReader(coreClaude ? () => coreClaude.rateLimits() : null);
 
     this.antigravity = new AntigravityExecution(plugin, registry);
     if (!this.coreChat.has('antigravity')) {

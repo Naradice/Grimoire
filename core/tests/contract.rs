@@ -4293,6 +4293,48 @@ fn sessions(address: SocketAddr) -> Vec<Value> {
     body["sessions"].as_array().unwrap().clone()
 }
 
+fn provider_usage(address: SocketAddr) -> Value {
+    let (status, body) = call(address, "GET", "/provider-usage");
+    assert_eq!(status, 200);
+    body["providers"].clone()
+}
+
+#[test]
+fn a_rate_limit_a_session_reports_is_kept_for_the_plugin() {
+    let (directory, db) = session_fixture("session-rate-limit");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "limits");
+    assert_eq!(provider_usage(address), json!({}));
+
+    completed_turn(address, "limits", "rate-1", "[rate] go", json!({}));
+
+    let entries = provider_usage(address)["session-synthetic"].as_array().unwrap().clone();
+    // One entry per window the provider names; the later report replaces the earlier.
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["payload"]["utilization"], 0.9);
+    assert!(entries[0]["observedAt"].as_u64().unwrap() > 0);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn codex_account_limits_are_read_and_followed() {
+    let (directory, db) = session_fixture("codex-rate-limit");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    codex_turn(address, "codex", "cx-read", "go");
+    let used = |address| {
+        provider_usage(address)["codex-session-synthetic"][0]["payload"]["rateLimits"]["primary"]
+            ["usedPercent"].clone()
+    };
+    assert_eq!(used(address), 40);
+
+    codex_turn(address, "codex", "cx-update", "[limit] go");
+    assert_eq!(used(address), 95);
+    stop_core(&mut core, address);
+}
+
 fn lease_count(address: SocketAddr) -> usize {
     call(address, "GET", "/session-leases").1["leases"].as_array().unwrap().len()
 }

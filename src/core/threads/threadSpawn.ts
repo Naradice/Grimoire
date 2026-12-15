@@ -15,6 +15,8 @@ import { parse as parseYaml } from 'yaml';
  * limit the agent cannot be trusted to count for itself. A note may also say
  * `spawn_budget: 10`: how many threads may be started in all since a person
  * last wrote to the thread, so a loop of starts ends without anyone watching.
+ * And `spawn_max_usage: 90`: no thread is started on a provider that has used
+ * that percentage of a plan window.
  */
 export interface ThreadSpawnRule {
   /** Vault-relative path of the role note a child may be given. */
@@ -27,6 +29,8 @@ export interface ThreadSpawnPolicy {
   readonly rules: readonly ThreadSpawnRule[];
   /** Starts allowed since a person last wrote to the thread; absent is no limit. */
   readonly budget?: number;
+  /** Percent of a plan window, 1-100, from which no thread is started; absent is no cap. */
+  readonly maxUsage?: number;
 }
 
 /** What a thread asks for when it starts a child. */
@@ -49,7 +53,7 @@ export interface ThreadSpawnArgs {
   readonly reasoning?: string;
 }
 
-export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'unavailable';
+export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'usage' | 'unavailable';
 
 export type ThreadSpawnOutcome =
   | { readonly ok: true; readonly threadId: string; readonly title: string }
@@ -62,7 +66,7 @@ export interface ThreadSpawner {
    * The providers, models and reasoning levels a start may name, as text for
    * the agent. `list_thread_models` is offered where this is present.
    */
-  readonly listModels?: () => string;
+  readonly listModels?: () => string | Promise<string>;
 }
 
 export function normalizeRolePath(path: string): string {
@@ -104,7 +108,13 @@ export function parseThreadSpawnPolicy(note: string): ThreadSpawnPolicy | null {
   const budget = typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget >= 1
     ? Math.floor(rawBudget)
     : undefined;
-  return budget === undefined ? { rules } : { rules, budget };
+  const rawUsage = (data as Record<string, unknown>).spawn_max_usage;
+  const maxUsage = typeof rawUsage === 'number' && rawUsage >= 1 && rawUsage <= 100 ? rawUsage : undefined;
+  return {
+    rules,
+    ...(budget === undefined ? {} : { budget }),
+    ...(maxUsage === undefined ? {} : { maxUsage }),
+  };
 }
 
 /** Whether the thread has started as many as it may since a person last wrote to it. */

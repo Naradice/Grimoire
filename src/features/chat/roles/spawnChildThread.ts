@@ -9,8 +9,11 @@ import {
   type ThreadSpawnArgs,
   type ThreadSpawnOutcome,
 } from '../../../core/threads/threadSpawn';
+import { describeUsageWindow, findExhaustedWindow } from '../../../core/threads/threadUsage';
 import type GrimoirePlugin from '../../../main';
+import { resolveBlankTabModel } from '../tabs/tabSettings';
 import type { TabData } from '../tabs/types';
+import { describeProviderUsage, readProviderUsage } from './childUsage';
 import { resolveChildModel } from './resolveChildModel';
 
 /**
@@ -79,14 +82,19 @@ export async function spawnChildThread(
   const admitted = await admitChildTurn(plugin, parentConversationId, parentRole.notePath, rolePath);
   if (!admitted.ok) return admitted;
   try {
-    return await openChildThread(plugin, parent, args, parentConversationId, rolePath, message, admitted.spend);
+    return await openChildThread(plugin, parent, args, parentConversationId, rolePath, message, admitted);
   } finally {
     admitted.release();
   }
 }
 
 type ChildTurnAdmission =
-  | { readonly ok: true; readonly spend: () => void; readonly release: () => void }
+  | {
+    readonly ok: true;
+    readonly spend: () => void;
+    readonly release: () => void;
+    readonly maxUsage?: number;
+  }
   | { readonly ok: false; readonly reason: 'not-allowed' | 'limit' | 'budget'; readonly message: string };
 
 /**
@@ -125,6 +133,7 @@ export async function admitChildTurn(
   starting.set(key, (starting.get(key) ?? 0) + 1);
   return {
     ok: true,
+    ...(policy?.maxUsage === undefined ? {} : { maxUsage: policy.maxUsage }),
     spend: () => {
       startedSinceHuman.set(parentConversationId, (startedSinceHuman.get(parentConversationId) ?? 0) + 1);
     },
@@ -143,7 +152,7 @@ async function openChildThread(
   parentConversationId: string,
   rolePath: string,
   message: string,
-  spend: () => void,
+  { spend, maxUsage }: { readonly spend: () => void; readonly maxUsage?: number },
 ): Promise<ThreadSpawnOutcome> {
   const { vault } = plugin.app;
   if (!vault.getFileByPath(rolePath)) {
@@ -178,6 +187,25 @@ async function openChildThread(
     })
     : null;
   if (choice && !choice.ok) return { ok: false, reason: 'unavailable', message: choice.message };
+  const providerId = choice?.providerId ?? parent.providerId;
+
+  if (maxUsage !== undefined) {
+    const full = findExhaustedWindow(
+      await readProviderUsage(plugin, providerId),
+      maxUsage,
+      choice?.draftModel ?? resolveBlankTabModel(plugin, providerId),
+      Date.now(),
+    );
+    if (full) {
+      return {
+        ok: false,
+        reason: 'usage',
+        message: `No thread was started: the plan of provider "${providerId}" is at ${describeUsageWindow(full)}, `
+          + `and this role starts none at ${maxUsage}% or more. Name another provider or wait for the reset.\n`
+          + await describeProviderUsage(plugin),
+      };
+    }
+  }
 
   const manager = plugin.getAllViews()
     .map(view => view.getTabManager())
@@ -193,7 +221,7 @@ async function openChildThread(
     // would leave the parent with a limit only the person can see.
     bypassTabLimit: true,
     projectId,
-    providerId: choice?.providerId ?? parent.providerId,
+    providerId,
     ...(choice
       ? { draftModel: choice.draftModel, draftSettings: choice.draftSettings, keepSavedSettings: true,
         ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),

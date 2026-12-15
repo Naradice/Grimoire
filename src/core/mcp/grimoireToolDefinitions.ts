@@ -235,7 +235,8 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
 export const LIST_THREAD_MODELS_DEFINITION: McpToolDefinition = {
   name: LIST_THREAD_MODELS_TOOL_NAME,
   description:
-    'List the providers, models and reasoning levels start_thread accepts. Read it before naming one.',
+    'List the providers, models and reasoning levels start_thread accepts, with each plan\'s usage. '
+    + 'Read it before naming one.',
   inputSchema: { type: 'object', properties: {} },
 };
 
@@ -336,7 +337,7 @@ export async function executeGrimoireTool(
     case LIST_THREAD_MODELS_TOOL_NAME: {
       const listModels = capabilities.threadSpawner?.listModels;
       return listModels
-        ? textResult(listModels())
+        ? textResult(await listModels())
         : errorResult('The list_thread_models tool is not available in this conversation.');
     }
     case SEND_TO_THREAD_TOOL_NAME: {

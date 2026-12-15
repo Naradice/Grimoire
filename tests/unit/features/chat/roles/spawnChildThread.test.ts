@@ -1,7 +1,13 @@
+import { readProviderUsage } from '@/features/chat/roles/childUsage';
 import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { resetSpawnBudget, spawnChildThread } from '@/features/chat/roles/spawnChildThread';
 
 jest.mock('@/features/chat/roles/resolveChildModel', () => ({ resolveChildModel: jest.fn() }));
+jest.mock('@/features/chat/tabs/tabSettings', () => ({ resolveBlankTabModel: () => 'sonnet' }));
+jest.mock('@/features/chat/roles/childUsage', () => ({
+  readProviderUsage: jest.fn(),
+  describeProviderUsage: jest.fn(async () => 'codex: Weekly 10% used'),
+}));
 
 const PM_NOTE = '---\nspawn:\n  - role: Roles/Developer.md\n    max: 1\n---\n# PM';
 
@@ -194,5 +200,38 @@ describe('starting a thread below another', () => {
 
     await expect(spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer.md', message: 'x' }))
       .resolves.toMatchObject({ ok: false, reason: 'not-allowed' });
+  });
+
+  describe('where the role caps plan usage', () => {
+    const full = { plan: 'P', windows: [{ label: '5-hr', pct: 97, reset: '3:20p' }] };
+
+    beforeEach(() => {
+      pmNote = PM_NOTE.replace('---\n# PM', 'spawn_max_usage: 90\n---\n# PM');
+      jest.mocked(readProviderUsage).mockReset();
+    });
+
+    it('starts nothing on a provider that has reached it, and says what else there is', async () => {
+      jest.mocked(readProviderUsage).mockResolvedValue(full);
+      const { plugin, parent, createTab } = setup();
+
+      const outcome = await spawnChildThread(plugin as never, parent as never, {
+        role: 'Roles/Developer', message: 'Go',
+      });
+
+      expect(readProviderUsage).toHaveBeenCalledWith(plugin, 'claude');
+      expect(outcome).toMatchObject({ ok: false, reason: 'usage' });
+      expect((outcome as { message: string }).message).toContain('5-hr 97% used');
+      expect((outcome as { message: string }).message).toContain('codex: Weekly 10% used');
+      expect(createTab).not.toHaveBeenCalled();
+    });
+
+    it('starts the thread while there is room or nothing is known', async () => {
+      jest.mocked(readProviderUsage).mockResolvedValue(null);
+      const { plugin, parent } = setup();
+
+      await expect(spawnChildThread(plugin as never, parent as never, {
+        role: 'Roles/Developer', message: 'Go',
+      })).resolves.toMatchObject({ ok: true });
+    });
   });
 });

@@ -38,7 +38,9 @@ export interface CoreTurn {
 
 export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
-  | 'getThreadBackground' | 'stopBackgroundTask'>;
+  | 'getThreadBackground' | 'stopBackgroundTask'>
+  // Only the meters ask for it, so a stand-in client need not answer.
+  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>;
 
 /** Core runs this plugin instance started and has not seen end. */
 export interface CoreRunLedger {

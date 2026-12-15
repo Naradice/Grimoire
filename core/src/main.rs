@@ -22,6 +22,7 @@ mod provider_codex_session;
 mod provider_http;
 mod provider_sdk_worker;
 mod provider_session;
+mod provider_usage;
 mod sessions;
 mod sessions_http;
 mod runs;
@@ -57,6 +58,7 @@ struct AppState {
     knowledge: knowledge::KnowledgeStore,
     processes: ProcessRegistry,
     sessions: provider_session::LiveSessions,
+    usage: provider_usage::ProviderUsage,
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
@@ -175,6 +177,7 @@ async fn serve() -> Result<(), &'static str> {
         knowledge: knowledge::KnowledgeStore::new(),
         processes: ProcessRegistry::new(),
         sessions: provider_session::LiveSessions::default(),
+        usage: provider_usage::ProviderUsage::default(),
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
@@ -211,6 +214,7 @@ async fn serve() -> Result<(), &'static str> {
         .route("/admin/shutdown", post(shutdown))
         .merge(provider_http::routes())
         .merge(sessions_http::routes())
+        .merge(provider_usage::routes())
         .merge(profiles_http::routes())
         .merge(agents_http::routes())
         .merge(workflow_http::routes())
