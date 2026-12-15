@@ -242,6 +242,7 @@ async fn serve() -> Result<(), &'static str> {
     println!("{bound}");
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
+    let watching = tokio::spawn(services_http::keep_watching(state.clone()));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -250,6 +251,7 @@ async fn serve() -> Result<(), &'static str> {
     state.shutdown.send_replace(true);
     let worker_result = worker.await;
     let _ = retries.await;
+    let _ = watching.await;
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {
         sessions_http::end_all(&shutdown_state);

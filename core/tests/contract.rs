@@ -5292,3 +5292,66 @@ fn a_person_lists_and_stops_the_services_of_a_project_with_cores_token() {
     assert_eq!(after["services"][0]["stopReason"], "stopped by a person", "{after}");
     wait_until("the child to go", || processes_with("7776") == 0);
 }
+
+fn child_tools_key(address: SocketAddr, thread: &str, project: &str, parent: Option<&str>) -> String {
+    let mut origin = json!({ "conversationId": format!("conv-{thread}"), "providerId": "claude", "threadTitle": "Operator", "projectId": project });
+    if let Some(parent) = parent {
+        origin["parentConversationId"] = json!(parent);
+    }
+    let (status, body) = request_with_body(address, "PUT", &format!("/threads/{thread}/grimoire-tools"), Some(TOKEN), Some(json!({
+        "vaultName": "notebooks", "tools": ["ask_human"], "origin": origin, "openItems": [], "openInVault": 0
+    })));
+    assert_eq!(status, 200, "{body}");
+    body["key"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[cfg(windows)]
+fn an_exit_nobody_asked_for_reaches_the_parent_once_and_a_stop_reaches_nobody() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wordstation = Wordstation::serve(listener.try_clone().unwrap());
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = child_tools_key(address, "operator", "project-a", Some("conv-pm"));
+
+    // One that is stopped on purpose.
+    let quiet = service_call(address, &key, "start", start_request(&directory, "quiet", &["/c", "ping -n 7777 127.0.0.1 > nul"]));
+    assert_eq!(quiet["status"], "running", "{quiet}");
+    assert_eq!(service_call(address, &key, "stop", json!({ "name": "quiet" }))["status"], "stopped");
+    // One that ends by itself.
+    service_call(address, &key, "start", start_request(&directory, "loud", &["/c", "echo boom & exit 2"]));
+
+    wait_until("the notice to reach the inbox", || {
+        wordstation.received().iter().any(|(route, _, _)| route.contains("/api/v1/items"))
+    });
+    std::thread::sleep(Duration::from_secs(5));
+    let items: Vec<Value> = wordstation.received().into_iter()
+        .filter(|(route, _, _)| route.contains("/api/v1/items")).map(|(_, _, body)| body).collect();
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    assert_eq!(item["title"], "Service loud stopped");
+    assert_eq!(item["deliverTo"]["target"]["conversationId"], "conv-pm");
+    assert_eq!(item["source"]["parentRef"], "conv-pm");
+    assert!(item["question"].as_str().unwrap().contains("code 2"), "{item}");
+    assert!(item["detail"].as_str().unwrap().contains("boom"), "{item}");
+}
+
+#[test]
+#[cfg(windows)]
+fn without_a_parent_the_thread_that_started_the_service_is_told() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wordstation = Wordstation::serve(listener.try_clone().unwrap());
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = child_tools_key(address, "pm", "project-a", None);
+    service_call(address, &key, "start", start_request(&directory, "loud", &["/c", "exit 1"]));
+
+    wait_until("the notice to reach the inbox", || {
+        wordstation.received().iter().any(|(route, _, _)| route.contains("/api/v1/items"))
+    });
+    let received = wordstation.received();
+    let item = &received.iter().find(|(route, _, _)| route.contains("/api/v1/items")).unwrap().2;
+    assert_eq!(item["deliverTo"]["target"]["conversationId"], "conv-pm");
+    assert_eq!(item["deliverTo"]["target"]["providerId"], "claude");
+    assert!(item["source"]["parentRef"].is_null(), "{item}");
+}

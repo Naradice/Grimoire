@@ -129,9 +129,15 @@ without the change.
 - Core routes behind Core's token: `GET /projects/{project}/services` and
   `POST /projects/{project}/services/{name}/stop` (recorded as "stopped by a person"). A thread's key does not open them.
 - The plugin's Core workspace view has a Services section: list for the selected project, and Stop by name.
-- Not built: the inbox item for an exit nobody asked for. Core only learns of an exit when something
-  asks (refresh); an inbox item needs eager detection, which the waiting thread can feed, and a decision
-  on which conversation the item is addressed to, since the starting thread may be closed.
+- An exit nobody asked for becomes an inbox item (`task`, "Service <name> stopped", the exit code and the
+  last five output lines). A background sweep every 2 s notices exits, so the item does not wait for
+  anyone to ask. It is addressed to the **parent conversation** of the thread that started the service
+  (`origin.parentConversationId`, stored in the ledger at start), and to that thread itself when it has
+  none. A stop by a thread, a person or `replace` raises nothing. Raised once per service
+  (operation `service-exit-<id>`), and retried like any inbox item while wordstation is away.
+  The parent's provider is not known to Core, so a parent target carries the conversation id only.
+  Without a wordstation configured, nothing is raised and the row stays unannounced until one is.
+- A `lost` row (process gone, exit unseen) is announced too. A row left `starting` by a crash is not.
 
 ## Stopgap until phase 1
 

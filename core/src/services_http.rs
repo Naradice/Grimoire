@@ -2,6 +2,7 @@
 //! behind a thread's key. The project a service belongs to is the thread's, never an argument.
 
 use crate::inbox_tools::{blocking, internal, project_of};
+use std::time::Duration;
 use crate::services::StartRequest;
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -72,9 +73,9 @@ async fn start(
     Json(request): Json<StartRequest>,
 ) -> Result<Json<Value>, StatusCode> {
     blocking(move || {
-        let (thread, project) = project_of(&state, &headers)?;
+        let (thread, project, notify) = project_of(&state, &headers)?;
         let Some(project) = project else { return Ok(Json(no_project())) };
-        state.services.start(&state.runs, &project, &thread, request).map(Json).map_err(internal)
+        state.services.start(&state.runs, &project, &thread, &notify, request).map(Json).map_err(internal)
     }).await
 }
 
@@ -84,7 +85,7 @@ async fn stop(
     Json(request): Json<Named>,
 ) -> Result<Json<Value>, StatusCode> {
     blocking(move || {
-        let (_, project) = project_of(&state, &headers)?;
+        let (_, project, _) = project_of(&state, &headers)?;
         let Some(project) = project else { return Ok(Json(no_project())) };
         state.services.stop(&state.runs, &project, &request.name).map(Json).map_err(internal)
     }).await
@@ -96,7 +97,7 @@ async fn status(
     Json(request): Json<Maybe>,
 ) -> Result<Json<Value>, StatusCode> {
     blocking(move || {
-        let (_, project) = project_of(&state, &headers)?;
+        let (_, project, _) = project_of(&state, &headers)?;
         let Some(project) = project else { return Ok(Json(no_project())) };
         state.services.status(&state.runs, &project, request.name.as_deref()).map(Json).map_err(internal)
     }).await
@@ -108,9 +109,25 @@ async fn logs(
     Json(request): Json<Tail>,
 ) -> Result<Json<Value>, StatusCode> {
     blocking(move || {
-        let (_, project) = project_of(&state, &headers)?;
+        let (_, project, _) = project_of(&state, &headers)?;
         let Some(project) = project else { return Ok(Json(no_project())) };
         state.services.logs(&state.runs, &project, &request.name, request.tail.unwrap_or(50))
             .map(Json).map_err(internal)
     }).await
+}
+
+/// Notices an exit nobody asked for within seconds, until Core stops.
+pub(crate) async fn keep_watching(state: Arc<AppState>) {
+    let mut stopping = state.shutdown.subscribe();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => return,
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        let worker = state.clone();
+        if !matches!(tokio::task::spawn_blocking(move || worker.services.sweep(&worker)).await, Ok(Ok(()))) {
+            eprintln!("Could not check the managed services.");
+        }
+    }
 }

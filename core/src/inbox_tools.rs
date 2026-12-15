@@ -443,9 +443,47 @@ fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Contex
 }
 
 /// The thread and project a key stands for. A thread with no project has none to own services.
-pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(String, Option<String>), StatusCode> {
+///
+/// The third value says whom to tell about the thread's services: the conversation that
+/// started them and its parent, which is who answers for the thread.
+pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(String, Option<String>, Value), StatusCode> {
     let (thread, context, _) = keyed_thread(state, headers)?;
-    Ok((thread, context.origin.project_id))
+    let origin = &context.origin;
+    let notify = json!({
+        "conversationId": origin.conversation_id,
+        "parentConversationId": origin.parent_conversation_id,
+        "providerId": origin.provider_id,
+        "threadTitle": origin.thread_title,
+        "vaultName": context.vault_name,
+    });
+    Ok((thread, origin.project_id.clone(), notify))
+}
+
+/// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for
+/// nothing, so the item is addressed by `target` and the thread only keeps it from repeating.
+/// `Ok(false)` when there is no inbox to put it in.
+pub(crate) fn register_notice(
+    state: &AppState, thread: &str, operation: &str, source_key: &str, request: &Value,
+) -> rusqlite::Result<bool> {
+    if !state.inbox_tools.configured() {
+        return Ok(false);
+    }
+    let _sending = state.inbox_tools.lock();
+    if state.runs.known_item(thread, operation, source_key)?.is_some() {
+        return Ok(true);
+    }
+    let id = random_hex(16).map_err(rusqlite_io)?;
+    state.runs.queue_item(&id, thread, Some(operation), Some(source_key), Some(&request.to_string()), None, "queued")?;
+    match state.inbox_tools.register(&id, request) {
+        Sent::Done(body) => {
+            if let Some(server_id) = body["item"]["id"].as_str().filter(|id| safe_id(id)) {
+                state.runs.settle_item(&id, "sent", Some(server_id))?;
+            }
+        }
+        Sent::Later => {}
+        Sent::Refused(..) => state.runs.forget_item(&id)?,
+    }
+    Ok(true)
 }
 
 /// The routes the plugin calls, behind Core's token.

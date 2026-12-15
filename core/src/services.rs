@@ -1,7 +1,8 @@
 //! Managed services: processes a thread asks Core to start and that outlive its run.
 //! Core starts them itself, so no run's job holds them. See `core/docs/managed-services.md`.
 
-use crate::inbox_tools::{now, random_hex};
+use crate::inbox_tools::{now, random_hex, register_notice};
+use crate::AppState;
 use crate::process_ownership::{service_alive, spawn_service, stop_service};
 use crate::runs::Runs;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -39,6 +40,23 @@ pub(crate) struct StartRequest {
 }
 
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    initialize_table(tx)?;
+    for (column, ddl) in [
+        ("notify", "ALTER TABLE managed_services ADD COLUMN notify TEXT"),
+        ("notified", "ALTER TABLE managed_services ADD COLUMN notified INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let exists = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('managed_services') WHERE name = ?1)",
+            [column], |row| row.get::<_, bool>(0),
+        )?;
+        if !exists {
+            tx.execute(ddl, [])?;
+        }
+    }
+    Ok(())
+}
+
+fn initialize_table(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS managed_services (
             id TEXT PRIMARY KEY NOT NULL,
@@ -52,7 +70,9 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             started_at INTEGER NOT NULL,
             ended_at INTEGER,
             exit_code INTEGER,
-            stop_reason TEXT
+            stop_reason TEXT,
+            notify TEXT,
+            notified INTEGER NOT NULL DEFAULT 0
         );
         CREATE UNIQUE INDEX IF NOT EXISTS managed_services_live_name
             ON managed_services (project, name) WHERE state IN ('starting', 'running');",
@@ -171,6 +191,84 @@ impl Services {
         Ok(())
     }
 
+    /// Notices every service whose process has gone, and tells whoever answers for it about
+    /// an end nobody asked for: the parent of the thread that started it, or that thread itself.
+    pub(crate) fn sweep(&self, state: &AppState) -> rusqlite::Result<()> {
+        let projects: Vec<String> = {
+            let db = state.runs.services_db();
+            db.prepare("SELECT DISTINCT project FROM managed_services WHERE state = 'running'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for project in projects {
+            let _changing = self.lock();
+            self.refresh(&state.runs, &project)?;
+        }
+        let unannounced: Vec<(Row, String, Option<String>)> = {
+            let db = state.runs.services_db();
+            db.prepare(&format!(
+                "{ROW}, thread_id, notify FROM managed_services WHERE notified = 0
+                 AND state IN ('exited', 'lost') AND stop_reason IN ('exited', 'process not found')"
+            ).replacen(" FROM managed_services", "", 1))?
+                .query_map([], |source| Ok((row(source)?, source.get(9)?, source.get(10)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (service, thread, notify) in unannounced {
+            let notify: Value = notify.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+            let logs = read_tail(&self.log_path(&service.id), 5).unwrap_or_default();
+            if self.announce(state, &service, &thread, &notify, &logs)? {
+                state.runs.services_db().execute(
+                    "UPDATE managed_services SET notified = 1 WHERE id = ?1", [&service.id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn announce(&self, state: &AppState, service: &Row, thread: &str, notify: &Value, logs: &[String]) -> rusqlite::Result<bool> {
+        let starter = notify["conversationId"].as_str().unwrap_or_default();
+        let parent = notify["parentConversationId"].as_str().filter(|parent| !parent.is_empty());
+        let target_conversation = parent.unwrap_or(starter);
+        if target_conversation.is_empty() {
+            // Nobody to tell; there is nothing to retry either.
+            return Ok(true);
+        }
+        let mut target = serde_json::Map::new();
+        target.insert("conversationId".to_owned(), json!(target_conversation));
+        // A parent's provider is not known here; only the starter's is.
+        if parent.is_none() && let Some(provider) = notify["providerId"].as_str() {
+            target.insert("providerId".to_owned(), json!(provider));
+        }
+        if let Some(vault) = notify["vaultName"].as_str() {
+            target.insert("vaultName".to_owned(), json!(vault));
+        }
+        let key = format!("grimoire:{target_conversation}:service-{}", service.id);
+        let how = match service.exit_code {
+            Some(code) => format!("exited with code {code}"),
+            None => "is gone, and Core did not see how it ended".to_owned(),
+        };
+        let mut request = json!({
+            "source": {
+                "system": "grimoire",
+                "key": key,
+                "displayName": notify["threadTitle"].as_str().unwrap_or("A thread").chars().take(200).collect::<String>(),
+                "ref": target,
+            },
+            "deliverTo": {
+                "mode": "adapter", "adapter": "grimoire", "target": target, "idempotencyGuarantee": "guaranteed",
+            },
+            "dangerLevel": "normal",
+            "type": "task",
+            "title": format!("Service {} stopped", service.name),
+            "question": format!("The service {} {how}. Nobody asked it to stop.", service.name),
+            "detail": if logs.is_empty() { "It wrote no output.".to_owned() } else { format!("Last output:\n{}", logs.join("\n")) },
+        });
+        if let Some(parent) = parent.filter(|_| !starter.is_empty()) {
+            request["source"]["parentRef"] = json!(parent);
+        }
+        register_notice(state, thread, &format!("service-exit-{}", service.id), &key, &request)
+    }
+
     fn live(&self, runs: &Runs, project: &str, name: &str) -> rusqlite::Result<Option<Row>> {
         runs.services_db()
             .query_row(
@@ -181,7 +279,9 @@ impl Services {
             .optional()
     }
 
-    pub(crate) fn start(&self, runs: &Runs, project: &str, thread: &str, request: StartRequest) -> rusqlite::Result<Value> {
+    pub(crate) fn start(
+        &self, runs: &Runs, project: &str, thread: &str, notify: &Value, request: StartRequest,
+    ) -> rusqlite::Result<Value> {
         let refuse = |message: &str| Ok(json!({ "status": "refused", "message": message }));
         if !valid_name(&request.name) {
             return refuse("The name must be 1-64 characters: letters, digits, '-', '_' or '.'.");
@@ -217,9 +317,9 @@ impl Services {
 
         let id = random_hex(8).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         runs.services_db().execute(
-            "INSERT INTO managed_services (id, project, name, thread_id, executable, state, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6)",
-            params![id, project, request.name, thread, executable.to_string_lossy(), now()],
+            "INSERT INTO managed_services (id, project, name, thread_id, executable, state, started_at, notify)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7)",
+            params![id, project, request.name, thread, executable.to_string_lossy(), now(), notify.to_string()],
         )?;
         let spawned = fs::create_dir_all(&self.dir).and_then(|()| {
             let exits = self.exits.clone();
