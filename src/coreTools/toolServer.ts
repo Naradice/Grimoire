@@ -112,7 +112,13 @@ function capabilitiesOf(
   const offered = (tool: string) => context.tools.includes(tool);
   const elsewhere = () => Promise.reject(new Error('This tool runs in the plugin.'));
   return {
-    ...(offered('start_thread') ? { threadSpawner: elsewhere } : {}),
+    ...(offered('start_thread')
+      ? {
+        threadSpawner: offered('list_thread_models')
+          ? Object.assign(() => elsewhere(), { listModels: () => '' })
+          : elsewhere,
+      }
+      : {}),
     ...(offered('send_to_thread') ? { threadSender: elsewhere } : {}),
     ...(offered('close_thread') ? { threadCloser: elsewhere } : {}),
     ...(offered(ASK_HUMAN_TOOL_NAME) ? { humanAsker: askerFor(context, environment, onQueued) } : {}),

@@ -384,6 +384,11 @@ function grimoireToolsPrompt(capabilities: GrimoireToolCapabilities, trustUnknow
       + 'Do NOT implement this tool; invoke it with `role` (vault note path) and `message`.',
     );
   }
+  if (capabilities.threadSpawner?.listModels) {
+    parts.push(
+      '- `list_thread_models`: Use this tool to see the providers, models and reasoning levels `start_thread` accepts.',
+    );
+  }
   if (capabilities.threadSender) {
     parts.push(
       '- `send_to_thread`: Use this tool to send a follow-up to a child thread you started that has finished its turn.',

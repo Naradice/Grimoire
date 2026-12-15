@@ -1,7 +1,7 @@
 import '@/providers';
 
 import { providerCatalog } from '@/core/providers/ProviderCatalog';
-import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
+import { describeChildModels, resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { getBlankTabModelOptions, resolveBlankTabModel } from '@/features/chat/tabs/tabSettings';
 
 function setup(workspace: Record<string, unknown> = {}, onCore = true) {
@@ -113,5 +113,36 @@ describe('choosing the provider and model of a child thread', () => {
       .toMatchObject({ ok: false, message: expect.stringContaining('project') });
     expect(resolveChildModel(setup({ model: 'sonnet' }).plugin, ask({ model: 'opus', projectId: 'project-1' })))
       .toMatchObject({ ok: false, message: expect.stringContaining('project') });
+  });
+});
+
+describe('listing what a child thread may run on', () => {
+  const parent = { providerId: 'claude' as const, projectId: null };
+
+  it('lists every enabled provider with its models and, on Core, their levels', () => {
+    const { plugin, settings } = setup();
+    const before = JSON.stringify(settings);
+
+    const text = describeChildModels(plugin, parent);
+
+    expect(text).toContain('provider "claude" (');
+    expect(text).toContain('provider "codex" (');
+    for (const model of [...modelsOf(settings, 'claude'), ...modelsOf(settings, 'codex')]) {
+      expect(text).toContain(`- ${model}`);
+    }
+    expect(text).toContain('[default]');
+    expect(text).toMatch(/- opus.*reasoning: .*low/);
+    expect(JSON.stringify(settings)).toBe(before);
+  });
+
+  it('leaves the levels out where they would not reach the CLI', () => {
+    expect(describeChildModels(setup({}, false).plugin, parent)).not.toContain('reasoning:');
+  });
+
+  it('says what the project of the thread fixes', () => {
+    const { plugin } = setup({ model: 'sonnet' });
+
+    expect(describeChildModels(plugin, { ...parent, projectId: 'project-1' }))
+      .toContain('project fixes the model "sonnet"');
   });
 });

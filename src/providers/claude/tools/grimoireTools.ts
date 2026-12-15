@@ -18,6 +18,8 @@ import {
 import {
   CLOSE_THREAD_TOOL,
   closeThreadTool,
+  LIST_THREAD_MODELS_TOOL,
+  listThreadModelsTool,
   SEND_TO_THREAD_TOOL,
   sendToThreadTool,
   START_THREAD_TOOL,
@@ -44,6 +46,9 @@ export function createGrimoireToolServer(
 ): McpSdkServerConfigWithInstance | null {
   const tools = [
     ...(capabilities.threadSpawner ? [startThreadTool(capabilities.threadSpawner)] : []),
+    ...(capabilities.threadSpawner?.listModels
+      ? [listThreadModelsTool(capabilities.threadSpawner.listModels)]
+      : []),
     ...(capabilities.threadSender ? [sendToThreadTool(capabilities.threadSender)] : []),
     ...(capabilities.threadCloser ? [closeThreadTool(capabilities.threadCloser)] : []),
     ...(capabilities.humanAsker
@@ -69,6 +74,7 @@ export function createGrimoireToolServer(
 export function grimoireAllowedTools(capabilities: GrimoireToolCapabilities): string[] {
   return [
     ...(capabilities.threadSpawner ? [START_THREAD_TOOL] : []),
+    ...(capabilities.threadSpawner?.listModels ? [LIST_THREAD_MODELS_TOOL] : []),
     ...(capabilities.threadSender ? [SEND_TO_THREAD_TOOL] : []),
     ...(capabilities.threadCloser ? [CLOSE_THREAD_TOOL] : []),
     ...(capabilities.humanAsker ? [ASK_HUMAN_TOOL, WITHDRAW_HUMAN_REQUEST_TOOL, CLARIFY_HUMAN_REQUEST_TOOL] : []),
