@@ -94,6 +94,10 @@ The person runs this once and puts the token in a file in Core's data folder
 (`%LOCALAPPDATA%\Grimoire-ops`), not in the vault, which syncs. The server URL
 goes in `ops.json`. Core reads them from `GRIMOIRE_CORE_WORDSTATION_URL` and
 `GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE`; the launcher does not set these yet.
+
+The address in the environment is only where Core starts. The plugin's "Wordstation server URL" setting is the one a person changes, so the plugin sends it with `PUT /inbox-tools/wordstation` when Core starts, when the setting changes and on Test connection. Core keeps the last one it was given (in `grimoire_tool_settings`), so it still holds with Obsidian closed and after a restart, and it wins over `ops.json`. Only `http://<loopback ip>:<port>` is accepted. The token file is not changed: a token is made for one server, so after a move to another server it is refused until the person replaces `wordstation.token`.
+
+`GET /inbox-tools/wordstation` says where Core sends, how many items wait and the outcome of its last attempt (`ok`, `unreachable`, `unavailable`, `unauthorized`, `token-missing`). The plugin shows it under the URL setting, because Core treats 401 as "try again later" and nothing else would show that items are stuck.
 Only a loopback address is accepted at first. Neither the
 token nor a question is logged.
 

@@ -14,7 +14,8 @@ import { GRIMOIRE_CHANGELOG_URL, readBundledChangelog } from '../../app/changelo
 import { formatGrimoireVersion } from '../../app/version';
 import { normalizeExcludedFolder } from '../../core/context/exclusions';
 import { sanitizeWordstationDisplayUrl } from '../../core/inbox/wordstationClient';
-import { redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
+import { DEFAULT_WORDSTATION_URL, redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
+import { assessWordstationRelay, type WordstationRelayKey } from '../../core/next/wordstationRelay';
 import {
   getHiddenProviderCommands,
   normalizeHiddenCommandList,
@@ -401,6 +402,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.humanInboxNotice.name',
   'settings.inboxBackend.name',
   'settings.wordstationUrl.name',
+  'settings.wordstationRelay.name',
   'settings.wordstationPairing.name',
   'settings.wordstationConnectionTest.name',
   'settings.content',
@@ -2111,22 +2113,49 @@ export class GrimoireSettingTab extends PluginSettingTab {
         connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
       };
 
+      // Core registers `ask_human` items with wordstation by itself, so it has to
+      // follow this address; the row says whether it does and what is waiting.
+      let relaySetting: Setting | null = null;
+      let relayGeneration = 0;
+      const refreshRelay = async (sync: boolean): Promise<void> => {
+        const generation = ++relayGeneration;
+        const reading = sync
+          ? await this.plugin.syncCoreWordstation?.()
+          : await this.plugin.readCoreWordstation?.();
+        if (generation !== relayGeneration || !relaySetting) return;
+        if (!reading) {
+          relaySetting.settingEl.addClass('grimoire-hidden');
+          return;
+        }
+        const url = this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL;
+        const assessment = assessWordstationRelay(reading, url);
+        relaySetting.settingEl.removeClass('grimoire-hidden');
+        relaySetting.setDesc(this.wordstationRelayText(assessment.key, assessment.params));
+      };
+
       new Setting(container)
         .setName(t('settings.wordstationUrl.name'))
         .setDesc(t('settings.wordstationUrl.desc'))
         .addText((text) => {
           text
-            .setPlaceholder('http://127.0.0.1:3840')
-            .setValue(this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840')
+            .setPlaceholder(DEFAULT_WORDSTATION_URL)
+            .setValue(this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL)
             .onChange(async (value) => {
               this.plugin.settings.wordstationUrl = value.trim();
               resetConnectionTestState();
               await this.plugin.saveSettings();
             });
           text.inputEl.addEventListener('blur', () => {
-            void this.plugin.reloadHumanInbox?.();
+            void (async () => {
+              await this.plugin.reloadHumanInbox?.();
+              await refreshRelay(true);
+            })();
           });
         });
+
+      relaySetting = new Setting(container).setName(t('settings.wordstationRelay.name'));
+      relaySetting.settingEl.addClass('grimoire-hidden');
+      void refreshRelay(false);
 
       let pairingCode = '';
       const paired = this.plugin.isWordstationPaired?.() ?? false;
@@ -2216,8 +2245,8 @@ export class GrimoireSettingTab extends PluginSettingTab {
               }
             } catch (error) {
               if (generation !== this.wordstationConnectionTestGeneration) return;
-              const rawUrl = (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
-                || 'http://127.0.0.1:3840';
+              const rawUrl = (this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL).trim()
+                || DEFAULT_WORDSTATION_URL;
               const token = this.plugin.getWordstationToken?.() ?? '';
               const rawMessage = error instanceof Error ? error.message : String(error);
               this.wordstationConnectionTestState = {
@@ -2230,6 +2259,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
             button.setDisabled(false);
             button.setButtonText(t('settings.wordstationConnectionTest.button'));
             connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
+            void refreshRelay(true);
           });
         });
     }
@@ -2790,6 +2820,19 @@ export class GrimoireSettingTab extends PluginSettingTab {
           aliasInputEl.blur();
         }
       });
+    }
+  }
+
+  private wordstationRelayText(key: WordstationRelayKey, params: Record<string, string | number>): string {
+    switch (key) {
+      case 'inSync': return t('settings.wordstationRelay.inSync', params);
+      case 'mismatch': return t('settings.wordstationRelay.mismatch', params);
+      case 'unreachable': return t('settings.wordstationRelay.unreachable', params);
+      case 'unauthorized': return t('settings.wordstationRelay.unauthorized', params);
+      case 'tokenMissing': return t('settings.wordstationRelay.tokenMissing', params);
+      case 'unsupported': return t('settings.wordstationRelay.unsupported', params);
+      case 'notConfigured': return t('settings.wordstationRelay.notConfigured', params);
+      case 'notLocal': return t('settings.wordstationRelay.notLocal', params);
     }
   }
 

@@ -1856,7 +1856,7 @@
     },
     "wordstationUrl": {
       "name": "Wordstation 伺服器 URL",
-      "desc": "wordstation 伺服器的基礎 URL（例如 http://127.0.0.1:3840）。"
+      "desc": "wordstation 伺服器的基礎 URL（例如 http://127.0.0.1:3841）。"
     },
     "wordstationPairing": {
       "name": "連線碼",
@@ -1867,6 +1867,17 @@
       "unpair": "中斷連線",
       "failed": "連線失敗：{message}",
       "wrongCode": "這不是 Grimoire 連線碼。請在 wordstation 網頁介面中產生 Grimoire 連線碼。"
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core 與此伺服器",
+      "inSync": "Grimoire Core 也會把問題傳送到 {url}。",
+      "mismatch": "Grimoire Core 正把問題傳送到 {coreUrl}，而不是 {url}。按下「測試連線」讓它改指向此處，或重新啟動 Grimoire Core。",
+      "unreachable": "Grimoire Core 未送達：{count} 筆。Core 無法連線到 {url}。請檢查 wordstation 是否在執行；Core 會持續重試。",
+      "unauthorized": "Grimoire Core 未送達：{count} 筆。{url} 的伺服器不接受 Core 的權杖（Core 資料資料夾中的 wordstation.token）。請為此伺服器建立權杖並取代該檔案。",
+      "tokenMissing": "Grimoire Core 未送達：{count} 筆。Core 的權杖檔案（其資料資料夾中的 wordstation.token）不存在或是空的。",
+      "unsupported": "此 Grimoire Core 版本過舊，無法跟隨此位址。請更新並重新啟動。",
+      "notConfigured": "Grimoire Core 啟動時沒有設定 wordstation，因此其問題無法抵達此伺服器。請在 ops.json 中設定 wordstationUrl，加入權杖檔案，然後重新啟動 Core。",
+      "notLocal": "Grimoire Core 只能傳送到本機的 wordstation（http://127.0.0.1:連接埠），無法傳送到 {url}。"
     },
     "wordstationConnectionTest": {
       "name": "測試 wordstation 連線",

@@ -1856,7 +1856,7 @@
     },
     "wordstationUrl": {
       "name": "URL du serveur Wordstation",
-      "desc": "URL de base de votre serveur wordstation (par exemple http://127.0.0.1:3840)."
+      "desc": "URL de base de votre serveur wordstation (par exemple http://127.0.0.1:3841)."
     },
     "wordstationPairing": {
       "name": "Code de connexion",
@@ -1867,6 +1867,17 @@
       "unpair": "Déconnecter",
       "failed": "Échec de la connexion : {message}",
       "wrongCode": "Ce n'est pas un code de connexion Grimoire. Utilisez celui prévu pour Grimoire dans l'interface web de wordstation."
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core et ce serveur",
+      "inSync": "Grimoire Core envoie aussi ses questions à {url}.",
+      "mismatch": "Grimoire Core envoie ses questions à {coreUrl} et non à {url}. Cliquez sur « Tester la connexion » pour le rediriger ici, ou redémarrez Grimoire Core.",
+      "unreachable": "Non remis par Grimoire Core : {count}. Core ne peut pas joindre {url}. Vérifiez que wordstation fonctionne ; Core continue d’essayer.",
+      "unauthorized": "Non remis par Grimoire Core : {count}. Le serveur à {url} n’accepte pas le jeton de Core (wordstation.token dans le dossier de données de Core). Créez un jeton pour ce serveur et remplacez ce fichier.",
+      "tokenMissing": "Non remis par Grimoire Core : {count}. Le fichier de jeton de Core (wordstation.token dans son dossier de données) est absent ou vide.",
+      "unsupported": "Ce Grimoire Core est trop ancien pour suivre cette adresse. Mettez-le à jour et redémarrez-le.",
+      "notConfigured": "Grimoire Core a démarré sans wordstation, ses questions ne peuvent donc pas atteindre ce serveur. Définissez wordstationUrl dans ops.json, ajoutez un fichier de jeton et redémarrez Core.",
+      "notLocal": "Grimoire Core ne peut envoyer qu’à un wordstation de cet ordinateur (http://127.0.0.1:port), pas à {url}."
     },
     "wordstationConnectionTest": {
       "name": "Tester la connexion wordstation",

@@ -1090,6 +1090,82 @@ describe('GrimoireSettingTab settings hub', () => {
       expect(updateSpy).toHaveBeenCalled();
     });
 
+    describe('Grimoire Core following the server address', () => {
+      const status = (overrides: Record<string, unknown> = {}) => ({
+        kind: 'status',
+        status: {
+          configured: true,
+          url: 'http://127.0.0.1:3841',
+          waiting: { queued: 0, withdrawals: 0, since: null },
+          lastAttempt: null,
+          ...overrides,
+        },
+      });
+      const render = (plugin: any) => {
+        const tab = new GrimoireSettingTab(createSettingsApp(), plugin);
+        const container = createMockEl('div');
+        (tab as any).containerEl = createMockEl('div');
+        (tab as any).renderGeneralTab(container);
+        return container;
+      };
+
+      it('says where Core sends and shows no row when there is no Core', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status());
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('too.'));
+        expect(collectText(container)).toContain('Grimoire Core sends its questions to http://127.0.0.1:3841 too.');
+
+        const none = createSettingsPlugin({ inboxBackend: 'wordstation' });
+        none.readCoreWordstation = jest.fn().mockResolvedValue(null);
+        const hidden = render(none);
+        await waitFor(() => (none.readCoreWordstation as jest.Mock).mock.calls.length === 1);
+        const row = hidden.querySelectorAll('.setting-item')
+          .find((item: any) => collectText(item).includes('Grimoire Core and this server'));
+        await waitFor(() => row.hasClass('grimoire-hidden'));
+        expect(row.hasClass('grimoire-hidden')).toBe(true);
+      });
+
+      it('warns when Core points at another server than the setting', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status({ url: 'http://127.0.0.1:3840' }));
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('not http://127.0.0.1:3841'));
+        expect(collectText(container))
+          .toContain('sends its questions to http://127.0.0.1:3840, not http://127.0.0.1:3841');
+      });
+
+      it('names the unsent questions and whether the server is down or refuses the token', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status({
+          waiting: { queued: 2, withdrawals: 0, since: 1 },
+          lastAttempt: { outcome: 'unauthorized', at: 2 },
+        }));
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('Unsent from Grimoire Core: 2.'));
+        expect(collectText(container)).toContain('does not accept Core’s token');
+      });
+
+      it('tells Core the new address when the field is left', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status());
+        plugin.reloadHumanInbox = jest.fn().mockResolvedValue(undefined);
+        plugin.syncCoreWordstation = jest.fn().mockResolvedValue(status({ url: 'http://127.0.0.1:3900' }));
+        const container = render(plugin);
+        const row = container.querySelectorAll('.setting-item')
+          .find((item: any) => collectText(item).includes('Wordstation server URL'));
+        const findInput = (el: any): any => (String(el.tagName).toUpperCase() === 'INPUT'
+          ? el
+          : (el.children ?? []).map(findInput).find(Boolean));
+        const field = findInput(row);
+        field.value = 'http://127.0.0.1:3900';
+        field.dispatchEvent('change');
+        field.dispatchEvent('blur');
+        await waitFor(() => (plugin.syncCoreWordstation as jest.Mock).mock.calls.length === 1);
+        expect(plugin.settings.wordstationUrl).toBe('http://127.0.0.1:3900');
+      });
+    });
+
     it('redacts tokens and URL-embedded credentials when testWordstationConnection throws', async () => {
       const secretToken = 'ws_adp_catch_secret_98765';
       const plugin = createSettingsPlugin({

@@ -2,6 +2,8 @@ import * as http from 'node:http';
 
 import type { InboxOrigin } from '@/core/inbox/types';
 
+import type { CoreWordstationRelayStatus } from './wordstationRelay';
+
 export type CoreRunStatus =
   | 'queued'
   | 'starting'
@@ -841,6 +843,16 @@ export class CoreHttpClient {
     thread: CoreGrimoireThread,
   ): Promise<{ key: string; servesTools: boolean }> {
     return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
+  }
+
+  /** Points Core's own wordstation registration at the server chosen in settings. */
+  async setWordstationRelayUrl(url: string): Promise<{ url: string }> {
+    return this.requestJson('PUT', '/inbox-tools/wordstation', { url });
+  }
+
+  /** Where Core sends `ask_human` items, what has not got there, and why. */
+  async getWordstationRelay(): Promise<CoreWordstationRelayStatus> {
+    return this.requestJson('GET', '/inbox-tools/wordstation');
   }
 
   async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {

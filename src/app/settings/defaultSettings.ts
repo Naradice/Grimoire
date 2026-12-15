@@ -1,5 +1,6 @@
 import { DEFAULT_CHAT_PROVIDER_ID } from '@/core/providers/types';
 
+import { DEFAULT_WORDSTATION_URL } from '../../core/inbox/wordstationProtocol';
 import { getDefaultHiddenProviderCommands } from '../../core/providers/commands/hiddenCommands';
 import {
   DEFAULT_RUN_ABSOLUTE_TIMEOUT_MINUTES,
@@ -82,7 +83,7 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   humanInboxEnabled: true,
   humanInboxNotice: false,
   inboxBackend: 'local',
-  wordstationUrl: 'http://127.0.0.1:3840',
+  wordstationUrl: DEFAULT_WORDSTATION_URL,
   deferMathRenderingDuringStreaming: true,
   chatViewPlacement: 'right-sidebar',
 

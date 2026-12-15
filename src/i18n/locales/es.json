@@ -1856,7 +1856,7 @@
     },
     "wordstationUrl": {
       "name": "URL del servidor Wordstation",
-      "desc": "URL base de tu servidor wordstation (por ejemplo, http://127.0.0.1:3840)."
+      "desc": "URL base de tu servidor wordstation (por ejemplo, http://127.0.0.1:3841)."
     },
     "wordstationPairing": {
       "name": "Código de conexión",
@@ -1867,6 +1867,17 @@
       "unpair": "Desconectar",
       "failed": "No se pudo conectar: {message}",
       "wrongCode": "Ese no es un código de conexión de Grimoire. Usa el que se genera para Grimoire en la interfaz web de wordstation."
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core y este servidor",
+      "inSync": "Grimoire Core también envía sus preguntas a {url}.",
+      "mismatch": "Grimoire Core envía sus preguntas a {coreUrl}, no a {url}. Pulsa «Probar conexión» para dirigirlo aquí o reinicia Grimoire Core.",
+      "unreachable": "Sin entregar desde Grimoire Core: {count}. Core no puede conectar con {url}. Comprueba que wordstation esté en marcha; Core sigue intentándolo.",
+      "unauthorized": "Sin entregar desde Grimoire Core: {count}. El servidor en {url} no acepta el token de Core (wordstation.token en la carpeta de datos de Core). Crea un token para este servidor y sustituye ese archivo.",
+      "tokenMissing": "Sin entregar desde Grimoire Core: {count}. Falta el archivo de token de Core (wordstation.token en su carpeta de datos) o está vacío.",
+      "unsupported": "Este Grimoire Core es demasiado antiguo para seguir esta dirección. Actualízalo y reinícialo.",
+      "notConfigured": "Grimoire Core se inició sin wordstation, así que sus preguntas no pueden llegar a este servidor. Define wordstationUrl en ops.json, añade un archivo de token y reinicia Core.",
+      "notLocal": "Grimoire Core solo puede enviar a un wordstation de este equipo (http://127.0.0.1:puerto), no a {url}."
     },
     "wordstationConnectionTest": {
       "name": "Probar conexión con wordstation",
