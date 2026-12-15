@@ -127,6 +127,40 @@ describe('chat execution coordinator', () => {
     ]);
   });
 
+  it('tells the host once for an answer given between turns, however often it is reported', async () => {
+    const saved: string[] = [];
+    const harness = await createHarness({ onBackgroundTurnSaved: id => saved.push(id) });
+    const answer = { messageId: 'assistant-core-run-9', text: 'Finished.', occurredAt: 5 };
+
+    await harness.coordinator.saveBackgroundAnswer(CONVERSATION_ID, answer);
+    await harness.coordinator.saveBackgroundAnswer(CONVERSATION_ID, answer);
+
+    expect(saved).toEqual([CONVERSATION_ID]);
+  });
+
+  it('tells the host once a turn the provider started by itself has been saved', async () => {
+    // The answer lands in the conversation without a streaming turn, so nothing
+    // else tells the thread that started this one that it has said something.
+    const saved: string[] = [];
+    const harness = await createHarness({ onBackgroundTurnSaved: id => saved.push(id) });
+    const ticket = await harness.coordinator.submitTurn(turnCommand());
+    const started = await ticket.started;
+    harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: 'Started.' });
+    harness.backend.emit(started.runId, { kind: 'terminal', terminal: 'succeeded', reason: 'completed' });
+    await ticket.completion;
+    expect(saved).toEqual([]);
+
+    harness.backend.emitSession(started.executionSessionId, {
+      kind: 'background-turn', text: 'The background work finished.',
+    });
+    await waitUntil(() => saved.length > 0, 'background turn saved');
+
+    expect(saved).toEqual([CONVERSATION_ID]);
+    await expect(storedMessages(harness)).resolves.toContainEqual(
+      expect.objectContaining({ content: 'The background work finished.' }),
+    );
+  });
+
   it('is satisfied by the registry it was written against', () => {
     // The port is narrow on purpose, and narrow contracts drift: a method
     // renamed on the registry would leave this coordinator compiling against a

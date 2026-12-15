@@ -243,6 +243,14 @@ export interface ChatExecutionCoordinatorOptions {
   readonly nextLeaseId: () => LifecycleLeaseId;
   /** Stable display identity, including for runs adopted after a reload. */
   readonly assistantMessageIdForRun: (runId: RunId) => string;
+  /**
+   * Called once an answer no turn of ours asked for has been saved.
+   *
+   * It is stored as a message and never streams, so a surface that watches a
+   * turn begin and end sees nothing of it. This is how a host learns a thread
+   * has said something after its last turn was over.
+   */
+  readonly onBackgroundTurnSaved?: (conversationId: string) => void;
   readonly now?: () => number;
 }
 
@@ -338,6 +346,7 @@ export class ChatExecutionCoordinator {
   private readonly nextLeaseId: () => LifecycleLeaseId;
   private readonly assistantMessageIdForRun: (runId: RunId) => string;
   private readonly now: () => number;
+  private readonly onBackgroundTurnSaved: ((conversationId: string) => void) | undefined;
   private readonly entries = new Map<string, ConversationEntry>();
   /**
    * Who answers a conversation's questions, in the order they offered to.
@@ -366,6 +375,7 @@ export class ChatExecutionCoordinator {
     this.nextLeaseId = options.nextLeaseId;
     this.assistantMessageIdForRun = options.assistantMessageIdForRun;
     this.now = options.now ?? Date.now;
+    this.onBackgroundTurnSaved = options.onBackgroundTurnSaved;
   }
 
   /** The conversation as a projection, loading it from the store on first ask. */
@@ -1093,6 +1103,8 @@ export class ChatExecutionCoordinator {
         conversation: saved.conversation,
         revision: saved.revision,
       });
+      // After the save: a parent told sooner would read a report not yet there.
+      this.onBackgroundTurnSaved?.(conversationId);
     }).catch(() => {
       // The provider's own transcript still holds it. Raising here would reach
       // nobody, and must not stop the answers that follow.

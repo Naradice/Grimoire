@@ -1205,6 +1205,13 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
+  /** A conversation was given an answer by a turn nobody sent; its tab, if open, has finished. */
+  backgroundTurnSaved(conversationId: string): void {
+    for (const view of this.getAllViews()) {
+      view.getTabManager()?.backgroundTurnSaved(conversationId);
+    }
+  }
+
   /** Redraws the list of chats wherever it is open. */
   refreshThreadsViews(): void {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_GRIMOIRE_THREADS)) {

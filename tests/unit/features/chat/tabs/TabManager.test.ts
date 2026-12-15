@@ -4167,6 +4167,44 @@ describe('TabManager - Callback Wiring', () => {
           jest.useRealTimers();
         }
       });
+
+      it('is finished when an answer nobody sent is saved after its last turn ended', async () => {
+        // The turn ended with nothing counted, so it was told as finished; the
+        // answer that came later never streamed, and must still reach the parent.
+        const { captured, manager, background } = await setup();
+        const finished = jest.spyOn(manager as any, 'finishedTurn');
+        background.delete('conv-qa');
+        captured.onStreamingChanged(true);
+        captured.onStreamingChanged(false);
+        expect(finished).toHaveBeenCalledTimes(1);
+
+        manager.backgroundTurnSaved('conv-qa');
+
+        expect(finished).toHaveBeenCalledTimes(2);
+      });
+
+      it('leaves a thread that is waiting on its work to the wait', async () => {
+        const { captured, manager } = await setup();
+        const finished = jest.spyOn(manager as any, 'finishedTurn');
+        captured.onStreamingChanged(true);
+        captured.onStreamingChanged(false);
+
+        manager.backgroundTurnSaved('conv-qa');
+
+        expect(finished).not.toHaveBeenCalled();
+      });
+
+      it('does not tell a thread that is streaming, which tells when its turn ends', async () => {
+        const { captured, manager, background } = await setup();
+        const finished = jest.spyOn(manager as any, 'finishedTurn');
+        background.delete('conv-qa');
+        captured.onStreamingChanged(true);
+        (manager.getAllTabs()[0].state as any).isStreaming = true;
+
+        manager.backgroundTurnSaved('conv-qa');
+
+        expect(finished).not.toHaveBeenCalled();
+      });
     });
 
     it('should wire onTitleChanged callback to TabManager callbacks', async () => {
