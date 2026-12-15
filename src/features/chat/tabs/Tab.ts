@@ -27,6 +27,7 @@ import type {
   ExecutionInteractionCallbacks,
 } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { AutoTurnResult } from '../../../core/runtime/types';
+import type { ThreadSpawnArgs } from '../../../core/threads/threadSpawn';
 import { TOOL_AGENT_OUTPUT } from '../../../core/tools/toolNames';
 import {
   type ChatMessage,
@@ -53,6 +54,7 @@ import { MessageRenderer } from '../rendering/MessageRenderer';
 import { cleanupThinkingBlock } from '../rendering/ThinkingBlockRenderer';
 import { findRewindContext } from '../rewind';
 import { closeChildThread } from '../roles/closeChildThread';
+import { describeChildModels } from '../roles/resolveChildModel';
 import { sendToChildThread } from '../roles/sendToChildThread';
 import { spawnChildThread } from '../roles/spawnChildThread';
 import { SubagentManager } from '../services/SubagentManager';
@@ -2027,7 +2029,15 @@ export function setupServiceCallbacks(tab: TabData, plugin: GrimoirePlugin): voi
     // Only a thread with a role note can start others; whether this one may,
     // and how many, is what that note says when the tool is called.
     threadSpawner: () => tab.role?.notePath
-      ? args => spawnChildThread(plugin, tab, args)
+      ? Object.assign(
+        (args: ThreadSpawnArgs) => spawnChildThread(plugin, tab, args),
+        {
+          listModels: () => describeChildModels(plugin, {
+            providerId: tab.providerId,
+            projectId: tab.projectId ?? null,
+          }),
+        },
+      )
       : null,
     // Closing a finished child goes with starting one.
     threadCloser: () => tab.role?.notePath

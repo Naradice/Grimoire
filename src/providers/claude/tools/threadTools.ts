@@ -16,6 +16,7 @@ import type { ThreadSpawner } from '../../../core/threads/threadSpawn';
  */
 export const THREAD_TOOL_SERVER_NAME = 'grimoire';
 export const START_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__start_thread`;
+export const LIST_THREAD_MODELS_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__list_thread_models`;
 export const SEND_TO_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__send_to_thread`;
 export const CLOSE_THREAD_TOOL = `mcp__${THREAD_TOOL_SERVER_NAME}__close_thread`;
 
@@ -43,7 +44,7 @@ export function startThreadTool(spawn: ThreadSpawner) {
       ),
       model: z.string().optional().describe(
         'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
-        + 'provider or model is refused with the list of those available.',
+        + 'provider or model is refused with the list of those available; list_thread_models shows it beforehand.',
       ),
       reasoning: z.string().optional().describe(
         'Reasoning level of the model, for example "high" or "xhigh". Claude and Codex only. '
@@ -72,6 +73,16 @@ export function startThreadTool(spawn: ThreadSpawner) {
           isError: true,
         };
     },
+  );
+}
+
+/** The `list_thread_models` definition, offered where `start_thread` is. */
+export function listThreadModelsTool(listModels: () => string) {
+  return tool(
+    'list_thread_models',
+    'List the providers, models and reasoning levels start_thread accepts. Read it before naming one.',
+    {},
+    async () => ({ content: [{ type: 'text' as const, text: listModels() }] }),
   );
 }
 

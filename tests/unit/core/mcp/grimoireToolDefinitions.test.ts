@@ -307,3 +307,15 @@ describe('send_to_thread', () => {
     expect(result.content[0]).toMatchObject({ text: 'Sent to "T-001". It is working in its own tab.' });
   });
 });
+
+describe('list_thread_models', () => {
+  it('is offered with a spawner that can list, and returns the list', async () => {
+    const threadSpawner = Object.assign(jest.fn(), { listModels: () => 'the models' });
+
+    expect(getGrimoireToolDefinitions({ threadSpawner }).map(tool => tool.name))
+      .toEqual([START_THREAD_TOOL_NAME, 'list_thread_models']);
+    await expect(executeGrimoireTool({ threadSpawner }, 'list_thread_models'))
+      .resolves.toMatchObject({ content: [{ type: 'text', text: 'the models' }] });
+    expect(threadSpawner).not.toHaveBeenCalled();
+  });
+});

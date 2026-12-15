@@ -10,6 +10,7 @@ import type { ThreadSpawner } from '../threads/threadSpawn';
 
 export const GRIMOIRE_TOOL_SERVER_NAME = 'grimoire';
 export const START_THREAD_TOOL_NAME = 'start_thread';
+export const LIST_THREAD_MODELS_TOOL_NAME = 'list_thread_models';
 export const CLOSE_THREAD_TOOL_NAME = 'close_thread';
 export const SEND_TO_THREAD_TOOL_NAME = 'send_to_thread';
 export const ASK_HUMAN_TOOL_NAME = 'ask_human';
@@ -218,7 +219,7 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
         type: 'string',
         description:
           'Model id of that provider. Leave out for the model a new chat starts with. An unknown '
-          + 'provider or model is refused with the list of those available.',
+          + 'provider or model is refused with the list of those available; list_thread_models shows it beforehand.',
       },
       reasoning: {
         type: 'string',
@@ -229,6 +230,13 @@ export const START_THREAD_DEFINITION: McpToolDefinition = {
     },
     required: ['role', 'message'],
   },
+};
+
+export const LIST_THREAD_MODELS_DEFINITION: McpToolDefinition = {
+  name: LIST_THREAD_MODELS_TOOL_NAME,
+  description:
+    'List the providers, models and reasoning levels start_thread accepts. Read it before naming one.',
+  inputSchema: { type: 'object', properties: {} },
 };
 
 export const SEND_TO_THREAD_DEFINITION: McpToolDefinition = {
@@ -276,6 +284,9 @@ export function getGrimoireToolDefinitions(capabilities: GrimoireToolCapabilitie
   if (capabilities.threadSpawner) {
     tools.push(START_THREAD_DEFINITION);
   }
+  if (capabilities.threadSpawner?.listModels) {
+    tools.push(LIST_THREAD_MODELS_DEFINITION);
+  }
   if (capabilities.threadSender) {
     tools.push(SEND_TO_THREAD_DEFINITION);
   }
@@ -321,6 +332,12 @@ export async function executeGrimoireTool(
       return outcome.ok
         ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`)
         : errorResult(outcome.message);
+    }
+    case LIST_THREAD_MODELS_TOOL_NAME: {
+      const listModels = capabilities.threadSpawner?.listModels;
+      return listModels
+        ? textResult(listModels())
+        : errorResult('The list_thread_models tool is not available in this conversation.');
     }
     case SEND_TO_THREAD_TOOL_NAME: {
       if (!capabilities.threadSender) {

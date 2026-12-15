@@ -56,7 +56,14 @@ export type ThreadSpawnOutcome =
   | { readonly ok: false; readonly reason: ThreadSpawnRefusal; readonly message: string };
 
 /** Asks the host to start a child below the thread that is calling. */
-export type ThreadSpawner = (args: ThreadSpawnArgs) => Promise<ThreadSpawnOutcome>;
+export interface ThreadSpawner {
+  (args: ThreadSpawnArgs): Promise<ThreadSpawnOutcome>;
+  /**
+   * The providers, models and reasoning levels a start may name, as text for
+   * the agent. `list_thread_models` is offered where this is present.
+   */
+  readonly listModels?: () => string;
+}
 
 export function normalizeRolePath(path: string): string {
   const flat = path.trim().replace(/\\/g, '/').replace(/^\/+/, '');
