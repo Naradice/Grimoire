@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -26,7 +28,7 @@ const FAKE_SDK = dataUrl(`
         if (message.shouldQuery === false) { notes.push(said); result({ result: '' }); continue; }
         const mine = { user_message_uuid: message.uuid };
         if (said === 'options') {
-          text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories }), mine);
+          text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs }), mine);
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
@@ -96,8 +98,11 @@ const REGISTER = dataUrl(`import { register } from 'node:module'; register(${JSO
 
 type Frame = Record<string, unknown>;
 
+const children = new Set<ReturnType<typeof spawn>>();
+
 function startWorker() {
-  const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude']);
+  const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude'], { stdio: 'pipe' });
+  children.add(child);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
   const next = async (): Promise<Frame> => JSON.parse((await lines.next()).value as string);
@@ -121,6 +126,11 @@ const said = (frames: Frame[]) => frames.filter(frame => frame.type === 'delta')
 
 describe('next dev Claude worker', () => {
   jest.setTimeout(20_000);
+  // A failed expectation skips close(), and a live worker would keep Jest from ending.
+  afterEach(() => {
+    for (const child of children) child.kill();
+    children.clear();
+  });
 
   it('breaks the prose where Claude used a tool', async () => {
     const worker = startWorker();
@@ -167,6 +177,25 @@ describe('next dev Claude worker', () => {
     expect(said(woken)).toEqual(['finished']);
     expect(woken[2].liveTasks).toEqual([]);
     await worker.close();
+  });
+
+  it.each([
+    ['full_access', true, { chrome: null }],
+    ['workspace_write', true, { chrome: null }],
+    ['read_only', true, undefined],
+    ['full_access', false, undefined],
+  ])('in %s with the Chrome setting %s starts Claude with %j', async (permissionMode, enableChrome, extraArgs) => {
+    const vaultRoot = mkdtempSync(path.join(tmpdir(), 'grimoire-vault-'));
+    mkdirSync(path.join(vaultRoot, '.grimoire'));
+    writeFileSync(
+      path.join(vaultRoot, '.grimoire', 'grimoire-settings.json'),
+      JSON.stringify({ providerConfigs: { claude: { enableChrome } } }),
+    );
+    const worker = startWorker();
+    worker.send({ type: 'turn', turnId: 'r1', prompt: 'options', permissionMode, vaultRoot });
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string).extraArgs).toEqual(extraArgs);
+    await worker.close();
+    rmSync(vaultRoot, { recursive: true, force: true });
   });
 
   it('passes the rate limit Claude reports on to Core', async () => {

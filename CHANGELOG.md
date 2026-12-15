@@ -38,6 +38,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- With Grimoire Core, Claude threads now honor “Enable Chrome extension”. It takes effect in a new thread; read-only threads stay without it.
 - Threads run through Grimoire Core now work in their project's folder. Before, every Core turn ran at the vault root, so the folder's `CLAUDE.md` and `.claude` settings were not applied. Claude turns still inherit the vault root's `deny` and `ask` rules. Grimoire and Core have to be updated together.
 - Antigravity now honours the "Maximum turn duration" setting in both ACP and print fallback modes (including `0` for no limit, forwarded to `--print-timeout` as `0s`) instead of stopping after a fixed 30 minutes.
 - A Claude thread stopped with Stop Response no longer stays listed as working in the Threads view. A sub agent the stopped reply was waiting on, or the last words of that reply, kept counting as work in the background; a command left running in the background is still listed until it ends. That sub agent also no longer keeps Claude from restarting for changed settings or from closing an idle process.

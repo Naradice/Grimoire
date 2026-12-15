@@ -249,8 +249,21 @@ function ownSettings() {
   return process.env.GRIMOIRE_CLAUDE_USER_SETTINGS === '1' && permissionMode !== 'read_only';
 }
 
+// The vault's "Enable Chrome extension" setting. Claude only offers the browser to an
+// SDK session started with --chrome; its own "enabled by default" choice is not read.
+function chromeEnabled(vaultRoot) {
+  try {
+    const file = path.join(vaultRoot, '.grimoire', 'grimoire-settings.json');
+    return JSON.parse(readFileSync(file, 'utf8')).providerConfigs?.claude?.enableChrome === true;
+  } catch {
+    return false;
+  }
+}
+
 function start(turn) {
   permissionMode = turn.permissionMode;
+  // Only a project turn names the vault root; any other turn runs in it.
+  const chrome = permissionMode !== 'read_only' && chromeEnabled(turn.vaultRoot ?? process.cwd());
   sdk = query({
     prompt: userMessages(),
     options: {
@@ -278,6 +291,7 @@ function start(turn) {
       ...(turn.additionalDirectories?.length ? { additionalDirectories: turn.additionalDirectories } : {}),
       permissionMode: SDK_MODES[permissionMode],
       canUseTool: decide,
+      ...(chrome ? { extraArgs: { chrome: null } } : {}),
     },
   });
   void (async () => {
