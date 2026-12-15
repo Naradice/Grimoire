@@ -205,6 +205,12 @@ export class CoreChatExecution {
     return running;
   }
 
+  /** The provider's own rate limit reports, as Core kept them. */
+  async rateLimits(): Promise<unknown[]> {
+    const usage = await (await this.client()).getProviderUsage?.();
+    return usage?.[CORE_PROVIDER_IDS[this.options.providerId]]?.map(entry => entry.payload) ?? [];
+  }
+
   private async client(): Promise<CoreBackendClient> {
     const connection = await this.options.connection();
     return this.options.client?.(connection) ?? new CoreHttpClient(connection);

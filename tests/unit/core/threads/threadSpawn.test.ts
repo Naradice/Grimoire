@@ -39,6 +39,14 @@ spawn_budget: ${value}
     expect(parseThreadSpawnPolicy(withBudget('many'))?.budget).toBeUndefined();
   });
 
+  it('reads the share of a plan above which no thread is started', () => {
+    const withLimit = (value: string) => `---\nspawn:\n  - role: A\nspawn_max_usage: ${value}\n---\n`;
+    expect(parseThreadSpawnPolicy(withLimit('90'))?.maxUsage).toBe(90);
+    expect(parseThreadSpawnPolicy(withLimit('0'))?.maxUsage).toBeUndefined();
+    expect(parseThreadSpawnPolicy(withLimit('101'))?.maxUsage).toBeUndefined();
+    expect(parseThreadSpawnPolicy(NOTE)?.maxUsage).toBeUndefined();
+  });
+
   it('stops starting once the budget is spent, and never where there is none', () => {
     const policy = { rules: [{ role: 'R.md', max: 1 }], budget: 2 };
 

@@ -246,6 +246,7 @@ impl CodexSession {
         model: Option<&str>,
         reasoning: Option<&str>,
         sink: &dyn ProviderSink,
+        host: &dyn SessionHost,
     ) -> io::Result<TurnOutcome> {
         let thread = reader.thread.clone().ok_or_else(protocol_error)?;
         let request = reader.request.clone().ok_or_else(protocol_error)?;
@@ -259,6 +260,10 @@ impl CodexSession {
         if let Some(reasoning) = reasoning {
             params["effort"] = json!(reasoning);
         }
+        // Asked ahead of the turn so the answer arrives while it is being read.
+        // An account without limits answers with an error, which is left alone.
+        let usage = reader.id();
+        self.send(&json!({ "id": usage, "method": "account/rateLimits/read", "params": {} }))?;
         let id = reader.id();
         self.send(&json!({ "id": id, "method": "turn/start", "params": params }))?;
         let fail = |kind: FailureKind, message: String| {
@@ -285,6 +290,9 @@ impl CodexSession {
                 continue;
             }
             if msg.get("method").is_none() {
+                if msg["id"].as_i64() == Some(usage) && msg.get("result").is_some() {
+                    host.rate_limit("account", &msg["result"]);
+                }
                 if msg["id"].as_i64() != Some(id) {
                     continue;
                 }
@@ -301,6 +309,11 @@ impl CodexSession {
             }
             reader.note(&msg);
             let params = &msg["params"];
+            // Names no thread, so it is read ahead of the check below.
+            if msg["method"] == "account/rateLimits/updated" {
+                host.rate_limit("account", params);
+                continue;
+            }
             if params["threadId"].as_str() != Some(thread.as_str()) {
                 continue;
             }
@@ -351,7 +364,7 @@ impl CodexSession {
             host.task_status(&command.process, status);
         }
         self.begin_speaking(reader, &run_id);
-        let outcome = self.drive(reader, &report_prompt(&done), None, None, sink.as_ref());
+        let outcome = self.drive(reader, &report_prompt(&done), None, None, sink.as_ref(), host);
         self.end_speaking();
         match outcome {
             Ok(outcome) => {
@@ -417,7 +430,7 @@ impl LiveSession for CodexSession {
         &self,
         request: &ProviderRunRequest,
         sink: &dyn ProviderSink,
-        _host: &dyn SessionHost,
+        host: &dyn SessionHost,
     ) -> io::Result<Option<TurnOutcome>> {
         let mut reader = lock(&self.reader);
         if reader.thread.is_none() {
@@ -436,7 +449,7 @@ impl LiveSession for CodexSession {
             self.end_speaking();
             return Ok(None);
         }
-        let outcome = self.drive(&mut reader, &request.prompt, request.model.as_deref(), request.reasoning.as_deref(), sink);
+        let outcome = self.drive(&mut reader, &request.prompt, request.model.as_deref(), request.reasoning.as_deref(), sink, host);
         self.end_speaking();
         outcome.map(Some)
     }
@@ -457,6 +470,9 @@ impl LiveSession for CodexSession {
         match reader.frames.recv_timeout(wait) {
             Ok(msg) if msg.get("method").is_some() && msg.get("id").is_some() => self.refuse(&msg),
             Ok(msg) => {
+                if msg["method"] == "account/rateLimits/updated" {
+                    host.rate_limit("account", &msg["params"]);
+                }
                 reader.note(&msg);
                 Ok(())
             }
@@ -529,6 +545,9 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                     send(item("item/completed", &exec, json!(process), json!(exit)));
                 }
             }
+            Some("account/rateLimits/read") => {
+                send(json!({ "id": id, "result": { "rateLimits": { "primary": { "usedPercent": 40 } } } }));
+            }
             Some("thread/backgroundTerminals/terminate") => {
                 terminals.retain(|terminal| terminal["processId"] != msg["params"]["processId"]);
                 send(json!({ "id": id, "result": {} }));
@@ -556,6 +575,11 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                         "itemId": exec, "processId": process, "command": format!("command-{started}"),
                     }));
                     task = Some((exec, process));
+                }
+                // An account notice names no thread.
+                if prompt.contains("[limit]") {
+                    send(json!({ "method": "account/rateLimits/updated",
+                        "params": { "rateLimits": { "primary": { "usedPercent": 95 } } } }));
                 }
                 send(json!({ "method": "item/agentMessage/delta",
                     "params": { "threadId": thread, "delta": format!("pid={pid} {prompt}") } }));

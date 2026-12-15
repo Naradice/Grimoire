@@ -52,6 +52,10 @@ const FAKE_SDK = dataUrl(`
           await new Promise(resolve => { release = resolve; });
           emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 's', ...mine });
           continue;
+        } else if (said === 'rate') {
+          emit({ type: 'rate_limit_event', session_id: 's',
+            rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.9 } });
+          text('ok', mine);
         } else if (said === 'limit') {
           result({ ...mine, is_error: true, result: "You've hit your 5-hour limit" });
           continue;
@@ -162,6 +166,16 @@ describe('next dev Claude worker', () => {
     expect(types(woken)).toEqual(['woken_started', 'delta', 'turn_complete']);
     expect(said(woken)).toEqual(['finished']);
     expect(woken[2].liveTasks).toEqual([]);
+    await worker.close();
+  });
+
+  it('passes the rate limit Claude reports on to Core', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'rate');
+    const frames = await worker.until('turn_complete');
+    expect(frames.find(frame => frame.type === 'rate_limit')).toEqual({
+      type: 'rate_limit', key: 'five_hour', info: { rateLimitType: 'five_hour', utilization: 0.9 },
+    });
     await worker.close();
   });
 

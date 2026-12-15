@@ -19,10 +19,13 @@ interface ParsedWindow {
 
 const DEFAULT_CODEX_PLAN = 'ChatGPT Pro';
 type RateLimitsReader = () => Promise<unknown>;
+/** What Core was told, oldest first. */
+type CoreRateLimitsReader = () => Promise<readonly unknown[]>;
 
 export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   private usage: ProviderPlanUsage | null = null;
   private rateLimitsReader: RateLimitsReader | null = null;
+  private coreReader: CoreRateLimitsReader | null = null;
 
   isAvailable(settings: Record<string, unknown>): boolean {
     return getCodexProviderSettings(settings).enabled;
@@ -47,6 +50,15 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   }
 
   async refreshUsage(context: ProviderPlanUsageContext): Promise<ProviderPlanUsage | null> {
+    // Where Core runs the chat there is no local daemon to ask.
+    if (this.coreReader) {
+      try {
+        for (const payload of await this.coreReader()) this.updateFromRateLimits(payload);
+      } catch {
+        // An older Core has no usage to give; keep the last good value.
+      }
+      return this.getCachedUsage(context);
+    }
     if (!this.rateLimitsReader) {
       context.plugin.recordDebugLog?.({
         data: {
@@ -92,6 +104,10 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
     this.rateLimitsReader = reader;
   }
 
+  setCoreRateLimitsReader(reader: CoreRateLimitsReader | null): void {
+    this.coreReader = reader;
+  }
+
   /**
    * Drops a reader that has outlived its connection.
    *
@@ -108,6 +124,7 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   reset(): void {
     this.usage = null;
     this.rateLimitsReader = null;
+    this.coreReader = null;
   }
 }
 

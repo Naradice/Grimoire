@@ -77,12 +77,13 @@ export function startThreadTool(spawn: ThreadSpawner) {
 }
 
 /** The `list_thread_models` definition, offered where `start_thread` is. */
-export function listThreadModelsTool(listModels: () => string) {
+export function listThreadModelsTool(listModels: () => string | Promise<string>) {
   return tool(
     'list_thread_models',
-    'List the providers, models and reasoning levels start_thread accepts. Read it before naming one.',
+    'List the providers, models and reasoning levels start_thread accepts, with each plan\'s usage. '
+    + 'Read it before naming one.',
     {},
-    async () => ({ content: [{ type: 'text' as const, text: listModels() }] }),
+    async () => ({ content: [{ type: 'text' as const, text: await listModels() }] }),
   );
 }
 

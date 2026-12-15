@@ -91,6 +91,7 @@ function fixedByProject(plugin: GrimoirePlugin, projectId: string | null) {
 export function describeChildModels(
   plugin: GrimoirePlugin,
   parent: { readonly providerId: ProviderId; readonly projectId: string | null },
+  usage?: ReadonlyMap<ProviderId, string>,
 ): string {
   const settings = plugin.settings as unknown as Record<string, unknown>;
   const catalog = providerCatalog();
@@ -108,6 +109,7 @@ export function describeChildModels(
     const own = providerId === parent.providerId ? ', this thread\'s' : '';
     return [
       `provider "${providerId}" (${catalog.displayName(providerId)}${own}):`,
+      ...(usage ? [`plan usage: ${usage.get(providerId) ?? 'unknown'}`] : []),
       ...(lines.length ? lines : ['- no models listed']),
     ].join('\n');
   });

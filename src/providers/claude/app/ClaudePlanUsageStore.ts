@@ -29,6 +29,7 @@ const UNIFIED_RATE_LIMIT_KEYS: readonly ClaudeRateLimitType[] = ['five_hour', 's
 
 export class ClaudePlanUsageStore extends ProviderSpendUsageStore {
   private windows = new Map<string, ProviderPlanUsageWindow>();
+  private coreReader: (() => Promise<readonly unknown[]>) | null = null;
 
   constructor() {
     super({
@@ -36,6 +37,11 @@ export class ClaudePlanUsageStore extends ProviderSpendUsageStore {
       note: 'SDK token cost reported for completed turns.',
       isAvailable: settings => getClaudeProviderSettings(settings).enabled,
     });
+  }
+
+  /** What Core was told by the Claude it runs, oldest first. */
+  setCoreRateLimitsReader(reader: (() => Promise<readonly unknown[]>) | null): void {
+    this.coreReader = reader;
   }
 
   recordSdkMessage(message: SDKMessage | Record<string, unknown>): boolean {
@@ -72,6 +78,7 @@ export class ClaudePlanUsageStore extends ProviderSpendUsageStore {
   reset(): void {
     super.reset();
     this.windows.clear();
+    this.coreReader = null;
   }
 
   getCachedUsage(context: ProviderPlanUsageContext): ProviderPlanUsage | null {
@@ -96,6 +103,16 @@ export class ClaudePlanUsageStore extends ProviderSpendUsageStore {
         for (const { key, window } of windows) {
           this.windows.set(key, window);
         }
+      }
+    }
+
+    if (this.coreReader) {
+      try {
+        for (const info of await this.coreReader()) {
+          this.recordSdkMessage({ type: 'rate_limit_event', rate_limit_info: info });
+        }
+      } catch {
+        // An older Core has no usage to give; keep the last good value.
       }
     }
 
