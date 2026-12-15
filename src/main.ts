@@ -68,9 +68,11 @@ import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
 import { CoreHttpClient } from './core/next/CoreHttpClient';
 import {
+  giveWordstationRelayToken,
   readWordstationRelay,
   syncWordstationRelay,
   type WordstationRelayReading,
+  type WordstationRelayTokenResult,
 } from './core/next/wordstationRelay';
 import {
   resolveSettingsProviderId,
@@ -626,6 +628,23 @@ export default class GrimoirePlugin extends Plugin {
       return await syncWordstationRelay(client, this.wordstationBaseUrl());
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Gives Core this connection's wordstation token, for when Core's own is
+   * missing or refused. The value goes to Core and nowhere else: not into a
+   * log, a setting, or a message.
+   */
+  async giveCoreWordstationToken(): Promise<WordstationRelayTokenResult> {
+    if (!this.readCoreConnection) return 'unsupported';
+    try {
+      return await giveWordstationRelayToken(
+        new CoreHttpClient(await this.readCoreConnection()),
+        this.getWordstationToken(),
+      );
+    } catch {
+      return 'failed';
     }
   }
 

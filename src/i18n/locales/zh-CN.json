@@ -1873,11 +1873,15 @@
       "inSync": "Grimoire Core 也会把问题发送到 {url}。",
       "mismatch": "Grimoire Core 正把问题发送到 {coreUrl}，而不是 {url}。点击“测试连接”让它改向此处，或重启 Grimoire Core。",
       "unreachable": "Grimoire Core 未送达：{count} 条。Core 无法连接 {url}。请检查 wordstation 是否在运行；Core 会继续重试。",
-      "unauthorized": "Grimoire Core 未送达：{count} 条。{url} 处的服务器不接受 Core 的令牌（Core 数据文件夹中的 wordstation.token）。请为此服务器创建令牌并替换该文件。",
-      "tokenMissing": "Grimoire Core 未送达：{count} 条。Core 的令牌文件（其数据文件夹中的 wordstation.token）缺失或为空。",
+      "unauthorized": "Grimoire Core 未送达：{count} 条。{url} 处的服务器不接受 Core 的令牌。请用按钮把此连接的令牌交给 Core。",
+      "tokenMissing": "Grimoire Core 未送达：{count} 条。Core 没有 wordstation 的令牌。请用按钮把此连接的令牌交给 Core。",
       "unsupported": "此 Grimoire Core 版本过旧，无法跟随该地址。请更新并重启。",
       "notConfigured": "Grimoire Core 启动时没有配置 wordstation，因此其问题无法到达此服务器。请在 ops.json 中设置 wordstationUrl，添加令牌文件，然后重启 Core。",
-      "notLocal": "Grimoire Core 只能发送到本机的 wordstation（http://127.0.0.1:端口），无法发送到 {url}。"
+      "notLocal": "Grimoire Core 只能发送到本机的 wordstation（http://127.0.0.1:端口），无法发送到 {url}。",
+      "useToken": "把此连接的令牌交给 Core",
+      "tokenGiven": "Core 已收到令牌，几秒内会重试。",
+      "noToken": "此设备尚未连接 wordstation。请先用连接码连接。",
+      "tokenFailed": "Core 无法接收令牌。请检查 Grimoire Core 是否在运行。"
     },
     "wordstationConnectionTest": {
       "name": "测试 wordstation 连接",

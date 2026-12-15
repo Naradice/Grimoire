@@ -850,6 +850,11 @@ export class CoreHttpClient {
     return this.requestJson('PUT', '/inbox-tools/wordstation', { url });
   }
 
+  /** Replaces the token Core registers with wordstation under. The value is never echoed back. */
+  async setWordstationRelayToken(token: string): Promise<void> {
+    await this.requestJson('PUT', '/inbox-tools/wordstation/token', { token });
+  }
+
   /** Where Core sends `ask_human` items, what has not got there, and why. */
   async getWordstationRelay(): Promise<CoreWordstationRelayStatus> {
     return this.requestJson('GET', '/inbox-tools/wordstation');

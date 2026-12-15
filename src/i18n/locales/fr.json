@@ -1873,11 +1873,15 @@
       "inSync": "Grimoire Core envoie aussi ses questions à {url}.",
       "mismatch": "Grimoire Core envoie ses questions à {coreUrl} et non à {url}. Cliquez sur « Tester la connexion » pour le rediriger ici, ou redémarrez Grimoire Core.",
       "unreachable": "Non remis par Grimoire Core : {count}. Core ne peut pas joindre {url}. Vérifiez que wordstation fonctionne ; Core continue d’essayer.",
-      "unauthorized": "Non remis par Grimoire Core : {count}. Le serveur à {url} n’accepte pas le jeton de Core (wordstation.token dans le dossier de données de Core). Créez un jeton pour ce serveur et remplacez ce fichier.",
-      "tokenMissing": "Non remis par Grimoire Core : {count}. Le fichier de jeton de Core (wordstation.token dans son dossier de données) est absent ou vide.",
+      "unauthorized": "Non remis par Grimoire Core : {count}. Le serveur à {url} n’accepte pas le jeton de Core. Donnez à Core le jeton de cette connexion avec le bouton.",
+      "tokenMissing": "Non remis par Grimoire Core : {count}. Core n’a pas de jeton pour wordstation. Donnez à Core le jeton de cette connexion avec le bouton.",
       "unsupported": "Ce Grimoire Core est trop ancien pour suivre cette adresse. Mettez-le à jour et redémarrez-le.",
       "notConfigured": "Grimoire Core a démarré sans wordstation, ses questions ne peuvent donc pas atteindre ce serveur. Définissez wordstationUrl dans ops.json, ajoutez un fichier de jeton et redémarrez Core.",
-      "notLocal": "Grimoire Core ne peut envoyer qu’à un wordstation de cet ordinateur (http://127.0.0.1:port), pas à {url}."
+      "notLocal": "Grimoire Core ne peut envoyer qu’à un wordstation de cet ordinateur (http://127.0.0.1:port), pas à {url}.",
+      "useToken": "Donner à Core le jeton de cette connexion",
+      "tokenGiven": "Core a le jeton et réessaiera dans quelques secondes.",
+      "noToken": "Cet appareil n’est pas encore connecté à wordstation. Connectez-le d’abord avec un code de connexion.",
+      "tokenFailed": "Core n’a pas pu prendre le jeton. Vérifiez que Grimoire Core fonctionne."
     },
     "wordstationConnectionTest": {
       "name": "Tester la connexion wordstation",

@@ -1,4 +1,4 @@
-import type { App, SettingDefinitionItem } from 'obsidian';
+import type { App, ButtonComponent, SettingDefinitionItem } from 'obsidian';
 import {
   Modal,
   Notice,
@@ -15,7 +15,11 @@ import { formatGrimoireVersion } from '../../app/version';
 import { normalizeExcludedFolder } from '../../core/context/exclusions';
 import { sanitizeWordstationDisplayUrl } from '../../core/inbox/wordstationClient';
 import { DEFAULT_WORDSTATION_URL, redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
-import { assessWordstationRelay, type WordstationRelayKey } from '../../core/next/wordstationRelay';
+import {
+  assessWordstationRelay,
+  type WordstationRelayKey,
+  type WordstationRelayTokenResult,
+} from '../../core/next/wordstationRelay';
 import {
   getHiddenProviderCommands,
   normalizeHiddenCommandList,
@@ -2116,6 +2120,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
       // Core registers `ask_human` items with wordstation by itself, so it has to
       // follow this address; the row says whether it does and what is waiting.
       let relaySetting: Setting | null = null;
+      let relayTokenButton: ButtonComponent | null = null;
       let relayGeneration = 0;
       const refreshRelay = async (sync: boolean): Promise<void> => {
         const generation = ++relayGeneration;
@@ -2131,6 +2136,10 @@ export class GrimoireSettingTab extends PluginSettingTab {
         const assessment = assessWordstationRelay(reading, url);
         relaySetting.settingEl.removeClass('grimoire-hidden');
         relaySetting.setDesc(this.wordstationRelayText(assessment.key, assessment.params));
+        // A refused or missing token is mended from here, not in Core's data folder.
+        relayTokenButton?.buttonEl.toggleClass('grimoire-hidden', !(
+          assessment.key === 'unauthorized' || assessment.key === 'tokenMissing'
+        ));
       };
 
       new Setting(container)
@@ -2153,7 +2162,24 @@ export class GrimoireSettingTab extends PluginSettingTab {
           });
         });
 
-      relaySetting = new Setting(container).setName(t('settings.wordstationRelay.name'));
+      relaySetting = new Setting(container).setName(t('settings.wordstationRelay.name'))
+        .addButton((button) => {
+          relayTokenButton = button;
+          button.setButtonText(t('settings.wordstationRelay.useToken'));
+          button.buttonEl.addClass('grimoire-wordstation-relay-token-btn', 'grimoire-hidden');
+          button.onClick(async () => {
+            button.setDisabled(true);
+            const result = await this.plugin.giveCoreWordstationToken?.();
+            button.setDisabled(false);
+            if (result !== 'given') {
+              relaySetting?.setDesc(this.wordstationRelayTokenFailure(result));
+              return;
+            }
+            relaySetting?.setDesc(t('settings.wordstationRelay.tokenGiven'));
+            // Core tries again every few seconds; look once it has had the chance.
+            window.setTimeout(() => { void refreshRelay(false); }, 4000);
+          });
+        });
       relaySetting.settingEl.addClass('grimoire-hidden');
       void refreshRelay(false);
 
@@ -2820,6 +2846,15 @@ export class GrimoireSettingTab extends PluginSettingTab {
           aliasInputEl.blur();
         }
       });
+    }
+  }
+
+  private wordstationRelayTokenFailure(result: WordstationRelayTokenResult | undefined): string {
+    switch (result) {
+      case 'no-token': return t('settings.wordstationRelay.noToken');
+      case 'not-configured': return t('settings.wordstationRelay.notConfigured');
+      case 'unsupported': return t('settings.wordstationRelay.unsupported');
+      default: return t('settings.wordstationRelay.tokenFailed');
     }
   }
 

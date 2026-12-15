@@ -599,6 +599,38 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/threads/{thread}/grimoire-tools", put(describe_thread))
         .route("/inbox-tools/wordstation", get(wordstation_status).put(set_wordstation))
+        .route("/inbox-tools/wordstation/token", put(set_wordstation_token))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordstationToken {
+    token: String,
+}
+
+/// Replaces the file Core reads its wordstation token from. Every request reads
+/// the file afresh, so the next one uses the new token. The value is neither
+/// logged nor answered.
+async fn set_wordstation_token(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<WordstationToken>,
+) -> Result<StatusCode, StatusCode> {
+    let token = input.token;
+    if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    blocking(move || {
+        let _sending = state.inbox_tools.lock();
+        let temporary = server.token_file.with_extension(format!("{}.tmp", random_hex(4).map_err(internal)?));
+        let written = std::fs::write(&temporary, format!("{token}\n"))
+            .and_then(|()| std::fs::rename(&temporary, &server.token_file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Ok(StatusCode::NO_CONTENT)
+    }).await
 }
 
 #[derive(Deserialize)]

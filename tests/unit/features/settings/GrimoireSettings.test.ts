@@ -1146,6 +1146,33 @@ describe('GrimoireSettingTab settings hub', () => {
         expect(collectText(container)).toContain('does not accept Core’s token');
       });
 
+      it('gives Core this connection’s token from the row when the server refuses its own', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status({
+          waiting: { queued: 1, withdrawals: 0, since: 1 },
+          lastAttempt: { outcome: 'unauthorized', at: 2 },
+        }));
+        plugin.giveCoreWordstationToken = jest.fn().mockResolvedValue('given');
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('Unsent from Grimoire Core: 1.'));
+        const button = container.querySelector('.grimoire-wordstation-relay-token-btn');
+        expect(button.hasClass('grimoire-hidden')).toBe(false);
+
+        button.dispatchEvent('click');
+        await waitFor(() => (plugin.giveCoreWordstationToken as jest.Mock).mock.calls.length === 1);
+        await waitFor(() => collectText(container).includes('will retry within seconds'));
+        expect(collectText(container)).toContain('Core has the token');
+      });
+
+      it('offers no token button while Core is sending fine', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn().mockResolvedValue(status());
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('too.'));
+        const button = container.querySelector('.grimoire-wordstation-relay-token-btn');
+        expect(button.hasClass('grimoire-hidden')).toBe(true);
+      });
+
       it('tells Core the new address when the field is left', async () => {
         const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
         plugin.readCoreWordstation = jest.fn().mockResolvedValue(status());

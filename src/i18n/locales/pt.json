@@ -1873,11 +1873,15 @@
       "inSync": "O Grimoire Core também envia suas perguntas para {url}.",
       "mismatch": "O Grimoire Core envia suas perguntas para {coreUrl}, não para {url}. Clique em “Testar conexão” para apontá-lo para cá ou reinicie o Grimoire Core.",
       "unreachable": "Não entregues pelo Grimoire Core: {count}. O Core não consegue acessar {url}. Verifique se o wordstation está em execução; o Core continua tentando.",
-      "unauthorized": "Não entregues pelo Grimoire Core: {count}. O servidor em {url} não aceita o token do Core (wordstation.token na pasta de dados do Core). Crie um token para este servidor e substitua esse arquivo.",
-      "tokenMissing": "Não entregues pelo Grimoire Core: {count}. O arquivo de token do Core (wordstation.token na pasta de dados) está ausente ou vazio.",
+      "unauthorized": "Não entregues pelo Grimoire Core: {count}. O servidor em {url} não aceita o token do Core. Dê ao Core o token desta conexão com o botão.",
+      "tokenMissing": "Não entregues pelo Grimoire Core: {count}. O Core não tem token para o wordstation. Dê ao Core o token desta conexão com o botão.",
       "unsupported": "Este Grimoire Core é antigo demais para seguir este endereço. Atualize-o e reinicie.",
       "notConfigured": "O Grimoire Core foi iniciado sem um wordstation, então suas perguntas não chegam a este servidor. Defina wordstationUrl em ops.json, adicione um arquivo de token e reinicie o Core.",
-      "notLocal": "O Grimoire Core só pode enviar a um wordstation neste computador (http://127.0.0.1:porta), não a {url}."
+      "notLocal": "O Grimoire Core só pode enviar a um wordstation neste computador (http://127.0.0.1:porta), não a {url}.",
+      "useToken": "Dar ao Core o token desta conexão",
+      "tokenGiven": "O Core recebeu o token e tentará de novo em segundos.",
+      "noToken": "Este dispositivo ainda não está conectado ao wordstation. Conecte-o primeiro com um código de conexão.",
+      "tokenFailed": "O Core não conseguiu aceitar o token. Verifique se o Grimoire Core está em execução."
     },
     "wordstationConnectionTest": {
       "name": "Testar conexão com wordstation",

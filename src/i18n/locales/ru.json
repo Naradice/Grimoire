@@ -1873,11 +1873,15 @@
       "inSync": "Grimoire Core тоже отправляет свои вопросы на {url}.",
       "mismatch": "Grimoire Core отправляет вопросы на {coreUrl}, а не на {url}. Нажмите «Проверить подключение», чтобы направить его сюда, или перезапустите Grimoire Core.",
       "unreachable": "Не доставлено из Grimoire Core: {count}. Core не может подключиться к {url}. Проверьте, что wordstation запущен; Core продолжает попытки.",
-      "unauthorized": "Не доставлено из Grimoire Core: {count}. Сервер {url} не принимает токен Core (wordstation.token в папке данных Core). Создайте токен для этого сервера и замените этот файл.",
-      "tokenMissing": "Не доставлено из Grimoire Core: {count}. Файл токена Core (wordstation.token в его папке данных) отсутствует или пуст.",
+      "unauthorized": "Не доставлено из Grimoire Core: {count}. Сервер {url} не принимает токен Core. Передайте Core токен этого подключения кнопкой.",
+      "tokenMissing": "Не доставлено из Grimoire Core: {count}. У Core нет токена для wordstation. Передайте Core токен этого подключения кнопкой.",
       "unsupported": "Этот Grimoire Core слишком старый, чтобы следовать этому адресу. Обновите и перезапустите его.",
       "notConfigured": "Grimoire Core запущен без wordstation, поэтому его вопросы не попадут на этот сервер. Укажите wordstationUrl в ops.json, добавьте файл токена и перезапустите Core.",
-      "notLocal": "Grimoire Core может отправлять только на wordstation на этом компьютере (http://127.0.0.1:порт), но не на {url}."
+      "notLocal": "Grimoire Core может отправлять только на wordstation на этом компьютере (http://127.0.0.1:порт), но не на {url}.",
+      "useToken": "Передать Core токен этого подключения",
+      "tokenGiven": "Core получил токен и повторит попытку через несколько секунд.",
+      "noToken": "Это устройство ещё не подключено к wordstation. Сначала подключите его с помощью кода подключения.",
+      "tokenFailed": "Core не смог принять токен. Проверьте, что Grimoire Core запущен."
     },
     "wordstationConnectionTest": {
       "name": "Проверить подключение к wordstation",

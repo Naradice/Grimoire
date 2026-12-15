@@ -17,7 +17,10 @@ export interface CoreWordstationRelayStatus {
 export interface WordstationRelayClient {
   setWordstationRelayUrl(url: string): Promise<{ url: string }>;
   getWordstationRelay(): Promise<CoreWordstationRelayStatus>;
+  setWordstationRelayToken?(token: string): Promise<void>;
 }
+
+export type WordstationRelayTokenResult = 'given' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
 
 export type WordstationRelayReading =
   | { readonly kind: 'status'; readonly status: CoreWordstationRelayStatus }
@@ -73,6 +76,27 @@ export async function syncWordstationRelay(
     return null;
   }
   return readWordstationRelay(client);
+}
+
+/**
+ * Gives Core the token this plugin's own wordstation connection holds, so one
+ * connection code serves both and nobody writes Core's token file by hand. It
+ * is the same adapter principal, which holds the scopes Core registers with.
+ * The value goes to Core over loopback and is never put in a result or message.
+ */
+export async function giveWordstationRelayToken(
+  client: WordstationRelayClient,
+  token: string,
+): Promise<WordstationRelayTokenResult> {
+  if (!token || !client.setWordstationRelayToken) return token ? 'unsupported' : 'no-token';
+  try {
+    await client.setWordstationRelayToken(token);
+    return 'given';
+  } catch (error) {
+    if (error instanceof CoreHttpError && error.status === 503) return 'not-configured';
+    if (error instanceof CoreHttpError && (error.status === 404 || error.status === 405)) return 'unsupported';
+    return 'failed';
+  }
 }
 
 export async function readWordstationRelay(client: WordstationRelayClient): Promise<WordstationRelayReading | null> {

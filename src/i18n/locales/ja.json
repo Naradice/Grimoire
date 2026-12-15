@@ -1222,11 +1222,15 @@
       "inSync": "Grimoire Core も {url} に質問を送ります。",
       "mismatch": "Grimoire Core は質問を {url} ではなく {coreUrl} に送っています。「接続をテスト」で向け直すか、Grimoire Core を再起動してください。",
       "unreachable": "Grimoire Core の未送信: {count} 件。Core が {url} に接続できません。wordstation が動いているか確認してください。Core は再送を続けます。",
-      "unauthorized": "Grimoire Core の未送信: {count} 件。{url} のサーバーが Core のトークン（Core のデータフォルダーの wordstation.token）を受け付けません。このサーバー用のトークンを作成し、そのファイルを置き換えてください。",
-      "tokenMissing": "Grimoire Core の未送信: {count} 件。Core のトークンファイル（データフォルダーの wordstation.token）がないか、空です。",
+      "unauthorized": "Grimoire Core の未送信: {count} 件。{url} のサーバーが Core のトークンを受け付けません。ボタンで、この接続のトークンを Core に渡してください。",
+      "tokenMissing": "Grimoire Core の未送信: {count} 件。Core には wordstation のトークンがありません。ボタンで、この接続のトークンを Core に渡してください。",
       "unsupported": "この Grimoire Core は古く、このアドレスに追従できません。更新して再起動してください。",
       "notConfigured": "Grimoire Core は wordstation なしで起動したため、質問をこのサーバーに送れません。ops.json に wordstationUrl を設定し、トークンファイルを置いて Core を再起動してください。",
-      "notLocal": "Grimoire Core はこのコンピューター上の wordstation（http://127.0.0.1:ポート）にしか送れません。{url} には送れません。"
+      "notLocal": "Grimoire Core はこのコンピューター上の wordstation（http://127.0.0.1:ポート）にしか送れません。{url} には送れません。",
+      "useToken": "この接続のトークンを Core に渡す",
+      "tokenGiven": "Core にトークンを渡しました。数秒以内に再送します。",
+      "noToken": "この端末はまだ wordstation に接続されていません。先に接続コードで接続してください。",
+      "tokenFailed": "Core がトークンを受け取れませんでした。Grimoire Core が動いているか確認してください。"
     },
     "wordstationConnectionTest": {
       "name": "wordstation 接続テスト",
