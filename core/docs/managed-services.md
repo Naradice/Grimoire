@@ -117,7 +117,8 @@ without the change.
   (`OpenJobObject`), so a new Core can list and stop what the old one started. A `running` row whose
   process is gone becomes `lost`; one that exited while Core watched becomes `exited` with its code
   (the code is lost if Core was not running). A `starting` row left by a crash becomes `lost` at start.
-  What phase 2 still owes: tests for a reused pid, and for a service that died while Core was down.
+  Phase 2 is tests only, since adoption needed no new code: a process with a reused id but another
+  creation time is not adopted and not touched, and a service that died while Core was down is `lost`.
 - A service's processes that escaped the job (Store `pwsh`) are followed only while Core watches
   them during a stop; after a Core restart a stop cannot see them.
 - Tests: `a_service_*` and `services_need_*` in `tests/contract.rs`. Not tested: surviving a run's end

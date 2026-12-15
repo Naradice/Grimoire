@@ -5212,3 +5212,56 @@ fn services_need_a_project_and_a_thread_key() {
     stream.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.0 422") || response.starts_with("HTTP/1.1 422"), "{response}");
 }
+
+#[test]
+#[cfg(windows)]
+fn a_new_core_does_not_adopt_a_process_that_only_has_the_same_id() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let (mut core, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let started = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "ping -n 7774 127.0.0.1 > nul"]));
+    let pid = started["pid"].as_u64().unwrap();
+    stop_core(&mut core, address);
+
+    // The id now belongs, as far as the ledger can tell, to a process created at another time.
+    let db = Connection::open(directory.db_dir().join("core.sqlite3")).unwrap();
+    db.execute("UPDATE managed_services SET created = created + 10000000", []).unwrap();
+    drop(db);
+
+    let (_next, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let listed = service_call(address, &key, "status", json!({}));
+    assert_eq!(listed["services"][0]["state"], "lost", "{listed}");
+    assert_eq!(service_call(address, &key, "stop", json!({ "name": "web" }))["status"], "not_running");
+    assert!(process_running(pid), "a process that is not the service is left alone");
+    // The name is free again.
+    let again = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "exit 0"]));
+    assert!(again["status"] == "running" || again["status"] == "exited", "{again}");
+
+    Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output().unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn a_service_that_died_while_core_was_down_is_recorded_as_lost() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let (mut core, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let started = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "ping -n 7775 127.0.0.1 > nul"]));
+    let pid = started["pid"].as_u64().unwrap();
+    stop_core(&mut core, address);
+    Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output().unwrap();
+    wait_until("the service to die", || !process_running(pid));
+
+    let (_next, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let listed = service_call(address, &key, "status", json!({}));
+    assert_eq!(
+        (&listed["services"][0]["state"], &listed["services"][0]["stopReason"]),
+        (&json!("lost"), &json!("process not found")), "{listed}",
+    );
+}
