@@ -1102,6 +1102,25 @@ export class TabManager implements TabManagerInterface {
   }
 
   /**
+   * A conversation was answered by a turn the provider began itself, and the
+   * answer is saved. That turn never streamed in the tab, so `finishedTurn`
+   * would not otherwise run for it: a thread whose last turn had ended before
+   * its background work did reported once, early, and then said nothing of the
+   * answer that mattered.
+   */
+  backgroundTurnSaved(conversationId: string): void {
+    const tab = this.getAllTabs().find(candidate => this.conversationOf(candidate) === conversationId);
+    // A running turn ends through `onStreamingChanged`, which tells. A thread
+    // still waiting on work, or on the reply to it, is told by
+    // `backgroundWorkChanged` once that reply has ended.
+    if (!tab || tab.state.isStreaming || this.awaitingBackground.has(tab.id)) return;
+    if (this.backgroundWorkOf(tab).count > 0) return;
+    this.cancelRecallWait(tab.id);
+    this.finishedTurn(tab);
+    this.refreshThreadsPanel();
+  }
+
+  /**
    * A conversation's session reports the work it still has going. A tab that was
    * waiting on it is finished once it is gone, and the list of threads redraws
    * either way.

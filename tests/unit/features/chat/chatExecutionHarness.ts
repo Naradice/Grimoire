@@ -132,7 +132,10 @@ export function conversationPort(repository: ConversationRepository): ChatConver
   };
 }
 
-export async function createHarness(options: { readonly withRecovery?: boolean } = {}): Promise<Harness> {
+export async function createHarness(options: {
+  readonly withRecovery?: boolean;
+  readonly onBackgroundTurnSaved?: (conversationId: string) => void;
+} = {}): Promise<Harness> {
   const storage = new TestDurableStorage();
   let clock = 1_000;
   const now = () => clock;
@@ -183,6 +186,7 @@ export async function createHarness(options: { readonly withRecovery?: boolean }
     nextRunId: () => runId(opaque('run', ++runOrdinal)),
     nextLeaseId: () => lifecycleLeaseId(opaque('lease', ++leaseOrdinal)),
     assistantMessageIdForRun: forRunId => `assistant-${forRunId}`,
+    ...(options.onBackgroundTurnSaved ? { onBackgroundTurnSaved: options.onBackgroundTurnSaved } : {}),
     now,
   });
 

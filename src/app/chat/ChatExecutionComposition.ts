@@ -51,6 +51,8 @@ export interface ChatExecutionCompositionOptions {
   /** The kernel. `ExecutionLifecycleRegistry` satisfies it. */
   readonly lifecycle: ChatExecutionLifecyclePort;
   readonly conversations: ChatConversationPort;
+  /** An answer no turn asked for has been saved to a conversation. */
+  readonly onBackgroundTurnSaved?: (conversationId: string) => void;
   readonly now?: () => number;
 }
 
@@ -72,6 +74,7 @@ export class ChatExecutionComposition {
       // reload, which adopts a run it never dispatched and has to name the
       // answer that run is still producing.
       assistantMessageIdForRun: (forRunId: RunId) => `assistant-${forRunId}`,
+      ...(options.onBackgroundTurnSaved ? { onBackgroundTurnSaved: options.onBackgroundTurnSaved } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
   }

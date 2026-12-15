@@ -326,6 +326,7 @@ export class ApplicationRuntime {
           options.plugin.adoptSessionBinding(conversationId, binding)
         ),
       }),
+      onBackgroundTurnSaved: conversationId => options.plugin.backgroundTurnSaved(conversationId),
     });
 
     // **Starting an agent, beside the thing that records one somebody else
