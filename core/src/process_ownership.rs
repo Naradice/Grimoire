@@ -252,8 +252,8 @@ mod platform {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE,
-        SetHandleInformation, WAIT_OBJECT_0,
+        CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -264,18 +264,23 @@ mod platform {
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-        JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList,
-        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList, OpenJobObjectW, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-        GetExitCodeProcess, GetProcessHandleCount, InitializeProcThreadAttributeList,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+        CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+        GetCurrentProcess, GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes,
+        InitializeProcThreadAttributeList, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
         LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
         ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
+
+    /// Job access rights (winnt.h), which windows-sys leaves out of this feature set.
+    const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+    const JOB_OBJECT_QUERY: u32 = 0x0004;
 
     struct OwnedHandle(HANDLE);
 
@@ -390,6 +395,19 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self { handle })
+        }
+
+        /// A job a service lives in: named so Core can find it again, and without
+        /// `KILL_ON_JOB_CLOSE`, so it outlives every handle Core holds.
+        fn service(name: &str) -> io::Result<Self> {
+            let wide = to_wide_null(OsStr::new(name));
+            Ok(Self { handle: OwnedHandle::new(unsafe { CreateJobObjectW(null(), wide.as_ptr()) })? })
+        }
+
+        fn open_service(name: &str) -> Option<Self> {
+            let wide = to_wide_null(OsStr::new(name));
+            let raw = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, wide.as_ptr()) };
+            OwnedHandle::new(raw).ok().map(|handle| Self { handle })
         }
 
         fn assign_process(&self, process: &OwnedHandle) -> io::Result<()> {
@@ -654,6 +672,155 @@ mod platform {
             stdin,
             stdout,
         })
+    }
+
+    /// A service Core started: what identifies the process again after a restart.
+    pub(crate) struct ServiceProcess {
+        pub(crate) pid: u32,
+        pub(crate) created: u64,
+    }
+
+    fn created_at(process: HANDLE) -> Option<u64> {
+        let mut created: FILETIME = unsafe { zeroed() };
+        let (mut ended, mut kernel, mut user) = (created, created, created);
+        let ok = unsafe { GetProcessTimes(process, &mut created, &mut ended, &mut kernel, &mut user) };
+        (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    fn open_inheritable(file: &File) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        let ok = unsafe { SetHandleInformation(file.as_raw_handle().cast(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// Starts `exe` outside every run: parented to Core, in a named job of its own,
+    /// with its output appended to `log`. `on_exit` gets the exit code.
+    pub(crate) fn spawn_service(
+        exe: &Path,
+        args: &[String],
+        working_dir: &Path,
+        job_name: &str,
+        log: &Path,
+        on_exit: impl FnOnce(u32) + Send + 'static,
+    ) -> io::Result<ServiceProcess> {
+        use std::os::windows::io::AsRawHandle;
+        let cwd = to_wide_null(working_dir.as_os_str());
+        let exe_wide = to_wide_null(exe.as_os_str());
+        let env_block = build_sanitized_env_block();
+        let job = OwnedJob::service(job_name)?;
+        let stdin = File::open("NUL")?;
+        let output = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        open_inheritable(&stdin)?;
+        open_inheritable(&output)?;
+        let inherited = [stdin.as_raw_handle().cast(), output.as_raw_handle().cast()];
+        let attr_list = ProcThreadAttrList::with_handle_list(&inherited)?;
+
+        let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
+        startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup_ex.StartupInfo.hStdInput = inherited[0];
+        startup_ex.StartupInfo.hStdOutput = inherited[1];
+        startup_ex.StartupInfo.hStdError = inherited[1];
+        startup_ex.lpAttributeList = attr_list.as_ptr();
+
+        // Core can itself sit in a job that kills its members when it closes, which would
+        // take the service with it. Leaving that job needs the job's consent; without it
+        // the service starts inside, and only a Core that lives on keeps it alive.
+        let base = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+            | EXTENDED_STARTUPINFO_PRESENT;
+        let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
+        let mut created = 0;
+        for flags in [base | CREATE_BREAKAWAY_FROM_JOB, base] {
+            let mut cmdline = build_command_line_args(exe.as_os_str(), args);
+            created = unsafe {
+                CreateProcessW(
+                    exe_wide.as_ptr(), cmdline.as_mut_ptr(), null(), null(), 1, flags,
+                    env_block.as_ptr().cast(), cwd.as_ptr(), &startup_ex.StartupInfo, &mut proc_info,
+                )
+            };
+            if created != 0 || unsafe { windows_sys::Win32::Foundation::GetLastError() } != ERROR_ACCESS_DENIED {
+                break;
+            }
+        }
+        drop(attr_list);
+        if created == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OwnedHandle::new(proc_info.hProcess)?;
+        let thread = OwnedHandle::new(proc_info.hThread)?;
+        let pid = proc_info.dwProcessId;
+        let created = created_at(process.raw()).unwrap_or(0);
+        if let Err(error) = job.assign_process(&process) {
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+                WaitForSingleObject(process.raw(), 2000);
+            }
+            return Err(error);
+        }
+        if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
+            let error = io::Error::last_os_error();
+            unsafe {
+                TerminateJobObject(job.handle.raw(), 1);
+            }
+            return Err(error);
+        }
+        drop(thread);
+        // The job outlives this handle for as long as one of its processes runs.
+        drop(job);
+        std::thread::spawn(move || {
+            unsafe {
+                WaitForSingleObject(process.raw(), u32::MAX);
+            }
+            let mut code = 0u32;
+            unsafe {
+                GetExitCodeProcess(process.raw(), &mut code);
+            }
+            on_exit(code);
+        });
+        Ok(ServiceProcess { pid, created })
+    }
+
+    /// Whether the process Core started at `created` is still the one with this id.
+    pub(crate) fn service_alive(pid: u32, created: u64) -> bool {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let Ok(process) = OwnedHandle::new(unsafe { OpenProcess(access, 0, pid) }) else {
+            return false;
+        };
+        created_at(process.raw()) == Some(created)
+            && unsafe { WaitForSingleObject(process.raw(), 0) } != WAIT_OBJECT_0
+    }
+
+    /// Stops a service, its job's members and whatever escaped the job. `true` once
+    /// the process is gone.
+    pub(crate) fn stop_service(pid: u32, created: u64, job_name: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut descendants = Descendants::default();
+        let job = OwnedJob::open_service(job_name);
+        // Before anything goes, while the parents of what escapes the job are known.
+        descendants.sample(&job.as_ref().map_or_else(|| vec![pid], OwnedJob::process_ids));
+        if let Some(job) = &job {
+            unsafe {
+                TerminateJobObject(job.handle.raw(), 1);
+            }
+        } else if service_alive(pid, created) {
+            let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+            if let Ok(process) = OwnedHandle::new(unsafe { OpenProcess(access, 0, pid) })
+                && created_at(process.raw()) == Some(created)
+            {
+                unsafe {
+                    TerminateProcess(process.raw(), 1);
+                }
+            }
+        }
+        loop {
+            descendants.sample(&job.as_ref().map_or_else(Vec::new, OwnedJob::process_ids));
+            let running = descendants.terminate();
+            if (!running && !service_alive(pid, created)) || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        !service_alive(pid, created)
     }
 
     pub(super) struct OwnedWorker {
@@ -991,6 +1158,30 @@ mod platform {
         ))
     }
 
+    pub(crate) struct ServiceProcess {
+        pub(crate) pid: u32,
+        pub(crate) created: u64,
+    }
+
+    pub(crate) fn spawn_service(
+        _exe: &Path,
+        _args: &[String],
+        _working_dir: &Path,
+        _job_name: &str,
+        _log: &Path,
+        _on_exit: impl FnOnce(u32) + Send + 'static,
+    ) -> io::Result<ServiceProcess> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "Services are only supported on Windows"))
+    }
+
+    pub(crate) fn service_alive(_pid: u32, _created: u64) -> bool {
+        false
+    }
+
+    pub(crate) fn stop_service(_pid: u32, _created: u64, _job_name: &str, _timeout: Duration) -> bool {
+        true
+    }
+
     pub(super) struct OwnedWorker {
         pub(super) child_pid: u32,
         pub(super) grandchild_pid: u32,
@@ -1015,7 +1206,10 @@ mod platform {
     }
 }
 
-pub(crate) use platform::{OwnedProcessControl, spawn_owned_stdio_process};
+pub(crate) use platform::{
+    OwnedProcessControl, service_alive, spawn_owned_stdio_process, spawn_service,
+    stop_service,
+};
 use platform::{OwnedWorker, current_process_handle_count};
 
 /// Packaged (MSIX) executables start outside the job object of the process that runs

@@ -24,6 +24,8 @@ mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
 mod sessions;
+mod services;
+mod services_http;
 mod sessions_http;
 mod runs;
 mod workflow;
@@ -63,6 +65,7 @@ struct AppState {
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
     inbox_tools: inbox_tools::InboxTools,
+    services: services::Services,
     shutdown: watch::Sender<bool>,
 }
 
@@ -170,6 +173,10 @@ async fn serve() -> Result<(), &'static str> {
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
     runs.reconcile_orphan_sessions(backends.selected())
         .map_err(|_| "Could not reconcile orphan provider sessions.")?;
+    let services = services::Services::new(
+        db_path.parent().map_or_else(|| "services".into(), |dir| dir.join("services")),
+    );
+    services.reconcile(&runs).map_err(|_| "Could not reconcile managed services.")?;
     let (shutdown_signal, mut shutdown_listener) = watch::channel(false);
     let state = Arc::new(AppState {
         token,
@@ -182,6 +189,7 @@ async fn serve() -> Result<(), &'static str> {
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
         inbox_tools,
+        services,
         shutdown: shutdown_signal,
     });
     let app = Router::new()
@@ -221,9 +229,11 @@ async fn serve() -> Result<(), &'static str> {
         .merge(knowledge_http::routes())
         .merge(migration::routes())
         .merge(inbox_tools::routes())
+        .merge(services_http::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
+        .merge(services_http::tool_routes())
         .with_state(state.clone());
 
     let bound = listener
@@ -232,6 +242,7 @@ async fn serve() -> Result<(), &'static str> {
     println!("{bound}");
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
+    let watching = tokio::spawn(services_http::keep_watching(state.clone()));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -240,6 +251,7 @@ async fn serve() -> Result<(), &'static str> {
     state.shutdown.send_replace(true);
     let worker_result = worker.await;
     let _ = retries.await;
+    let _ = watching.await;
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {
         sessions_http::end_all(&shutdown_state);
