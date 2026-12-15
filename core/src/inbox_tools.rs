@@ -386,11 +386,11 @@ impl Runs {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
 }
 
-fn random_hex(bytes: usize) -> io::Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buffer = vec![0u8; bytes];
     #[cfg(windows)]
     {
@@ -414,16 +414,16 @@ fn random_hex(bytes: usize) -> io::Result<String> {
 }
 
 /// A server id goes into a request line.
-fn safe_id(id: &str) -> bool {
+pub(crate) fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn internal<E>(_: E) -> StatusCode {
+pub(crate) fn internal<E>(_: E) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     call: impl FnOnce() -> Result<T, StatusCode> + Send + 'static,
 ) -> Result<T, StatusCode> {
     tokio::task::spawn_blocking(call).await.map_err(internal)?
@@ -440,6 +440,12 @@ fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Contex
     let (thread, context, since) = state.runs.tool_thread(key).map_err(internal)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok((thread, serde_json::from_str(&context).map_err(internal)?, since))
+}
+
+/// The thread and project a key stands for. A thread with no project has none to own services.
+pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(String, Option<String>), StatusCode> {
+    let (thread, context, _) = keyed_thread(state, headers)?;
+    Ok((thread, context.origin.project_id))
 }
 
 /// The routes the plugin calls, behind Core's token.

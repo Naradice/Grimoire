@@ -64,7 +64,26 @@ describe('the grimoire tool script of a Core run', () => {
     const { tools } = await rpc('tools/list');
 
     expect(tools.map((tool: { name: string }) => tool.name))
-      .toEqual(['start_thread', 'ask_human', 'withdraw_human_request']);
+      .toEqual([
+        'start_thread', 'ask_human', 'withdraw_human_request',
+        'start_service', 'stop_service', 'service_status', 'service_logs',
+      ]);
+  });
+
+  it('relays a service call to Core with the thread key, whatever the plugin offers', async () => {
+    answers['POST /tools/services/start'] = { status: 'running', id: 'abc', pid: 7, state: 'running' };
+    answers['POST /tools/services/stop'] = { status: 'refused', message: 'no project' };
+    const args = { name: 'web', executable: 'node', cwd: 'C:\\app', ports: [8765] };
+
+    const started = await rpc('tools/call', { name: 'start_service', arguments: args });
+    const stopped = await rpc('tools/call', { name: 'stop_service', arguments: { name: 'web' } });
+
+    expect(JSON.parse(started.content[0].text)).toMatchObject({ status: 'running', pid: 7 });
+    expect(started.isError).toBeUndefined();
+    expect(stopped.isError).toBe(true);
+    const calls = seen.filter(entry => entry.route.startsWith('POST /tools/services/'));
+    expect(calls.map(entry => [entry.route, entry.auth, entry.body.name]))
+      .toEqual([['POST /tools/services/start', `Bearer ${KEY}`, 'web'], ['POST /tools/services/stop', `Bearer ${KEY}`, 'web']]);
   });
 
   it('registers a question through Core with the thread key', async () => {

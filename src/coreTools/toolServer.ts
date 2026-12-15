@@ -14,6 +14,7 @@ import {
   type McpToolCallResult,
   WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
 } from '../core/mcp/grimoireToolDefinitions';
+import { callServiceTool, isServiceTool, SERVICE_TOOL_DEFINITIONS } from './serviceTools';
 
 /** Core's description of the calling thread (`GET /tools/inbox/context`). */
 interface ThreadContext {
@@ -68,7 +69,7 @@ export async function handleToolMessage(
       // wordstation takes no clarification, so it is not offered.
       const tools = getGrimoireToolDefinitions(capabilitiesOf(context, environment))
         .filter(tool => tool.name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME);
-      return reply({ tools });
+      return reply({ tools: [...tools, ...SERVICE_TOOL_DEFINITIONS] });
     }
     if (method === 'tools/call') {
       return reply(await callTool(line, message.params ?? {}, environment));
@@ -91,6 +92,9 @@ async function callTool(
   const args = params.arguments && typeof params.arguments === 'object'
     ? params.arguments as Record<string, unknown>
     : {};
+  if (isServiceTool(name)) {
+    return callServiceTool(name, args, (method, route, body) => core(environment, method, route, body));
+  }
   const context = await readContext(environment);
   if (!context.tools.includes(name)) return failure(`The ${name} tool is not available in this conversation.`);
   if (!INBOX_TOOLS.has(name)) return forward(line, context.pluginServerUrl);

@@ -5037,3 +5037,178 @@ fn a_run_works_only_in_a_folder_that_exists_inside_the_vault() {
     }
     assert_eq!(run("inside", "Development").0, 201);
 }
+
+// Managed services: processes a thread asks Core to start, outside any run.
+
+fn project_tools_key(address: SocketAddr, thread: &str, project: Option<&str>) -> String {
+    let mut origin = json!({ "conversationId": format!("conv-{thread}"), "providerId": "claude", "threadTitle": "A thread" });
+    if let Some(project) = project {
+        origin["projectId"] = json!(project);
+    }
+    let (status, body) = request_with_body(address, "PUT", &format!("/threads/{thread}/grimoire-tools"), Some(TOKEN), Some(json!({
+        "vaultName": "notebooks", "tools": ["ask_human"], "origin": origin, "openItems": [], "openInVault": 0
+    })));
+    assert_eq!(status, 200, "{body}");
+    body["key"].as_str().unwrap().to_owned()
+}
+
+fn system_exe(name: &str) -> String {
+    format!(r"{}\System32\{name}", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()))
+}
+
+fn service_call(address: SocketAddr, key: &str, action: &str, body: Value) -> Value {
+    let (status, body) = request_with_body(address, "POST", &format!("/tools/services/{action}"), Some(key), Some(body));
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+fn start_request(directory: &FixtureDirectory, name: &str, args: &[&str]) -> Value {
+    json!({ "name": name, "executable": system_exe("cmd.exe"), "args": args, "cwd": directory.0 })
+}
+
+fn process_running(pid: u64) -> bool {
+    let output = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+}
+
+fn processes_with(marker: &str) -> usize {
+    let script = format!(
+        "(Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*{marker}*' -and $_.Name -eq 'PING.EXE' }} | Measure-Object).Count"
+    );
+    let output = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn a_service_is_stopped_with_its_children_and_replaced_by_name() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let long = ["/c", "ping -n 7771 127.0.0.1 > nul"];
+
+    let first = service_call(address, &key, "start", start_request(&directory, "web", &long));
+    assert_eq!(first["status"], "running", "{first}");
+    let first_pid = first["pid"].as_u64().unwrap();
+    wait_until("the child to start", || processes_with("7771") == 1);
+
+    let again = service_call(address, &key, "start", start_request(&directory, "web", &long));
+    assert_eq!(again["status"], "refused", "{again}");
+    assert!(process_running(first_pid));
+
+    let replaced = service_call(address, &key, "start", {
+        let mut request = start_request(&directory, "web", &["/c", "ping -n 7772 127.0.0.1 > nul"]);
+        request["replace"] = json!(true);
+        request
+    });
+    assert_eq!(replaced["status"], "running", "{replaced}");
+    assert!(!process_running(first_pid), "the old service is gone");
+    wait_until("the old child to go", || processes_with("7771") == 0);
+    wait_until("the new child to start", || processes_with("7772") == 1);
+
+    // Another project sees none of it.
+    let other = project_tools_key(address, "thread-b", Some("project-b"));
+    assert_eq!(service_call(address, &other, "status", json!({}))["services"], json!([]));
+    assert_eq!(service_call(address, &other, "stop", json!({ "name": "web" }))["status"], "not_running");
+    assert_eq!(processes_with("7772"), 1);
+
+    let stopped = service_call(address, &key, "stop", json!({ "name": "web" }));
+    assert_eq!((&stopped["status"], &stopped["state"]), (&json!("stopped"), &json!("stopped")), "{stopped}");
+    wait_until("the child to go", || processes_with("7772") == 0);
+    let listed = service_call(address, &key, "status", json!({ "name": "web" }));
+    let states: Vec<&Value> = listed["services"].as_array().unwrap().iter().map(|row| &row["state"]).collect();
+    assert_eq!(states, [&json!("stopped"), &json!("stopped")], "{listed}");
+}
+
+#[test]
+#[cfg(windows)]
+fn a_service_outlives_core_and_is_stopped_by_the_next_one() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let (mut core, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let started = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "ping -n 7773 127.0.0.1 > nul"]));
+    let pid = started["pid"].as_u64().unwrap();
+
+    stop_core(&mut core, address);
+    assert!(process_running(pid), "Core's end leaves the service running");
+
+    let (_next, address) = start_core_with_inbox(&directory, server);
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+    let listed = service_call(address, &key, "status", json!({}));
+    assert_eq!((&listed["services"][0]["pid"], &listed["services"][0]["state"]), (&json!(pid), &json!("running")), "{listed}");
+    assert_eq!(service_call(address, &key, "stop", json!({ "name": "web" }))["status"], "stopped");
+    assert!(!process_running(pid));
+    wait_until("the child to go", || processes_with("7773") == 0);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_service_that_ends_is_recorded_with_its_code_and_its_output() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = project_tools_key(address, "thread-a", Some("project-a"));
+
+    let started = service_call(address, &key, "start", start_request(&directory, "short", &["/c", "echo hello & exit 3"]));
+    assert!(started["status"] == "running" || started["status"] == "exited", "{started}");
+    let mut row = Value::Null;
+    wait_until("the service to be recorded as ended", || {
+        row = service_call(address, &key, "status", json!({ "name": "short" }))["services"][0].clone();
+        row["state"] == "exited"
+    });
+    assert_eq!(row["exitCode"], 3, "{row}");
+    let logs = service_call(address, &key, "logs", json!({ "name": "short", "tail": 10 }));
+    assert!(logs["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("hello")), "{logs}");
+
+    // Waiting on a port the process never opens ends as soon as it is gone.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let mut request = start_request(&directory, "never", &["/c", "exit 0"]);
+    request["ports"] = json!([port]);
+    assert_eq!(service_call(address, &key, "start", request)["status"], "exited");
+}
+
+#[test]
+#[cfg(windows)]
+fn services_need_a_project_and_a_thread_key() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, listener.local_addr().unwrap());
+    let key = project_tools_key(address, "thread-a", None);
+    let refused = service_call(address, &key, "start", start_request(&directory, "web", &["/c", "exit 0"]));
+    assert_eq!(refused["status"], "refused", "{refused}");
+
+    for token in [None, Some(TOKEN), Some(WRONG_TOKEN)] {
+        let (status, _) = request_with_body(address, "POST", "/tools/services/status", token, Some(json!({})));
+        assert_eq!(status, 401);
+    }
+    let project = project_tools_key(address, "thread-b", Some("project-a"));
+    let mut relative = start_request(&directory, "web", &[]);
+    relative["cwd"] = json!("relative");
+    assert_eq!(service_call(address, &project, "start", relative)["status"], "refused");
+    let mut unknown = start_request(&directory, "web", &[]);
+    unknown["environment"] = json!({ "SECRET": "x" });
+    // The answer to a malformed body is plain text, not JSON.
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    let body = unknown.to_string();
+    write!(
+        stream,
+        "POST /tools/services/start HTTP/1.0\r\nAuthorization: Bearer {project}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len(),
+    ).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.0 422") || response.starts_with("HTTP/1.1 422"), "{response}");
+}

@@ -127,6 +127,7 @@ impl Runs {
         agents::initialize(&transaction)?;
         sessions::initialize(&transaction)?;
         inbox_tools::initialize(&transaction)?;
+        crate::services::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
