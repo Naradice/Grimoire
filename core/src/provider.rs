@@ -168,6 +168,10 @@ pub(crate) enum ProviderEvent {
     Delta {
         text: String,
     },
+    /// How full the provider's context is, as the provider reported it.
+    ContextUsage {
+        usage: serde_json::Value,
+    },
     Completed {
         session_id: Option<String>,
         output: String,

@@ -10,6 +10,8 @@ User-facing changes by release.
 
 ### Added
 
+- Chats run by Grimoire Core show how full the context is, as a local chat does. Claude and Codex report it after each call; the figure is the prompt the last call carried, against the model's window (Claude names its own window when it knows it). Antigravity reports nothing yet.
+
 - `/compact` now works in chats run by Grimoire Core. Core sends the bare command to Claude, or asks Codex to compact the thread, instead of sending it to the model as a message with your current note and search results appended; a chat Core has no session for yet says so rather than spending a turn on it. The chat marks where the conversation was compacted. Antigravity has no compaction.
 
 - With the wordstation inbox, answer and dismiss items in the Inbox view. Settings now takes one connection code, issued by “Grimoire connection code” in the wordstation web UI, instead of an adapter token; the connection does not expire. Needs a wordstation that issues these codes.

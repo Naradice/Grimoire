@@ -336,6 +336,23 @@ impl CodexSession {
                         sink.on_event(ProviderEvent::Delta { text });
                     }
                 }
+                Some("thread/tokenUsage/updated") => {
+                    let last = &params["tokenUsage"]["last"];
+                    let tokens = |key: &str| last[key].as_u64().unwrap_or(0);
+                    let window = params["tokenUsage"]["modelContextWindow"].as_u64().unwrap_or(0);
+                    // The prompt of the last call is what the context holds now.
+                    if tokens("inputTokens") > 0 {
+                        let mut usage = json!({
+                            "contextTokens": tokens("inputTokens"),
+                            "inputTokens": tokens("inputTokens"),
+                            "cacheReadInputTokens": tokens("cachedInputTokens"),
+                        });
+                        if window > 0 {
+                            usage["contextWindow"] = json!(window);
+                        }
+                        sink.on_event(ProviderEvent::ContextUsage { usage });
+                    }
+                }
                 Some("turn/completed") => {
                     self.answered.fetch_add(1, Ordering::AcqRel);
                     if !matches!(params["turn"]["status"].as_str(), Some("completed" | "interrupted")) {
@@ -597,6 +614,12 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                 if prompt.contains("[limit]") {
                     send(json!({ "method": "account/rateLimits/updated",
                         "params": { "rateLimits": { "primary": { "usedPercent": 95 } } } }));
+                }
+                if prompt.contains("[usage]") {
+                    send(json!({ "method": "thread/tokenUsage/updated", "params": {
+                        "threadId": thread, "turnId": "turn-1", "tokenUsage": {
+                            "last": { "inputTokens": 3000, "cachedInputTokens": 2000 },
+                            "modelContextWindow": 258000 } } }));
                 }
                 send(json!({ "method": "item/agentMessage/delta",
                     "params": { "threadId": thread, "delta": format!("pid={pid} {prompt}") } }));

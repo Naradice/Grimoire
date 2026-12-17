@@ -412,6 +412,9 @@ impl ProviderSink for CoreProviderSink {
                     let _ = self.state.runs.append_run_delta(&self.run_id, &text);
                 }
             }
+            ProviderEvent::ContextUsage { usage } => {
+                let _ = self.state.runs.set_run_context_usage(&self.run_id, &usage);
+            }
             ProviderEvent::Completed { session_id, output } => {
                 let safe_output = if output.contains(&self.state.token) {
                     "[redacted]".to_owned()
