@@ -516,8 +516,9 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   private async startServices(): Promise<void> {
-    await this.startHumanInbox();
-    await this.startExecutionKernel();
+    // Neither waits on the other, and each spends its time on a busy window
+    // waiting for files, so they are started together.
+    await Promise.all([this.startHumanInbox(), this.startExecutionKernel()]);
     this.startProviderWorkspaces();
   }
 

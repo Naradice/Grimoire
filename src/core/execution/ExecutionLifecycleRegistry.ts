@@ -60,6 +60,7 @@ import {
   isTerminalReasonAllowed,
   requireTerminalReason,
 } from './ExecutionTerminalPolicy';
+import { readInBatches } from './readInBatches';
 
 type RegistryState =
   | 'initializing'
@@ -104,10 +105,22 @@ export interface ExecutionLifecycleRegistryOptions {
   readonly finishedRuns?: FinishedRunIndex;
 }
 
-/** Run id to session id, for stored runs that have ended. */
+/** What storage holds that can no longer change: runs that ended (run id to session id) and sessions that were disposed. */
+export interface FinishedRecords {
+  readonly runs: ReadonlyMap<string, string>;
+  readonly sessions: ReadonlySet<string>;
+}
+
 export interface FinishedRunIndex {
-  load(): Promise<ReadonlyMap<string, string>>;
-  save(runs: ReadonlyMap<string, string>): Promise<void>;
+  load(): Promise<FinishedRecords>;
+  save(records: FinishedRecords): Promise<void>;
+}
+
+/** The index as startup works on it; `grew` says it needs writing back. */
+interface FinishedState {
+  readonly runs: ReadonlyMap<string, string>;
+  readonly sessions: Set<string>;
+  grew: boolean;
 }
 
 export interface ExecutionLifecycleScheduler {
@@ -314,8 +327,14 @@ export class ExecutionLifecycleRegistry {
     }
     try {
       await this.controlTransactions.recoverPending();
-      const sessionRecords = await this.sweepTabScopedRecords();
-      await this.loadPersistedControls(sessionRecords);
+      const indexed = await this.finishedRuns?.load();
+      const finished = {
+        runs: new Map(indexed?.runs),
+        sessions: new Set(indexed?.sessions),
+        grew: false,
+      };
+      const sessionRecords = await this.sweepTabScopedRecords(finished);
+      await this.loadPersistedControls(sessionRecords, finished);
       await this.recoverPersistedInteractions();
       await this.recoverPersistedRuns();
       await this.completeRecoveredShutdownCheckpoints();
@@ -1557,6 +1576,7 @@ export class ExecutionLifecycleRegistry {
    */
   private async loadPersistedControls(
     sessionRecords: readonly VersionedRecord<ExecutionSessionRecord>[],
+    finished: FinishedState,
   ): Promise<void> {
     await this.loadPersistedSettingsTransitions();
     // The sessions this start will reopen, known before anything is kept for them.
@@ -1566,20 +1586,25 @@ export class ExecutionLifecycleRegistry {
     const kept = new Set<string>();
     // A run that has ended stays ended, so one indexed for a session nobody is
     // reopening needs no second read.
-    const indexed = await this.finishedRuns?.load() ?? new Map<string, string>();
-    const finished = new Map<string, string>();
-    let unindexed = false;
-    for (const id of await this.repositories.runs.listRecordIds()) {
-      const indexedSession = indexed.get(id);
+    const listedRuns = await this.repositories.runs.listRecordIds();
+    const stillFinished = new Map<string, string>();
+    const toRead = listedRuns.filter(id => {
+      const indexedSession = finished.runs.get(id);
       if (indexedSession !== undefined && !reopening.has(indexedSession)) {
-        finished.set(id, indexedSession);
-        continue;
+        stillFinished.set(id, indexedSession);
+        return false;
       }
-      const current = await requireCurrent(this.repositories.runs.read(id));
+      return true;
+    });
+    // Read together, then looked at in order: the first unreadable record in
+    // id order is the one that stops startup, as it was one read at a time.
+    const runReads = await readInBatches(toRead, id => this.repositories.runs.read(id));
+    for (const read of runReads) {
+      const current = await requireCurrent(Promise.resolve(read));
       const record = current.payload;
       if (record.terminal && !reopening.has(record.executionSessionId)) {
-        finished.set(id, record.executionSessionId);
-        unindexed = true;
+        stillFinished.set(record.runId, record.executionSessionId);
+        finished.grew = true;
         continue;
       }
       kept.add(record.runId);
@@ -1588,11 +1613,15 @@ export class ExecutionLifecycleRegistry {
         revision: current.revision,
       });
     }
-    if (unindexed) {
-      await this.finishedRuns?.save(finished);
+    if (finished.grew) {
+      await this.finishedRuns?.save({ runs: stillFinished, sessions: finished.sessions });
     }
-    for (const id of await this.repositories.interactions.listRecordIds()) {
-      const current = await requireCurrent(this.repositories.interactions.read(id));
+    const interactionIds = await this.repositories.interactions.listRecordIds();
+    const interactionReads = await readInBatches(
+      interactionIds, id => this.repositories.interactions.read(id),
+    );
+    for (const read of interactionReads) {
+      const current = await requireCurrent(Promise.resolve(read));
       // An interaction belongs to a run; one whose run was left on disk has
       // nobody who could be shown it.
       if (!kept.has(current.payload.runId)) {
@@ -1689,11 +1718,17 @@ export class ExecutionLifecycleRegistry {
    * belongs to a process that is gone: nothing in this one can resume it, and
    * anything still holding it would have to be in this process to do so.
    */
-  private async sweepTabScopedRecords(): Promise<VersionedRecord<ExecutionSessionRecord>[]> {
+  private async sweepTabScopedRecords(
+    finished: FinishedState,
+  ): Promise<VersionedRecord<ExecutionSessionRecord>[]> {
     const survivors: VersionedRecord<ExecutionSessionRecord>[] = [];
     const owners = new Map<string, ExecutionOwner>();
-    for (const id of await this.repositories.sessions.listRecordIds()) {
-      const read = await this.repositories.sessions.read(id);
+    // A disposed session stays disposed, and one indexed here has already been
+    // through this sweep as something other than a tab's.
+    const ids = (await this.repositories.sessions.listRecordIds())
+      .filter(id => !finished.sessions.has(id));
+    const reads = await readInBatches(ids, id => this.repositories.sessions.read(id));
+    for (const read of reads) {
       if (read.kind === 'absent') {
         continue;
       }
@@ -1711,6 +1746,10 @@ export class ExecutionLifecycleRegistry {
         owners.set(`${owner.kind}:${owner.ownerId}`, owner);
       } else {
         survivors.push(record);
+        if (record.payload.status === 'disposed') {
+          finished.sessions.add(record.payload.executionSessionId);
+          finished.grew = true;
+        }
       }
     }
     for (const owner of owners.values()) {
