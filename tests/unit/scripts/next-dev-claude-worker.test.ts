@@ -33,6 +33,8 @@ const FAKE_SDK = dataUrl(`
             ? { image: block.source.media_type, base64: block.source.data } : block)), mine);
         } else if (said === 'options') {
           text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs }), mine);
+        } else if (said === 'mcp') {
+          text(JSON.stringify({ servers: options.mcpServers, strict: options.strictMcpConfig }), mine);
         } else if (said === 'sources') {
           text(JSON.stringify({ sources: options.settingSources, strict: options.strictMcpConfig, append: options.systemPrompt.append, tools: options.tools }), mine);
         } else if (said === 'tool') {
@@ -299,6 +301,18 @@ describe('next dev Claude worker', () => {
     expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string)).toEqual({
       settings: { permissions: permissionRules }, dirs: ['C:/v/policy'],
     });
+    await worker.close();
+  });
+
+  it('hands remote MCP servers to Claude as Core described them', async () => {
+    const worker = startWorker();
+    const mcpServers = {
+      local: { type: 'stdio', command: 'node', args: ['a.js'], env: {} },
+      docs: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { Authorization: 'Bearer t' } },
+      feed: { type: 'sse', url: 'https://example.test/sse', headers: {} },
+    };
+    worker.send({ type: 'turn', turnId: 'r1', prompt: 'mcp', permissionMode: 'workspace_write', mcpServers });
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string).servers).toEqual(mcpServers);
     await worker.close();
   });
 

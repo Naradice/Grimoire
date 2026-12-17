@@ -377,9 +377,15 @@ export class CoreChatExecution {
     if (providerId === 'claude' && !turn.compact) {
       const managed = maybeGetClaudeWorkspaceServices(plugin)?.mcpManager.getActiveServers(turn.mentions);
       for (const [name, config] of Object.entries(managed ?? {})) {
-        // Core offers stdio servers only; remote ones stay with the CLI's own configuration.
         if ('command' in config) {
           mcpServers.push({ name, command: config.command, args: config.args, env: config.env });
+        } else if ('url' in config && config.url) {
+          mcpServers.push({
+            name,
+            type: config.type === 'sse' ? 'sse' : 'http',
+            url: config.url,
+            ...(config.headers && Object.keys(config.headers).length ? { headers: config.headers } : {}),
+          });
         }
       }
     }

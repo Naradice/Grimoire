@@ -8,6 +8,7 @@ use crate::provider_app_server::AppServerAdapter;
 use crate::provider_cli_ndjson::CliNdjsonAdapter;
 use crate::provider_sdk_worker::SdkWorkerAdapter;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -97,16 +98,83 @@ impl ProviderCapabilities {
     }
 }
 
-/// A stdio MCP server the client offers to this run. Never persisted or logged.
+/// An MCP server the client offers to this run: a stdio command, or a remote
+/// `http` / `sse` endpoint named by `url`. Never persisted or logged.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct McpServer {
     pub name: String,
+    /// Empty for a remote server.
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// `http` or `sse`; `None` for a stdio server.
+    #[serde(default, rename = "type")]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Request headers of a remote server. They can carry a bearer token.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+pub(crate) const MAX_MCP_SERVERS: usize = 32;
+const MAX_MCP_URL_BYTES: usize = 2048;
+const MAX_MCP_HEADERS: usize = 32;
+const MAX_MCP_HEADER_VALUE_BYTES: usize = 8192;
+
+impl McpServer {
+    pub(crate) fn is_remote(&self) -> bool {
+        self.url.is_some()
+    }
+
+    /// Whether the server is well formed. It never says which part was not, so a
+    /// refusal cannot echo a header value or a URL with credentials in it.
+    pub(crate) fn is_valid(&self, token: &str) -> bool {
+        if self.name.is_empty() || self.name.len() > 128 || self.name.contains(token) {
+            return false;
+        }
+        let Some(url) = &self.url else {
+            return !self.command.is_empty()
+                && self.transport.is_none()
+                && self.headers.is_empty()
+                && !self.command.contains(token)
+                && !self.args.iter().any(|arg| arg.contains(token));
+        };
+        if !matches!(self.transport.as_deref(), Some("http" | "sse"))
+            || !self.command.is_empty() || !self.args.is_empty() || !self.env.is_empty()
+            || self.headers.len() > MAX_MCP_HEADERS
+            || url.len() > MAX_MCP_URL_BYTES
+            || url.contains(token)
+            || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return false;
+        }
+        let Some((scheme, rest)) = url.split_once("://") else { return false };
+        // A host must follow; userinfo is allowed because some servers take a key in it.
+        if !matches!(scheme, "http" | "https") || rest.is_empty() || rest.starts_with(['/', '?', '#']) {
+            return false;
+        }
+        self.headers.iter().all(|(name, value)| {
+            !name.is_empty()
+                && name.len() <= 128
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                && value.len() <= MAX_MCP_HEADER_VALUE_BYTES
+                && !value.chars().any(|c| c == '\r' || c == '\n' || c == '\0')
+                && !value.contains(token)
+        })
+    }
+
+    /// The `mcpServers` entry the Claude SDK takes.
+    pub(crate) fn sdk_config(&self) -> Value {
+        match (&self.transport, &self.url) {
+            (Some(kind), Some(url)) => json!({ "type": kind, "url": url, "headers": self.headers }),
+            _ => json!({ "type": "stdio", "command": self.command, "args": self.args, "env": self.env }),
+        }
+    }
 }
 
 impl std::fmt::Debug for McpServer {
@@ -532,5 +600,75 @@ mod message_break_tests {
         append_message_delta(&mut output, &mut last, Some("a"), "ing.");
         assert_eq!(append_message_delta(&mut output, &mut last, Some("b"), "Done."), format!("{MESSAGE_BREAK}Done."));
         assert_eq!(output, format!("Reading.{MESSAGE_BREAK}Done."));
+    }
+}
+
+#[cfg(test)]
+mod mcp_server_tests {
+    use super::*;
+
+    fn parse(value: Value) -> McpServer {
+        serde_json::from_value(value).expect("a server")
+    }
+
+    #[test]
+    fn a_remote_server_reaches_claude_as_it_was_described() {
+        let http = parse(json!({ "name": "d", "type": "http", "url": "https://h.test/mcp", "headers": { "Authorization": "Bearer t" } }));
+        assert!(http.is_valid("tok"));
+        assert_eq!(http.sdk_config(), json!({ "type": "http", "url": "https://h.test/mcp", "headers": { "Authorization": "Bearer t" } }));
+        let sse = parse(json!({ "name": "s", "type": "sse", "url": "http://127.0.0.1:1/sse" }));
+        assert!(sse.is_valid("tok"));
+        assert_eq!(sse.sdk_config(), json!({ "type": "sse", "url": "http://127.0.0.1:1/sse", "headers": {} }));
+        let stdio = parse(json!({ "name": "l", "command": "node", "args": ["a"] }));
+        assert!(stdio.is_valid("tok"));
+        assert_eq!(stdio.sdk_config(), json!({ "type": "stdio", "command": "node", "args": ["a"], "env": {} }));
+    }
+
+    #[test]
+    fn a_server_that_is_not_well_formed_is_refused() {
+        for bad in [
+            json!({ "name": "d", "type": "http", "url": "ftp://h.test" }),
+            json!({ "name": "d", "type": "http", "url": "javascript:alert(1)" }),
+            json!({ "name": "d", "type": "http", "url": "https://" }),
+            json!({ "name": "d", "type": "http", "url": "https:///path" }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test/\u{0000}" }),
+            json!({ "name": "d", "type": "stdio", "url": "https://h.test" }),
+            json!({ "name": "d", "url": "https://h.test" }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "command": "x" }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "env": { "A": "b" } }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "headers": { "": "b" } }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "headers": { "A:B": "b" } }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "headers": { "A": "b\nC: d" } }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test/tok" }),
+            json!({ "name": "d", "type": "http", "url": "https://h.test", "headers": { "A": "has tok in" } }),
+            json!({ "name": "", "command": "node" }),
+            json!({ "name": "d", "command": "" }),
+            json!({ "name": "d", "command": "node", "headers": { "A": "b" } }),
+        ] {
+            assert!(!parse(bad.clone()).is_valid("tok"), "{bad}");
+        }
+        let many = (0..33).map(|i| (format!("H{i}"), "v".to_owned())).collect();
+        let crowded = McpServer { headers: many, ..parse(json!({ "name": "d", "type": "http", "url": "https://h.test" })) };
+        assert!(!crowded.is_valid("tok"));
+    }
+
+    #[test]
+    fn a_server_never_appears_in_debug_output() {
+        let server = parse(json!({ "name": "d", "type": "http", "url": "https://h.test?key=secret", "headers": { "A": "secret" } }));
+        assert!(!format!("{server:?}").contains("secret"));
+    }
+
+    #[test]
+    fn acp_providers_are_offered_stdio_servers_only() {
+        let request = ProviderRunRequest {
+            mcp_servers: vec![
+                parse(json!({ "name": "d", "type": "http", "url": "https://h.test" })),
+                parse(json!({ "name": "l", "command": "node" })),
+            ],
+            ..ProviderRunRequest::full_access()
+        };
+        let offered = crate::provider_acp::acp_mcp_servers(&request);
+        assert_eq!(offered.as_array().unwrap().len(), 1);
+        assert_eq!(offered[0]["name"], "l");
     }
 }

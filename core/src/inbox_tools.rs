@@ -53,6 +53,9 @@ impl Script {
             command: self.node.clone(),
             args: vec![self.script.clone(), self.connection_file.clone(), key],
             env: Default::default(),
+            transport: None,
+            url: None,
+            headers: Default::default(),
         }
     }
 

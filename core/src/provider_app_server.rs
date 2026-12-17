@@ -304,12 +304,24 @@ pub(crate) fn codex_thread_request(
     if let Some(model) = &request.model {
         params["model"] = json!(model);
     }
-    if !request.mcp_servers.is_empty() {
-        let servers: serde_json::Map<String, Value> = request.mcp_servers.iter()
+    // Codex speaks streamable HTTP only, so an `sse` server is not offered to it.
+    let codex_servers = || request.mcp_servers.iter()
+        .filter(|server| !server.is_remote() || server.transport.as_deref() == Some("http"));
+    if codex_servers().next().is_some() {
+        let servers: serde_json::Map<String, Value> = codex_servers()
             .map(|server| {
-                let mut entry = json!({
-                    "command": server.command, "args": server.args, "env": server.env,
-                });
+                let mut entry = match &server.url {
+                    Some(url) => {
+                        let mut entry = json!({ "url": url });
+                        if !server.headers.is_empty() {
+                            entry["http_headers"] = json!(server.headers);
+                        }
+                        entry
+                    }
+                    None => json!({
+                        "command": server.command, "args": server.args, "env": server.env,
+                    }),
+                };
                 // Without approvals Codex refuses a tool call outright, so it would
                 // never reach the elicitation that trusts Grimoire's own tools.
                 if server.name == "grimoire" {
@@ -964,9 +976,39 @@ mod tests {
     }
 
     #[test]
+    fn codex_is_offered_remote_servers_that_speak_streamable_http() {
+        let server = |value: Value| serde_json::from_value::<McpServer>(value).unwrap();
+        let request = ProviderRunRequest {
+            mcp_servers: vec![
+                server(json!({ "name": "docs", "type": "http", "url": "https://h.test/mcp", "headers": { "Authorization": "Bearer t" } })),
+                server(json!({ "name": "open", "type": "http", "url": "http://127.0.0.1:9/mcp" })),
+                server(json!({ "name": "feed", "type": "sse", "url": "https://h.test/sse" })),
+                server(json!({ "name": "local", "command": "node", "args": ["a.js"] })),
+            ],
+            ..ProviderRunRequest::full_access()
+        };
+
+        let (_, params) = codex_thread_request(&request, None);
+
+        let servers = params["config"]["mcp_servers"].as_object().unwrap();
+        assert_eq!(servers["docs"], json!({ "url": "https://h.test/mcp", "http_headers": { "Authorization": "Bearer t" } }));
+        assert_eq!(servers["open"], json!({ "url": "http://127.0.0.1:9/mcp" }));
+        assert!(!servers.contains_key("feed"), "Codex has no SSE transport");
+        assert_eq!(servers["local"]["command"], "node");
+
+        let only_sse = ProviderRunRequest {
+            mcp_servers: vec![server(json!({ "name": "feed", "type": "sse", "url": "https://h.test/sse" }))],
+            ..ProviderRunRequest::full_access()
+        };
+        let (_, params) = codex_thread_request(&only_sse, None);
+        assert!(params["config"].is_null() || params["config"].get("mcp_servers").is_none());
+    }
+
+    #[test]
     fn codex_is_told_to_run_grimoires_own_tools_without_approval() {
         let server = |name: &str| McpServer {
             name: name.to_owned(), command: "node".to_owned(), args: Vec::new(), env: Default::default(),
+            transport: None, url: None, headers: Default::default(),
         };
         let request = ProviderRunRequest {
             permission_mode: PermissionMode::ReadOnly,

@@ -5659,3 +5659,47 @@ fn without_a_parent_the_thread_that_started_the_service_is_told() {
     assert_eq!(item["deliverTo"]["target"]["providerId"], "claude");
     assert!(item["source"]["parentRef"].is_null(), "{item}");
 }
+
+#[test]
+fn a_remote_mcp_server_is_accepted_only_when_well_formed_and_never_echoed() {
+    let (directory, db) = session_fixture("session-remote-mcp");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "remote-mcp");
+    let secret = "Bearer sk-very-secret";
+    let remote = |url: &str, kind: &str, headers: Value| json!({
+        "name": "docs", "type": kind, "url": url, "headers": headers,
+    });
+
+    let refused = [
+        ("ftp", remote("ftp://example.test/mcp", "http", json!({}))),
+        ("file", remote("file:///etc/passwd", "http", json!({}))),
+        ("nohost", remote("http://", "http", json!({}))),
+        ("space", remote("http://example.test/a b", "http", json!({}))),
+        ("kind", remote("http://example.test/mcp", "ws", json!({}))),
+        ("name", remote("http://example.test/mcp", "http", json!({ "bad name": "x" }))),
+        ("newline", remote("http://example.test/mcp", "http", json!({ "X": "a\r\nInjected: 1" }))),
+        ("long", remote("http://example.test/mcp", "http", json!({ "X": "a".repeat(9000) }))),
+        ("mixed", json!({ "name": "docs", "command": "node", "type": "http", "url": "http://example.test/mcp" })),
+        ("typeless", json!({ "name": "docs", "url": "http://example.test/mcp" })),
+        ("stdio-headers", json!({ "name": "docs", "command": "node", "headers": { "A": "b" } })),
+    ];
+    for (operation, server) in refused {
+        let (status, body) = turn(address, "remote-mcp", operation, "go", json!({ "mcpServers": [server] }));
+        assert_eq!(status, 400, "{operation}");
+        assert!(!body.to_string().contains(secret), "{operation}: {body}");
+    }
+    let many = (0..40).map(|i| json!({ "name": format!("s{i}"), "type": "http", "url": "http://example.test/mcp" })).collect::<Vec<_>>();
+    assert_eq!(turn(address, "remote-mcp", "many", "go", json!({ "mcpServers": many })).0, 400);
+
+    let accepted = completed_turn(address, "remote-mcp", "fine", "go", json!({
+        "mcpServers": [
+            remote("http://127.0.0.1:9/mcp", "http", json!({ "Authorization": secret })),
+            { "name": "feed", "type": "sse", "url": "https://example.test/sse" },
+            { "name": "local", "command": "node", "args": ["a.js"] },
+        ],
+    }));
+    assert!(!accepted.to_string().contains(secret), "{accepted}");
+    let listed = call(address, "GET", "/provider-sessions").1.to_string();
+    assert!(!listed.contains(secret) && !listed.contains("127.0.0.1:9"), "{listed}");
+    stop_core(&mut core, address);
+}

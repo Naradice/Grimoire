@@ -464,6 +464,8 @@ pub(crate) fn acp_mcp_servers(request: &ProviderRunRequest) -> Value {
     request
         .mcp_servers
         .iter()
+        // The ACP providers Core runs take stdio servers only.
+        .filter(|server| !server.is_remote())
         .map(|server| {
             json!({
                 "name": server.name,

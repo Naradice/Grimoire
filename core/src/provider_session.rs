@@ -382,10 +382,7 @@ impl LiveSession for ProviderSession {
                 "reasoning": request.reasoning,
                 "autoCompactTokens": request.auto_compact_tokens,
                 "mcpServers": request.mcp_servers.iter()
-                    .map(|server| (server.name.clone(), json!({
-                        "type": "stdio", "command": server.command,
-                        "args": server.args, "env": server.env,
-                    })))
+                    .map(|server| (server.name.clone(), server.sdk_config()))
                     .collect::<serde_json::Map<String, Value>>(),
             });
             if let Some(project) = &request.project {
