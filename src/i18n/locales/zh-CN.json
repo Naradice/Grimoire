@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "正在启动 Grimoire…",
+      "coreCompact": {
+        "nothingToCompact": "暂无可压缩的内容：此聊天在 Grimoire Core 中还没有会话。请先发送一条消息。"
+      },
       "coreTasks": {
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",

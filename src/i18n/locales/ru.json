@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "Запуск Grimoire…",
+      "coreCompact": {
+        "nothingToCompact": "Пока нечего сжимать: у этого чата нет сессии в Grimoire Core. Сначала отправьте сообщение."
+      },
       "coreTasks": {
         "running": "Выполняются фоновые задачи: {count}",
         "stop": "Остановить",

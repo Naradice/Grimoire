@@ -4647,6 +4647,22 @@ fn codex_turn(address: SocketAddr, thread: &str, operation: &str, prompt: &str) 
 
 #[cfg(windows)]
 #[test]
+fn compacting_a_codex_thread_asks_the_app_server_to_compact_instead_of_sending_a_message() {
+    let (directory, db) = session_fixture("codex-compact");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    codex_turn(address, "codex", "cx-1", "go");
+    let compacted = codex_turn(address, "codex", "cx-2", "/compact");
+
+    // The model never saw `/compact`: the app-server compacted the thread itself.
+    let said = compacted["run"]["outputText"].as_str().unwrap_or_default();
+    assert_eq!(said, "compacted", "{compacted}");
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_finished_codex_command_starts_a_turn_that_reports_it() {
     let (directory, db) = session_fixture("codex-woken");
     let (mut core, address) = start_core(&directory, &db);

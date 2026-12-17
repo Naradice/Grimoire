@@ -265,7 +265,13 @@ impl CodexSession {
         let usage = reader.id();
         self.send(&json!({ "id": usage, "method": "account/rateLimits/read", "params": {} }))?;
         let id = reader.id();
-        self.send(&json!({ "id": id, "method": "turn/start", "params": params }))?;
+        // The app-server compacts a thread on request; a message would be answered by the model.
+        let compact = prompt.trim().eq_ignore_ascii_case("/compact");
+        if compact {
+            self.send(&json!({ "id": id, "method": "thread/compact/start", "params": { "threadId": thread } }))?;
+        } else {
+            self.send(&json!({ "id": id, "method": "turn/start", "params": params }))?;
+        }
         let fail = |kind: FailureKind, message: String| {
             sink.on_event(ProviderEvent::Failed { kind, message });
             Err(protocol_error())
@@ -294,6 +300,10 @@ impl CodexSession {
                     host.rate_limit("account", &msg["result"]);
                 }
                 if msg["id"].as_i64() != Some(id) {
+                    continue;
+                }
+                // Compaction names no turn: it begins one of its own, which `turn/completed` ends.
+                if compact && msg.get("result").is_some() {
                     continue;
                 }
                 let Some(turn) = msg["result"]["turn"]["id"].as_str() else {
@@ -559,6 +569,13 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                     continue;
                 }
                 send(json!({ "id": id, "result": { "thread": { "id": thread } } }));
+            }
+            Some("thread/compact/start") => {
+                send(json!({ "id": id, "result": {} }));
+                send(json!({ "method": "item/agentMessage/delta",
+                    "params": { "threadId": thread, "delta": "compacted" } }));
+                send(json!({ "method": "turn/completed",
+                    "params": { "threadId": thread, "turn": { "id": "turn-1", "status": "completed" } } }));
             }
             Some("turn/start") => {
                 let prompt = msg["params"]["input"][0]["text"].as_str().unwrap_or_default().to_owned();

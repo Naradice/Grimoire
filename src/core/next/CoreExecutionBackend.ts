@@ -34,6 +34,8 @@ export interface CoreTurn {
   readonly model?: string;
   readonly reasoning?: string;
   readonly project?: CoreRunProject;
+  /** The prompt is `/compact`: the run ends in a compacted conversation, not an answer. */
+  readonly compact?: boolean;
 }
 
 export type CoreBackendClient = Pick<CoreHttpClient,
@@ -233,6 +235,7 @@ class CoreRun implements ExecutionRun {
   private coreRunId: string | null = null;
   private cancelRequested = false;
   private finished = false;
+  private compacting = false;
   private readonly opened = new Map<string, InteractionId>();
 
   constructor(
@@ -300,6 +303,7 @@ class CoreRun implements ExecutionRun {
     try {
       client = await this.options.client();
       const turn = await this.options.resolveTurn(this.request.requestRef);
+      this.compacting = turn.compact === true;
       const threadId = this.session.threadId;
       // Fails when the thread exists already; a thread that is really missing fails the start.
       await client.createThread({ threadId }).catch(() => undefined);
@@ -371,6 +375,7 @@ class CoreRun implements ExecutionRun {
           written = output.length;
         }
         if (state.status === 'completed') {
+          if (this.compacting) this.emit({ kind: 'provider-content', payload: { type: 'context-compacted' } });
           this.emit({
             kind: 'result',
             result: { resultId: `core-result-${coreRunId}`.slice(0, 128), storage: 'projection' },

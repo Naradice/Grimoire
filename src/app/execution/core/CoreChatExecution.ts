@@ -79,6 +79,9 @@ export interface CoreConnection {
   readonly token: string;
 }
 
+/** The command that asks a provider to compact the conversation it holds. */
+const COMPACT_COMMAND = /^\/compact(\s|$)/i;
+
 /** Messages replayed into a session Core has not seen. */
 const HISTORY_WINDOW = 12;
 
@@ -351,7 +354,7 @@ export class CoreChatExecution {
   private async withTools(turn: PendingTurn): Promise<CoreTurn> {
     const { plugin, providerId } = this.options;
     const mcpServers: CoreMcpServer[] = [];
-    if (providerId === 'claude') {
+    if (providerId === 'claude' && !turn.compact) {
       const managed = maybeGetClaudeWorkspaceServices(plugin)?.mcpManager.getActiveServers(turn.mentions);
       for (const [name, config] of Object.entries(managed ?? {})) {
         // Core offers stdio servers only; remote ones stay with the CLI's own configuration.
@@ -367,6 +370,17 @@ export class CoreChatExecution {
       throw error;
     });
     let prompt = turn.prompt;
+    // A compaction is a command, not a message: no tools are offered and no text is added.
+    if (turn.compact) {
+      return {
+        prompt,
+        permissionMode: turn.permissionMode,
+        mcpServers: [],
+        model: turn.model,
+        compact: true,
+        ...(project ? { project } : {}),
+      };
+    }
     const tools = turn.capabilities ? getGrimoireToolDefinitions(turn.capabilities) : [];
     const server = plugin.grimoireMcpServer;
     let config: ReturnType<NonNullable<typeof server>['getMcpServerConfig']> | undefined;
@@ -465,9 +479,11 @@ export class CoreChatExecution {
         conversation = next;
       },
       prepareTurn: (request: ChatTurnRequest) => {
-        const prompt = buildPrompt(request);
+        // The provider reads `/compact` as a command, so no context is added to it.
+        const isCompact = COMPACT_COMMAND.test(request.text);
+        const prompt = isCompact ? request.text.trim() : buildPrompt(request);
         return {
-          isCompact: false,
+          isCompact,
           mcpMentions: request.enabledMcpServers ?? new Set<string>(),
           persistedContent: prompt,
           prompt,
@@ -482,9 +498,17 @@ export class CoreChatExecution {
         if (turn.request.images?.length) {
           throw new Error('Grimoire Core does not send image attachments yet.');
         }
+        // Nothing to compact until Core has a session: the command would be sent to the
+        // model as a message, and answered at the price of one.
+        if (turn.isCompact && !ports.currentSessionId()) {
+          throw new Error(t('chat.ui.coreCompact.nothingToCompact'));
+        }
         const requestRef = opaqueId('corereq');
         this.turns.set(requestRef, {
-          prompt: ports.currentSessionId() ? turn.prompt : withHistory(turn.prompt, history),
+          compact: turn.isCompact,
+          prompt: turn.isCompact || ports.currentSessionId()
+            ? turn.prompt
+            : withHistory(turn.prompt, history),
           permissionMode: corePermissionMode(plugin, providerId),
           model: coreModel(plugin, providerId, queryOptions?.model),
           reasoning: queryOptions?.reasoning,
@@ -536,6 +560,7 @@ export class CoreChatExecution {
         if (item?.type === 'core-session' && typeof item.sessionId === 'string') {
           sessionId = item.sessionId;
         }
+        if (item?.type === 'context-compacted') return [{ type: 'context_compacted' }];
         return [];
       },
     };
@@ -561,6 +586,8 @@ export class CoreChatExecution {
 
 interface PendingTurn {
   readonly prompt: string;
+  /** `/compact`: Core's provider compacts the session it resumes, and nothing else rides along. */
+  readonly compact: boolean;
   readonly permissionMode: CorePermissionMode;
   readonly model: string | undefined;
   readonly reasoning: string | undefined;

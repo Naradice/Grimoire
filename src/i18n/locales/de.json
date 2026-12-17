@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "Grimoire wird gestartet…",
+      "coreCompact": {
+        "nothingToCompact": "Es gibt noch nichts zu komprimieren: Für diesen Chat existiert keine Sitzung in Grimoire Core. Senden Sie zuerst eine Nachricht."
+      },
       "coreTasks": {
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",

@@ -215,6 +215,10 @@ function onMessage(message) {
   } else if (message.type === 'system' && message.subtype === 'task_notification') {
     const task = tasks.get(message.task_id);
     if (task) task.status = message.status;
+  } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
+    // A compaction streams no text and its result names no request, so the boundary
+    // is the only sign that the turn Claude is on is the person's.
+    if (!current && person?.pushed) beginTurn(true);
   } else if (message.type === 'stream_event' && !message.parent_tool_use_id) {
     if (!current) {
       const stamped = message.user_message_uuid ?? message.user_message_uuids;
