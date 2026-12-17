@@ -16,6 +16,7 @@ import {
 import {
   ExecutionLifecycleRegistry,
   type ExecutionLifecycleScheduler,
+  type FinishedRecords,
   type FinishedRunIndex,
 } from '@/core/execution/ExecutionLifecycleRegistry';
 import { DeterministicFakeBackend } from '@/core/execution/testing/DeterministicFakeBackend';
@@ -1482,20 +1483,21 @@ describe('ExecutionLifecycleRegistry — deleting a conversation', () => {
     });
     await settle(first.registry);
     await first.registry.disposeSession(SESSION_ID);
-    let saved = new Map<string, string>();
+    let saved: FinishedRecords = { runs: new Map(), sessions: new Set() };
     const finishedRuns = {
-      load: async () => saved,
-      save: async (runs: ReadonlyMap<string, string>) => { saved = new Map(runs); },
+      load: async () => ({ runs: new Map(saved.runs), sessions: new Set(saved.sessions) }),
+      save: async (records: FinishedRecords) => { saved = records; },
     };
     await createFixture(storage, { transactionOffset: 7_000, instanceOffset: 70, finishedRuns })
       .registry.start();
-    expect([...saved]).toEqual([[RUN_ID, SESSION_ID]]);
+    expect([...saved.runs]).toEqual([[RUN_ID, SESSION_ID]]);
+    expect([...saved.sessions]).toEqual([SESSION_ID]);
     const read = jest.spyOn(storage, 'read');
 
     await createFixture(storage, { transactionOffset: 8_000, instanceOffset: 80, finishedRuns })
       .registry.start();
 
-    expect(read.mock.calls.filter(([path]) => path.includes('/execution-runs/'))).toEqual([]);
+    expect(read.mock.calls.filter(([path]) => /\/execution-(runs|sessions)\//.test(path))).toEqual([]);
   });
 
   it('sweeps records a tab owned rather than a conversation', async () => {
