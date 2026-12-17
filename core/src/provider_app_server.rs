@@ -357,7 +357,7 @@ fn run_codex_session(
         .to_owned();
     sink.on_event(ProviderEvent::SessionBound { session_id: session.clone() });
     let mut turn = json!({
-        "threadId": session, "input": [{"type": "text", "text": request.prompt, "text_elements": []}]
+        "threadId": session, "input": crate::turn_images::codex_input(&request.prompt, &request.images)
     });
     if let Some(model) = &request.model {
         turn["model"] = json!(model);

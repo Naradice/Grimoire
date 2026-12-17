@@ -36,6 +36,8 @@ export interface CoreTurn {
   /** Where the provider compacts by itself; left out, it keeps its own default. */
   readonly autoCompactTokens?: number;
   readonly project?: CoreRunProject;
+  /** Stored pictures this turn carries, named by their file in the attachment store. */
+  readonly images?: { file: string }[];
   /** The prompt is `/compact`: the run ends in a compacted conversation, not an answer. */
   readonly compact?: boolean;
 }
@@ -327,6 +329,7 @@ class CoreRun implements ExecutionRun {
         ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
         ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
         ...(turn.project ? { project: turn.project } : {}),
+        ...(turn.images?.length ? { images: turn.images } : {}),
       };
       for (;;) {
         try {

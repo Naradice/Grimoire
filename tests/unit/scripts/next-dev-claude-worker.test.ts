@@ -27,7 +27,10 @@ const FAKE_SDK = dataUrl(`
         const said = message.message.content;
         if (message.shouldQuery === false) { notes.push(said); result({ result: '' }); continue; }
         const mine = { user_message_uuid: message.uuid };
-        if (said === 'options') {
+        if (Array.isArray(said)) {
+          text(JSON.stringify(said.map(block => block.type === 'image'
+            ? { image: block.source.media_type, base64: block.source.data } : block)), mine);
+        } else if (said === 'options') {
           text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs }), mine);
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
@@ -235,6 +238,34 @@ describe('next dev Claude worker', () => {
       settings: { permissions: permissionRules }, dirs: ['C:/v/policy'],
     });
     await worker.close();
+  });
+
+  it('puts the images of a turn ahead of its words, read from the files Core named', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'grimoire-images-'));
+    const file = path.join(folder, 'a.png');
+    writeFileSync(file, Buffer.from([1, 2, 3]));
+    const worker = startWorker();
+    worker.send({
+      type: 'turn', turnId: 'r1', prompt: 'look', permissionMode: 'full_access',
+      images: [{ path: file, mediaType: 'image/png' }],
+    });
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string)).toEqual([
+      { image: 'image/png', base64: 'AQID' },
+      { type: 'text', text: 'look' },
+    ]);
+    await worker.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  it('fails the turn, naming no path, when an image cannot be read', async () => {
+    const worker = startWorker();
+    worker.send({
+      type: 'turn', turnId: 'r1', prompt: 'look', permissionMode: 'full_access',
+      images: [{ path: path.join(tmpdir(), 'grimoire-no-such-secret-dir', 'x.png'), mediaType: 'image/png' }],
+    });
+    const frame = (await worker.until('worker_error')).pop() as Frame;
+    expect(frame.message).toBe('An image of this turn could not be read.');
+    expect(String(frame.message)).not.toContain('secret');
   });
 
   it('tells Claude when to compact by itself, within the window it accepts', async () => {
