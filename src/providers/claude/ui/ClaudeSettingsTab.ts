@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import { Notice, Setting } from 'obsidian';
 
 import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
+import { renderAutoCompactSetting } from '../../../features/settings/ui/AutoCompactSetting';
 import { renderEnvironmentSettingsSection } from '../../../features/settings/ui/EnvironmentSettingsSection';
 import { McpSettingsManager } from '../../../features/settings/ui/McpSettingsManager';
 import { t } from '../../../i18n/i18n';
@@ -259,6 +260,8 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
           void commitCustomModels();
         });
       });
+
+    renderAutoCompactSetting(container, context.plugin, 'claude');
 
     const advancedContainer = context.renderAdvancedSection(container, {
       count: 5,

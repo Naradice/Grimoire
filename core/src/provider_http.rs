@@ -100,6 +100,7 @@ struct StartRunRequest {
     mcp_servers: Vec<McpServer>,
     model: Option<String>,
     reasoning: Option<String>,
+    auto_compact_tokens: Option<u64>,
     project: Option<ProjectInput>,
 }
 
@@ -215,6 +216,9 @@ async fn start_run(
             return Err(StatusCode::BAD_REQUEST.into_response());
         }
     }
+    if req.auto_compact_tokens.is_some_and(|tokens| !(MIN_AUTO_COMPACT_TOKENS..=MAX_AUTO_COMPACT_TOKENS).contains(&tokens)) {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256
@@ -271,7 +275,8 @@ async fn start_run(
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
     let db_settings = launch_fingerprint(
-        req.model.as_deref(), req.reasoning.as_deref(), &req.mcp_servers, project.as_ref(),
+        req.model.as_deref(), req.reasoning.as_deref(), req.auto_compact_tokens, &req.mcp_servers,
+        project.as_ref(),
     );
 
     let (created, thread_run, resolved_opt) = tokio::task::spawn_blocking(move || {
@@ -320,6 +325,7 @@ async fn start_run(
         mcp_servers: req.mcp_servers,
         model: req.model,
         reasoning: req.reasoning,
+        auto_compact_tokens: req.auto_compact_tokens,
         project,
     };
 
@@ -479,14 +485,18 @@ impl ProviderSink for CoreProviderSink {
 
 /// Stands for everything a session's process was started with, without keeping it:
 /// MCP environments can hold secrets.
-fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, servers: &[McpServer],
-    project: Option<&ProjectLaunch>,
+fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact_tokens: Option<u64>,
+    servers: &[McpServer], project: Option<&ProjectLaunch>,
 ) -> String {
     let mut hasher = std::hash::DefaultHasher::new();
     model.hash(&mut hasher);
     // Hashed only when set, so sessions started without one keep theirs.
     if let Some(reasoning) = reasoning {
         reasoning.hash(&mut hasher);
+    }
+    // A CLI reads its compaction limit once, when it starts.
+    if let Some(tokens) = auto_compact_tokens {
+        tokens.hash(&mut hasher);
     }
     for server in servers {
         (&server.name, &server.command, &server.args, &server.env).hash(&mut hasher);
@@ -513,6 +523,9 @@ fn check_identifier(state: &AppState, value: &str) -> Result<(), StatusCode> {
 
 /// A chat turn carries note context and, for a new session, earlier messages.
 const MAX_PROMPT_BYTES: usize = 512 * 1024;
+/// Bounds for the context size at which a CLI compacts by itself.
+const MIN_AUTO_COMPACT_TOKENS: u64 = 50_000;
+const MAX_AUTO_COMPACT_TOKENS: u64 = 10_000_000;
 
 fn check_prompt(state: &AppState, text: &str) -> Result<(), StatusCode> {
     if text.trim().is_empty() || text.len() > MAX_PROMPT_BYTES || text.contains(&state.token) {

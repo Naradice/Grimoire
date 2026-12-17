@@ -4332,6 +4332,20 @@ fn the_context_a_session_reports_is_kept_on_its_run() {
     stop_core(&mut core, address);
 }
 
+#[test]
+fn the_size_a_person_chose_to_compact_at_must_be_a_sensible_one() {
+    let (directory, db) = session_fixture("session-compact-at");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "compact-at");
+
+    for (operation, tokens) in [("small", json!(10)), ("huge", json!(99_000_000_000u64)), ("negative", json!(-5))] {
+        let (status, _) = turn(address, "compact-at", operation, "go", json!({ "autoCompactTokens": tokens }));
+        assert_eq!(status, 400, "{operation}");
+    }
+    completed_turn(address, "compact-at", "fine", "go", json!({ "autoCompactTokens": 400_000 }));
+    stop_core(&mut core, address);
+}
+
 #[cfg(windows)]
 #[test]
 fn codex_account_limits_are_read_and_followed() {

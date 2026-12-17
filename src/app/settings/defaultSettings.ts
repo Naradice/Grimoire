@@ -45,6 +45,7 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   sharedEnvironmentVariables: '',
   envSnippets: [],
   customContextLimits: {},
+  autoCompactTokens: {},
   customModelAliases: {},
 
   keyboardNavigation: {

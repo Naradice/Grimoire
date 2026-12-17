@@ -290,6 +290,21 @@ function chromeEnabled(vaultRoot) {
   }
 }
 
+// Claude Code compacts the conversation by itself once it is this many tokens long; it
+// accepts a window between these bounds and a person's own choice is held to them.
+const AUTO_COMPACT_MIN = 100_000;
+const AUTO_COMPACT_MAX = 1_000_000;
+
+function runtimeSettings(turn) {
+  const settings = {};
+  if (turn.permissionRules) settings.permissions = turn.permissionRules;
+  const tokens = Number(turn.autoCompactTokens);
+  if (Number.isFinite(tokens) && tokens > 0) {
+    settings.autoCompactWindow = Math.min(AUTO_COMPACT_MAX, Math.max(AUTO_COMPACT_MIN, Math.round(tokens)));
+  }
+  return Object.keys(settings).length ? settings : undefined;
+}
+
 function start(turn) {
   permissionMode = turn.permissionMode;
   // Only a project turn names the vault root; any other turn runs in it.
@@ -317,7 +332,7 @@ function start(turn) {
       mcpServers: turn.mcpServers ?? {},
       strictMcpConfig: !ownSettings(),
       // A project turn runs below the vault root, whose rules Claude would not read there.
-      ...(turn.permissionRules ? { settings: { permissions: turn.permissionRules } } : {}),
+      ...(runtimeSettings(turn) ? { settings: runtimeSettings(turn) } : {}),
       ...(turn.additionalDirectories?.length ? { additionalDirectories: turn.additionalDirectories } : {}),
       permissionMode: SDK_MODES[permissionMode],
       canUseTool: decide,

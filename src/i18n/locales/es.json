@@ -1138,6 +1138,12 @@
       "desc": "Establezca tamaños de ventana de contexto para sus modelos personalizados. Deje vacío para usar el valor predeterminado (200k tokens).",
       "invalid": "Formato inválido. Use: 256k, 1m o número exacto (1000-10000000)."
     },
+    "autoCompact": {
+      "name": "Tamaño de compactación automática",
+      "desc": "Compacta la conversación por sí sola cuando el contexto alcanza este tamaño, en los chats que pasan por Grimoire Core. Déjelo vacío para usar el valor del proveedor. Use 400k, 1m o una cantidad exacta.",
+      "placeholder": "Predeterminado del proveedor",
+      "invalid": "Tamaño no válido. Use: 400k, 1m o una cantidad exacta (1000-10000000)."
+    },
     "customModels": {
       "name": "Modelos personalizados",
       "desc": "Añade ID de modelos Claude adicionales al selector, uno por línea. Las anulaciones de modelo del entorno siguen reemplazando el selector.",

@@ -86,6 +86,7 @@ describe('types.ts', () => {
         sharedEnvironmentVariables: '',
         envSnippets: [],
         customContextLimits: {},
+        autoCompactTokens: {},
         customModelAliases: {},
         systemPrompt: '',
 
@@ -155,6 +156,7 @@ describe('types.ts', () => {
         sharedEnvironmentVariables: 'API_KEY=test',
         envSnippets: [],
         customContextLimits: {},
+        autoCompactTokens: {},
         customModelAliases: {},
         systemPrompt: '',
 
@@ -225,6 +227,7 @@ describe('types.ts', () => {
         sharedEnvironmentVariables: '',
         envSnippets: [],
         customContextLimits: {},
+        autoCompactTokens: {},
         customModelAliases: {},
         systemPrompt: '',
 

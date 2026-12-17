@@ -485,6 +485,8 @@ export interface CoreStartRunInput {
   mcpServers?: CoreMcpServer[];
   model?: string;
   reasoning?: string;
+  /** Context size, in tokens, at which the provider compacts the conversation itself. */
+  autoCompactTokens?: number;
   operationId: string;
   providerId?: string;
   roleId?: string;
@@ -831,6 +833,9 @@ export class CoreHttpClient {
     }
     if (input.reasoning !== undefined) {
       payload.reasoning = input.reasoning;
+    }
+    if (input.autoCompactTokens !== undefined) {
+      payload.autoCompactTokens = input.autoCompactTokens;
     }
     if (input.mcpServers?.length) {
       payload.mcpServers = input.mcpServers;

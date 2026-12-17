@@ -33,6 +33,8 @@ export interface CoreTurn {
   readonly mcpServers?: CoreMcpServer[];
   readonly model?: string;
   readonly reasoning?: string;
+  /** Where the provider compacts by itself; left out, it keeps its own default. */
+  readonly autoCompactTokens?: number;
   readonly project?: CoreRunProject;
   /** The prompt is `/compact`: the run ends in a compacted conversation, not an answer. */
   readonly compact?: boolean;
@@ -321,6 +323,7 @@ class CoreRun implements ExecutionRun {
         mcpServers: turn.mcpServers,
         model: turn.model,
         ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+        ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
         ...(turn.project ? { project: turn.project } : {}),
       };
       for (;;) {
