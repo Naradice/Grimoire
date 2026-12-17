@@ -4691,6 +4691,61 @@ fn compacting_a_codex_thread_asks_the_app_server_to_compact_instead_of_sending_a
     stop_core(&mut core, address);
 }
 
+const IMAGE_NAME: &str = "abababababababababababababababababababababababababababababababab";
+
+/// A vault holding one stored PNG, as the plugin writes it.
+fn vault_with_image(directory: &FixtureDirectory) -> String {
+    let folder = directory.0.join("Grimoire-next-dev").join("vault").join(".grimoire").join("attachments");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("{IMAGE_NAME}.png")), [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0]).unwrap();
+    fs::write(folder.join(format!("{IMAGE_NAME}.gif")), b"not a gif").unwrap();
+    fs::write(directory.0.join("Grimoire-next-dev").join("vault").join("outside.png"), b"x").unwrap();
+    format!("{IMAGE_NAME}.png")
+}
+
+#[cfg(windows)]
+#[test]
+fn a_turn_carries_stored_images_to_claude_and_codex_and_refuses_anything_else() {
+    let (directory, db) = session_fixture("images");
+    let stored = vault_with_image(&directory);
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "pictures");
+
+    let claude = completed_turn(address, "pictures", "img-1", "look", json!({ "images": [{ "file": stored }] }));
+    assert!(claude["run"]["outputText"].as_str().unwrap().ends_with("look images=image/png"), "{claude}");
+
+    create_thread_named(address, "codex-pictures");
+    let (status, created) = post(address, "/threads/codex-pictures/runs", json!({
+        "operationId": "img-2", "providerId": "codex-session-synthetic", "prompt": "look",
+        "images": [{ "file": stored }],
+    }));
+    assert_eq!(status, 201, "{created}");
+    let codex = wait_for_run_status(address, created["run"]["id"].as_str().unwrap(), "completed");
+    assert!(codex["run"]["outputText"].as_str().unwrap().ends_with("look images=1"), "{codex}");
+
+    // Nothing else is read: another folder, another type, bytes of another type, too many.
+    let wrong = format!("{IMAGE_NAME}.gif");
+    let missing = format!("{}.png", "cd".repeat(32));
+    let many: Vec<Value> = (0..11).map(|_| json!({ "file": stored })).collect();
+    let attempts = [
+        json!([{ "file": "../outside.png" }]), json!([{ "file": "..\\..\\outside.png" }]),
+        json!([{ "file": "outside.png" }]), json!([{ "file": wrong }]), json!([{ "file": missing }]),
+        json!([{ "file": format!("{IMAGE_NAME}.exe") }]), json!([{ "path": "C:/Windows/notepad.exe" }]),
+        Value::Array(many),
+    ];
+    for (index, images) in attempts.into_iter().enumerate() {
+        let (status, body) = turn(address, "pictures", &format!("img-bad-{index}"), "look", json!({ "images": images }));
+        assert_eq!(status, 400, "{images_index}: {body}", images_index = index);
+    }
+    // A provider that cannot take images says so rather than dropping them.
+    let (status, _) = post(address, "/threads/pictures/runs", json!({
+        "operationId": "img-acp", "providerId": "acp-synthetic", "prompt": "look",
+        "images": [{ "file": stored }],
+    }));
+    assert_eq!(status, 400);
+    stop_core(&mut core, address);
+}
+
 #[cfg(windows)]
 #[test]
 fn the_context_codex_reports_is_kept_on_its_run() {

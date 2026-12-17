@@ -24,6 +24,7 @@ mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
 mod sessions;
+mod turn_images;
 mod services;
 mod services_http;
 mod sessions_http;

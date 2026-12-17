@@ -239,6 +239,10 @@
     },
     "ui": {
       "starting": "Grimoire を起動しています…",
+      "coreImages": {
+        "unsupported": "Grimoire Core は Antigravity への画像送信にまだ対応していません。画像を外すか、このチャットをローカルで動くプロバイダーに切り替えてください。",
+        "unavailable": "画像「{name}」を利用できません。取り除くか、もう一度添付してから送信してください。"
+      },
       "coreCompact": {
         "nothingToCompact": "まだ圧縮できません。このチャットには Grimoire Core のセッションがありません。先にメッセージを送ってください。"
       },

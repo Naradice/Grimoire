@@ -387,6 +387,9 @@ impl LiveSession for ProviderSession {
             if let Some(project) = &request.project {
                 project.add_to_frame(&mut frame);
             }
+            if !request.images.is_empty() {
+                frame["images"] = crate::turn_images::ProviderImage::frame(&request.images);
+            }
             self.send(&frame)?;
             turns.sent = Some(request.run_id.clone());
         }
@@ -597,7 +600,11 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                             "info": { "utilization": utilization } }));
                     }
                 }
-                send(json!({ "type": "delta", "text": format!("pid={pid} {prompt}") }));
+                // What the turn carried besides words, so a test can see it arrived.
+                let images = frame["images"].as_array().map_or(String::new(), |images| format!(
+                    " images={}", images.iter()
+                        .filter_map(|image| image["mediaType"].as_str()).collect::<Vec<_>>().join(",")));
+                send(json!({ "type": "delta", "text": format!("pid={pid} {prompt}{images}") }));
                 if prompt.contains("[slow]") && lines.next().is_none() {
                     break;
                 }

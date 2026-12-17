@@ -239,6 +239,10 @@
     },
     "ui": {
       "starting": "Grimoire wird gestartet…",
+      "coreImages": {
+        "unsupported": "Grimoire Core kann Antigravity noch keine Bilder senden. Entferne das Bild oder wechsle diesen Chat zu einem lokal laufenden Anbieter.",
+        "unavailable": "Das Bild „{name}“ ist nicht mehr verfügbar. Entferne es oder füge es erneut hinzu, bevor du sendest."
+      },
       "coreCompact": {
         "nothingToCompact": "Es gibt noch nichts zu komprimieren: Für diesen Chat existiert keine Sitzung in Grimoire Core. Senden Sie zuerst eine Nachricht."
       },

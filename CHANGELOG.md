@@ -10,6 +10,7 @@ User-facing changes by release.
 
 ### Added
 
+- Chats run by Grimoire Core can carry image attachments to Claude and Codex, as a local chat does. Core reads the stored picture itself and refuses anything that is not an image of the vault's attachment store. Antigravity still takes none, and says so instead of failing.
 - Chats run by Grimoire Core show how full the context is, as a local chat does. Claude and Codex report it after each call; the figure is the prompt the last call carried, against the model's window (Claude names its own window when it knows it). Antigravity reports nothing yet.
 - Claude and Codex settings have an "Auto-compact size": the context size at which the provider compacts a conversation run by Grimoire Core by itself (for example `400k`). Left empty, each provider keeps its own default. The context meter counts against that size, since that is where the conversation shrinks. Claude accepts 100k to 1m. Antigravity has no setting.
 

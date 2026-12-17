@@ -239,6 +239,10 @@
     },
     "ui": {
       "starting": "Démarrage de Grimoire…",
+      "coreImages": {
+        "unsupported": "Grimoire Core ne peut pas encore envoyer d’images à Antigravity. Retirez l’image ou passez ce chat à un fournisseur local.",
+        "unavailable": "L’image « {name} » n’est plus disponible. Retirez-la ou joignez-la à nouveau avant d’envoyer."
+      },
       "coreCompact": {
         "nothingToCompact": "Rien à compacter pour l’instant : ce chat n’a pas de session dans Grimoire Core. Envoyez d’abord un message."
       },

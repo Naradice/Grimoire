@@ -4,7 +4,8 @@ use crate::profiles::{self, ResolveRunInput};
 use crate::profiles_http::map_profile_error;
 use crate::project_launch::{self, ProjectInput, ProjectLaunch};
 use crate::database_path;
-use crate::provider::{Answer, Decision, McpServer, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::turn_images;
+use crate::provider::{Answer, Decision, McpServer, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, sessions_http, workflow};
 use axum::extract::rejection::JsonRejection;
@@ -102,6 +103,8 @@ struct StartRunRequest {
     reasoning: Option<String>,
     auto_compact_tokens: Option<u64>,
     project: Option<ProjectInput>,
+    #[serde(default)]
+    images: Vec<turn_images::TurnImageInput>,
 }
 
 async fn create_thread(
@@ -231,6 +234,29 @@ async fn start_run(
         }
     }
 
+    // Before anything is created: a turn whose images cannot be given does not run.
+    let images = if req.images.is_empty() {
+        Vec::new()
+    } else {
+        let takes_images = req.provider_id.as_deref()
+            .and_then(|id| state.providers.get_adapter(id))
+            .is_some_and(|adapter| matches!(
+                adapter.capabilities().protocol,
+                ProtocolFamily::SdkStream | ProtocolFamily::AppServer,
+            ));
+        if !takes_images {
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        }
+        let inputs = std::mem::take(&mut req.images);
+        tokio::task::spawn_blocking(move || {
+            database_path::resolve_provider_root()
+                .and_then(|root| turn_images::resolve(&inputs, &root))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+        .ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?
+    };
+
     let project = match &req.project {
         Some(input) => Some(
             database_path::resolve_provider_root()
@@ -327,6 +353,7 @@ async fn start_run(
         reasoning: req.reasoning,
         auto_compact_tokens: req.auto_compact_tokens,
         project,
+        images,
     };
 
     std::thread::spawn(move || {

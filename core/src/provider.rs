@@ -128,6 +128,8 @@ pub(crate) struct ProviderRunRequest {
     pub auto_compact_tokens: Option<u64>,
     /// The project folder this run works in; `None` for the adapter's own.
     pub project: Option<ProjectLaunch>,
+    /// Images this turn carries, checked by Core; a turn's, not the launch's.
+    pub images: Vec<crate::turn_images::ProviderImage>,
 }
 
 impl ProviderRunRequest {
@@ -486,6 +488,7 @@ impl ProviderRunRequest {
             reasoning: None,
             auto_compact_tokens: None,
             project: None,
+            images: Vec::new(),
         }
     }
 }

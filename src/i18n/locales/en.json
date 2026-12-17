@@ -239,6 +239,10 @@
     },
     "ui": {
       "starting": "Starting Grimoire…",
+      "coreImages": {
+        "unsupported": "Grimoire Core can’t send images to Antigravity yet. Remove the image or switch this chat to a provider that runs locally.",
+        "unavailable": "The image “{name}” is no longer available. Remove it or attach it again before sending."
+      },
       "coreCompact": {
         "nothingToCompact": "There is nothing to compact yet: Grimoire Core has no session for this chat. Send a message first."
       },

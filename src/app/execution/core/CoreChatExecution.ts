@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { delayThroughWindow } from '@/app/execution/hostTimers';
+import { attachmentFileName } from '@/core/attachments/AttachmentStore';
 import { redactSensitiveText } from '@/core/debug/DebugLogService';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
 import type { ExecutionOwner, InteractionRequest } from '@/core/execution/ExecutionContracts';
@@ -46,7 +47,7 @@ import {
   type ExecutionInteractionPresenter,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
-import type { ChatMessage, UsageInfo } from '@/core/types';
+import type { ChatMessage, ImageAttachment, UsageInfo } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
@@ -143,6 +144,8 @@ export class CoreChatExecution {
   private readonly runFailures = new Map<string, string>();
   /** Why the last turn's project folder could not be used, in words for the person. */
   private projectRefusal: string | undefined;
+  /** Why the last turn's pictures could not be sent, in words for the person. */
+  private imageRefusal: string | undefined;
 
   constructor(private readonly options: CoreChatExecutionOptions) {
     this.backend = new CoreExecutionBackend({
@@ -373,6 +376,11 @@ export class CoreChatExecution {
       throw error;
     });
     let prompt = turn.prompt;
+    this.imageRefusal = undefined;
+    const images = turn.compact ? [] : await this.storedImages(turn.images).catch((error: unknown) => {
+      if (error instanceof ImagesUnavailableError) this.imageRefusal = error.message;
+      throw error;
+    });
     // A compaction is a command, not a message: no tools are offered and no text is added.
     if (turn.compact) {
       return {
@@ -414,7 +422,28 @@ export class CoreChatExecution {
       ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
       ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
       ...(project ? { project } : {}),
+      ...(images.length ? { images } : {}),
     };
+  }
+
+  /**
+   * Names each picture by its file in the vault's attachment store, which Core reads and
+   * checks itself: the bytes stay out of the request. One the store does not hold yet is
+   * stored first.
+   */
+  private async storedImages(images: ImageAttachment[] | undefined): Promise<{ file: string }[]> {
+    const store = this.options.plugin.storage?.attachments;
+    const files: { file: string }[] = [];
+    for (const image of images ?? []) {
+      let hash = image.hash;
+      if (!hash || !(await store?.read(hash, image.mediaType))) {
+        if (!store || !image.data) throw new ImagesUnavailableError(t('chat.ui.coreImages.unavailable', { name: image.name }));
+        const bytes = Buffer.from(image.data, 'base64');
+        hash = (await store.put(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), image.mediaType)).hash;
+      }
+      files.push({ file: attachmentFileName(hash, image.mediaType) });
+    }
+    return files;
   }
 
   /**
@@ -502,8 +531,9 @@ export class CoreChatExecution {
         history?: ChatMessage[],
         queryOptions?: ChatRuntimeQueryOptions,
       ) => {
-        if (turn.request.images?.length) {
-          throw new Error('Grimoire Core does not send image attachments yet.');
+        // Antigravity's Core adapter has no way to hand a picture to the CLI.
+        if (turn.request.images?.length && providerId === 'antigravity') {
+          throw new Error(t('chat.ui.coreImages.unsupported'));
         }
         // Nothing to compact until Core has a session: the command would be sent to the
         // model as a message, and answered at the price of one.
@@ -526,6 +556,7 @@ export class CoreChatExecution {
           scopeKey: conversation?.id ?? tabId,
           projectId: queryOptions?.projectId ?? conversation?.projectId,
           conversationId: conversation?.id,
+          images: turn.request.images?.length ? [...turn.request.images] : undefined,
           origin: (adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined)
             ?.inboxOrigin?.() ?? undefined,
         });
@@ -549,6 +580,11 @@ export class CoreChatExecution {
           this.runFailures.delete(threadId);
           // A usage limit or an expired login is only in these words.
           if (message) return redactSensitiveText(message.replace(/\s+/g, ' '));
+        }
+        if (reason === 'spawn-failed' && this.imageRefusal) {
+          const refusal = this.imageRefusal;
+          this.imageRefusal = undefined;
+          return refusal;
         }
         if (reason === 'spawn-failed' && this.projectRefusal) {
           const refusal = this.projectRefusal;
@@ -600,6 +636,8 @@ export class CoreChatExecution {
   }
 }
 
+class ImagesUnavailableError extends Error {}
+
 interface PendingTurn {
   readonly prompt: string;
   /** `/compact`: Core's provider compacts the session it resumes, and nothing else rides along. */
@@ -615,6 +653,8 @@ interface PendingTurn {
   readonly projectId: string | undefined;
   readonly conversationId: string | undefined;
   readonly origin: InboxOrigin | undefined;
+  /** Pictures attached to this turn; they belong to the turn, never to the session's launch. */
+  readonly images: ImageAttachment[] | undefined;
 }
 
 /** The picked model as the CLI names it, or `undefined` to keep the CLI's default. */

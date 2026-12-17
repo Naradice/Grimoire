@@ -355,6 +355,7 @@ fn run_sdk_worker_session(
             "type": "query",
             "sessionId": session_id,
             "prompt": request.prompt,
+            "images": crate::turn_images::ProviderImage::frame(&request.images),
             "model": request.model,
             "reasoning": request.reasoning,
             "mcpServers": request.mcp_servers.iter()

@@ -12,6 +12,7 @@ import type { CoreBackendClient } from '@/core/next/CoreExecutionBackend';
 import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground } from '@/core/next/CoreHttpClient';
 import type { ExecutionInteractionCallbacks } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { StreamChunk } from '@/core/types';
+import { antigravityProviderModule } from '@/providers/antigravity/AntigravityProviderModule';
 import { claudeProviderModule } from '@/providers/claude/ClaudeProviderModule';
 
 /** A Core that asks for one approval, then finishes once it has been answered. */
@@ -62,7 +63,9 @@ async function createRuntime(
   client: CoreBackendClient,
   permissionMode = 'normal',
   plugin: Record<string, unknown> = {},
+  provider: 'claude' | 'antigravity' = 'claude',
 ) {
+  const module = provider === 'antigravity' ? antigravityProviderModule : claudeProviderModule;
   const host = new ExecutionKernelHost({
     storage: new TestDurableStorage(),
     scheduler: { setTimeout: () => undefined, clearTimeout: () => undefined },
@@ -71,9 +74,9 @@ async function createRuntime(
   const chat = new CoreChatExecution({
     plugin: { settings: { permissionMode }, recordDebugLog: () => {}, ...plugin } as never,
     registry: host.registry,
-    providerId: 'claude',
-    descriptor: claudeProviderModule.execution.descriptor,
-    capabilities: claudeProviderModule.capabilities,
+    providerId: provider,
+    descriptor: module.execution.descriptor,
+    capabilities: module.capabilities,
     connection: async () => ({ baseUrl: 'http://127.0.0.1:1', token: 'token' }),
     client: () => client,
     followPollMs: 10,
@@ -247,6 +250,76 @@ describe('chat over Grimoire Core', () => {
       const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
 
       expect(chunks.some(chunk => chunk.type === 'usage')).toBe(false);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+  });
+
+  describe('carrying pictures', () => {
+    const HASH = 'ab'.repeat(32);
+    const stored = { id: 'i', name: 'shot.png', mediaType: 'image/png' as const, data: '', hash: HASH, size: 3, source: 'paste' as const };
+    const attachments = (held: boolean) => ({
+      storage: { attachments: {
+        read: async () => (held ? new ArrayBuffer(3) : null),
+        put: jest.fn(async () => ({ hash: HASH, mediaType: 'image/png', size: 3 })),
+      } },
+    });
+
+    it('names each stored picture by its file, and sends no bytes', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'normal', attachments(true));
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'look', images: [stored] })));
+
+      expect(core.started[0][1].images).toEqual([{ file: `${HASH}.png` }]);
+      expect(JSON.stringify(core.started[0][1])).not.toContain('"data"');
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('stores a picture the store does not hold yet, then names it', async () => {
+      const core = quickCore();
+      const plugin = attachments(false);
+      const { host, runtime } = await createRuntime(core.client, 'normal', plugin);
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'look', images: [{ ...stored, data: 'AQID' }] })));
+
+      expect(plugin.storage.attachments.put).toHaveBeenCalled();
+      expect(core.started[0][1].images).toEqual([{ file: `${HASH}.png` }]);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('refuses a picture whose bytes are gone, in words, before Core is asked', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'normal', attachments(false));
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'look', images: [stored] })));
+
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'error', content: expect.stringContaining('shot.png') }));
+      expect(core.started).toHaveLength(0);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('sends none with a turn that has none, and none with a compaction', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client);
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(core.started[0][1]).not.toHaveProperty('images');
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('tells a person plainly that Antigravity takes none', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'normal', attachments(true), 'antigravity');
+
+      await expect(collect(runtime.query(runtime.prepareTurn({ text: 'look', images: [stored] }))))
+        .rejects.toThrow('Antigravity');
+      expect(core.started).toHaveLength(0);
       await runtime.cleanup();
       await host.dispose();
     });

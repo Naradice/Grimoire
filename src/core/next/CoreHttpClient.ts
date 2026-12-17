@@ -487,6 +487,8 @@ export interface CoreStartRunInput {
   reasoning?: string;
   /** Context size, in tokens, at which the provider compacts the conversation itself. */
   autoCompactTokens?: number;
+  /** Pictures of this turn: files of the vault's attachment store, which Core reads itself. */
+  images?: { file: string }[];
   operationId: string;
   providerId?: string;
   roleId?: string;
@@ -836,6 +838,9 @@ export class CoreHttpClient {
     }
     if (input.autoCompactTokens !== undefined) {
       payload.autoCompactTokens = input.autoCompactTokens;
+    }
+    if (input.images?.length) {
+      payload.images = input.images;
     }
     if (input.mcpServers?.length) {
       payload.mcpServers = input.mcpServers;

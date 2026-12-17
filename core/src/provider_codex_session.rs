@@ -243,6 +243,7 @@ impl CodexSession {
         &self,
         reader: &mut Reader,
         prompt: &str,
+        images: &[crate::turn_images::ProviderImage],
         model: Option<&str>,
         reasoning: Option<&str>,
         sink: &dyn ProviderSink,
@@ -252,7 +253,7 @@ impl CodexSession {
         let request = reader.request.clone().ok_or_else(protocol_error)?;
         sink.on_event(ProviderEvent::SessionBound { session_id: thread.clone() });
         let mut params = json!({
-            "threadId": thread, "input": [{ "type": "text", "text": prompt, "text_elements": [] }]
+            "threadId": thread, "input": crate::turn_images::codex_input(prompt, images)
         });
         if let Some(model) = model {
             params["model"] = json!(model);
@@ -391,7 +392,7 @@ impl CodexSession {
             host.task_status(&command.process, status);
         }
         self.begin_speaking(reader, &run_id);
-        let outcome = self.drive(reader, &report_prompt(&done), None, None, sink.as_ref(), host);
+        let outcome = self.drive(reader, &report_prompt(&done), &[], None, None, sink.as_ref(), host);
         self.end_speaking();
         match outcome {
             Ok(outcome) => {
@@ -476,7 +477,7 @@ impl LiveSession for CodexSession {
             self.end_speaking();
             return Ok(None);
         }
-        let outcome = self.drive(&mut reader, &request.prompt, request.model.as_deref(), request.reasoning.as_deref(), sink, host);
+        let outcome = self.drive(&mut reader, &request.prompt, &request.images, request.model.as_deref(), request.reasoning.as_deref(), sink, host);
         self.end_speaking();
         outcome.map(Some)
     }
@@ -595,7 +596,14 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                     "params": { "threadId": thread, "turn": { "id": "turn-1", "status": "completed" } } }));
             }
             Some("turn/start") => {
-                let prompt = msg["params"]["input"][0]["text"].as_str().unwrap_or_default().to_owned();
+                let items = msg["params"]["input"].as_array().cloned().unwrap_or_default();
+                let mut prompt = items.iter().find(|item| item["type"] == "text")
+                    .and_then(|item| item["text"].as_str()).unwrap_or_default().to_owned();
+                // What the turn carried besides words, so a test can see it arrived.
+                let images = items.iter().filter(|item| item["type"] == "localImage").count();
+                if images > 0 {
+                    prompt.push_str(&format!(" images={images}"));
+                }
                 // The report quotes the command, not the markers of the turn that started it.
                 let report = prompt.starts_with("[Grimoire");
                 send(json!({ "id": id, "result": { "turn": { "id": "turn-1" } } }));

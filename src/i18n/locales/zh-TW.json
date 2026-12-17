@@ -239,6 +239,10 @@
     },
     "ui": {
       "starting": "正在啟動 Grimoire…",
+      "coreImages": {
+        "unsupported": "Grimoire Core 暫時無法向 Antigravity 傳送圖片。請移除圖片，或將此聊天切換到本機執行的提供者。",
+        "unavailable": "圖片「{name}」已無法使用。請移除它，或重新附加後再傳送。"
+      },
       "coreCompact": {
         "nothingToCompact": "尚無可壓縮的內容：此聊天在 Grimoire Core 中還沒有工作階段。請先傳送一則訊息。"
       },

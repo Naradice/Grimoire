@@ -136,6 +136,26 @@ function fail(reason) {
   process.exit(1);
 }
 
+// What the person said, with the images of the turn ahead of the words as in a local chat. Core
+// has checked each file; the bytes are read here because the SDK takes them inline.
+function turnContent(turn) {
+  if (!Array.isArray(turn.images) || !turn.images.length) return turn.prompt;
+  const blocks = turn.images.map(image => {
+    if (typeof image?.path !== 'string' || !/^image\/(png|jpeg|gif|webp)$/.test(image.mediaType)) {
+      fail('A turn named an image Claude cannot take.');
+    }
+    let data;
+    try {
+      data = readFileSync(image.path).toString('base64');
+    } catch {
+      fail('An image of this turn could not be read.');
+    }
+    return { type: 'image', source: { type: 'base64', media_type: image.mediaType, data } };
+  });
+  if (turn.prompt.trim()) blocks.push({ type: 'text', text: turn.prompt });
+  return blocks;
+}
+
 function stopTurn() {
   current.interrupted = true;
   void sdk.interrupt().then(
@@ -349,7 +369,7 @@ function start(turn) {
 async function onFrame(frame) {
   if (frame.type === 'turn') {
     if (person || typeof frame.prompt !== 'string' || !Object.hasOwn(SDK_MODES, frame.permissionMode)) fail();
-    person = { turnId: frame.turnId, prompt: frame.prompt, uuid: randomUUID(), pushed: false, cancelled: false };
+    person = { turnId: frame.turnId, prompt: turnContent(frame), uuid: randomUUID(), pushed: false, cancelled: false };
     sessionId ??= frame.resumeSessionId ?? undefined;
     if (!sdk) start(frame);
     handOver();
