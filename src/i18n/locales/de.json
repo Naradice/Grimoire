@@ -1856,7 +1856,7 @@
     },
     "wordstationUrl": {
       "name": "Wordstation-Server-URL",
-      "desc": "Basis-URL deines wordstation-Servers (z. B. http://127.0.0.1:3840)."
+      "desc": "Basis-URL deines wordstation-Servers (z. B. http://127.0.0.1:3841)."
     },
     "wordstationPairing": {
       "name": "Verbindungscode",
@@ -1867,6 +1867,21 @@
       "unpair": "Trennen",
       "failed": "Verbindung fehlgeschlagen: {message}",
       "wrongCode": "Das ist kein Grimoire-Verbindungscode. Verwende den Grimoire-Verbindungscode aus der Weboberfläche von wordstation."
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core und dieser Server",
+      "inSync": "Grimoire Core sendet seine Fragen ebenfalls an {url}.",
+      "mismatch": "Grimoire Core sendet seine Fragen an {coreUrl} statt an {url}. Klicke auf „Verbindung testen“, um es hierher umzulenken, oder starte Grimoire Core neu.",
+      "unreachable": "Von Grimoire Core nicht zugestellt: {count}. Core erreicht {url} nicht. Prüfe, ob wordstation läuft; Core versucht es weiter.",
+      "unauthorized": "Von Grimoire Core nicht zugestellt: {count}. Der Server unter {url} akzeptiert das Token von Core nicht. Gib Core mit der Schaltfläche das Token dieser Verbindung.",
+      "tokenMissing": "Von Grimoire Core nicht zugestellt: {count}. Core hat kein Token für wordstation. Gib Core mit der Schaltfläche das Token dieser Verbindung.",
+      "unsupported": "Dieses Grimoire Core ist zu alt, um dieser Adresse zu folgen. Aktualisiere und starte es neu.",
+      "notConfigured": "Grimoire Core wurde ohne wordstation gestartet, daher erreichen seine Fragen diesen Server nicht. Setze wordstationUrl in ops.json, lege eine Token-Datei an und starte Core neu.",
+      "notLocal": "Grimoire Core kann nur an eine wordstation auf diesem Computer senden (http://127.0.0.1:Port), nicht an {url}.",
+      "useToken": "Core das Token dieser Verbindung geben",
+      "tokenGiven": "Core hat das Token und versucht es in wenigen Sekunden erneut.",
+      "noToken": "Dieses Gerät ist noch nicht mit wordstation verbunden. Verbinde es zuerst mit einem Verbindungscode.",
+      "tokenFailed": "Core konnte das Token nicht annehmen. Prüfe, ob Grimoire Core läuft."
     },
     "wordstationConnectionTest": {
       "name": "Wordstation-Verbindung testen",

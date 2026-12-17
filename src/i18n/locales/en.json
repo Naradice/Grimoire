@@ -1205,7 +1205,7 @@
     },
     "wordstationUrl": {
       "name": "Wordstation server URL",
-      "desc": "Base URL of your wordstation server (for example http://127.0.0.1:3840)."
+      "desc": "Base URL of your wordstation server (for example http://127.0.0.1:3841)."
     },
     "wordstationPairing": {
       "name": "Connection code",
@@ -1216,6 +1216,21 @@
       "unpair": "Disconnect",
       "failed": "Could not connect: {message}",
       "wrongCode": "That is not a Grimoire connection code. Use “Grimoire connection code” in the wordstation web UI."
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core and this server",
+      "inSync": "Grimoire Core sends its questions to {url} too.",
+      "mismatch": "Grimoire Core sends its questions to {coreUrl}, not {url}. Press “Test connection” to point it here, or restart Grimoire Core.",
+      "unreachable": "Unsent from Grimoire Core: {count}. Core cannot reach {url}. Check that wordstation is running; Core keeps trying.",
+      "unauthorized": "Unsent from Grimoire Core: {count}. The server at {url} does not accept Core’s token. Give Core this connection’s token with the button.",
+      "tokenMissing": "Unsent from Grimoire Core: {count}. Core has no token for wordstation. Give Core this connection’s token with the button.",
+      "unsupported": "This Grimoire Core is too old to follow this address. Update it and restart it.",
+      "notConfigured": "Grimoire Core was started without a wordstation, so its questions cannot reach this server. Set wordstationUrl in ops.json, add a token file, and restart Core.",
+      "notLocal": "Grimoire Core can only send to a wordstation on this computer (http://127.0.0.1:port), not to {url}.",
+      "useToken": "Give Core this connection’s token",
+      "tokenGiven": "Core has the token and will retry within seconds.",
+      "noToken": "This device is not connected to wordstation yet. Connect it with a connection code first.",
+      "tokenFailed": "Core could not take the token. Check that Grimoire Core is running."
     },
     "wordstationConnectionTest": {
       "name": "Test wordstation connection",

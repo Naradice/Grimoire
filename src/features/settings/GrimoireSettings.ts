@@ -1,4 +1,4 @@
-import type { App, SettingDefinitionItem } from 'obsidian';
+import type { App, ButtonComponent, SettingDefinitionItem } from 'obsidian';
 import {
   Modal,
   Notice,
@@ -14,7 +14,12 @@ import { GRIMOIRE_CHANGELOG_URL, readBundledChangelog } from '../../app/changelo
 import { formatGrimoireVersion } from '../../app/version';
 import { normalizeExcludedFolder } from '../../core/context/exclusions';
 import { sanitizeWordstationDisplayUrl } from '../../core/inbox/wordstationClient';
-import { redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
+import { DEFAULT_WORDSTATION_URL, redactWordstationSecret } from '../../core/inbox/wordstationProtocol';
+import {
+  assessWordstationRelay,
+  type WordstationRelayKey,
+  type WordstationRelayTokenResult,
+} from '../../core/next/wordstationRelay';
 import {
   getHiddenProviderCommands,
   normalizeHiddenCommandList,
@@ -401,6 +406,7 @@ const GENERAL_SETTINGS_SEARCH_KEYS: TranslationKey[] = [
   'settings.humanInboxNotice.name',
   'settings.inboxBackend.name',
   'settings.wordstationUrl.name',
+  'settings.wordstationRelay.name',
   'settings.wordstationPairing.name',
   'settings.wordstationConnectionTest.name',
   'settings.content',
@@ -2111,22 +2117,71 @@ export class GrimoireSettingTab extends PluginSettingTab {
         connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
       };
 
+      // Core registers `ask_human` items with wordstation by itself, so it has to
+      // follow this address; the row says whether it does and what is waiting.
+      let relaySetting: Setting | null = null;
+      let relayTokenButton: ButtonComponent | null = null;
+      let relayGeneration = 0;
+      const refreshRelay = async (sync: boolean): Promise<void> => {
+        const generation = ++relayGeneration;
+        const reading = sync
+          ? await this.plugin.syncCoreWordstation?.()
+          : await this.plugin.readCoreWordstation?.();
+        if (generation !== relayGeneration || !relaySetting) return;
+        if (!reading) {
+          relaySetting.settingEl.addClass('grimoire-hidden');
+          return;
+        }
+        const url = this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL;
+        const assessment = assessWordstationRelay(reading, url);
+        relaySetting.settingEl.removeClass('grimoire-hidden');
+        relaySetting.setDesc(this.wordstationRelayText(assessment.key, assessment.params));
+        // A refused or missing token is mended from here, not in Core's data folder.
+        relayTokenButton?.buttonEl.toggleClass('grimoire-hidden', !(
+          assessment.key === 'unauthorized' || assessment.key === 'tokenMissing'
+        ));
+      };
+
       new Setting(container)
         .setName(t('settings.wordstationUrl.name'))
         .setDesc(t('settings.wordstationUrl.desc'))
         .addText((text) => {
           text
-            .setPlaceholder('http://127.0.0.1:3840')
-            .setValue(this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840')
+            .setPlaceholder(DEFAULT_WORDSTATION_URL)
+            .setValue(this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL)
             .onChange(async (value) => {
               this.plugin.settings.wordstationUrl = value.trim();
               resetConnectionTestState();
               await this.plugin.saveSettings();
             });
           text.inputEl.addEventListener('blur', () => {
-            void this.plugin.reloadHumanInbox?.();
+            void (async () => {
+              await this.plugin.reloadHumanInbox?.();
+              await refreshRelay(true);
+            })();
           });
         });
+
+      relaySetting = new Setting(container).setName(t('settings.wordstationRelay.name'))
+        .addButton((button) => {
+          relayTokenButton = button;
+          button.setButtonText(t('settings.wordstationRelay.useToken'));
+          button.buttonEl.addClass('grimoire-wordstation-relay-token-btn', 'grimoire-hidden');
+          button.onClick(async () => {
+            button.setDisabled(true);
+            const result = await this.plugin.giveCoreWordstationToken?.();
+            button.setDisabled(false);
+            if (result !== 'given') {
+              relaySetting?.setDesc(this.wordstationRelayTokenFailure(result));
+              return;
+            }
+            relaySetting?.setDesc(t('settings.wordstationRelay.tokenGiven'));
+            // Core tries again every few seconds; look once it has had the chance.
+            window.setTimeout(() => { void refreshRelay(false); }, 4000);
+          });
+        });
+      relaySetting.settingEl.addClass('grimoire-hidden');
+      void refreshRelay(false);
 
       let pairingCode = '';
       const paired = this.plugin.isWordstationPaired?.() ?? false;
@@ -2216,8 +2271,8 @@ export class GrimoireSettingTab extends PluginSettingTab {
               }
             } catch (error) {
               if (generation !== this.wordstationConnectionTestGeneration) return;
-              const rawUrl = (this.plugin.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
-                || 'http://127.0.0.1:3840';
+              const rawUrl = (this.plugin.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL).trim()
+                || DEFAULT_WORDSTATION_URL;
               const token = this.plugin.getWordstationToken?.() ?? '';
               const rawMessage = error instanceof Error ? error.message : String(error);
               this.wordstationConnectionTestState = {
@@ -2230,6 +2285,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
             button.setDisabled(false);
             button.setButtonText(t('settings.wordstationConnectionTest.button'));
             connectionTestSetting?.setDesc(this.wordstationConnectionTestDescription());
+            void refreshRelay(true);
           });
         });
     }
@@ -2790,6 +2846,28 @@ export class GrimoireSettingTab extends PluginSettingTab {
           aliasInputEl.blur();
         }
       });
+    }
+  }
+
+  private wordstationRelayTokenFailure(result: WordstationRelayTokenResult | undefined): string {
+    switch (result) {
+      case 'no-token': return t('settings.wordstationRelay.noToken');
+      case 'not-configured': return t('settings.wordstationRelay.notConfigured');
+      case 'unsupported': return t('settings.wordstationRelay.unsupported');
+      default: return t('settings.wordstationRelay.tokenFailed');
+    }
+  }
+
+  private wordstationRelayText(key: WordstationRelayKey, params: Record<string, string | number>): string {
+    switch (key) {
+      case 'inSync': return t('settings.wordstationRelay.inSync', params);
+      case 'mismatch': return t('settings.wordstationRelay.mismatch', params);
+      case 'unreachable': return t('settings.wordstationRelay.unreachable', params);
+      case 'unauthorized': return t('settings.wordstationRelay.unauthorized', params);
+      case 'tokenMissing': return t('settings.wordstationRelay.tokenMissing', params);
+      case 'unsupported': return t('settings.wordstationRelay.unsupported', params);
+      case 'notConfigured': return t('settings.wordstationRelay.notConfigured', params);
+      case 'notLocal': return t('settings.wordstationRelay.notLocal', params);
     }
   }
 

@@ -174,6 +174,7 @@ async fn serve() -> Result<(), &'static str> {
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
     runs.reconcile_orphan_sessions(backends.selected())
         .map_err(|_| "Could not reconcile orphan provider sessions.")?;
+    inbox_tools.restore(&runs);
     let services = services::Services::new(
         db_path.parent().map_or_else(|| "services".into(), |dir| dir.join("services")),
     );

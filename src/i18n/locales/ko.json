@@ -1856,7 +1856,7 @@
     },
     "wordstationUrl": {
       "name": "Wordstation 서버 URL",
-      "desc": "wordstation 서버의 기본 URL입니다(예: http://127.0.0.1:3840)."
+      "desc": "wordstation 서버의 기본 URL입니다(예: http://127.0.0.1:3841)."
     },
     "wordstationPairing": {
       "name": "연결 코드",
@@ -1867,6 +1867,21 @@
       "unpair": "연결 끊기",
       "failed": "연결하지 못했습니다: {message}",
       "wrongCode": "Grimoire 연결 코드가 아닙니다. wordstation 웹 UI에서 Grimoire 연결 코드를 발급해 사용하세요."
+    },
+    "wordstationRelay": {
+      "name": "Grimoire Core와 이 서버",
+      "inSync": "Grimoire Core도 {url}로 질문을 보냅니다.",
+      "mismatch": "Grimoire Core가 질문을 {url}이 아니라 {coreUrl}로 보내고 있습니다. “연결 테스트”를 눌러 이쪽으로 맞추거나 Grimoire Core를 다시 시작하세요.",
+      "unreachable": "Grimoire Core에서 전달되지 않은 항목: {count}개. Core가 {url}에 연결할 수 없습니다. wordstation이 실행 중인지 확인하세요. Core는 계속 재시도합니다.",
+      "unauthorized": "Grimoire Core에서 전달되지 않은 항목: {count}개. {url}의 서버가 Core의 토큰을 받아들이지 않습니다. 버튼으로 이 연결의 토큰을 Core에 전달하세요.",
+      "tokenMissing": "Grimoire Core에서 전달되지 않은 항목: {count}개. Core에 wordstation용 토큰이 없습니다. 버튼으로 이 연결의 토큰을 Core에 전달하세요.",
+      "unsupported": "이 Grimoire Core는 너무 오래되어 이 주소를 따라갈 수 없습니다. 업데이트한 뒤 다시 시작하세요.",
+      "notConfigured": "Grimoire Core가 wordstation 없이 시작되어 질문이 이 서버에 도달할 수 없습니다. ops.json에 wordstationUrl을 설정하고 토큰 파일을 추가한 뒤 Core를 다시 시작하세요.",
+      "notLocal": "Grimoire Core는 이 컴퓨터의 wordstation(http://127.0.0.1:포트)으로만 보낼 수 있으며 {url}로는 보낼 수 없습니다.",
+      "useToken": "이 연결의 토큰을 Core에 전달",
+      "tokenGiven": "Core가 토큰을 받았으며 몇 초 안에 다시 시도합니다.",
+      "noToken": "이 기기는 아직 wordstation에 연결되어 있지 않습니다. 먼저 연결 코드로 연결하세요.",
+      "tokenFailed": "Core가 토큰을 받지 못했습니다. Grimoire Core가 실행 중인지 확인하세요."
     },
     "wordstationConnectionTest": {
       "name": "wordstation 연결 테스트",

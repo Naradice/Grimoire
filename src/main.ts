@@ -63,8 +63,17 @@ import {
 } from './core/inbox/wordstationClient';
 import { WordstationHumanSessionStore, type WordstationPairResult } from './core/inbox/wordstationHumanSession';
 import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
+import { DEFAULT_WORDSTATION_URL } from './core/inbox/wordstationProtocol';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
+import { CoreHttpClient } from './core/next/CoreHttpClient';
+import {
+  giveWordstationRelayToken,
+  readWordstationRelay,
+  syncWordstationRelay,
+  type WordstationRelayReading,
+  type WordstationRelayTokenResult,
+} from './core/next/wordstationRelay';
 import {
   resolveSettingsProviderId,
   resolveTitleGenerationProviderId,
@@ -590,8 +599,7 @@ export default class GrimoirePlugin extends Plugin {
     const connected = await this.app.vault.adapter.exists?.(path).catch(() => false);
     if (!connected && !launchable) return null;
     this.coreProcess = core;
-    if (launchable) void this.startCore();
-    return async () => {
+    const readConnection = async (): Promise<CoreConnection> => {
       await core?.settled();
       const config: unknown = JSON.parse(await this.app.vault.adapter.read(path));
       if (!config || typeof config !== 'object' || !('baseUrl' in config) || !('token' in config)
@@ -600,6 +608,54 @@ export default class GrimoirePlugin extends Plugin {
       }
       return { baseUrl: config.baseUrl, token: config.token };
     };
+    this.readCoreConnection = readConnection;
+    if (launchable) void this.startCore();
+    return readConnection;
+  }
+
+  private readCoreConnection: (() => Promise<CoreConnection>) | null = null;
+
+  /**
+   * Tells Grimoire Core which wordstation the settings name, so a question it
+   * registers while Obsidian is closed goes where the Inbox looks. Core would
+   * otherwise keep the address it was started with, and an `ask_human` would
+   * reach a server nobody reads. Null when there is no Core, or it is not asked.
+   */
+  async syncCoreWordstation(): Promise<WordstationRelayReading | null> {
+    if (this.settings.inboxBackend !== 'wordstation' || !this.readCoreConnection) return null;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      return await syncWordstationRelay(client, this.wordstationBaseUrl());
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Gives Core this connection's wordstation token, for when Core's own is
+   * missing or refused. The value goes to Core and nowhere else: not into a
+   * log, a setting, or a message.
+   */
+  async giveCoreWordstationToken(): Promise<WordstationRelayTokenResult> {
+    if (!this.readCoreConnection) return 'unsupported';
+    try {
+      return await giveWordstationRelayToken(
+        new CoreHttpClient(await this.readCoreConnection()),
+        this.getWordstationToken(),
+      );
+    } catch {
+      return 'failed';
+    }
+  }
+
+  /** How Core's own registration with wordstation is doing, without changing it. */
+  async readCoreWordstation(): Promise<WordstationRelayReading | null> {
+    if (!this.readCoreConnection) return null;
+    try {
+      return await readWordstationRelay(new CoreHttpClient(await this.readCoreConnection()));
+    } catch {
+      return null;
+    }
   }
 
   private async startCore(): Promise<void> {
@@ -607,6 +663,7 @@ export default class GrimoirePlugin extends Plugin {
       state: 'stopped' as const,
       error: error instanceof Error ? error.message : String(error),
     }));
+    if (status?.state === 'running') void this.syncCoreWordstation();
     if (!status || status.state === 'running') return;
     this.recordDebugLog({
       data: { state: status.state },
@@ -1831,7 +1888,7 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   private wordstationBaseUrl(): string {
-    return this.settings.wordstationUrl || 'http://127.0.0.1:3840';
+    return this.settings.wordstationUrl || DEFAULT_WORDSTATION_URL;
   }
 
   private createWordstationHumanSessionStore(): WordstationHumanSessionStore {
@@ -1852,8 +1909,8 @@ export default class GrimoirePlugin extends Plugin {
     readonly baseUrl?: string;
     readonly token?: string;
   }): Promise<WordstationConnectionTestResult> {
-    const baseUrl = (overrides?.baseUrl ?? this.settings.wordstationUrl ?? 'http://127.0.0.1:3840').trim()
-      || 'http://127.0.0.1:3840';
+    const baseUrl = (overrides?.baseUrl ?? this.settings.wordstationUrl ?? DEFAULT_WORDSTATION_URL).trim()
+      || DEFAULT_WORDSTATION_URL;
     const token = overrides?.token ?? this.getWordstationToken();
     return testWordstationConnection({ baseUrl, token });
   }
@@ -1883,6 +1940,7 @@ export default class GrimoirePlugin extends Plugin {
     await this.startHumanInbox(generation);
     if (generation === this.inboxReloadGeneration) {
       this.refreshInboxViews();
+      void this.syncCoreWordstation();
     }
   }
 
@@ -1897,7 +1955,7 @@ export default class GrimoirePlugin extends Plugin {
     const useWordstation = this.settings.inboxBackend === 'wordstation';
     const store: InboxBackend = useWordstation
       ? new WordstationInboxStore(durableStorage, {
-        baseUrl: this.settings.wordstationUrl || 'http://127.0.0.1:3840',
+        baseUrl: this.settings.wordstationUrl || DEFAULT_WORDSTATION_URL,
         token: this.getWordstationToken(),
         getHumanToken: () => this.createWordstationHumanSessionStore().getToken(this.wordstationBaseUrl()),
         vaultName: this.app.vault.getName(),

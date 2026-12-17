@@ -21,6 +21,9 @@ import { normalizeQuestion, shortenText, type ValidatedAsk } from './validation'
  * adapter tokens.
  */
 
+/** Where wordstation listens unless it is told otherwise. */
+export const DEFAULT_WORDSTATION_URL = 'http://127.0.0.1:3841';
+
 export interface WordstationLink {
   readonly kind: 'url' | 'obsidian-note';
   readonly label: string;

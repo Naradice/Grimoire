@@ -5168,6 +5168,144 @@ fn a_question_waits_in_core_while_wordstation_is_down() {
     assert_eq!(received[0].2["source"]["key"], "grimoire:conv-a:kept");
 }
 
+/// A server that answers every request with one status, like a wordstation that does not know Core's token.
+fn serve_status(listener: TcpListener, status: &'static str) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            // Unread request bytes would turn the close into a reset that hides the answer.
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let _ = write!(reader.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+        }
+    });
+}
+
+fn wait_for_status(address: SocketAddr, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + TIMEOUT * 2;
+    loop {
+        let (status, body) = request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN));
+        assert_eq!(status, 200, "{body}");
+        if done(&body) {
+            return body;
+        }
+        assert!(Instant::now() < deadline, "never reached the expected state: {body}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn core_says_why_questions_wait() {
+    let directory = FixtureDirectory::new();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (_core, address) = start_core_with_inbox(&directory, server);
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(inbox_question("op-1", "conv-a")));
+
+    let body = wait_for_status(address, |body| body["lastAttempt"]["outcome"] == "unreachable");
+    assert_eq!(body["url"], format!("http://{server}"));
+    assert_eq!(body["waiting"]["queued"], 1);
+
+    // A server that does not take the token is told apart from one that is not there.
+    let listener = TcpListener::bind(server).unwrap();
+    serve_status(listener, "401 Unauthorized");
+    let body = wait_for_status(address, |body| body["lastAttempt"]["outcome"] == "unauthorized");
+    assert_eq!(body["waiting"]["queued"], 1);
+    assert_eq!(request(address, "GET", "/inbox-tools/wordstation", None).0, 401);
+}
+
+#[test]
+fn core_follows_the_address_the_plugin_sets_and_keeps_it() {
+    let directory = FixtureDirectory::new();
+    let stale = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (core, address) = start_core_with_inbox(&directory, stale);
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(inbox_question("op-1", "conv-a")));
+    wait_for_status(address, |body| body["lastAttempt"]["outcome"] == "unreachable");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let current = listener.local_addr().unwrap();
+    let wordstation = Wordstation::serve(listener);
+    let set = |url: &str| request_with_body(address, "PUT", "/inbox-tools/wordstation", Some(TOKEN), Some(json!({ "url": url })));
+    for refused in ["http://example.com:3841", "https://127.0.0.1:3841", "127.0.0.1:3841", "http://127.0.0.1"] {
+        assert_eq!(set(refused).0, 400, "{refused}");
+    }
+    assert_eq!(request_with_body(address, "PUT", "/inbox-tools/wordstation", None, Some(json!({ "url": format!("http://{current}") }))).0, 401);
+    assert_eq!(set(&format!("http://{current}")).0, 200);
+
+    let body = wait_for_status(address, |body| body["waiting"]["queued"] == 0);
+    assert_eq!(body["url"], format!("http://{current}"));
+    assert_eq!(body["lastAttempt"]["outcome"], "ok");
+    assert_eq!(wordstation.received().len(), 1);
+
+    // Core started again from the same files still follows the plugin, not the environment.
+    drop(core);
+    let (_core, address) = start_core_with_inbox(&directory, stale);
+    let (_, body) = request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN));
+    assert_eq!(body["url"], format!("http://{current}"));
+}
+
+#[test]
+fn the_plugin_hands_core_a_token_that_core_uses_at_once_and_never_repeats() {
+    let directory = FixtureDirectory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let wordstation = Wordstation::serve(listener);
+    let (_core, address) = start_core_with_inbox(&directory, server);
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    let route = "/inbox-tools/wordstation/token";
+    let fresh = "ws_adp_fresh_token_123";
+    let give = |token: Option<&str>, value: Value| request_with_body(address, "PUT", route, token, Some(value));
+
+    for refused in [None, Some(WRONG_TOKEN), Some(key.as_str())] {
+        assert_eq!(give(refused, json!({ "token": fresh })).0, 401);
+    }
+    for invalid in ["", "has space", "line\nbreak", &"x".repeat(600)] {
+        assert_eq!(give(Some(TOKEN), json!({ "token": invalid })).0, 400, "{invalid:?}");
+    }
+    let (status, body) = give(Some(TOKEN), json!({ "token": fresh }));
+    assert_eq!(status, 204, "{body}");
+    assert!(!body.to_string().contains(fresh));
+    assert!(!request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1.to_string().contains(fresh));
+
+    // The next request carries it, with no restart.
+    request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(inbox_question("op-1", "conv-a")));
+    let received = wordstation.received();
+    assert!(received[0].1.contains(&format!("Authorization: Bearer {fresh}\r\n")), "{}", received[0].1);
+    assert_eq!(fs::read_to_string(directory.0.join("wordstation.token")).unwrap().trim(), fresh);
+}
+
+#[test]
+fn a_token_cannot_be_given_where_core_has_no_wordstation() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let (_core, address) = start_core(&directory, &db.join("core.sqlite3"));
+    let (status, _) = request_with_body(address, "PUT", "/inbox-tools/wordstation/token", Some(TOKEN), Some(json!({ "token": "ws_adp_x" })));
+    assert_eq!(status, 503);
+}
+
+#[test]
+fn the_address_cannot_be_set_where_core_has_no_wordstation() {
+    let directory = FixtureDirectory::new();
+    let db = directory.db_dir();
+    fs::create_dir_all(&db).unwrap();
+    let (_core, address) = start_core(&directory, &db.join("core.sqlite3"));
+    assert_eq!(request_with_body(address, "PUT", "/inbox-tools/wordstation", Some(TOKEN), Some(json!({ "url": "http://127.0.0.1:3841" }))).0, 503);
+    let (status, body) = request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN));
+    assert_eq!((status, &body["configured"], &body["url"]), (200, &json!(false), &Value::Null));
+}
+
 #[test]
 fn inbox_tools_are_off_without_a_wordstation() {
     let directory = FixtureDirectory::new();

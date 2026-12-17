@@ -24,9 +24,19 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 /// The wordstation server, and the file holding Core's own token for it.
+#[derive(Clone)]
 struct Server {
     address: SocketAddr,
     token_file: PathBuf,
+}
+
+const WORDSTATION_ADDRESS: &str = "wordstation_address";
+
+/// `http://127.0.0.1:<port>` and nothing else: Core's token goes only to this machine.
+fn parse_address(url: &str) -> Option<SocketAddr> {
+    url.strip_prefix("http://")
+        .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
+        .filter(|address| address.ip().is_loopback())
 }
 
 /// How a run Core owns starts the `grimoire` tool server.
@@ -74,8 +84,18 @@ impl Script {
     }
 }
 
+/// How the last conversation with wordstation went, so a person can be told
+/// why items wait instead of finding them still waiting.
+#[derive(Clone, Copy)]
+struct Attempt {
+    outcome: &'static str,
+    at: i64,
+}
+
 pub(crate) struct InboxTools {
-    server: Option<Server>,
+    /// Starts as the environment says and follows the address the plugin sets.
+    server: Mutex<Option<Server>>,
+    last: Mutex<Option<Attempt>>,
     script: Option<Script>,
     /// Held while the server is spoken to, so a retry and a withdrawal of the
     /// same item cannot cross.
@@ -100,11 +120,7 @@ impl InboxTools {
         let server = match (url, token_file) {
             (None, None) => None,
             (Some(url), Some(token_file)) => {
-                let address = url.to_str()
-                    .and_then(|url| url.strip_prefix("http://"))
-                    .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
-                    .filter(|address| address.ip().is_loopback())
-                    .ok_or(INVALID)?;
+                let address = url.to_str().and_then(parse_address).ok_or(INVALID)?;
                 let token_file = PathBuf::from(token_file);
                 if !token_file.is_absolute() {
                     return Err(INVALID);
@@ -117,11 +133,45 @@ impl InboxTools {
         if script.is_some() && server.is_none() {
             return Err("The grimoire tool script needs a wordstation to register with.");
         }
-        Ok(Self { server, script, sending: Mutex::default() })
+        Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, sending: Mutex::default() })
     }
 
     pub(crate) fn configured(&self) -> bool {
-        self.server.is_some()
+        self.current().is_some()
+    }
+
+    fn current(&self) -> Option<Server> {
+        self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn record(&self, outcome: &'static str) {
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Attempt { outcome, at: now() });
+    }
+
+    /// Points Core at another server, keeping its token file. A token made for
+    /// one server is not taken by another, which the next attempt will report.
+    /// False when Core was started with no wordstation to follow.
+    fn set_address(&self, address: SocketAddr) -> bool {
+        let mut server = self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(server) = server.as_mut() else {
+            return false;
+        };
+        if server.address != address {
+            server.address = address;
+            // What was learned about the old server says nothing of this one.
+            *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        true
+    }
+
+    /// The address kept from the plugin's last word, over what the environment says.
+    pub(crate) fn restore(&self, runs: &Runs) {
+        let kept = runs.setting(WORDSTATION_ADDRESS).ok().flatten()
+            .and_then(|url| parse_address(&url));
+        if let Some(address) = kept {
+            self.set_address(address);
+        }
     }
 
     /// The `grimoire` server of a thread the plugin has described, when Core can run one.
@@ -137,17 +187,42 @@ impl InboxTools {
     }
 
     fn post(&self, path: &str, idempotency_key: &str, body: &Value) -> Sent {
-        let Some(server) = &self.server else {
+        let Some(server) = self.current() else {
             return Sent::Later;
         };
-        match server.post(path, idempotency_key, body) {
-            Ok((200..=299, body)) => Sent::Done(body),
-            Ok((401 | 403 | 408 | 429 | 500.., _)) | Err(_) => Sent::Later,
-            Ok((status, body)) => Sent::Refused(
+        let token = match server.token() {
+            Ok(token) => token,
+            Err(_) => {
+                self.record("token-missing");
+                return Sent::Later;
+            }
+        };
+        match server.post(&token, path, idempotency_key, body) {
+            Ok((200..=299, body)) => {
+                self.record("ok");
+                Sent::Done(body)
+            }
+            Ok((401 | 403, _)) => {
+                self.record("unauthorized");
+                Sent::Later
+            }
+            Ok((408 | 429 | 500.., _)) => {
+                self.record("unavailable");
+                Sent::Later
+            }
+            Err(_) => {
+                self.record("unreachable");
+                Sent::Later
+            }
+            // The server answered: it only will not take this one.
+            Ok((status, body)) => {
+                self.record("ok");
+                Sent::Refused(
                 body["error"]["message"].as_str()
                     .map_or_else(|| format!("HTTP {status}"), str::to_owned),
                 body["error"]["code"].as_str().unwrap_or("").to_owned(),
-            ),
+                )
+            }
         }
     }
 
@@ -176,12 +251,16 @@ impl InboxTools {
 }
 
 impl Server {
-    fn post(&self, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
+    fn token(&self) -> io::Result<String> {
         let token = std::fs::read_to_string(&self.token_file)?;
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok(token.to_owned())
+    }
+
+    fn post(&self, token: &str, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
         let body = body.to_string();
         let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -256,6 +335,10 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             key TEXT NOT NULL UNIQUE,
             context TEXT NOT NULL,
             registered_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS grimoire_tool_settings (
+            name TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS grimoire_tool_items (
             id TEXT PRIMARY KEY NOT NULL,
@@ -381,6 +464,31 @@ impl Runs {
         ).map(drop)
     }
 
+    fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
+        self.db().query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [name], |row| row.get(0))
+            .optional()
+    }
+
+    fn keep_setting(&self, name: &str, value: &str) -> rusqlite::Result<()> {
+        self.db().execute(
+            "INSERT INTO grimoire_tool_settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = ?2",
+            params![name, value],
+        ).map(drop)
+    }
+
+    /// How many items wait to reach the server, and since when the oldest has.
+    fn waiting_summary(&self) -> rusqlite::Result<(i64, i64, Option<i64>)> {
+        self.db().query_row(
+            "SELECT COUNT(*) FILTER (WHERE state = 'queued'),
+                    COUNT(*) FILTER (WHERE state = 'withdraw_queued'),
+                    MIN(created_at)
+             FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
     fn forget_item(&self, id: &str) -> rusqlite::Result<()> {
         self.db().execute("DELETE FROM grimoire_tool_items WHERE id = ?1", [id]).map(drop)
     }
@@ -488,7 +596,78 @@ pub(crate) fn register_notice(
 
 /// The routes the plugin calls, behind Core's token.
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/threads/{thread}/grimoire-tools", put(describe_thread))
+    Router::new()
+        .route("/threads/{thread}/grimoire-tools", put(describe_thread))
+        .route("/inbox-tools/wordstation", get(wordstation_status).put(set_wordstation))
+        .route("/inbox-tools/wordstation/token", put(set_wordstation_token))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordstationToken {
+    token: String,
+}
+
+/// Replaces the file Core reads its wordstation token from. Every request reads
+/// the file afresh, so the next one uses the new token. The value is neither
+/// logged nor answered.
+async fn set_wordstation_token(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<WordstationToken>,
+) -> Result<StatusCode, StatusCode> {
+    let token = input.token;
+    if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    blocking(move || {
+        let _sending = state.inbox_tools.lock();
+        let temporary = server.token_file.with_extension(format!("{}.tmp", random_hex(4).map_err(internal)?));
+        let written = std::fs::write(&temporary, format!("{token}\n"))
+            .and_then(|()| std::fs::rename(&temporary, &server.token_file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Ok(StatusCode::NO_CONTENT)
+    }).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordstationAddress {
+    url: String,
+}
+
+/// Where Core sends questions, what waits, and why it waits.
+async fn wordstation_status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
+    blocking(move || {
+        let (queued, withdrawals, since) = state.runs.waiting_summary().map_err(internal)?;
+        let last = *state.inbox_tools.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Json(json!({
+            "configured": state.inbox_tools.configured(),
+            "url": state.inbox_tools.current().map(|server| format!("http://{}", server.address)),
+            "waiting": { "queued": queued, "withdrawals": withdrawals, "since": since },
+            "lastAttempt": last.map(|attempt| json!({ "outcome": attempt.outcome, "at": attempt.at })),
+        })))
+    }).await
+}
+
+/// The plugin's wordstation address becomes Core's, and is kept for when Obsidian is closed.
+async fn set_wordstation(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<WordstationAddress>,
+) -> Result<Json<Value>, StatusCode> {
+    let address = parse_address(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
+    if !state.inbox_tools.configured() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    blocking(move || {
+        let _sending = state.inbox_tools.lock();
+        state.runs.keep_setting(WORDSTATION_ADDRESS, &format!("http://{address}")).map_err(internal)?;
+        state.inbox_tools.set_address(address);
+        Ok(Json(json!({ "url": format!("http://{address}") })))
+    }).await
 }
 
 /// The routes the tool script calls, behind a thread's key instead.
