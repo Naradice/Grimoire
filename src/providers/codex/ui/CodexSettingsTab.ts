@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import { Notice, Setting } from 'obsidian';
 
 import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
+import { renderAutoCompactSetting } from '../../../features/settings/ui/AutoCompactSetting';
 import { renderEnvironmentSettingsSection } from '../../../features/settings/ui/EnvironmentSettingsSection';
 import { renderProviderDisabledNotice } from '../../../features/settings/ui/ProviderDisabledNotice';
 import { t } from '../../../i18n/i18n';
@@ -383,6 +384,8 @@ export const codexSettingsTabRenderer: ProviderSettingsTabRenderer = {
           await context.plugin.saveSettings();
         });
       });
+
+    renderAutoCompactSetting(container, context.plugin, 'codex');
 
     const advancedContainer = context.renderAdvancedSection(container, {
       count: 5,

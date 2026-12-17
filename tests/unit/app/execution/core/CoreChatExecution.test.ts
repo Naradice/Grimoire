@@ -252,6 +252,57 @@ describe('chat over Grimoire Core', () => {
     });
   });
 
+  describe('compacting by itself at a chosen size', () => {
+    const chosen = (tokens: number) => ({ settings: { permissionMode: 'full_access', autoCompactTokens: { claude: tokens } } });
+
+    it('asks the provider to compact at the size a person set', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access', chosen(400_000));
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(core.started[0][1].autoCompactTokens).toBe(400_000);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('leaves the provider its own default when nothing was set', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(core.started[0][1]).not.toHaveProperty('autoCompactTokens');
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('holds Claude to the window it accepts', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access', chosen(20_000));
+
+      await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(core.started[0][1].autoCompactTokens).toBe(100_000);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('draws the meter against that size, since that is where the conversation shrinks', async () => {
+      const core = quickCore({ contextTokens: 200_000, contextWindow: 1_000_000 });
+      const { host, runtime } = await createRuntime(core.client, 'full_access', chosen(400_000));
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks).toContainEqual(expect.objectContaining({
+        type: 'usage',
+        usage: expect.objectContaining({ percentage: 50, contextWindow: 400_000, contextWindowIsAuthoritative: true }),
+      }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
+  });
+
   describe('compacting the conversation', () => {
     it('sends /compact alone, marks the boundary, and replays no history', async () => {
       const core = quickCore();

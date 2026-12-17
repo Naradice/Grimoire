@@ -1138,6 +1138,12 @@
       "desc": "Set context window sizes for your custom models. Leave empty to use the default (200k tokens).",
       "invalid": "Invalid format. Use: 256k, 1m, or exact count (1000-10000000)."
     },
+    "autoCompact": {
+      "name": "Auto-compact size",
+      "desc": "Compact the conversation by itself once its context reaches this size, for chats that run through Grimoire Core. Leave empty for the provider's own default. Use 400k, 1m, or an exact count.",
+      "placeholder": "Provider default",
+      "invalid": "Invalid size. Use: 400k, 1m, or an exact count (1000-10000000)."
+    },
     "customModels": {
       "name": "Custom models",
       "desc": "Append additional model IDs to the Claude Code picker, one per line. Discovered models and configured defaults remain available.",

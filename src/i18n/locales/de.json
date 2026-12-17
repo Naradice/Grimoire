@@ -1138,6 +1138,12 @@
       "desc": "Legen Sie die Kontextfenstergrößen für Ihre benutzerdefinierten Modelle fest. Leer lassen für den Standardwert (200k Token).",
       "invalid": "Ungültiges Format. Verwenden Sie: 256k, 1m oder exakte Anzahl (1000-10000000)."
     },
+    "autoCompact": {
+      "name": "Größe für automatische Komprimierung",
+      "desc": "Komprimiert die Unterhaltung selbst, sobald der Kontext diese Größe erreicht (Chats über Grimoire Core). Leer lassen für den Standard des Anbieters. Verwenden Sie 400k, 1m oder eine genaue Anzahl.",
+      "placeholder": "Standard des Anbieters",
+      "invalid": "Ungültige Größe. Verwenden Sie: 400k, 1m oder eine genaue Anzahl (1000-10000000)."
+    },
     "customModels": {
       "name": "Benutzerdefinierte Modelle",
       "desc": "Zusätzliche Claude-Modell-IDs zur Auswahl hinzufügen, eine pro Zeile. Modellüberschreibungen aus der Umgebung ersetzen die Auswahl weiterhin.",

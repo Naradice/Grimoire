@@ -376,6 +376,7 @@ impl LiveSession for ProviderSession {
                 "permissionMode": request.permission_mode.as_str(),
                 "model": request.model,
                 "reasoning": request.reasoning,
+                "autoCompactTokens": request.auto_compact_tokens,
                 "mcpServers": request.mcp_servers.iter()
                     .map(|server| (server.name.clone(), json!({
                         "type": "stdio", "command": server.command,

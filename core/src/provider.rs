@@ -123,6 +123,9 @@ pub(crate) struct ProviderRunRequest {
     pub model: Option<String>,
     /// A reasoning level for this thread; `None` leaves the CLI's own default.
     pub reasoning: Option<String>,
+    /// Tokens of context at which the CLI compacts the conversation by itself; `None` leaves
+    /// the CLI's own default.
+    pub auto_compact_tokens: Option<u64>,
     /// The project folder this run works in; `None` for the adapter's own.
     pub project: Option<ProjectLaunch>,
 }
@@ -481,6 +484,7 @@ impl ProviderRunRequest {
             mcp_servers: Vec::new(),
             model: None,
             reasoning: None,
+            auto_compact_tokens: None,
             project: None,
         }
     }

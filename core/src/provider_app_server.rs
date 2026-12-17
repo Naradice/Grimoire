@@ -320,6 +320,9 @@ pub(crate) fn codex_thread_request(
             .collect();
         params["config"] = json!({ "mcp_servers": servers });
     }
+    if let Some(tokens) = request.auto_compact_tokens {
+        params["config"]["model_auto_compact_token_limit"] = json!(tokens);
+    }
     // The root's own instructions are still found from a folder below it.
     if let Some(marker) = request.project.as_ref().and_then(|project| project.root_marker.as_deref()) {
         params["config"]["project_root_markers"] = json!([marker]);
@@ -945,6 +948,19 @@ mod tests {
         let (_, params) = codex_thread_request(&request, Some(Path::new("vault")));
         assert_eq!(params["cwd"], json!(folder));
         assert_eq!(params["config"]["project_root_markers"], json!([".obsidian"]));
+    }
+
+    #[test]
+    fn codex_compacts_a_thread_at_the_size_a_person_chose() {
+        let chosen = ProviderRunRequest {
+            auto_compact_tokens: Some(400_000), ..ProviderRunRequest::full_access()
+        };
+        let (_, params) = codex_thread_request(&chosen, None);
+        assert_eq!(params["config"]["model_auto_compact_token_limit"], json!(400_000));
+
+        // Left alone, the CLI keeps its own limit.
+        let (_, params) = codex_thread_request(&ProviderRunRequest::full_access(), None);
+        assert!(params["config"].get("model_auto_compact_token_limit").is_none());
     }
 
     #[test]

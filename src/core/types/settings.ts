@@ -233,6 +233,8 @@ export interface GrimoireSettings {
   sharedEnvironmentVariables: string;
   envSnippets: EnvSnippet[];
   customContextLimits: Record<string, number>;
+  /** Per provider: tokens of context at which Grimoire Core's CLI compacts the conversation itself. */
+  autoCompactTokens: Record<string, number>;
   customModelAliases: Record<string, string>;
 
   // UI settings

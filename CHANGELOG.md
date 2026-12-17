@@ -11,6 +11,7 @@ User-facing changes by release.
 ### Added
 
 - Chats run by Grimoire Core show how full the context is, as a local chat does. Claude and Codex report it after each call; the figure is the prompt the last call carried, against the model's window (Claude names its own window when it knows it). Antigravity reports nothing yet.
+- Claude and Codex settings have an "Auto-compact size": the context size at which the provider compacts a conversation run by Grimoire Core by itself (for example `400k`). Left empty, each provider keeps its own default. The context meter counts against that size, since that is where the conversation shrinks. Claude accepts 100k to 1m. Antigravity has no setting.
 
 - `/compact` now works in chats run by Grimoire Core. Core sends the bare command to Claude, or asks Codex to compact the thread, instead of sending it to the model as a message with your current note and search results appended; a chat Core has no session for yet says so rather than spending a turn on it. The chat marks where the conversation was compacted. Antigravity has no compaction.
 

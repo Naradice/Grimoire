@@ -192,6 +192,19 @@ describe('next dev Claude worker', () => {
     await worker.close();
   });
 
+  it('tells Claude when to compact by itself, within the window it accepts', async () => {
+    const ask = async (autoCompactTokens: number) => {
+      const worker = startWorker();
+      worker.send({ type: 'turn', turnId: 'r1', prompt: 'options', permissionMode: 'workspace_write', autoCompactTokens });
+      const reported = JSON.parse(said(await worker.until('turn_complete'))[0] as string);
+      await worker.close();
+      return reported.settings;
+    };
+    expect(await ask(400_000)).toEqual({ autoCompactWindow: 400_000 });
+    expect(await ask(20_000)).toEqual({ autoCompactWindow: 100_000 });
+    expect(await ask(5_000_000)).toEqual({ autoCompactWindow: 1_000_000 });
+  });
+
   it('runs tools without asking Core only under full access', async () => {
     const unasked = startWorker();
     unasked.turn('r1', 'tool');

@@ -34,6 +34,7 @@ import {
   type CoreMcpServer,
   type CorePermissionMode,
 } from '@/core/next/CoreHttpClient';
+import { getAutoCompactTokens } from '@/core/providers/autoCompact';
 import type { ProviderRuntimePorts } from '@/core/providers/ProviderModule';
 import { ProviderSettingsCoordinator } from '@/core/providers/ProviderSettingsCoordinator';
 import {
@@ -379,6 +380,7 @@ export class CoreChatExecution {
         permissionMode: turn.permissionMode,
         mcpServers: [],
         model: turn.model,
+        ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
         compact: true,
         ...(project ? { project } : {}),
       };
@@ -410,6 +412,7 @@ export class CoreChatExecution {
       mcpServers,
       model: turn.model,
       ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+      ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
       ...(project ? { project } : {}),
     };
   }
@@ -517,6 +520,7 @@ export class CoreChatExecution {
           permissionMode: corePermissionMode(plugin, providerId),
           model: coreModel(plugin, providerId, queryOptions?.model),
           reasoning: queryOptions?.reasoning,
+          autoCompactTokens: getAutoCompactTokens(plugin.settings, providerId),
           mentions: turn.mcpMentions,
           capabilities: toolCapabilities(adapter),
           scopeKey: conversation?.id ?? tabId,
@@ -567,7 +571,10 @@ export class CoreChatExecution {
         }
         if (item?.type === 'context-compacted') return [{ type: 'context_compacted' }];
         if (item?.type === 'context-usage') {
-          const usage = contextUsageInfo(providerId, lastModel, (item as { usage?: CoreContextUsage }).usage);
+          const usage = contextUsageInfo(
+            providerId, lastModel, (item as { usage?: CoreContextUsage }).usage,
+            getAutoCompactTokens(plugin.settings, providerId),
+          );
           return usage ? [{ type: 'usage', usage, ...(sessionId ? { sessionId } : {}) }] : [];
         }
         return [];
@@ -600,6 +607,8 @@ interface PendingTurn {
   readonly permissionMode: CorePermissionMode;
   readonly model: string | undefined;
   readonly reasoning: string | undefined;
+  /** Where the provider compacts by itself; `undefined` leaves the CLI's own default. */
+  readonly autoCompactTokens: number | undefined;
   readonly mentions: Set<string>;
   readonly capabilities: GrimoireToolCapabilities | undefined;
   readonly scopeKey: string;
@@ -621,19 +630,23 @@ function contextUsageInfo(
   providerId: ProviderId,
   model: string | undefined,
   usage: CoreContextUsage | undefined,
+  compactAt?: number,
 ): UsageInfo | undefined {
   if (!usage || !(usage.contextTokens > 0)) return undefined;
   const reported = usage.contextWindow && usage.contextWindow > 0 ? usage.contextWindow : undefined;
   // Claude names its model by alias, which the plugin already knows the window of.
-  const contextWindow = reported ?? (providerId === 'claude' ? getContextWindowSize(model ?? 'sonnet') : 0);
-  if (!(contextWindow > 0)) return undefined;
+  const known = reported ?? (providerId === 'claude' ? getContextWindowSize(model ?? 'sonnet') : 0);
+  if (!(known > 0)) return undefined;
+  // The conversation is compacted at the size a person chose, so that is what "full" means.
+  const chosen = compactAt !== undefined && compactAt < known;
+  const contextWindow = chosen ? compactAt : known;
   return {
     ...(model ? { model } : {}),
     inputTokens: usage.inputTokens ?? usage.contextTokens,
     cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
     cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
     contextWindow,
-    ...(reported ? { contextWindowIsAuthoritative: true } : {}),
+    ...(reported || chosen ? { contextWindowIsAuthoritative: true } : {}),
     contextTokens: usage.contextTokens,
     percentage: Math.min(100, Math.max(0, Math.round((usage.contextTokens / contextWindow) * 100))),
   };
