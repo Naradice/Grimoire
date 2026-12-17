@@ -897,6 +897,9 @@ function buildPrompt(request: ChatTurnRequest): string {
 }
 
 function withHistory(prompt: string, history?: ChatMessage[]): string {
+  // The provider only reads a command or skill at the very start of a prompt; anything put in
+  // front of it would turn it into text.
+  if (prompt.startsWith('/')) return prompt;
   const earlier = (history ?? [])
     .filter(message => !message.isRebuiltContext && message.content.trim())
     .slice(-HISTORY_WINDOW)

@@ -443,6 +443,27 @@ describe('chat over Grimoire Core', () => {
     });
   });
 
+  describe('choosing a command or skill', () => {
+    it('sends it first in the prompt, so the provider expands it, with the context after it', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      await collect(runtime.query(runtime.prepareTurn({ text: '/hi there', currentNotePath: 'Note.md' })));
+      expect(core.started[0][1].prompt.startsWith('/hi there')).toBe(true);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('does not put the earlier conversation in front of it when Core starts a new session', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      const history = [{ id: 'm1', role: 'user' as const, content: 'earlier', timestamp: 1 }];
+      await collect(runtime.query(runtime.prepareTurn({ text: '/hi there' }), history));
+      expect(core.started[0][1].prompt).toBe('/hi there');
+      await runtime.cleanup();
+      await host.dispose();
+    });
+  });
+
   describe('compacting the conversation', () => {
     it('sends /compact alone, marks the boundary, and replays no history', async () => {
       const core = quickCore();

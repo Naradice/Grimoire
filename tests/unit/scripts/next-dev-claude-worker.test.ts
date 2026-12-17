@@ -32,6 +32,8 @@ const FAKE_SDK = dataUrl(`
             ? { image: block.source.media_type, base64: block.source.data } : block)), mine);
         } else if (said === 'options') {
           text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs }), mine);
+        } else if (said === 'sources') {
+          text(JSON.stringify({ sources: options.settingSources, strict: options.strictMcpConfig, append: options.systemPrompt.append, tools: options.tools }), mine);
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
@@ -142,8 +144,10 @@ type Frame = Record<string, unknown>;
 
 const children = new Set<ReturnType<typeof spawn>>();
 
-function startWorker() {
-  const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude'], { stdio: 'pipe' });
+function startWorker(extra: Record<string, string> = {}) {
+  const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude'], {
+    stdio: 'pipe', env: { ...process.env, ...extra },
+  });
   children.add(child);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -266,6 +270,37 @@ describe('next dev Claude worker', () => {
     const frame = (await worker.until('worker_error')).pop() as Frame;
     expect(frame.message).toBe('An image of this turn could not be read.');
     expect(String(frame.message)).not.toContain('secret');
+  });
+
+  describe("the vault's commands, skills and agents", () => {
+    const sourcesOf = async (permissionMode: string, extra: Record<string, string> = {}) => {
+      const worker = startWorker(extra);
+      worker.send({ type: 'turn', turnId: 'r1', prompt: 'sources', permissionMode });
+      const reported = JSON.parse(said(await worker.until('turn_complete'))[0] as string);
+      await worker.close();
+      return reported;
+    };
+
+    it('loads only the project source, so Claude expands them and no user setting answers for Core', async () => {
+      for (const mode of ['read_only', 'approval_required', 'workspace_write', 'full_access']) {
+        const reported = await sourcesOf(mode);
+        expect(reported.sources).toEqual(['project']);
+        // The MCP servers are still only the ones Core hands over.
+        expect(reported.strict).toBe(true);
+      }
+    });
+
+    it('keeps read-only to the tools it is limited to', async () => {
+      expect((await sourcesOf('read_only')).tools).toEqual(['Read', 'Glob', 'Grep', 'AskUserQuestion']);
+    });
+
+    it('can be switched off', async () => {
+      expect((await sourcesOf('full_access', { GRIMOIRE_CLAUDE_PROJECT_SETTINGS: '0' })).sources).toEqual([]);
+    });
+
+    it('does not add the instructions Claude reads itself', async () => {
+      expect((await sourcesOf('full_access')).append).toBe('');
+    });
   });
 
   it('tells Claude when to compact by itself, within the window it accepts', async () => {

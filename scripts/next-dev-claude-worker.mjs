@@ -110,6 +110,11 @@ function instructionsFor(vaultRoot, folder) {
   return roots.map(projectInstructions).filter(Boolean).join('\n\n');
 }
 
+// The vault's instructions when the turn runs in another folder; Claude reads the folder's own.
+function vaultOnlyInstructions(vaultRoot, folder) {
+  return vaultRoot && path.resolve(vaultRoot) !== path.resolve(folder) ? projectInstructions(vaultRoot) : '';
+}
+
 const liveTasks = () => [...tasks.keys()];
 
 function reportEnded(id) {
@@ -378,6 +383,22 @@ function ownSettings() {
   return process.env.GRIMOIRE_CLAUDE_USER_SETTINGS === '1' && permissionMode !== 'read_only';
 }
 
+// What the vault itself offers: its commands, skills and agents (`.claude/commands`,
+// `.claude/skills`, `.claude/agents`) and its CLAUDE.md. Claude reads all of them from the
+// project settings source, which also brings that folder's permission `allow` rules and hooks:
+// the vault's own, written there by the person (Grimoire's "Always allow" saves them), and what
+// the local Claude runs with too. The vault's deny and ask rules still arrive through the
+// `settings` of the turn, which no loaded file can outrank. `.mcp.json` stays unread, since
+// the MCP config is strict. Set GRIMOIRE_CLAUDE_PROJECT_SETTINGS=0 to run without all of this.
+function vaultSettings() {
+  return !ownSettings() && process.env.GRIMOIRE_CLAUDE_PROJECT_SETTINGS !== '0';
+}
+
+function settingSources() {
+  if (ownSettings()) return ['user', 'project', 'local'];
+  return vaultSettings() ? ['project'] : [];
+}
+
 // The vault's "Enable Chrome extension" setting. Claude only offers the browser to an
 // SDK session started with --chrome; its own "enabled by default" choice is not read.
 function chromeEnabled(vaultRoot) {
@@ -417,13 +438,16 @@ function start(turn) {
       model: turn.model ?? undefined,
       effort: turn.reasoning ?? undefined,
       includePartialMessages: true,
-      settingSources: ownSettings() ? ['user', 'project', 'local'] : [],
-      // Loaded settings bring CLAUDE.md with them.
+      settingSources: settingSources(),
+      // Loaded settings bring the working folder's CLAUDE.md with them, so only the vault's
+      // own (when the turn runs below it) or, with nothing loaded, both are added by hand.
       systemPrompt: ownSettings()
         ? { type: 'preset', preset: 'claude_code' }
         : {
           type: 'preset', preset: 'claude_code',
-          append: instructionsFor(turn.vaultRoot, process.cwd()),
+          append: vaultSettings()
+            ? vaultOnlyInstructions(turn.vaultRoot, process.cwd())
+            : instructionsFor(turn.vaultRoot, process.cwd()),
         },
       tools: permissionMode === 'read_only'
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
