@@ -15,7 +15,7 @@ export type CoreRunStatus =
   | 'cancelled'
   | 'failed';
 
-export type CorePermissionMode = 'read_only' | 'workspace_write' | 'approval_required' | 'full_access';
+export type CorePermissionMode = 'plan' | 'read_only' | 'workspace_write' | 'approval_required' | 'full_access';
 
 export type CoreProtocolFamily = 'acp' | 'sdk_stream' | 'app_server' | 'cli_ndjson';
 
@@ -212,7 +212,8 @@ export interface CoreInboxQuestion {
   status: string;
   /** Set on questions a live provider session asked. */
   runId?: string;
-  kind?: 'approval' | 'question';
+  /** `plan`: the question is a plan to approve, and the answer is `approved:<mode>` or `feedback:<words>`. */
+  kind?: 'approval' | 'question' | 'plan';
   options?: { id: string; label: string }[];
   delivery?: 'delivered' | 'undeliverable';
 }

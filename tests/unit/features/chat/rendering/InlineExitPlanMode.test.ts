@@ -116,6 +116,18 @@ describe('InlineExitPlanMode', () => {
     expect(resolve).toHaveBeenCalledWith({ type: 'approve' });
   });
 
+  it('shows a plan that arrives with its text, with no file to read', () => {
+    const container = createMockEl();
+    const widget = new InlineExitPlanMode(
+      container, { plan: '# Plan\n1. Do it' }, jest.fn(), undefined, undefined, '/.claude/plans/',
+    );
+
+    widget.render();
+
+    expect(container.querySelector('.grimoire-plan-content-text')?.textContent).toBe('# Plan\n1. Do it');
+    expect(container.querySelector('.grimoire-plan-read-error')).toBeNull();
+  });
+
   it('rejects plan file paths outside .claude/plans/', () => {
     const container = createMockEl();
     const resolve = jest.fn();

@@ -294,7 +294,7 @@ pub(crate) fn codex_thread_request(
     cwd: Option<&Path>,
 ) -> (&'static str, Value) {
     let (sandbox, approval_policy) = match request.permission_mode {
-        PermissionMode::ReadOnly => ("read-only", "never"),
+        PermissionMode::Plan | PermissionMode::ReadOnly => ("read-only", "never"),
         PermissionMode::WorkspaceWrite => ("workspace-write", "on-request"),
         PermissionMode::ApprovalRequired => ("workspace-write", "untrusted"),
         PermissionMode::FullAccess => ("danger-full-access", "never"),

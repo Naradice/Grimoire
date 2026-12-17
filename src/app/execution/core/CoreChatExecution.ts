@@ -242,7 +242,11 @@ export class CoreChatExecution {
    */
   follow(conversationId: string, hooks: CoreFollowerHooks): () => void {
     const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
-    const presenter = new CoreInteractionPresenter(this.backend, () => hooks.callbacks());
+    const presenter = new CoreInteractionPresenter(
+      this.backend,
+      () => hooks.callbacks(),
+      () => corePermissionMode(this.options.plugin, this.options.providerId),
+    );
     const releaseSettled = this.backend.onSettled(ref => presenter.dismiss(ref));
     const saved = new Set<string>();
     const asked = new Map<string, string>();
@@ -518,7 +522,8 @@ export class CoreChatExecution {
     let lastContextWindow: number | undefined;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
     const presenter = new CoreInteractionPresenter(this.backend,
-      () => (adapter?.interactionCallbacks() ?? {}));
+      () => (adapter?.interactionCallbacks() ?? {}),
+      () => corePermissionMode(plugin, providerId));
     const releaseSettled = this.backend.onSettled(ref => presenter.dismiss(ref));
     // A session id minted by a local provider process means nothing to Core.
     const storedSessionId = () => (conversation?.providerState?.grimoireCore === true
@@ -842,6 +847,8 @@ class CoreInteractionPresenter implements ExecutionInteractionPresenter {
   constructor(
     private readonly backend: CoreExecutionBackend,
     private readonly callbacks: () => Readonly<ExecutionInteractionCallbacks>,
+    /** The mode the chat is in now, which an approved plan carries on in. */
+    private readonly continuingMode: () => CorePermissionMode,
   ) {}
 
   async present(request: InteractionRequest) {
@@ -851,6 +858,19 @@ class CoreInteractionPresenter implements ExecutionInteractionPresenter {
     const abort = new AbortController();
     this.open.set(request.presentationRef, abort);
     try {
+      if (question.kind === 'plan') {
+        // Left open when the chat cannot show it: it can still be answered in the Core workspace.
+        const decide = this.callbacks().planDecision;
+        if (!decide) return null;
+        const decision = await decide({ plan: question.question }, abort.signal);
+        if (!decision || abort.signal.aborted) return null;
+        // The chat has left plan mode by now, and the mode it is in is the one to work in.
+        const mode = this.continuingMode();
+        const text = decision.type === 'approve'
+          ? `approved:${mode === 'plan' ? 'approval_required' : mode}`
+          : `feedback:${decision.text}`;
+        return { responseId: 'answered', payload: text };
+      }
       if (question.kind === 'approval') {
         const approval = this.callbacks().approval;
         // Left open: it can still be answered in the Core workspace.
@@ -902,7 +922,8 @@ function corePermissionMode(plugin: GrimoirePlugin, providerId: ProviderId): Cor
   const mode = ProviderSettingsCoordinator
     .getProviderSettingsSnapshot(plugin.settings, providerId)
     .permissionMode;
-  if (mode === 'plan') return 'read_only';
+  // Only Claude can plan and then be approved; the others stay read-only while planning.
+  if (mode === 'plan') return providerId === 'claude' ? 'plan' : 'read_only';
   // Auto-approve means what it does locally: nothing is confirmed.
   return mode === 'full_access' ? 'full_access' : 'approval_required';
 }

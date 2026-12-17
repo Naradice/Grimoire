@@ -11,7 +11,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 const send = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
 
 const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
-const SDK_MODES = { read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default', full_access: 'default' };
+const SDK_MODES = { plan: 'plan', read_only: 'default', workspace_write: 'acceptEdits', approval_required: 'default', full_access: 'default' };
 // Put between what Claude says before a tool and after it. Core keeps a turn's prose as one
 // string, and the plugin takes what follows the last of these as the reply.
 const MESSAGE_BREAK = '\n\n\u001e\n\n';
@@ -66,7 +66,31 @@ function askCore(frame) {
   return reply;
 }
 
+// Claude is done planning. The plan is the person's to approve, and what they say comes back as
+// the answer: the mode to carry on in, the words the plan was sent back with, or neither.
+async function decidePlan(toolInput) {
+  const decision = await askCore({
+    type: 'ask_plan',
+    plan: typeof toolInput.plan === 'string' ? toolInput.plan : '',
+    ...(typeof toolInput.planFilePath === 'string' ? { planFilePath: toolInput.planFilePath } : {}),
+  });
+  if (decision.allow) {
+    // Planning is over, so the mode must be one that can act; Core names it.
+    const next = Object.hasOwn(SDK_MODES, decision.mode) && decision.mode !== 'plan' ? decision.mode : 'approval_required';
+    permissionMode = next;
+    return {
+      behavior: 'allow', updatedInput: toolInput,
+      updatedPermissions: [{ type: 'setMode', mode: SDK_MODES[next], destination: 'session' }],
+    };
+  }
+  if (typeof decision.feedback === 'string' && decision.feedback.trim()) {
+    return { behavior: 'deny', message: decision.feedback, interrupt: false };
+  }
+  return { behavior: 'deny', message: 'The user cancelled the plan.', interrupt: true };
+}
+
 async function decide(toolName, toolInput) {
+  if (toolName === 'ExitPlanMode' && permissionMode === 'plan') return decidePlan(toolInput);
   if (toolName === 'AskUserQuestion') {
     const decision = await askCore({
       type: 'ask_user',
@@ -82,7 +106,7 @@ async function decide(toolName, toolInput) {
   if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
   // Grimoire's own tools only talk to the person and the plugin, which asks for itself.
   if (toolName.startsWith('mcp__grimoire__')) return { behavior: 'allow', updatedInput: toolInput };
-  if (permissionMode !== 'read_only') {
+  if (permissionMode !== 'read_only' && permissionMode !== 'plan') {
     const decision = await askCore({ type: 'can_use_tool', toolName, input: toolInput });
     if (decision.allow) return { behavior: 'allow', updatedInput: toolInput };
   }
@@ -475,6 +499,11 @@ async function onFrame(frame) {
     person = { turnId: frame.turnId, prompt: turnContent(frame), uuid: randomUUID(), pushed: false, cancelled: false };
     sessionId ??= frame.resumeSessionId ?? undefined;
     if (!sdk) start(frame);
+    else if (frame.permissionMode !== permissionMode) {
+      // The person can enter or leave plan mode between turns, in a session that stays open.
+      permissionMode = frame.permissionMode;
+      await sdk.setPermissionMode(SDK_MODES[permissionMode]);
+    }
     handOver();
   } else if (frame.type === 'tool_decision') {
     decisions.get(frame.requestId)?.(frame);
