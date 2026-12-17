@@ -420,12 +420,14 @@ export class CoreChatExecution {
     } else {
       offered = [];
     }
-    if (offered.length) {
-      prompt += `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
-        + `${offered.join(', ')}.`;
-    }
+    const toolNote = offered.length
+      ? `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
+        + `${offered.join(', ')}.`
+      : '';
+    prompt += toolNote;
     return {
       prompt,
+      ...(turn.replayPrompt ? { replayPrompt: turn.replayPrompt + toolNote } : {}),
       permissionMode: turn.permissionMode,
       mcpServers,
       model: turn.model,
@@ -513,6 +515,7 @@ export class CoreChatExecution {
     const taskPlan = createClaudeTaskPlanState();
     /** The model the last turn asked for, which names the window when the provider does not. */
     let lastModel: string | undefined;
+    let lastContextWindow: number | undefined;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
     const presenter = new CoreInteractionPresenter(this.backend,
       () => (adapter?.interactionCallbacks() ?? {}));
@@ -559,6 +562,7 @@ export class CoreChatExecution {
           prompt: turn.isCompact || ports.currentSessionId()
             ? turn.prompt
             : withHistory(turn.prompt, history),
+          replayPrompt: replayPromptFor(turn, ports.currentSessionId(), history),
           permissionMode: corePermissionMode(plugin, providerId),
           model: coreModel(plugin, providerId, queryOptions?.model),
           reasoning: queryOptions?.reasoning,
@@ -617,7 +621,30 @@ export class CoreChatExecution {
         if (item?.type === 'core-session' && typeof item.sessionId === 'string') {
           sessionId = item.sessionId;
         }
-        if (item?.type === 'context-compacted') return [{ type: 'context_compacted' }];
+        if (item?.type === 'session-replayed') {
+          return [{ type: 'notice', content: t('chat.ui.coreResume.replayed'), level: 'info' }];
+        }
+        if (item?.type === 'context-compacted') {
+          // The provider does not say how small the conversation became, so the meter is
+          // emptied rather than left at the size from before; the next turn reports the real one.
+          const emptied: StreamChunk[] = lastContextWindow
+            ? [{
+              type: 'usage',
+              usage: {
+                ...(lastModel ? { model: lastModel } : {}),
+                inputTokens: 0,
+                cacheCreationInputTokens: 0,
+                cacheReadInputTokens: 0,
+                contextWindow: lastContextWindow,
+                contextWindowIsAuthoritative: true,
+                contextTokens: 0,
+                percentage: 0,
+              },
+              ...(sessionId ? { sessionId } : {}),
+            }]
+            : [];
+          return [{ type: 'context_compacted' }, ...emptied];
+        }
         if (item?.type === 'activity') {
           return activityChunks((item as { event?: CoreRunEvent['payload'] }).event, taskPlan);
         }
@@ -626,6 +653,7 @@ export class CoreChatExecution {
             providerId, lastModel, (item as { usage?: CoreContextUsage }).usage,
             getAutoCompactTokens(plugin.settings, providerId),
           );
+          if (usage) lastContextWindow = usage.contextWindow;
           return usage ? [{ type: 'usage', usage, ...(sessionId ? { sessionId } : {}) }] : [];
         }
         return [];
@@ -655,6 +683,8 @@ class ImagesUnavailableError extends Error {}
 
 interface PendingTurn {
   readonly prompt: string;
+  /** The turn with the earlier conversation in front, for when the resumed session is gone. */
+  readonly replayPrompt?: string;
   /** `/compact`: Core's provider compacts the session it resumes, and nothing else rides along. */
   readonly compact: boolean;
   readonly permissionMode: CorePermissionMode;
@@ -906,6 +936,18 @@ function withHistory(prompt: string, history?: ChatMessage[]): string {
     .map(message => `${message.role === 'assistant' ? 'Assistant' : 'User'}: ${message.content.trim()}`)
     .join('\n\n');
   return earlier ? `${earlier}\n\nUser: ${prompt}` : prompt;
+}
+
+/** The turn as a new session needs it, for a session that is resumed and may be gone. */
+function replayPromptFor(
+  turn: PreparedChatTurn,
+  resumedSession: string | null,
+  history?: ChatMessage[],
+): string | undefined {
+  if (turn.isCompact || !resumedSession) return undefined;
+  const replay = withHistory(turn.prompt, history);
+  // Without earlier messages to put in front, a new session would answer without its past.
+  return replay === turn.prompt ? undefined : replay;
 }
 
 function opaqueId(prefix: string): string {

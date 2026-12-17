@@ -6,6 +6,7 @@ User-facing changes by release.
 
 ### Changed
 
+- In a chat run by Grimoire Core, the context meter empties after `/compact` instead of keeping the size from before it, and the next message shows the real one. If the provider has lost the session a chat was resuming, the message is sent again in a new session with the recent messages in front of it, and the chat says so, instead of ending in an error.
 - Obsidian no longer waits for Grimoire to finish starting before it shows your files; the chat view says it is starting until then. Long chats appear from their newest messages first, and startup no longer reads finished run records again.
 
 ### Added

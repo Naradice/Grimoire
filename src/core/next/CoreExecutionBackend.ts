@@ -24,6 +24,7 @@ import {
   type CoreMcpServer,
   type CorePermissionMode,
   type CoreRunProject,
+  type CoreStartRunInput,
 } from './CoreHttpClient';
 
 /** What one chat turn asks Core to run. Resolved from the opaque request reference. */
@@ -40,7 +41,15 @@ export interface CoreTurn {
   readonly images?: { file: string }[];
   /** The prompt is `/compact`: the run ends in a compacted conversation, not an answer. */
   readonly compact?: boolean;
+  /**
+   * The prompt with the earlier conversation in front of it, for a session the provider no
+   * longer has. Left out when there is nothing to put in front.
+   */
+  readonly replayPrompt?: string;
 }
+
+/** What a provider says when the session it was asked to resume is gone. */
+const SESSION_LOST = /no conversation found|no rollout found|session .*(not found|does not exist)/i;
 
 export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
@@ -241,6 +250,8 @@ class CoreRun implements ExecutionRun {
   private finished = false;
   private compacting = false;
   private reportedContext = -1;
+  /** How to start the turn again in a new session, while the one it resumed may yet prove gone. */
+  private replay: { input: CoreStartRunInput; prompt: string } | undefined;
   /** The last event of the run's activity this watcher has passed on. */
   private lastEventSeq = 0;
   private readonly opened = new Map<string, InteractionId>();
@@ -331,6 +342,9 @@ class CoreRun implements ExecutionRun {
         ...(turn.project ? { project: turn.project } : {}),
         ...(turn.images?.length ? { images: turn.images } : {}),
       };
+      if (turn.replayPrompt && input.resumeSessionId) {
+        this.replay = { input, prompt: turn.replayPrompt };
+      }
       for (;;) {
         try {
           coreRunId = (await client.startRun(threadId, input)).run.id;
@@ -400,7 +414,12 @@ class CoreRun implements ExecutionRun {
           written = output.length;
         }
         if (state.status === 'completed') {
-          if (this.compacting) this.emit({ kind: 'provider-content', payload: { type: 'context-compacted' } });
+          if (this.compacting) {
+            // The size left after compaction is not reported, so the next turn must be
+            // allowed to report even a size equal to the one before it.
+            this.reportedContext = -1;
+            this.emit({ kind: 'provider-content', payload: { type: 'context-compacted' } });
+          }
           this.emit({
             kind: 'result',
             result: { resultId: `core-result-${coreRunId}`.slice(0, 128), storage: 'projection' },
@@ -408,6 +427,14 @@ class CoreRun implements ExecutionRun {
           this.finish('succeeded', 'completed');
         } else if (state.status === 'failed') {
           const message = state.run.errorMessage?.trim();
+          // Nothing was said or done yet, so the turn can begin again without losing anything.
+          if (message && SESSION_LOST.test(message) && written === 0 && this.lastEventSeq === 0) {
+            const replayed = await this.replayInNewSession(client);
+            if (replayed) {
+              await this.watch(client, replayed);
+              return;
+            }
+          }
           if (message) this.options.failed?.(this.session.threadId, message);
           this.finish('failed', 'provider-failure');
         } else if (state.status === 'cancelled') {
@@ -421,6 +448,31 @@ class CoreRun implements ExecutionRun {
         if (++failures >= MAX_POLL_FAILURES) this.finish('indeterminate', 'effects-unknown');
       }
       if (!this.finished) await this.options.delay(this.options.pollMs ?? 150);
+    }
+  }
+
+  /** Starts the turn again without the session the provider lost; its id, or nothing if refused. */
+  private async replayInNewSession(client: CoreBackendClient): Promise<string | undefined> {
+    const replay = this.replay;
+    this.replay = undefined;
+    if (!replay || this.cancelRequested) return undefined;
+    try {
+      const { resumeSessionId: _lost, ...input } = replay.input;
+      const run = await client.startRun(this.session.threadId, {
+        ...input,
+        operationId: `${replay.input.operationId}-replay`,
+        prompt: replay.prompt,
+      });
+      this.session.nativeSessionRef = undefined;
+      this.coreRunId = run.run.id;
+      this.lastEventSeq = 0;
+      this.reportedContext = -1;
+      this.options.ledger?.started(this.session.threadId, run.run.id);
+      this.emit({ kind: 'provider-content', payload: { type: 'session-replayed' } });
+      return run.run.id;
+    } catch {
+      // The first failure is the one to report.
+      return undefined;
     }
   }
 

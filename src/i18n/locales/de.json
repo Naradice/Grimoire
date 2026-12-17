@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "Es gibt noch nichts zu komprimieren: Für diesen Chat existiert keine Sitzung in Grimoire Core. Senden Sie zuerst eine Nachricht."
       },
+      "coreResume": {
+        "replayed": "Die frühere Sitzung ließ sich nicht fortsetzen. Der Chat läuft in einer neuen weiter, der die letzten Nachrichten erneut übergeben werden."
+      },
       "coreTasks": {
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",

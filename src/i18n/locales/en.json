@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "There is nothing to compact yet: Grimoire Core has no session for this chat. Send a message first."
       },
+      "coreResume": {
+        "replayed": "The earlier session could not be resumed, so this chat continues in a new one, with the recent messages repeated to it."
+      },
       "coreTasks": {
         "running": "Background tasks running: {count}",
         "stop": "Stop",

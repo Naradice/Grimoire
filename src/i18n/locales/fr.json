@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "Rien à compacter pour l’instant : ce chat n’a pas de session dans Grimoire Core. Envoyez d’abord un message."
       },
+      "coreResume": {
+        "replayed": "La session précédente n’a pas pu être reprise : ce chat continue dans une nouvelle session, à laquelle les derniers messages sont renvoyés."
+      },
       "coreTasks": {
         "running": "Tâches en arrière-plan en cours : {count}",
         "stop": "Arrêter",

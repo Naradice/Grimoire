@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "尚無可壓縮的內容：此聊天在 Grimoire Core 中還沒有工作階段。請先傳送一則訊息。"
       },
+      "coreResume": {
+        "replayed": "無法恢復先前的工作階段，因此此聊天將在新的工作階段中繼續，並重新傳送最近的訊息。"
+      },
       "coreTasks": {
         "running": "執行中的背景工作：{count}",
         "stop": "停止",

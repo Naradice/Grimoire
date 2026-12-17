@@ -464,6 +464,55 @@ describe('chat over Grimoire Core', () => {
     });
   });
 
+  describe('a session the provider no longer has', () => {
+    const lostSecondRun = () => {
+      const core = quickCore();
+      const getRun = core.client.getRun;
+      core.client.getRun = (async (id: string, ...rest: never[]) => {
+        const state = await getRun(id, ...rest);
+        return id === 'core-run-2'
+          ? { ...state, status: 'failed', run: { ...state.run, errorMessage: 'No conversation found with session ID: native-1' } }
+          : state;
+      }) as never;
+      return core;
+    };
+    const earlier = [
+      { id: 'm1', role: 'user' as const, content: 'first question', timestamp: 1 },
+      { id: 'm2', role: 'assistant' as const, content: 'first answer', timestamp: 2 },
+    ];
+
+    it('starts the turn again in a new session with the earlier messages in front', async () => {
+      const core = lostSecondRun();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      await collect(runtime.query(runtime.prepareTurn({ text: 'first question' })));
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'and then?' }), earlier));
+
+      expect(core.started).toHaveLength(3);
+      expect(core.started[1][1].resumeSessionId).toBe('native-1');
+      expect(core.started[2][1]).not.toHaveProperty('resumeSessionId');
+      expect(core.started[2][1].prompt).toContain('first answer');
+      expect(core.started[2][1].prompt).toContain('and then?');
+      expect(core.started[2][1].operationId).not.toBe(core.started[1][1].operationId);
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'notice' }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('reports the failure when there is no earlier conversation to put in front', async () => {
+      const core = lostSecondRun();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      await collect(runtime.query(runtime.prepareTurn({ text: 'first' })));
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' }), []));
+
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'error' }));
+      expect(core.started).toHaveLength(2);
+      await runtime.cleanup();
+      await host.dispose();
+    });
+  });
+
   describe('compacting the conversation', () => {
     it('sends /compact alone, marks the boundary, and replays no history', async () => {
       const core = quickCore();
@@ -482,6 +531,24 @@ describe('chat over Grimoire Core', () => {
       expect(core.started[1][1].prompt).toBe('/compact');
       expect(core.started[1][1].resumeSessionId).toBe('native-1');
       expect(chunks).toContainEqual({ type: 'context_compacted' });
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('empties the meter, since the size left after compacting is not reported', async () => {
+      const core = quickCore({ contextTokens: 300_000, contextWindow: 1_000_000 });
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      await collect(runtime.query(runtime.prepareTurn({ text: 'first' })));
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: '/compact' })));
+
+      const last = [...chunks].reverse().find(chunk => chunk.type === 'usage');
+      expect(last).toEqual(expect.objectContaining({
+        type: 'usage',
+        usage: expect.objectContaining({ contextTokens: 0, percentage: 0, contextWindow: 1_000_000 }),
+      }));
+      expect(chunks.findIndex(chunk => chunk.type === 'context_compacted'))
+        .toBeLessThan(chunks.indexOf(last!));
       await runtime.cleanup();
       await host.dispose();
     });

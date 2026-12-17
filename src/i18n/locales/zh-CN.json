@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "暂无可压缩的内容：此聊天在 Grimoire Core 中还没有会话。请先发送一条消息。"
       },
+      "coreResume": {
+        "replayed": "无法恢复之前的会话，因此此聊天将在新会话中继续，并重新发送最近的消息。"
+      },
       "coreTasks": {
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",

@@ -246,6 +246,9 @@
       "coreCompact": {
         "nothingToCompact": "まだ圧縮できません。このチャットには Grimoire Core のセッションがありません。先にメッセージを送ってください。"
       },
+      "coreResume": {
+        "replayed": "以前のセッションを再開できなかったため、直近のメッセージを送り直して新しいセッションで続けます。"
+      },
       "coreTasks": {
         "running": "バックグラウンドタスク実行中: {count}件",
         "stop": "停止",
