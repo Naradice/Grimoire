@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "Grimoire を起動しています…",
+      "coreCompact": {
+        "nothingToCompact": "まだ圧縮できません。このチャットには Grimoire Core のセッションがありません。先にメッセージを送ってください。"
+      },
       "coreTasks": {
         "running": "バックグラウンドタスク実行中: {count}件",
         "stop": "停止",

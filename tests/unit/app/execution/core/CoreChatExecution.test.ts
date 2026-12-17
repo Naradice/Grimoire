@@ -89,6 +89,30 @@ async function collect(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[
   return seen;
 }
 
+/** A Core that finishes every run at once, with a session of its own. */
+function quickCore() {
+  const started: Parameters<CoreBackendClient['startRun']>[] = [];
+  const client: CoreBackendClient = {
+    createThread: async () => ({ id: 'thread' }),
+    startRun: async (...args) => {
+      started.push(args);
+      return { thread: { id: args[0] }, run: { id: `core-run-${started.length}`, threadId: args[0] } };
+    },
+    getRun: async id => ({
+      thread: { id: 'thread' },
+      status: 'completed',
+      run: { id, threadId: 'thread', sessionId: 'native-1', outputText: id === 'core-run-1' ? 'hello' : '' },
+    }) as never,
+    cancelRun: async () => ({}) as never,
+    listInboxQuestions: async () => [],
+    answerInboxQuestion: async () => ({}) as never,
+    getThreadBackground: async () => ({ sessions: [], runs: [] }),
+    stopBackgroundTask: async () => {},
+    describeGrimoireTools: async () => ({ key: 'k', servesTools: false }),
+  };
+  return { client, started };
+}
+
 describe('chat over Grimoire Core', () => {
   it('asks the chat for approval and returns the choice to the Core run', async () => {
     const core = fakeCore();
@@ -182,6 +206,39 @@ describe('chat over Grimoire Core', () => {
       expect(chunks).toContainEqual(expect.objectContaining({
         type: 'error', content: expect.stringContaining('Development/finance'),
       }));
+    });
+  });
+
+  describe('compacting the conversation', () => {
+    it('sends /compact alone, marks the boundary, and replays no history', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+      await collect(runtime.query(runtime.prepareTurn({ text: 'first' })));
+      expect(runtime.getSessionId()).toBe('native-1');
+
+      const turn = runtime.prepareTurn({
+        text: '/compact', currentNotePath: 'Note.md', excludedFolders: ['Private'],
+      });
+      expect(turn.isCompact).toBe(true);
+      const chunks = await collect(runtime.query(turn, [
+        { id: 'm1', role: 'user', content: 'first', timestamp: 1 },
+      ]));
+
+      expect(core.started[1][1].prompt).toBe('/compact');
+      expect(core.started[1][1].resumeSessionId).toBe('native-1');
+      expect(chunks).toContainEqual({ type: 'context_compacted' });
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('does not spend a model turn compacting a conversation Core has not seen', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client);
+      await expect(collect(runtime.query(runtime.prepareTurn({ text: '/compact' }))))
+        .rejects.toThrow('nothing to compact');
+      expect(core.started).toHaveLength(0);
+      await runtime.cleanup();
+      await host.dispose();
     });
   });
 

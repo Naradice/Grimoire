@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "Starting Grimoire…",
+      "coreCompact": {
+        "nothingToCompact": "There is nothing to compact yet: Grimoire Core has no session for this chat. Send a message first."
+      },
       "coreTasks": {
         "running": "Background tasks running: {count}",
         "stop": "Stop",

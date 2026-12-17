@@ -58,6 +58,11 @@ const FAKE_SDK = dataUrl(`
           emit({ type: 'rate_limit_event', session_id: 's',
             rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.9 } });
           text('ok', mine);
+        } else if (said === '/compact') {
+          // Claude names no request on a compaction: a boundary, then an empty result.
+          emit({ type: 'system', subtype: 'compact_boundary', session_id: 's' });
+          result({ result: '' });
+          continue;
         } else if (said === 'limit') {
           result({ ...mine, is_error: true, result: "You've hit your 5-hour limit" });
           continue;
@@ -136,6 +141,15 @@ describe('next dev Claude worker', () => {
     const worker = startWorker();
     worker.turn('r1', 'narrated');
     expect(said(await worker.until('turn_complete')).join('')).toBe('Reading.\n\n\u001e\n\nDone.');
+    await worker.close();
+  });
+
+  it('ends a compaction turn that streamed nothing and names no request', async () => {
+    const worker = startWorker();
+    worker.turn('r1', '/compact');
+    const frames = await worker.until('turn_complete');
+    expect(said(frames)).toEqual([]);
+    expect(frames.at(-1)).toMatchObject({ type: 'turn_complete', sessionId: 's' });
     await worker.close();
   });
 

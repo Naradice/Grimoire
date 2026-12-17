@@ -239,6 +239,9 @@
     },
     "ui": {
       "starting": "Démarrage de Grimoire…",
+      "coreCompact": {
+        "nothingToCompact": "Rien à compacter pour l’instant : ce chat n’a pas de session dans Grimoire Core. Envoyez d’abord un message."
+      },
       "coreTasks": {
         "running": "Tâches en arrière-plan en cours : {count}",
         "stop": "Arrêter",

@@ -10,6 +10,8 @@ User-facing changes by release.
 
 ### Added
 
+- `/compact` now works in chats run by Grimoire Core. Core sends the bare command to Claude, or asks Codex to compact the thread, instead of sending it to the model as a message with your current note and search results appended; a chat Core has no session for yet says so rather than spending a turn on it. The chat marks where the conversation was compacted. Antigravity has no compaction.
+
 - With the wordstation inbox, answer and dismiss items in the Inbox view. Settings now takes one connection code, issued by “Grimoire connection code” in the wordstation web UI, instead of an adapter token; the connection does not expire. Needs a wordstation that issues these codes.
 - A thread that may start others can look up the providers, models and reasoning levels it may name (`list_thread_models`), instead of learning them only from a refusal.
 - `list_thread_models` shows how much of each provider's plan is used. A role note can set `spawn_max_usage: 90` so that no thread is started on a provider that has used that percentage of a plan window; the refusal lists what the other providers have used. Claude and Codex threads run by Grimoire Core report their limits to Core, which also brings back their plan meters; Core and the plugin need updating together. A provider nothing is known about, including one not used since Core started, is not refused.
