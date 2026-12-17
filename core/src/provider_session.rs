@@ -257,7 +257,7 @@ impl ProviderSession {
                     output.push_str(text);
                     sink.on_event(ProviderEvent::Delta { text: text.to_owned() });
                 }
-                "ask_user" | "can_use_tool" => self.answer_tool(&frame, sink)?,
+                "ask_user" | "ask_plan" | "can_use_tool" => self.answer_tool(&frame, sink)?,
                 "turn_complete" => {
                     lock(&self.turns).speaking = None;
                     self.answered.fetch_add(1, Ordering::AcqRel);

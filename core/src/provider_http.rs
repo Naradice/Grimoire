@@ -486,7 +486,9 @@ impl ProviderSink for CoreProviderSink {
     }
 
     fn request_decision(&self, decision: Decision) -> Option<Answer> {
-        let mut text: String = decision.question.chars().take(4000).collect();
+        // A plan is the thing being decided, so it is kept whole where a question is cut short.
+        let limit = if decision.kind == "plan" { 64_000 } else { 4000 };
+        let mut text: String = decision.question.chars().take(limit).collect();
         if text.contains(&self.state.token) {
             text = "[redacted]".to_owned();
         }

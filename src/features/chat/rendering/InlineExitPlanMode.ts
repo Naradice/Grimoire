@@ -205,6 +205,9 @@ export class InlineExitPlanMode {
 
   private readPlanContent(): string | null {
     const planFilePath = this.input.planFilePath as string | undefined;
+    // A plan that comes with its text (Core hands it over whole) needs no file to be read.
+    const inline = typeof this.input.plan === 'string' ? this.input.plan.trim() : '';
+    if (inline) return inline;
     if (!planFilePath) return null;
 
     const resolved = nodePath.resolve(planFilePath).replace(/\\/g, '/');

@@ -694,7 +694,7 @@ export class CoreClientSession {
           revision: typeof payload.revision === 'number' ? payload.revision : (prior?.revision ?? 1),
           status: typeof payload.status === 'string' ? payload.status : (prior?.status ?? 'open'),
           ...(typeof payload.runId === 'string' ? { runId: payload.runId } : {}),
-          ...(payload.kind === 'approval' || payload.kind === 'question' ? { kind: payload.kind } : {}),
+          ...(payload.kind === 'approval' || payload.kind === 'question' || payload.kind === 'plan' ? { kind: payload.kind } : {}),
           ...(Array.isArray(payload.options)
             ? { options: payload.options as CoreInboxQuestion['options'] }
             : {}),

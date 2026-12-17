@@ -16,7 +16,7 @@ import { antigravityProviderModule } from '@/providers/antigravity/AntigravityPr
 import { claudeProviderModule } from '@/providers/claude/ClaudeProviderModule';
 
 /** A Core that asks for one approval, then finishes once it has been answered. */
-function fakeCore() {
+function fakeCore(asked: Partial<CoreInboxQuestion> = {}) {
   let answer: string | null = null;
   const started: Parameters<CoreBackendClient['startRun']>[] = [];
   const question = (): CoreInboxQuestion => ({
@@ -29,6 +29,7 @@ function fakeCore() {
     runId: 'core-run-1',
     kind: 'approval',
     options: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }],
+    ...asked,
   });
   const client: CoreBackendClient = {
     createThread: async () => ({ id: 'thread' }),
@@ -135,6 +136,58 @@ describe('chat over Grimoire Core', () => {
     expect(runtime.getSessionId()).toBe('native-1');
     await runtime.cleanup();
     await host.dispose();
+  });
+
+  describe('plan mode', () => {
+    const plan = { kind: 'plan' as const, question: '# Plan\n1. Do it', options: undefined };
+
+    it('lets Claude plan, and keeps the other providers read-only', async () => {
+      const claude = fakeCore(plan);
+      const first = await createRuntime(claude.client, 'plan');
+      first.runtime.installInteractions({ planDecision: async () => ({ type: 'approve' }) });
+      await collect(first.runtime.query(first.runtime.prepareTurn({ text: 'plan it' }), [], {}));
+      expect(claude.started[0][1]).toMatchObject({ permissionMode: 'plan' });
+      await first.runtime.cleanup();
+      await first.host.dispose();
+
+      const other = quickCore();
+      const second = await createRuntime(other.client, 'plan', {}, 'antigravity');
+      await collect(second.runtime.query(second.runtime.prepareTurn({ text: 'plan it' }), [], {}));
+      expect(other.started[0][1]).toMatchObject({ permissionMode: 'read_only' });
+      await second.runtime.cleanup();
+      await second.host.dispose();
+    });
+
+    it('shows the plan for approval and returns the mode the chat carries on in', async () => {
+      const core = fakeCore(plan);
+      const settings = { permissionMode: 'plan' };
+      const { host, runtime } = await createRuntime(core.client, 'plan', { settings });
+      const planDecision = jest.fn(async () => {
+        // The chat leaves plan mode itself when a plan is approved.
+        settings.permissionMode = 'full_access';
+        return { type: 'approve' as const };
+      });
+      runtime.installInteractions({ planDecision });
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'plan it' }), [], {}));
+
+      expect(planDecision).toHaveBeenCalledWith({ plan: '# Plan\n1. Do it' }, expect.anything());
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:approved:full_access' }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('sends the plan back with the words the person gave', async () => {
+      const core = fakeCore(plan);
+      const { host, runtime } = await createRuntime(core.client, 'plan');
+      runtime.installInteractions({ planDecision: async () => ({ type: 'feedback', text: 'Cover the tests too' }) });
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'plan it' }), [], {}));
+
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:feedback:Cover the tests too' }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
   });
 
   it('asks Core to confirm nothing only when the chat is on auto-approve', async () => {

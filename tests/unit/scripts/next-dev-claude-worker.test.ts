@@ -13,6 +13,7 @@ const FAKE_SDK = dataUrl(`
   export function query({ prompt, options }) {
     const out = [];
     const notes = [];
+    const modes = [options.permissionMode];
     let wake;
     let done = false;
     let release;
@@ -37,6 +38,11 @@ const FAKE_SDK = dataUrl(`
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
+        } else if (said === 'plan') {
+          const verdict = await options.canUseTool('ExitPlanMode', { plan: '# Plan\\n1. Do it', planFilePath: 'p.md' });
+          text(JSON.stringify(verdict), mine);
+        } else if (said === 'modes') {
+          text(JSON.stringify(modes), mine);
         } else if (said === 'narrated') {
           text('Reading.', mine);
           emit({ type: 'stream_event', ...mine,
@@ -119,6 +125,7 @@ const FAKE_SDK = dataUrl(`
     })();
     return {
       async interrupt() { release(); },
+      async setPermissionMode(mode) { modes.push(mode); },
       async stopTask() {},
       async *[Symbol.asyncIterator]() {
         for (;;) {
@@ -176,6 +183,57 @@ describe('next dev Claude worker', () => {
   afterEach(() => {
     for (const child of children) child.kill();
     children.clear();
+  });
+
+  describe('plan mode', () => {
+    const planAsked = async (worker: ReturnType<typeof startWorker>) => {
+      worker.turn('r1', 'plan', 'plan');
+      const frames = await worker.until('ask_plan');
+      return frames[frames.length - 1];
+    };
+
+    it('starts Claude in plan mode and puts the plan to Core when Claude is done planning', async () => {
+      const worker = startWorker();
+      const ask = await planAsked(worker);
+      expect(ask).toMatchObject({ type: 'ask_plan', plan: '# Plan\n1. Do it', planFilePath: 'p.md' });
+      worker.send({ type: 'tool_decision', requestId: ask.requestId, allow: true, mode: 'workspace_write' });
+      const frames = await worker.until('turn_complete');
+      expect(JSON.parse(said(frames).join(''))).toMatchObject({
+        behavior: 'allow',
+        updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+      });
+      // Claude moved itself to acceptEdits through the approval; a turn asking for the same mode changes nothing.
+      worker.turn('r2', 'modes', 'workspace_write');
+      expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual(['plan']);
+      await worker.close();
+    });
+
+    it('sends the plan back with the words it was refused with, and keeps planning', async () => {
+      const worker = startWorker();
+      const ask = await planAsked(worker);
+      worker.send({ type: 'tool_decision', requestId: ask.requestId, allow: false, feedback: 'Also cover tests' });
+      const verdict = JSON.parse(said(await worker.until('turn_complete')).join(''));
+      expect(verdict).toMatchObject({ behavior: 'deny', message: 'Also cover tests' });
+      expect(verdict.interrupt).not.toBe(true);
+      await worker.close();
+    });
+
+    it('stops the turn when the plan is neither approved nor answered', async () => {
+      const worker = startWorker();
+      const ask = await planAsked(worker);
+      worker.send({ type: 'tool_decision', requestId: ask.requestId, allow: false });
+      expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toMatchObject({ behavior: 'deny', interrupt: true });
+      await worker.close();
+    });
+
+    it('moves a running session into plan mode when a later turn asks for it', async () => {
+      const worker = startWorker();
+      worker.turn('r1', 'hello', 'approval_required');
+      await worker.until('turn_complete');
+      worker.turn('r2', 'modes', 'plan');
+      expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual(['default', 'plan']);
+      await worker.close();
+    });
   });
 
   it('breaks the prose where Claude used a tool', async () => {

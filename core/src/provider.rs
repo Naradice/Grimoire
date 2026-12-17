@@ -25,6 +25,8 @@ pub(crate) enum ProtocolFamily {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PermissionMode {
+    /// Read-only until the person has approved a plan the provider wrote.
+    Plan,
     ReadOnly,
     WorkspaceWrite,
     ApprovalRequired,
@@ -35,6 +37,7 @@ pub(crate) enum PermissionMode {
 impl PermissionMode {
     pub(crate) fn parse(value: &str) -> Result<Self, ProviderRejection> {
         match value {
+            "plan" => Ok(Self::Plan),
             "read_only" => Ok(Self::ReadOnly),
             "workspace_write" => Ok(Self::WorkspaceWrite),
             "approval_required" => Ok(Self::ApprovalRequired),
@@ -48,6 +51,7 @@ impl PermissionMode {
 
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
+            Self::Plan => "plan",
             Self::ReadOnly => "read_only",
             Self::WorkspaceWrite => "workspace_write",
             Self::ApprovalRequired => "approval_required",

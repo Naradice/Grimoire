@@ -490,7 +490,7 @@ class CoreRun implements ExecutionRun {
           interaction: {
             interactionId,
             runId: this.runId,
-            kind: question.kind === 'approval' ? 'approval' : 'question',
+            kind: question.kind === 'approval' ? 'approval' : question.kind === 'plan' ? 'plan-decision' : 'question',
             presentationRef: interactionId,
             responseIds: question.kind === 'approval'
               ? (question.options ?? []).map(option => option.id)

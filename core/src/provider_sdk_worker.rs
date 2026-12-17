@@ -60,6 +60,7 @@ impl SdkWorkerAdapter {
                 supports_resume: true,
                 supports_background_tasks: true,
                 allowed_permission_modes: vec![
+                    PermissionMode::Plan,
                     PermissionMode::ReadOnly,
                     PermissionMode::WorkspaceWrite,
                     PermissionMode::ApprovalRequired,
@@ -274,9 +275,36 @@ pub(crate) fn answer_tool_frame(
                 }
                 sent?;
             }
+            Some("ask_plan") if frame["requestId"].is_string() => {
+                let plan = frame["plan"].as_str().unwrap_or_default();
+                let answer = sink.request_decision(Decision {
+                    kind: "plan",
+                    question: plan.to_owned(),
+                    options: Vec::new(),
+                }).ok_or(WorkerError::Cancelled)?;
+                // `approved:<mode>` carries on in that mode; `feedback:<words>` sends the plan back;
+                // anything else leaves the plan unanswered and ends the turn.
+                let reply = if let Some(mode) = answer.value.strip_prefix("approved:") {
+                    let mode = match PermissionMode::parse(mode) {
+                        Ok(PermissionMode::Plan) | Err(_) => PermissionMode::ApprovalRequired,
+                        Ok(mode) => mode,
+                    };
+                    json!({ "allow": true, "mode": mode.as_str() })
+                } else if let Some(words) = answer.value.strip_prefix("feedback:") {
+                    json!({ "allow": false, "feedback": words })
+                } else {
+                    json!({ "allow": false })
+                };
+                let mut reply = reply;
+                reply["type"] = json!("tool_decision");
+                reply["requestId"] = frame["requestId"].clone();
+                let sent = send_worker_frame(writer, &reply, sink);
+                sink.answer_delivered(&answer, sent.is_ok());
+                sent?;
+            }
             Some("can_use_tool")
                 if frame["requestId"].is_string()
-                    && permission_mode != PermissionMode::ReadOnly =>
+                    && !matches!(permission_mode, PermissionMode::ReadOnly | PermissionMode::Plan) =>
             {
                 let tool = frame["toolName"].as_str().unwrap_or("unknown");
                 let detail = frame.get("input").filter(|input| !input.is_null())
@@ -296,7 +324,7 @@ pub(crate) fn answer_tool_frame(
                 let tool = frame["toolName"].as_str().unwrap_or("unknown");
                 let action = frame["action"].as_str().unwrap_or("write");
                 match permission_mode {
-                    PermissionMode::ReadOnly if action != "read" => {
+                    PermissionMode::ReadOnly | PermissionMode::Plan if action != "read" => {
                         return Err(WorkerError::PermissionDenied(format!(
                             "Tool '{tool}' ({action}) denied under read_only permission mode."
                         )));
@@ -381,7 +409,7 @@ fn run_sdk_worker_session(
                     });
                 }
             }
-            Some("ask_user" | "can_use_tool") => {
+            Some("ask_user" | "ask_plan" | "can_use_tool") => {
                 answer_tool_frame(&frame, request.permission_mode, writer, sink)?;
             }
             Some("worker_error") => {
@@ -611,4 +639,75 @@ fn run_synthetic_sdk_worker() -> ExitCode {
 fn write_frame(stdout: &mut impl Write, payload: &Value) -> io::Result<()> {
     writeln!(stdout, "{payload}")?;
     stdout.flush()
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use crate::process_ownership::OwnedProcessControl;
+    use crate::provider::Answer;
+    use std::sync::Mutex;
+
+    /// A person who answers every decision with the same words, and remembers what was asked.
+    struct Person {
+        says: &'static str,
+        asked: Mutex<Vec<Decision>>,
+    }
+
+    impl ProviderSink for Person {
+        fn on_process_started(&self, _control: Arc<OwnedProcessControl>) {}
+        fn on_event(&self, _event: ProviderEvent) {}
+        fn is_cancelled(&self) -> bool { false }
+        fn request_decision(&self, decision: Decision) -> Option<Answer> {
+            self.asked.lock().unwrap().push(decision);
+            Some(Answer { inbox_id: "local-1".into(), value: self.says.into() })
+        }
+        fn answer_delivered(&self, _answer: &Answer, _delivered: bool) {}
+    }
+
+    fn ask(says: &'static str) -> (Value, Vec<Decision>) {
+        let person = Person { says, asked: Mutex::new(Vec::new()) };
+        let mut written = Vec::new();
+        let frame = json!({ "type": "ask_plan", "requestId": "claude-1", "plan": "# Plan\n1. Do it" });
+        assert!(answer_tool_frame(&frame, PermissionMode::Plan, &mut written, &person).is_ok());
+        let reply = serde_json::from_slice(&written).unwrap();
+        (reply, person.asked.into_inner().unwrap())
+    }
+
+    #[test]
+    fn puts_the_plan_to_the_person_whole_and_not_as_an_approval_of_a_tool() {
+        let (_, asked) = ask("approved:workspace_write");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].kind, "plan");
+        assert_eq!(asked[0].question, "# Plan\n1. Do it");
+    }
+
+    #[test]
+    fn carries_on_in_the_mode_the_person_chose() {
+        let (reply, _) = ask("approved:workspace_write");
+        assert_eq!(reply, json!({
+            "type": "tool_decision", "requestId": "claude-1", "allow": true, "mode": "workspace_write",
+        }));
+    }
+
+    #[test]
+    fn never_leaves_planning_into_planning_again() {
+        let (reply, _) = ask("approved:plan");
+        assert_eq!(reply["allow"], true);
+        assert_eq!(reply["mode"], "approval_required");
+    }
+
+    #[test]
+    fn sends_the_plan_back_with_the_words_it_was_refused_with() {
+        let (reply, _) = ask("feedback:Also cover the tests");
+        assert_eq!(reply["allow"], false);
+        assert_eq!(reply["feedback"], "Also cover the tests");
+    }
+
+    #[test]
+    fn treats_any_other_answer_as_no_approval() {
+        let (reply, _) = ask("approve");
+        assert_eq!(reply["allow"], false);
+        assert!(reply.get("feedback").is_none());
+    }
 }

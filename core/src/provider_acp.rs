@@ -321,7 +321,7 @@ pub(crate) fn handle_server_message(
             let ask = match request.permission_mode {
                 PermissionMode::ApprovalRequired => true,
                 PermissionMode::WorkspaceWrite => is_real_cli,
-                PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
+                PermissionMode::Plan | PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
             };
             // Grimoire's own tools reach the person through the inbox already.
             if is_grimoire_tool(&msg["params"]["toolCall"])
