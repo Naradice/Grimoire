@@ -833,6 +833,34 @@ describe('Grimoire tools for a Core run', () => {
     expect(input.prompt).not.toContain('clarify_human_request');
   });
 
+  it('offers remote managed MCP servers to Core next to the stdio ones', async () => {
+    const core = fakeCore();
+    core.client.listInboxQuestions = async () => [];
+    core.client.getRun = async () => ({ status: 'completed', run: { id: 'core-run-1', outputText: 'ok' } }) as never;
+    const managed = {
+      local: { command: 'node', args: ['s.js'], env: { K: 'v' } },
+      docs: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { Authorization: 'Bearer t' } },
+      feed: { type: 'sse', url: 'https://example.test/sse' },
+      bare: { url: 'https://example.test/bare' },
+    };
+    const { host, runtime } = await createRuntime(core.client, 'normal', {
+      getApplicationRuntimeOrNull: () => ({
+        workspaceServicesFor: () => ({ mcpManager: { getActiveServers: () => managed } }),
+      }),
+    });
+    runtime.syncConversationState({ id: 'conv-1', sessionId: null, providerState: {} });
+    await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+    await runtime.cleanup();
+    await host.dispose();
+
+    expect(core.started[0][1].mcpServers).toEqual([
+      { name: 'local', command: 'node', args: ['s.js'], env: { K: 'v' } },
+      { name: 'docs', type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { Authorization: 'Bearer t' } },
+      { name: 'feed', type: 'sse', url: 'https://example.test/sse' },
+      { name: 'bare', type: 'http', url: 'https://example.test/bare' },
+    ]);
+  });
+
   it('keeps its own server when Core cannot serve them', async () => {
     const { input } = await send('wordstation', false);
 

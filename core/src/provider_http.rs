@@ -190,12 +190,8 @@ async fn start_run(
         check_identifier(&state, spawn_source).map_err(IntoResponse::into_response)?;
     }
     check_prompt(&state, &req.prompt).map_err(IntoResponse::into_response)?;
-    if req.mcp_servers.len() > 32
-        || req.mcp_servers.iter().any(|server| {
-            server.name.is_empty() || server.command.is_empty()
-                || server.command.contains(&state.token)
-                || server.args.iter().any(|arg| arg.contains(&state.token))
-        })
+    if req.mcp_servers.len() > crate::provider::MAX_MCP_SERVERS
+        || req.mcp_servers.iter().any(|server| !server.is_valid(&state.token))
     {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
@@ -533,6 +529,12 @@ fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact
     }
     for server in servers {
         (&server.name, &server.command, &server.args, &server.env).hash(&mut hasher);
+        // A remote server joins the hash only when there is one, so a stdio session
+        // keeps its fingerprint. Only the hash is stored: URLs and header values can
+        // be tokens and never appear in clear text.
+        if server.is_remote() {
+            (&server.transport, &server.url, &server.headers).hash(&mut hasher);
+        }
     }
     // A live process cannot move to another folder or take other rules.
     if let Some(project) = project {
@@ -572,5 +574,39 @@ fn map_workflow_error(error: workflow::Error) -> StatusCode {
         workflow::Error::NotFound => StatusCode::NOT_FOUND,
         workflow::Error::Conflict => StatusCode::CONFLICT,
         workflow::Error::Database => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+#[cfg(test)]
+mod remote_mcp_tests {
+    use super::*;
+
+    fn remote(url: &str, header: &str) -> McpServer {
+        serde_json::from_value(serde_json::json!({
+            "name": "docs", "type": "http", "url": url, "headers": { "Authorization": header },
+        })).unwrap()
+    }
+
+    #[test]
+    fn a_fingerprint_follows_remote_servers_without_holding_their_secrets() {
+        let print = |servers: &[McpServer]| launch_fingerprint(None, None, None, servers, None);
+        let one = print(&[remote("https://h.test/mcp?key=sk-secret", "Bearer sk-secret")]);
+
+        assert_eq!(one.len(), 16);
+        assert!(one.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!one.contains("secret"));
+        assert_eq!(one, print(&[remote("https://h.test/mcp?key=sk-secret", "Bearer sk-secret")]));
+        assert_ne!(one, print(&[remote("https://h.test/mcp?key=sk-secret", "Bearer other")]));
+        assert_ne!(one, print(&[remote("https://h.test/other", "Bearer sk-secret")]));
+        assert_ne!(one, print(&[]));
+    }
+
+    #[test]
+    fn a_stdio_only_fingerprint_is_the_one_sessions_already_hold() {
+        let stdio: McpServer = serde_json::from_value(serde_json::json!({ "name": "l", "command": "node" })).unwrap();
+        let mut hasher = std::hash::DefaultHasher::new();
+        None::<&str>.hash(&mut hasher);
+        (&stdio.name, &stdio.command, &stdio.args, &stdio.env).hash(&mut hasher);
+        assert_eq!(launch_fingerprint(None, None, None, &[stdio], None), format!("{:016x}", hasher.finish()));
     }
 }

@@ -194,12 +194,24 @@ export interface CoreEventWindow {
   minRetainedSeq: number;
 }
 
-/** A stdio MCP server offered to one run. Core passes it to the provider and keeps nothing. */
-export interface CoreMcpServer {
+/**
+ * An MCP server offered to one run: a stdio command, or a remote `http` / `sse`
+ * endpoint named by `url`. Core passes it to the provider and keeps nothing.
+ */
+export type CoreMcpServer = CoreMcpStdioServer | CoreMcpRemoteServer;
+
+export interface CoreMcpStdioServer {
   name: string;
   command: string;
   args?: string[];
   env?: Record<string, string>;
+}
+
+export interface CoreMcpRemoteServer {
+  name: string;
+  type: 'http' | 'sse';
+  url: string;
+  headers?: Record<string, string>;
 }
 
 export interface CoreInboxQuestion {
