@@ -295,8 +295,8 @@ export class CoreClientSession {
     return threadRun;
   }
 
-  async getRun(runId: string): Promise<CoreThreadRun> {
-    const threadRun = await this.http.getRun(runId);
+  async getRun(runId: string, afterSeq?: number): Promise<CoreThreadRun> {
+    const threadRun = await this.http.getRun(runId, afterSeq);
     this.projectThreadRun(threadRun);
     return threadRun;
   }

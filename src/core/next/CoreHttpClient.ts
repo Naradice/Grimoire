@@ -144,6 +144,28 @@ export interface CoreRun {
   outputText?: string;
   /** How full the provider's context was at its last report. */
   contextUsage?: CoreContextUsage;
+  /** What the provider did besides speak, after the sequence number the reader asked for. */
+  events?: CoreRunEvent[];
+}
+
+/**
+ * One tool call, tool result or stretch of thinking. `outputAt` is how much of the run's text
+ * (UTF-16 units) had been said when it happened, which places it between the words.
+ */
+export interface CoreRunEvent {
+  seq: number;
+  outputAt: number;
+  payload: {
+    kind: 'tool_use' | 'tool_result' | 'thinking';
+    id?: string;
+    name?: string;
+    input?: Record<string, unknown>;
+    content?: string;
+    isError?: boolean;
+    toolUseResult?: Record<string, unknown>;
+    subagentId?: string;
+    truncated?: boolean;
+  };
 }
 
 /** What a provider told Core about its context; the window is absent until it is known. */
@@ -870,9 +892,11 @@ export class CoreHttpClient {
     return this.requestJson<CoreThreadRun>('POST', `/threads/${encodedThreadId}/runs`, payload);
   }
 
-  async getRun(runId: string): Promise<CoreThreadRun> {
+  /** `afterSeq`: only the events the caller has not seen. */
+  async getRun(runId: string, afterSeq?: number): Promise<CoreThreadRun> {
     const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
-    return this.requestJson<CoreThreadRun>('GET', `/runs/${encodedRunId}`);
+    const query = afterSeq ? `?after=${Math.trunc(afterSeq)}` : '';
+    return this.requestJson<CoreThreadRun>('GET', `/runs/${encodedRunId}${query}`);
   }
 
   async getRunSnapshot(runId: string): Promise<CoreRunSnapshot> {

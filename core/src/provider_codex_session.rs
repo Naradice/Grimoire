@@ -336,6 +336,11 @@ impl CodexSession {
                         sink.on_event(ProviderEvent::Delta { text });
                     }
                 }
+                Some(method @ ("item/started" | "item/completed")) => {
+                    for event in activity_of(&params["item"], method == "item/started") {
+                        sink.on_event(ProviderEvent::Activity { event });
+                    }
+                }
                 Some("thread/tokenUsage/updated") => {
                     let last = &params["tokenUsage"]["last"];
                     let tokens = |key: &str| last[key].as_u64().unwrap_or(0);
@@ -532,6 +537,71 @@ impl LiveSession for CodexSession {
     }
 }
 
+/// What an item says to show, in the shapes the plugin draws for Claude: a call when it
+/// starts and its result when it ends. A picture of the work, so every text is cut short.
+fn activity_of(item: &Value, started: bool) -> Vec<Value> {
+    fn clip(text: &str) -> String {
+        const LIMIT: usize = 4_000;
+        match text.char_indices().nth(LIMIT) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_owned(),
+        }
+    }
+    let Some(id) = item["id"].as_str() else { return Vec::new() };
+    let call = |name: &str, input: Value| json!({ "kind": "tool_use", "id": id, "name": name, "input": input });
+    let result = |content: String, failed: bool| {
+        json!({ "kind": "tool_result", "id": id, "content": clip(&content), "isError": failed })
+    };
+    let failed = |status: &str| matches!(status, "failed" | "declined");
+    match item["type"].as_str() {
+        Some("commandExecution") if started => {
+            vec![call("Bash", json!({ "command": clip(item["command"].as_str().unwrap_or_default()) }))]
+        }
+        Some("commandExecution") => {
+            let code = item["exitCode"].as_i64();
+            let bad = failed(item["status"].as_str().unwrap_or_default()) || code.is_some_and(|code| code != 0);
+            vec![result(item["aggregatedOutput"].as_str().unwrap_or_default().to_owned(), bad)]
+        }
+        Some("fileChange") if started => {
+            let changes: Vec<Value> = item["changes"].as_array().into_iter().flatten().take(50)
+                .map(|change| json!({
+                    "path": change["path"], "kind": change["kind"]["type"],
+                    "diff": clip(change["diff"].as_str().unwrap_or_default()),
+                }))
+                .collect();
+            let first = changes.first().map_or(Value::Null, |change| change["path"].clone());
+            vec![call("Edit", json!({ "file_path": first, "changes": changes }))]
+        }
+        Some("fileChange") => {
+            let status = item["status"].as_str().unwrap_or_default();
+            vec![result(status.to_owned(), failed(status))]
+        }
+        Some("mcpToolCall") if started => {
+            let name = format!("mcp__{}__{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
+            let arguments = clip(&item["arguments"].to_string());
+            vec![call(&name, json!({ "arguments": arguments }))]
+        }
+        Some("mcpToolCall") => {
+            let bad = failed(item["status"].as_str().unwrap_or_default()) || !item["error"].is_null();
+            let said = if item["error"].is_null() { &item["result"] } else { &item["error"] };
+            vec![result(said.to_string(), bad)]
+        }
+        Some("reasoning") if !started => {
+            let words: Vec<&str> = item["summary"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).collect();
+            match words.join("\n\n") {
+                text if text.trim().is_empty() => Vec::new(),
+                text => vec![json!({ "kind": "thinking", "content": clip(&text) })],
+            }
+        }
+        Some("webSearch") if !started => vec![
+            call("WebSearch", json!({ "query": clip(item["query"].as_str().unwrap_or_default()) })),
+            result(String::new(), false),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
     let mut args = env::args_os().skip(1);
     if args.next()?.into_string().ok()? != SYNTHETIC_CODEX_SESSION_ARG || args.next().is_some() {
@@ -614,6 +684,15 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                 if prompt.contains("[limit]") {
                     send(json!({ "method": "account/rateLimits/updated",
                         "params": { "rateLimits": { "primary": { "usedPercent": 95 } } } }));
+                }
+                if prompt.contains("[tools]") {
+                    let mut item = |method: &str, body: Value| send(json!({ "method": method,
+                        "params": { "threadId": thread, "turnId": "turn-1", "item": body } }));
+                    item("item/started", json!({ "type": "commandExecution", "id": "c1", "command": "ls" }));
+                    item("item/completed", json!({ "type": "commandExecution", "id": "c1",
+                        "aggregatedOutput": "a.md", "exitCode": 1, "status": "completed" }));
+                    item("item/completed", json!({ "type": "reasoning", "id": "r1",
+                        "summary": ["thinking it over"], "content": [] }));
                 }
                 if prompt.contains("[usage]") {
                     send(json!({ "method": "thread/tokenUsage/updated", "params": {

@@ -174,6 +174,78 @@ function beginTurn(mine) {
   if (person.cancelled) stopTurn();
 }
 
+// What a person sees of the work is a picture of it, not a second transcript: strings,
+// lists and depth are cut so one big file or command cannot fill a run's record.
+const ACTIVITY_STRING = 4_000;
+const ACTIVITY_LIST = 100;
+const ACTIVITY_DEPTH = 8;
+const ACTIVITY_EVENT = 16_000;
+const ACTIVITY_THINKING = 8_000;
+
+function trimmed(value, depth = 0) {
+  if (typeof value === 'string') {
+    return value.length > ACTIVITY_STRING ? `${value.slice(0, ACTIVITY_STRING)}…` : value;
+  }
+  if (!value || typeof value !== 'object') return value;
+  if (depth >= ACTIVITY_DEPTH) return '…';
+  if (Array.isArray(value)) return value.slice(0, ACTIVITY_LIST).map(item => trimmed(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, trimmed(item, depth + 1)]));
+}
+
+// Within the cap, or nothing: half a JSON value is no value.
+function withinEventCap(value) {
+  const cut = trimmed(value);
+  return JSON.stringify(cut ?? null).length <= ACTIVITY_EVENT ? cut : undefined;
+}
+
+function resultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(part => (typeof part === 'string' ? part : part?.type === 'text' ? part.text ?? '' : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+const seenToolUses = new Set();
+
+// The tool calls, results and thinking of a message, as Core keeps and shows them. The
+// words themselves travel as deltas, so text blocks are not repeated here.
+function reportActivity(message) {
+  if (!current) return;
+  const parent = message.parent_tool_use_id || undefined;
+  const subagent = parent ? { subagentId: parent } : {};
+  const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    let event;
+    if (message.type === 'assistant' && block.type === 'thinking' && block.thinking && !parent) {
+      event = { kind: 'thinking', content: String(block.thinking).slice(0, ACTIVITY_THINKING) };
+    } else if (message.type === 'assistant' && block.type === 'tool_use' && block.id) {
+      if (seenToolUses.has(block.id)) continue;
+      seenToolUses.add(block.id);
+      const input = block.input && typeof block.input === 'object' && !Array.isArray(block.input) ? block.input : {};
+      event = {
+        kind: 'tool_use', id: block.id, name: block.name || 'unknown',
+        input: withinEventCap(input) ?? { truncated: true }, ...subagent,
+      };
+    } else if (message.type === 'user' && block.type === 'tool_result' && block.tool_use_id) {
+      const { originalFile: _file, ...kept } = message.tool_use_result && typeof message.tool_use_result === 'object'
+        ? message.tool_use_result : {};
+      const toolUseResult = blocks.filter(item => item?.type === 'tool_result').length === 1
+        ? withinEventCap(kept) : undefined;
+      event = {
+        kind: 'tool_result', id: block.tool_use_id,
+        content: resultText(block.content).slice(0, ACTIVITY_THINKING),
+        isError: block.is_error === true,
+        ...(toolUseResult && Object.keys(toolUseResult).length ? { toolUseResult } : {}),
+        ...subagent,
+      };
+    }
+    if (event) send({ type: 'activity', event });
+  }
+}
+
 function reportContext(contextWindow) {
   const held = current?.usage;
   if (!held) return;
@@ -231,16 +303,9 @@ function onMessage(message) {
   } else if (message.type === 'system' && message.subtype === 'task_notification') {
     const task = tasks.get(message.task_id);
     if (task) task.status = message.status;
-  } else if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.usage && current) {
-    // The largest prompt of the turn is how full the context is, as in the chat of a local Claude.
-    const usage = message.message.usage;
-    const held = current.usage ?? {};
-    current.usage = {
-      inputTokens: Math.max(held.inputTokens ?? 0, usage.input_tokens ?? 0),
-      cacheCreationInputTokens: Math.max(held.cacheCreationInputTokens ?? 0, usage.cache_creation_input_tokens ?? 0),
-      cacheReadInputTokens: Math.max(held.cacheReadInputTokens ?? 0, usage.cache_read_input_tokens ?? 0),
-    };
-    reportContext();
+  } else if (message.type === 'assistant' || message.type === 'user') {
+    reportActivity(message);
+    if (message.type === 'assistant') reportUsage(message);
   } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
     // A compaction streams no text and its result names no request, so the boundary
     // is the only sign that the turn Claude is on is the person's.
@@ -270,6 +335,20 @@ function onMessage(message) {
       beginTurn(mine);
     }
     endTurn(message);
+  }
+}
+
+function reportUsage(message) {
+  if (!message.parent_tool_use_id && message.message?.usage && current) {
+    // The largest prompt of the turn is how full the context is, as in the chat of a local Claude.
+    const usage = message.message.usage;
+    const held = current.usage ?? {};
+    current.usage = {
+      inputTokens: Math.max(held.inputTokens ?? 0, usage.input_tokens ?? 0),
+      cacheCreationInputTokens: Math.max(held.cacheCreationInputTokens ?? 0, usage.cache_creation_input_tokens ?? 0),
+      cacheReadInputTokens: Math.max(held.cacheReadInputTokens ?? 0, usage.cache_read_input_tokens ?? 0),
+    };
+    reportContext();
   }
 }
 

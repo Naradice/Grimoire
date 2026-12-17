@@ -421,6 +421,12 @@ impl ProviderSink for CoreProviderSink {
             ProviderEvent::ContextUsage { usage } => {
                 let _ = self.state.runs.set_run_context_usage(&self.run_id, &usage);
             }
+            ProviderEvent::Activity { event } => {
+                // What the person's transcript would hold anyway, but never Core's own token.
+                if !event.to_string().contains(&self.state.token) {
+                    let _ = self.state.runs.append_run_event(&self.run_id, &event);
+                }
+            }
             ProviderEvent::Completed { session_id, output } => {
                 let safe_output = if output.contains(&self.state.token) {
                     "[redacted]".to_owned()

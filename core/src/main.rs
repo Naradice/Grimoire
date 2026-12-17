@@ -410,8 +410,15 @@ async fn create_thread_run(
 async fn read_run(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<ThreadRun>, StatusCode> {
-    database_call(move || state.runs.get(&id))
+    // `?after=<seq>`: only the events the reader has not seen.
+    let after = query
+        .as_deref()
+        .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("after=")))
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0);
+    database_call(move || state.runs.get_with_events(&id, after))
         .await?
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
