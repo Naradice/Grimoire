@@ -10,6 +10,8 @@ User-facing changes by release.
 
 ### Added
 
+- Claude chats run by Grimoire Core now run the vault's own slash commands, skills and agents (`.claude/commands`, `.claude/skills`, `.claude/agents`), as a local chat does: choosing one in the composer menu now does what it says instead of sending its name as text. This loads the vault's Claude project settings, with its CLAUDE.md, permission rules and hooks, as a local chat already does; the vault's deny and ask rules still apply, and `GRIMOIRE_CLAUDE_PROJECT_SETTINGS=0` turns it off. Codex skills (`$name`) already worked in Core; Antigravity has no commands.
+
 - Chats run by Grimoire Core show how full the context is, as a local chat does. Claude and Codex report it after each call; the figure is the prompt the last call carried, against the model's window (Claude names its own window when it knows it). Antigravity reports nothing yet.
 - Claude and Codex settings have an "Auto-compact size": the context size at which the provider compacts a conversation run by Grimoire Core by itself (for example `400k`). Left empty, each provider keeps its own default. The context meter counts against that size, since that is where the conversation shrinks. Claude accepts 100k to 1m. Antigravity has no setting.
 
