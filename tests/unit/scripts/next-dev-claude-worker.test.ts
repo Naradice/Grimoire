@@ -32,7 +32,7 @@ const FAKE_SDK = dataUrl(`
           text(JSON.stringify(said.map(block => block.type === 'image'
             ? { image: block.source.media_type, base64: block.source.data } : block)), mine);
         } else if (said === 'options') {
-          text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs }), mine);
+          text(JSON.stringify({ settings: options.settings, dirs: options.additionalDirectories, extraArgs: options.extraArgs, disallowed: options.disallowedTools }), mine);
         } else if (said === 'mcp') {
           text(JSON.stringify({ servers: options.mcpServers, strict: options.strictMcpConfig }), mine);
         } else if (said === 'sources') {
@@ -430,6 +430,43 @@ describe('next dev Claude worker', () => {
     const worker = startWorker();
     worker.send({ type: 'turn', turnId: 'r1', prompt: 'options', permissionMode, vaultRoot });
     expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string).extraArgs).toEqual(extraArgs);
+    await worker.close();
+    rmSync(vaultRoot, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['full_access', true, true],
+    ['full_access', false, false],
+    ['read_only', true, false],
+  ])('in %s with the Chrome setting %s, the empty-tab rule and block are present: %s', async (permissionMode, enableChrome, present) => {
+    const vaultRoot = mkdtempSync(path.join(tmpdir(), 'grimoire-vault-'));
+    mkdirSync(path.join(vaultRoot, '.grimoire'));
+    writeFileSync(
+      path.join(vaultRoot, '.grimoire', 'grimoire-settings.json'),
+      JSON.stringify({ providerConfigs: { claude: { enableChrome } } }),
+    );
+    const worker = startWorker();
+    worker.send({ type: 'turn', turnId: 'r1', prompt: 'options', permissionMode, vaultRoot });
+    const options = JSON.parse(said(await worker.until('turn_complete'))[0] as string);
+    expect(options.disallowed).toEqual(present ? ['mcp__claude-in-chrome__tabs_create_mcp'] : undefined);
+    worker.send({ type: 'turn', turnId: 'r2', prompt: 'sources', permissionMode, vaultRoot });
+    const sources = JSON.parse(said(await worker.until('turn_complete'))[0] as string);
+    expect(String(sources.append ?? '').includes('never create or leave an empty tab')).toBe(present);
+    await worker.close();
+    rmSync(vaultRoot, { recursive: true, force: true });
+  });
+
+  it('keeps the empty-tab rule when the person\'s own settings are used', async () => {
+    const vaultRoot = mkdtempSync(path.join(tmpdir(), 'grimoire-vault-'));
+    mkdirSync(path.join(vaultRoot, '.grimoire'));
+    writeFileSync(
+      path.join(vaultRoot, '.grimoire', 'grimoire-settings.json'),
+      JSON.stringify({ providerConfigs: { claude: { enableChrome: true } } }),
+    );
+    const worker = startWorker({ GRIMOIRE_CLAUDE_USER_SETTINGS: '1' });
+    worker.send({ type: 'turn', turnId: 'r1', prompt: 'sources', permissionMode: 'full_access', vaultRoot });
+    const sources = JSON.parse(said(await worker.until('turn_complete'))[0] as string);
+    expect(sources.append).toContain('never create or leave an empty tab');
     await worker.close();
     rmSync(vaultRoot, { recursive: true, force: true });
   });

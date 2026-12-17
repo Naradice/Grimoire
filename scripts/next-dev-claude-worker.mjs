@@ -434,6 +434,18 @@ function chromeEnabled(vaultRoot) {
   }
 }
 
+// This worker exits when a turn ends, and Chrome then removes a tab group that holds only an
+// empty new tab, so Claude would report a tab nobody can see. A group holding a page survives.
+const CHROME_GUIDANCE = [
+  'Browser tabs: never create or leave an empty tab. Open the target URL immediately with',
+  '`navigate` (use `newTab: true` when a new tab is needed). If `tabs_context_mcp` with',
+  '`createIfEmpty: true` creates a blank tab, navigate it to the URL in the same turn. An empty',
+  'tab disappears when the turn ends.',
+].join(' ');
+
+// The one browser tool that only makes a blank tab; `navigate` with `newTab` opens a page instead.
+const CHROME_BLOCKED_TOOLS = ['mcp__claude-in-chrome__tabs_create_mcp'];
+
 // Claude Code compacts the conversation by itself once it is this many tokens long; it
 // accepts a window between these bounds and a person's own choice is held to them.
 const AUTO_COMPACT_MIN = 100_000;
@@ -466,12 +478,15 @@ function start(turn) {
       // Loaded settings bring the working folder's CLAUDE.md with them, so only the vault's
       // own (when the turn runs below it) or, with nothing loaded, both are added by hand.
       systemPrompt: ownSettings()
-        ? { type: 'preset', preset: 'claude_code' }
+        ? { type: 'preset', preset: 'claude_code', ...(chrome ? { append: CHROME_GUIDANCE } : {}) }
         : {
           type: 'preset', preset: 'claude_code',
-          append: vaultSettings()
-            ? vaultOnlyInstructions(turn.vaultRoot, process.cwd())
-            : instructionsFor(turn.vaultRoot, process.cwd()),
+          append: [
+            vaultSettings()
+              ? vaultOnlyInstructions(turn.vaultRoot, process.cwd())
+              : instructionsFor(turn.vaultRoot, process.cwd()),
+            chrome ? CHROME_GUIDANCE : '',
+          ].filter(Boolean).join('\n\n'),
         },
       tools: permissionMode === 'read_only'
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
@@ -483,7 +498,7 @@ function start(turn) {
       ...(turn.additionalDirectories?.length ? { additionalDirectories: turn.additionalDirectories } : {}),
       permissionMode: SDK_MODES[permissionMode],
       canUseTool: decide,
-      ...(chrome ? { extraArgs: { chrome: null } } : {}),
+      ...(chrome ? { extraArgs: { chrome: null }, disallowedTools: CHROME_BLOCKED_TOOLS } : {}),
     },
   });
   void (async () => {
