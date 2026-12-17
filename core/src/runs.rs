@@ -56,7 +56,27 @@ pub(crate) struct Run {
     /// How full the provider's context was at its last report; only for a run that reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<Value>,
+    /// What the provider did besides speak (tool calls, thinking), in order; only the ones
+    /// after the sequence number the reader asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<RunEvent>,
 }
+
+/// One thing a provider did during a run. `output_at` is how much of the run's text, in
+/// UTF-16 units as the plugin counts them, had been said when it happened, so a reader that
+/// polls can put it back between the words it belongs between.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunEvent {
+    pub seq: i64,
+    pub output_at: i64,
+    pub payload: Value,
+}
+
+/// A run keeps at most this many events, and each at most this many bytes: the list is
+/// there to be drawn, not to be a second transcript.
+const MAX_RUN_EVENTS: i64 = 1_000;
+const MAX_RUN_EVENT_BYTES: usize = 24_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +136,7 @@ impl Runs {
             ("error_message", "ALTER TABLE runs ADD COLUMN error_message TEXT"),
             ("output_text", "ALTER TABLE runs ADD COLUMN output_text TEXT"),
             ("context_usage", "ALTER TABLE runs ADD COLUMN context_usage TEXT"),
+            ("output_len", "ALTER TABLE runs ADD COLUMN output_len INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
@@ -126,6 +147,15 @@ impl Runs {
                 transaction.execute(ddl, [])?;
             }
         }
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS run_events (
+                run_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                output_at INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (run_id, seq)
+            );",
+        )?;
         workflow::initialize(&transaction)?;
         profiles::initialize(&transaction)?;
         agents::initialize(&transaction)?;
@@ -339,11 +369,6 @@ impl Runs {
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<DurableEvent> {
         self.committed.subscribe()
-    }
-
-    pub(crate) fn get(&self, id: &str) -> rusqlite::Result<Option<ThreadRun>> {
-        let connection = self.connection.lock().unwrap();
-        read_run(&connection, id).optional()
     }
 
     pub(crate) fn create_thread_with_options(
@@ -776,8 +801,9 @@ impl Runs {
             return Ok(false);
         };
         transaction.execute(
-            "UPDATE runs SET output_text = COALESCE(output_text, '') || ?1 WHERE id = ?2",
-            params![delta, run_id],
+            "UPDATE runs SET output_text = COALESCE(output_text, '') || ?1,
+                output_len = output_len + ?3 WHERE id = ?2",
+            params![delta, run_id, delta.encode_utf16().count() as i64],
         )?;
         let event = events::append(
             &transaction,
@@ -788,6 +814,47 @@ impl Runs {
         )?;
         self.commit_with_event(transaction, event)?;
         Ok(true)
+    }
+
+    /// Keeps one thing the provider did, after the words it had said so far. Past the cap
+    /// the event is dropped: a run that long has already shown what it was doing.
+    pub(crate) fn append_run_event(&self, run_id: &str, payload: &Value) -> rusqlite::Result<()> {
+        let mut text = payload.to_string();
+        if text.len() > MAX_RUN_EVENT_BYTES {
+            text = json!({ "kind": payload["kind"], "truncated": true }).to_string();
+        }
+        self.connection.lock().unwrap().execute(
+            "INSERT INTO run_events (run_id, seq, output_at, payload)
+             SELECT ?1, COALESCE((SELECT MAX(seq) FROM run_events WHERE run_id = ?1), 0) + 1,
+                    runs.output_len, ?2
+             FROM runs WHERE runs.id = ?1 AND runs.status NOT IN ('completed', 'cancelled', 'failed')
+               AND (SELECT COUNT(*) FROM run_events WHERE run_id = ?1) < ?3",
+            params![run_id, text, MAX_RUN_EVENTS],
+        )?;
+        Ok(())
+    }
+
+    /// The run with the events after `after`, or all of them for `0`.
+    pub(crate) fn get_with_events(&self, id: &str, after: i64) -> rusqlite::Result<Option<ThreadRun>> {
+        let connection = self.connection.lock().unwrap();
+        let Some(mut found) = read_run(&connection, id).optional()? else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT seq, output_at, payload FROM run_events
+             WHERE run_id = ?1 AND seq > ?2 ORDER BY seq",
+        )?;
+        found.run.events = statement
+            .query_map(params![id, after], |row| {
+                let payload: String = row.get(2)?;
+                Ok(RunEvent {
+                    seq: row.get(0)?,
+                    output_at: row.get(1)?,
+                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(found))
     }
 
     /// Keeps how full the provider's context is; each report replaces the last.
@@ -1002,6 +1069,7 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
             error_message: None,
             output_text: None,
             context_usage: None,
+            events: Vec::new(),
         },
         status: row.get(2)?,
     })
@@ -1020,6 +1088,7 @@ fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
             error_message: row.get(6)?,
             output_text: row.get(7)?,
             context_usage: None,
+            events: Vec::new(),
         },
         status: row.get(2)?,
     })
@@ -1059,6 +1128,7 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
                     context_usage: row
                         .get::<_, Option<String>>(14)?
                         .and_then(|text| serde_json::from_str(&text).ok()),
+                    events: Vec::new(),
                 },
                 status: expose_status,
             })

@@ -239,6 +239,8 @@ class CoreRun implements ExecutionRun {
   private finished = false;
   private compacting = false;
   private reportedContext = -1;
+  /** The last event of the run's activity this watcher has passed on. */
+  private lastEventSeq = 0;
   private readonly opened = new Map<string, InteractionId>();
 
   constructor(
@@ -367,7 +369,7 @@ class CoreRun implements ExecutionRun {
     let failures = 0;
     while (!this.finished) {
       try {
-        const state = await client.getRun(coreRunId);
+        const state = await client.getRun(coreRunId, this.lastEventSeq);
         const sessionId = state.run.sessionId;
         if (sessionId && sessionId !== this.session.nativeSessionRef) {
           this.session.nativeSessionRef = sessionId;
@@ -379,6 +381,17 @@ class CoreRun implements ExecutionRun {
           this.emit({ kind: 'provider-content', payload: { type: 'context-usage', usage } });
         }
         const output = state.run.outputText ?? '';
+        // Tool calls and thinking go where they happened among the words.
+        for (const event of state.run.events ?? []) {
+          if (event.seq <= this.lastEventSeq) continue;
+          this.lastEventSeq = event.seq;
+          const at = Math.min(Math.max(event.outputAt, written), output.length);
+          if (at > written) {
+            this.emit({ kind: 'output-delta', channel: 'assistant', text: output.slice(written, at) });
+            written = at;
+          }
+          this.emit({ kind: 'provider-content', payload: { type: 'activity', event: event.payload } });
+        }
         if (output.length > written) {
           this.emit({ kind: 'output-delta', channel: 'assistant', text: output.slice(written) });
           written = output.length;

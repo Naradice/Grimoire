@@ -33,6 +33,7 @@ import {
   type CoreInboxQuestion,
   type CoreMcpServer,
   type CorePermissionMode,
+  type CoreRunEvent,
 } from '@/core/next/CoreHttpClient';
 import { getAutoCompactTokens } from '@/core/providers/autoCompact';
 import type { ProviderRuntimePorts } from '@/core/providers/ProviderModule';
@@ -46,12 +47,21 @@ import {
   type ExecutionInteractionPresenter,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
-import type { ChatMessage, UsageInfo } from '@/core/types';
+import type { TodoItem } from '@/core/tools/todo';
+import { TOOL_TODO_WRITE } from '@/core/tools/toolNames';
+import type { ChatMessage, StreamChunk, UsageInfo } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { decodeAntigravityModelId } from '@/providers/antigravity/models';
 import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
+import {
+  CLAUDE_TASK_PLAN_TOOL_ID,
+  type ClaudeTaskPlanState,
+  createClaudeTaskPlanState,
+  recordTaskToolResult,
+  recordTaskToolUse,
+} from '@/providers/claude/stream/claudeTaskPlanState';
 import { getContextWindowSize } from '@/providers/claude/types/models';
 import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 import { appendBrowserContext } from '@/utils/browser';
@@ -470,6 +480,8 @@ export class CoreChatExecution {
       ? { kind: 'conversation', ownerId: conversation.id }
       : { kind: 'internal-service', ownerId: tabId });
     let sessionId: string | null = null;
+    /** Folds Claude's task calls into the one plan the chat draws, as the local chat does. */
+    const taskPlan = createClaudeTaskPlanState();
     /** The model the last turn asked for, which names the window when the provider does not. */
     let lastModel: string | undefined;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
@@ -570,6 +582,9 @@ export class CoreChatExecution {
           sessionId = item.sessionId;
         }
         if (item?.type === 'context-compacted') return [{ type: 'context_compacted' }];
+        if (item?.type === 'activity') {
+          return activityChunks((item as { event?: CoreRunEvent['payload'] }).event, taskPlan);
+        }
         if (item?.type === 'context-usage') {
           const usage = contextUsageInfo(
             providerId, lastModel, (item as { usage?: CoreContextUsage }).usage,
@@ -623,6 +638,51 @@ function coreModel(plugin: GrimoirePlugin, providerId: ProviderId, picked?: stri
   const model = picked || (typeof saved === 'string' ? saved : '');
   if (providerId === 'antigravity') return decodeAntigravityModelId(model) ?? undefined;
   return model || undefined;
+}
+
+/**
+ * What the provider did besides speak, as the chat already draws it: the same chunks the local
+ * Claude produces, so tool cards, thinking and the plan panel need nothing of their own.
+ */
+function activityChunks(
+  event: CoreRunEvent['payload'] | undefined,
+  taskPlan: ClaudeTaskPlanState,
+): StreamChunk[] {
+  if (!event || event.truncated) return [];
+  const owner = event.subagentId ? { subagentId: event.subagentId } : {};
+  if (event.kind === 'thinking') {
+    return event.content ? [{ type: 'thinking', content: event.content }] : [];
+  }
+  if (event.kind === 'tool_use' && event.id && event.name) {
+    const input = event.input ?? {};
+    return [
+      { type: 'tool_use', id: event.id, name: event.name, input, ...owner },
+      ...taskPlanChunks(event.subagentId, recordTaskToolUse(taskPlan, event.id, event.name, input)),
+    ];
+  }
+  if (event.kind === 'tool_result' && event.id) {
+    return [
+      {
+        type: 'tool_result',
+        id: event.id,
+        content: event.content ?? '',
+        isError: event.isError === true,
+        ...(event.toolUseResult ? { toolUseResult: event.toolUseResult } : {}),
+        ...owner,
+      },
+      ...taskPlanChunks(event.subagentId, recordTaskToolResult(taskPlan, event.id, event.toolUseResult)),
+    ];
+  }
+  return [];
+}
+
+/** The plan panel is fed whole-list TodoWrite chunks, and only for the main agent's plan. */
+function taskPlanChunks(subagentId: string | undefined, todos: TodoItem[] | null): StreamChunk[] {
+  if (subagentId || todos === null) return [];
+  return [
+    { type: 'tool_use', id: CLAUDE_TASK_PLAN_TOOL_ID, name: TOOL_TODO_WRITE, input: { todos } },
+    { type: 'tool_result', id: CLAUDE_TASK_PLAN_TOOL_ID, content: 'Plan updated', isError: false },
+  ];
 }
 
 /** How full the context is, as the chat's meter reads it. */

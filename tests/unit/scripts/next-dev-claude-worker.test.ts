@@ -71,6 +71,27 @@ const FAKE_SDK = dataUrl(`
             message: { usage: { input_tokens: 9000, output_tokens: 1 } } });
           result({ ...mine, modelUsage: { 'claude-opus': { contextWindow: 1000000 } } });
           continue;
+        } else if (said === 'activity') {
+          // Shapes as the SDK emits them: one block per message, results on user messages.
+          text('Looking.', mine);
+          emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+            { type: 'thinking', thinking: 'plan it', signature: 'x' }] } });
+          emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+            { type: 'tool_use', id: 'tu1', name: 'Edit', input: { file_path: 'a.md', new_string: 'y'.repeat(9000) } }] } });
+          emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+            { type: 'tool_use', id: 'tu1', name: 'Edit', input: {} }] } });
+          emit({ type: 'user', parent_tool_use_id: null,
+            message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: 'edited' }] }] },
+            tool_use_result: { filePath: 'a.md', originalFile: 'whole file', structuredPatch: [{ oldStart: 1, lines: ['-x', '+y'] }] } });
+          emit({ type: 'assistant', parent_tool_use_id: 'sub-1', message: { content: [
+            { type: 'thinking', thinking: 'not shown' },
+            { type: 'tool_use', id: 'tu2', name: 'Read', input: { file_path: 'b.md' } },
+            { type: 'text', text: 'said by a subagent' }] } });
+          emit({ type: 'user', parent_tool_use_id: 'sub-1',
+            message: { content: [{ type: 'tool_result', tool_use_id: 'tu2', content: 'nope', is_error: true }] },
+            tool_use_result: 'Error: nope' });
+          emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+            { type: 'tool_use', id: 'tu3', name: 'TodoWrite', input: { todos: [{ content: 'a', status: 'pending', activeForm: 'a' }] } }] } });
         } else if (said === '/compact') {
           // Claude names no request on a compaction: a boundary, then an empty result.
           emit({ type: 'system', subtype: 'compact_boundary', session_id: 's' });
@@ -167,6 +188,30 @@ describe('next dev Claude worker', () => {
       contextTokens: 1305, contextWindow: 1000000,
     });
     expect(usage.every(item => (item as { contextTokens: number }).contextTokens < 9000)).toBe(true);
+    await worker.close();
+  });
+
+  it('reports what Claude did besides speaking, bounded and without its words', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'activity');
+    const frames = await worker.until('turn_complete');
+    const events = frames.filter(frame => frame.type === 'activity').map(frame => frame.event as Record<string, any>);
+    expect(said(frames)).toEqual(['Looking.']);
+    expect(events.map(event => [event.kind, event.id ?? null, event.subagentId ?? null])).toEqual([
+      ['thinking', null, null],
+      ['tool_use', 'tu1', null],
+      ['tool_result', 'tu1', null],
+      ['tool_use', 'tu2', 'sub-1'],
+      ['tool_result', 'tu2', 'sub-1'],
+      ['tool_use', 'tu3', null],
+    ]);
+    // A long input is cut rather than kept, and a call seen twice is told once.
+    expect(events[1].input.new_string.length).toBeLessThan(4100);
+    expect(events[2]).toMatchObject({ content: 'edited', isError: false });
+    expect(events[2].toolUseResult).toEqual({ filePath: 'a.md', structuredPatch: [{ oldStart: 1, lines: ['-x', '+y'] }] });
+    expect(events[4]).toMatchObject({ content: 'nope', isError: true });
+    expect(events[4].toolUseResult).toBeUndefined();
+    expect(events[5].input.todos[0].content).toBe('a');
     await worker.close();
   });
 

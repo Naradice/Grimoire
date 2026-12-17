@@ -10,6 +10,7 @@ User-facing changes by release.
 
 ### Added
 
+- Chats run by Grimoire Core now show tool calls (name, input, result), thinking and todo lists, drawn as in a local chat, with subagent work nested under its agent. Claude and Codex report them; Antigravity still shows only its words. Core keeps them on the run as an ordered list, so a long run loses none between the plugin's polls, and each is cut to a few thousand characters so a run's record stays small.
 - Chats run by Grimoire Core show how full the context is, as a local chat does. Claude and Codex report it after each call; the figure is the prompt the last call carried, against the model's window (Claude names its own window when it knows it). Antigravity reports nothing yet.
 - Claude and Codex settings have an "Auto-compact size": the context size at which the provider compacts a conversation run by Grimoire Core by itself (for example `400k`). Left empty, each provider keeps its own default. The context meter counts against that size, since that is where the conversation shrinks. Claude accepts 100k to 1m. Antigravity has no setting.
 

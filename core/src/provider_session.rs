@@ -242,6 +242,10 @@ impl ProviderSession {
                 sink.on_event(ProviderEvent::ContextUsage { usage: frame["usage"].clone() });
                 continue;
             }
+            if kind == "activity" {
+                sink.on_event(ProviderEvent::Activity { event: frame["event"].clone() });
+                continue;
+            }
             spoke = true;
             lock(&self.turns).speaking = Some(run_id.to_owned());
             match kind {
@@ -447,7 +451,7 @@ impl LiveSession for ProviderSession {
                 }
                 Some("task_status") => Self::report_task(&frame, host),
                 Some("rate_limit") => Self::report_rate_limit(&frame, host),
-                Some("context_usage") => {}
+                Some("context_usage" | "activity") => {}
                 Some("woken_started") => self.woken(&frames, host)?,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
@@ -583,6 +587,16 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                 if prompt.contains("[task]") {
                     started += 1;
                     tasks.push(format!("task-{started}"));
+                }
+                if prompt.contains("[tools]") {
+                    send(json!({ "type": "delta", "text": "before " }));
+                    send(json!({ "type": "activity", "event": {
+                        "kind": "tool_use", "id": "t1", "name": "Read",
+                        "input": { "file_path": "a.md" } } }));
+                    send(json!({ "type": "activity", "event": {
+                        "kind": "tool_result", "id": "t1", "content": "hello" } }));
+                    send(json!({ "type": "activity", "event": {
+                        "kind": "thinking", "content": "hmm" } }));
                 }
                 if prompt.contains("[usage]") {
                     for tokens in [800, 1200] {

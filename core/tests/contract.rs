@@ -4346,6 +4346,36 @@ fn the_size_a_person_chose_to_compact_at_must_be_a_sensible_one() {
     stop_core(&mut core, address);
 }
 
+#[test]
+fn what_a_session_does_besides_speaking_is_kept_in_order_on_its_run() {
+    let (directory, db) = session_fixture("session-activity");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "activity");
+
+    let run = completed_turn(address, "activity", "activity-1", "[tools] go", json!({}));
+    let id = run["run"]["id"].as_str().unwrap().to_owned();
+
+    let events = run["run"]["events"].as_array().expect(&format!("{run}"));
+    assert_eq!(events.len(), 3, "{run}");
+    assert_eq!(events[0]["seq"], 1, "{run}");
+    assert_eq!(events[0]["payload"]["kind"], "tool_use", "{run}");
+    assert_eq!(events[0]["payload"]["input"]["file_path"], "a.md", "{run}");
+    // It happened after the words said before it, so a poller can put it back there.
+    assert_eq!(events[0]["outputAt"], "before ".len(), "{run}");
+    assert_eq!(events[1]["payload"]["content"], "hello", "{run}");
+    assert_eq!(events[2]["payload"]["kind"], "thinking", "{run}");
+
+    // A reader that has seen the first two is sent only what is new.
+    let (status, after) = call(address, "GET", &format!("/runs/{id}?after=2"));
+    assert_eq!(status, 200);
+    assert_eq!(after["run"]["events"].as_array().unwrap().len(), 1, "{after}");
+    assert_eq!(after["run"]["events"][0]["seq"], 3, "{after}");
+
+    let plain = completed_turn(address, "activity", "activity-2", "go", json!({}));
+    assert!(plain["run"].get("events").is_none(), "{plain}");
+    stop_core(&mut core, address);
+}
+
 #[cfg(windows)]
 #[test]
 fn codex_account_limits_are_read_and_followed() {
@@ -4703,6 +4733,26 @@ fn the_context_codex_reports_is_kept_on_its_run() {
     assert_eq!(run["run"]["contextUsage"]["contextTokens"], 3000, "{run}");
     assert_eq!(run["run"]["contextUsage"]["contextWindow"], 258000, "{run}");
     assert_eq!(run["run"]["contextUsage"]["cacheReadInputTokens"], 2000, "{run}");
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_commands_and_thinking_codex_reports_are_kept_on_its_run() {
+    let (directory, db) = session_fixture("codex-activity");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    let run = codex_turn(address, "codex", "cx-1", "[tools] go");
+
+    let events = run["run"]["events"].as_array().expect(&format!("{run}"));
+    assert_eq!(events.len(), 3, "{run}");
+    assert_eq!(events[0]["payload"]["name"], "Bash", "{run}");
+    assert_eq!(events[0]["payload"]["input"]["command"], "ls", "{run}");
+    assert_eq!(events[1]["payload"]["content"], "a.md", "{run}");
+    // A command that exited non-zero is shown as having failed.
+    assert_eq!(events[1]["payload"]["isError"], true, "{run}");
+    assert_eq!(events[2]["payload"]["kind"], "thinking", "{run}");
     stop_core(&mut core, address);
 }
 

@@ -175,6 +175,10 @@ pub(crate) enum ProviderEvent {
     ContextUsage {
         usage: serde_json::Value,
     },
+    /// Something the provider did besides speak: a tool call, its result, thinking.
+    Activity {
+        event: serde_json::Value,
+    },
     Completed {
         session_id: Option<String>,
         output: String,

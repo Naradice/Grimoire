@@ -90,7 +90,7 @@ async function collect(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[
 }
 
 /** A Core that finishes every run at once, with a session of its own. */
-function quickCore(contextUsage?: Record<string, number>) {
+function quickCore(contextUsage?: Record<string, number>, events?: unknown[], outputText = 'hello') {
   const started: Parameters<CoreBackendClient['startRun']>[] = [];
   const client: CoreBackendClient = {
     createThread: async () => ({ id: 'thread' }),
@@ -102,8 +102,9 @@ function quickCore(contextUsage?: Record<string, number>) {
       thread: { id: 'thread' },
       status: 'completed',
       run: {
-        id, threadId: 'thread', sessionId: 'native-1', outputText: id === 'core-run-1' ? 'hello' : '',
+        id, threadId: 'thread', sessionId: 'native-1', outputText: id === 'core-run-1' ? outputText : '',
         ...(contextUsage ? { contextUsage } : {}),
+        ...(events ? { events } : {}),
       },
     }) as never,
     cancelRun: async () => ({}) as never,
@@ -209,6 +210,72 @@ describe('chat over Grimoire Core', () => {
       expect(chunks).toContainEqual(expect.objectContaining({
         type: 'error', content: expect.stringContaining('Development/finance'),
       }));
+    });
+  });
+
+  describe('showing what the provider did', () => {
+    const payload = (kind: string, rest: Record<string, unknown>, seq: number, outputAt: number) => ({
+      seq, outputAt, payload: { kind, ...rest },
+    });
+
+    it('draws tool calls, results and thinking between the words they came between', async () => {
+      const core = quickCore(undefined, [
+        payload('thinking', { content: 'hmm' }, 1, 7),
+        payload('tool_use', { id: 't1', name: 'Edit', input: { file_path: 'a.md' } }, 2, 7),
+        payload('tool_result', { id: 't1', content: 'ok', toolUseResult: { structuredPatch: [] } }, 3, 7),
+        payload('tool_use', { id: 't2', name: 'Read', input: {}, subagentId: 'sub' }, 4, 12),
+      ], 'before after');
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks.map(chunk => chunk.type === 'text' ? chunk.content : chunk.type)).toEqual([
+        'before ', 'thinking', 'tool_use', 'tool_result', 'after', 'tool_use',
+      ]);
+      expect(chunks).toContainEqual({ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: 'a.md' } });
+      expect(chunks).toContainEqual({
+        type: 'tool_result', id: 't1', content: 'ok', isError: false, toolUseResult: { structuredPatch: [] },
+      });
+      expect(chunks).toContainEqual({ type: 'tool_use', id: 't2', name: 'Read', input: {}, subagentId: 'sub' });
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('folds Claude’s task calls into the one plan the panel draws', async () => {
+      const core = quickCore(undefined, [
+        payload('tool_use', { id: 'c1', name: 'TaskCreate', input: { subject: 'Write it' } }, 1, 0),
+        payload('tool_result', { id: 'c1', content: 'created', toolUseResult: { task: { id: '1', subject: 'Write it' } } }, 2, 0),
+      ]);
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks).toContainEqual(expect.objectContaining({
+        type: 'tool_use', id: 'claude-task-plan', name: 'TodoWrite',
+        input: { todos: [expect.objectContaining({ content: 'Write it', status: 'pending' })] },
+      }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('asks only for the events it has not drawn', async () => {
+      const core = quickCore(undefined, [payload('thinking', { content: 'hmm' }, 5, 0)]);
+      const asked: Array<number | undefined> = [];
+      const client = { ...core.client, getRun: async (id: string, after?: number) => {
+        asked.push(after);
+        const state = await core.client.getRun(id, after);
+        // Running for the first reading, so the run is read again.
+        return asked.length === 1 ? { ...state, status: 'running' } : { ...state, run: { ...state.run, events: [] } };
+      } } as CoreBackendClient;
+      const { host, runtime } = await createRuntime(client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks.filter(chunk => chunk.type === 'thinking')).toHaveLength(1);
+      expect(asked[0]).toBe(0);
+      expect(asked[1]).toBe(5);
+      await runtime.cleanup();
+      await host.dispose();
     });
   });
 
