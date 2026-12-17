@@ -238,6 +238,10 @@ impl ProviderSession {
                 Self::report_rate_limit(&frame, host);
                 continue;
             }
+            if kind == "context_usage" {
+                sink.on_event(ProviderEvent::ContextUsage { usage: frame["usage"].clone() });
+                continue;
+            }
             spoke = true;
             lock(&self.turns).speaking = Some(run_id.to_owned());
             match kind {
@@ -442,6 +446,7 @@ impl LiveSession for ProviderSession {
                 }
                 Some("task_status") => Self::report_task(&frame, host),
                 Some("rate_limit") => Self::report_rate_limit(&frame, host),
+                Some("context_usage") => {}
                 Some("woken_started") => self.woken(&frames, host)?,
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
@@ -577,6 +582,13 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                 if prompt.contains("[task]") {
                     started += 1;
                     tasks.push(format!("task-{started}"));
+                }
+                if prompt.contains("[usage]") {
+                    for tokens in [800, 1200] {
+                        send(json!({ "type": "context_usage", "usage": {
+                            "contextTokens": tokens, "inputTokens": 100,
+                            "contextWindow": 200000 } }));
+                    }
                 }
                 if prompt.contains("[rate]") {
                     for utilization in [0.5, 0.9] {

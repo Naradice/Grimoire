@@ -27,6 +27,7 @@ import {
   type CoreTurn,
 } from '@/core/next/CoreExecutionBackend';
 import {
+  type CoreContextUsage,
   CoreHttpClient,
   CoreHttpError,
   type CoreInboxQuestion,
@@ -44,12 +45,13 @@ import {
   type ExecutionInteractionPresenter,
 } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from '@/core/runtime/types';
-import type { ChatMessage } from '@/core/types';
+import type { ChatMessage, UsageInfo } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { decodeAntigravityModelId } from '@/providers/antigravity/models';
 import { maybeGetClaudeWorkspaceServices } from '@/providers/claude/app/ClaudeWorkspaceServices';
+import { getContextWindowSize } from '@/providers/claude/types/models';
 import { ProjectLaunchRefusedError } from '@/providers/shared/projectFolder';
 import { appendBrowserContext } from '@/utils/browser';
 import { appendCanvasContext } from '@/utils/canvas';
@@ -465,6 +467,8 @@ export class CoreChatExecution {
       ? { kind: 'conversation', ownerId: conversation.id }
       : { kind: 'internal-service', ownerId: tabId });
     let sessionId: string | null = null;
+    /** The model the last turn asked for, which names the window when the provider does not. */
+    let lastModel: string | undefined;
     let adapter: ExecutionChatRuntimeAdapter | undefined;
     const presenter = new CoreInteractionPresenter(this.backend,
       () => (adapter?.interactionCallbacks() ?? {}));
@@ -503,6 +507,7 @@ export class CoreChatExecution {
         if (turn.isCompact && !ports.currentSessionId()) {
           throw new Error(t('chat.ui.coreCompact.nothingToCompact'));
         }
+        lastModel = coreModel(plugin, providerId, queryOptions?.model);
         const requestRef = opaqueId('corereq');
         this.turns.set(requestRef, {
           compact: turn.isCompact,
@@ -561,6 +566,10 @@ export class CoreChatExecution {
           sessionId = item.sessionId;
         }
         if (item?.type === 'context-compacted') return [{ type: 'context_compacted' }];
+        if (item?.type === 'context-usage') {
+          const usage = contextUsageInfo(providerId, lastModel, (item as { usage?: CoreContextUsage }).usage);
+          return usage ? [{ type: 'usage', usage, ...(sessionId ? { sessionId } : {}) }] : [];
+        }
         return [];
       },
     };
@@ -605,6 +614,29 @@ function coreModel(plugin: GrimoirePlugin, providerId: ProviderId, picked?: stri
   const model = picked || (typeof saved === 'string' ? saved : '');
   if (providerId === 'antigravity') return decodeAntigravityModelId(model) ?? undefined;
   return model || undefined;
+}
+
+/** How full the context is, as the chat's meter reads it. */
+function contextUsageInfo(
+  providerId: ProviderId,
+  model: string | undefined,
+  usage: CoreContextUsage | undefined,
+): UsageInfo | undefined {
+  if (!usage || !(usage.contextTokens > 0)) return undefined;
+  const reported = usage.contextWindow && usage.contextWindow > 0 ? usage.contextWindow : undefined;
+  // Claude names its model by alias, which the plugin already knows the window of.
+  const contextWindow = reported ?? (providerId === 'claude' ? getContextWindowSize(model ?? 'sonnet') : 0);
+  if (!(contextWindow > 0)) return undefined;
+  return {
+    ...(model ? { model } : {}),
+    inputTokens: usage.inputTokens ?? usage.contextTokens,
+    cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
+    cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
+    contextWindow,
+    ...(reported ? { contextWindowIsAuthoritative: true } : {}),
+    contextTokens: usage.contextTokens,
+    percentage: Math.min(100, Math.max(0, Math.round((usage.contextTokens / contextWindow) * 100))),
+  };
 }
 
 function toolCapabilities(

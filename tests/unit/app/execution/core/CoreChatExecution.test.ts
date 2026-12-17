@@ -90,7 +90,7 @@ async function collect(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[
 }
 
 /** A Core that finishes every run at once, with a session of its own. */
-function quickCore() {
+function quickCore(contextUsage?: Record<string, number>) {
   const started: Parameters<CoreBackendClient['startRun']>[] = [];
   const client: CoreBackendClient = {
     createThread: async () => ({ id: 'thread' }),
@@ -101,7 +101,10 @@ function quickCore() {
     getRun: async id => ({
       thread: { id: 'thread' },
       status: 'completed',
-      run: { id, threadId: 'thread', sessionId: 'native-1', outputText: id === 'core-run-1' ? 'hello' : '' },
+      run: {
+        id, threadId: 'thread', sessionId: 'native-1', outputText: id === 'core-run-1' ? 'hello' : '',
+        ...(contextUsage ? { contextUsage } : {}),
+      },
     }) as never,
     cancelRun: async () => ({}) as never,
     listInboxQuestions: async () => [],
@@ -206,6 +209,46 @@ describe('chat over Grimoire Core', () => {
       expect(chunks).toContainEqual(expect.objectContaining({
         type: 'error', content: expect.stringContaining('Development/finance'),
       }));
+    });
+  });
+
+  describe('showing how full the context is', () => {
+    it('draws what Core reports against the model’s window', async () => {
+      const core = quickCore({ contextTokens: 50_000, inputTokens: 10, cacheReadInputTokens: 49_990 });
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' }), [], { model: 'opus' }));
+
+      const usage = chunks.filter(chunk => chunk.type === 'usage');
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({ usage: { contextTokens: 50_000, percentage: 25, contextWindow: 200_000 } });
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('trusts the window the provider names', async () => {
+      const core = quickCore({ contextTokens: 100_000, contextWindow: 1_000_000 });
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks).toContainEqual(expect.objectContaining({
+        type: 'usage',
+        usage: expect.objectContaining({ percentage: 10, contextWindow: 1_000_000, contextWindowIsAuthoritative: true }),
+      }));
+      await runtime.cleanup();
+      await host.dispose();
+    });
+
+    it('says nothing when Core reports nothing', async () => {
+      const core = quickCore();
+      const { host, runtime } = await createRuntime(core.client, 'full_access');
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'hi' })));
+
+      expect(chunks.some(chunk => chunk.type === 'usage')).toBe(false);
+      await runtime.cleanup();
+      await host.dispose();
     });
   });
 

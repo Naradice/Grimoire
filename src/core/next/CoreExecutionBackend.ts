@@ -236,6 +236,7 @@ class CoreRun implements ExecutionRun {
   private cancelRequested = false;
   private finished = false;
   private compacting = false;
+  private reportedContext = -1;
   private readonly opened = new Map<string, InteractionId>();
 
   constructor(
@@ -368,6 +369,11 @@ class CoreRun implements ExecutionRun {
         if (sessionId && sessionId !== this.session.nativeSessionRef) {
           this.session.nativeSessionRef = sessionId;
           this.emit({ kind: 'provider-content', payload: { type: 'core-session', sessionId } });
+        }
+        const usage = state.run.contextUsage;
+        if (usage && usage.contextTokens !== this.reportedContext) {
+          this.reportedContext = usage.contextTokens;
+          this.emit({ kind: 'provider-content', payload: { type: 'context-usage', usage } });
         }
         const output = state.run.outputText ?? '';
         if (output.length > written) {

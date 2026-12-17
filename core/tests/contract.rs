@@ -4316,6 +4316,22 @@ fn a_rate_limit_a_session_reports_is_kept_for_the_plugin() {
     stop_core(&mut core, address);
 }
 
+#[test]
+fn the_context_a_session_reports_is_kept_on_its_run() {
+    let (directory, db) = session_fixture("session-context");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "context");
+
+    let run = completed_turn(address, "context", "context-1", "[usage] go", json!({}));
+
+    // The later report replaces the earlier: the run keeps how full the context is now.
+    assert_eq!(run["run"]["contextUsage"]["contextTokens"], 1200, "{run}");
+    assert_eq!(run["run"]["contextUsage"]["contextWindow"], 200000, "{run}");
+    let plain = completed_turn(address, "context", "context-2", "go", json!({}));
+    assert!(plain["run"].get("contextUsage").is_none(), "{plain}");
+    stop_core(&mut core, address);
+}
+
 #[cfg(windows)]
 #[test]
 fn codex_account_limits_are_read_and_followed() {
@@ -4658,6 +4674,21 @@ fn compacting_a_codex_thread_asks_the_app_server_to_compact_instead_of_sending_a
     // The model never saw `/compact`: the app-server compacted the thread itself.
     let said = compacted["run"]["outputText"].as_str().unwrap_or_default();
     assert_eq!(said, "compacted", "{compacted}");
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_context_codex_reports_is_kept_on_its_run() {
+    let (directory, db) = session_fixture("codex-context");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    let run = codex_turn(address, "codex", "cx-1", "[usage] go");
+
+    assert_eq!(run["run"]["contextUsage"]["contextTokens"], 3000, "{run}");
+    assert_eq!(run["run"]["contextUsage"]["contextWindow"], 258000, "{run}");
+    assert_eq!(run["run"]["contextUsage"]["cacheReadInputTokens"], 2000, "{run}");
     stop_core(&mut core, address);
 }
 

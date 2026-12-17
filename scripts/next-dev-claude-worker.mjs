@@ -174,12 +174,28 @@ function beginTurn(mine) {
   if (person.cancelled) stopTurn();
 }
 
+function reportContext(contextWindow) {
+  const held = current?.usage;
+  if (!held) return;
+  const contextTokens = held.inputTokens + held.cacheCreationInputTokens + held.cacheReadInputTokens;
+  if (contextTokens <= 0) return;
+  send({
+    type: 'context_usage',
+    usage: { ...held, contextTokens, ...(contextWindow ? { contextWindow } : {}) },
+  });
+}
+
 function endTurn(result) {
   const { woken, streamed, interrupted } = current;
   if (!interrupted && (result.subtype !== 'success' || result.is_error)) {
     fail(result.result || result.errors?.join(' '));
   }
   sessionId = result.session_id ?? sessionId;
+  // Only the result knows the model's window; it is told once the turn's usage is final.
+  const window = Object.values(result.modelUsage ?? {})
+    .map(entry => entry?.contextWindow)
+    .find(value => Number.isFinite(value) && value > 0);
+  if (window) reportContext(window);
   if (!interrupted && !streamed && result.result) send({ type: 'delta', text: result.result });
   current = undefined;
   if (woken) {
@@ -215,6 +231,16 @@ function onMessage(message) {
   } else if (message.type === 'system' && message.subtype === 'task_notification') {
     const task = tasks.get(message.task_id);
     if (task) task.status = message.status;
+  } else if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.usage && current) {
+    // The largest prompt of the turn is how full the context is, as in the chat of a local Claude.
+    const usage = message.message.usage;
+    const held = current.usage ?? {};
+    current.usage = {
+      inputTokens: Math.max(held.inputTokens ?? 0, usage.input_tokens ?? 0),
+      cacheCreationInputTokens: Math.max(held.cacheCreationInputTokens ?? 0, usage.cache_creation_input_tokens ?? 0),
+      cacheReadInputTokens: Math.max(held.cacheReadInputTokens ?? 0, usage.cache_read_input_tokens ?? 0),
+    };
+    reportContext();
   } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
     // A compaction streams no text and its result names no request, so the boundary
     // is the only sign that the turn Claude is on is the person's.

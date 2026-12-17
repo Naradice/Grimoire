@@ -5,7 +5,7 @@ use crate::provider::ProviderRegistry;
 use crate::{delivery, inbox_tools, sessions, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
@@ -53,6 +53,9 @@ pub(crate) struct Run {
     pub error_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_text: Option<String>,
+    /// How full the provider's context was at its last report; only for a run that reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -112,6 +115,7 @@ impl Runs {
             ("permission_mode", "ALTER TABLE runs ADD COLUMN permission_mode TEXT"),
             ("error_message", "ALTER TABLE runs ADD COLUMN error_message TEXT"),
             ("output_text", "ALTER TABLE runs ADD COLUMN output_text TEXT"),
+            ("context_usage", "ALTER TABLE runs ADD COLUMN context_usage TEXT"),
         ] {
             let exists = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
@@ -786,6 +790,16 @@ impl Runs {
         Ok(true)
     }
 
+    /// Keeps how full the provider's context is; each report replaces the last.
+    pub(crate) fn set_run_context_usage(&self, run_id: &str, usage: &Value) -> rusqlite::Result<()> {
+        self.connection.lock().unwrap().execute(
+            "UPDATE runs SET context_usage = ?1
+             WHERE id = ?2 AND status NOT IN ('completed', 'cancelled', 'failed')",
+            params![usage.to_string(), run_id],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn complete_provider_run(
         &self,
         run_id: &str,
@@ -987,6 +1001,7 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
             permission_mode: None,
             error_message: None,
             output_text: None,
+            context_usage: None,
         },
         status: row.get(2)?,
     })
@@ -1004,6 +1019,7 @@ fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
             permission_mode: row.get(5)?,
             error_message: row.get(6)?,
             output_text: row.get(7)?,
+            context_usage: None,
         },
         status: row.get(2)?,
     })
@@ -1014,7 +1030,8 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
         "SELECT threads.id, runs.id, runs.thread_id, threads.parent_thread_id,
                 runs.status, runs.provider_id, runs.session_id, runs.permission_mode,
                 runs.error_message, runs.output_text,
-                threads.project_id, threads.agent_id, runs.project_id, runs.agent_id
+                threads.project_id, threads.agent_id, runs.project_id, runs.agent_id,
+                runs.context_usage
         FROM runs JOIN threads ON threads.id = runs.thread_id
         WHERE runs.id = ?1",
         [id],
@@ -1039,6 +1056,9 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
                     permission_mode: row.get(7)?,
                     error_message: row.get(8)?,
                     output_text: row.get(9)?,
+                    context_usage: row
+                        .get::<_, Option<String>>(14)?
+                        .and_then(|text| serde_json::from_str(&text).ok()),
                 },
                 status: expose_status,
             })

@@ -58,6 +58,19 @@ const FAKE_SDK = dataUrl(`
           emit({ type: 'rate_limit_event', session_id: 's',
             rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.9 } });
           text('ok', mine);
+        } else if (said === 'usage') {
+          // The text streams first, as in Claude Code, and each call's message follows.
+          text('ok', mine);
+          // Two calls inside one turn: the context is as large as the largest prompt.
+          for (const [input, created, read] of [[3, 100, 900], [5, 0, 1200]]) {
+            emit({ type: 'assistant', ...mine, parent_tool_use_id: null,
+              message: { usage: { input_tokens: input, cache_creation_input_tokens: created,
+                cache_read_input_tokens: read, output_tokens: 7 } } });
+          }
+          emit({ type: 'assistant', parent_tool_use_id: 'sub-1',
+            message: { usage: { input_tokens: 9000, output_tokens: 1 } } });
+          result({ ...mine, modelUsage: { 'claude-opus': { contextWindow: 1000000 } } });
+          continue;
         } else if (said === '/compact') {
           // Claude names no request on a compaction: a boundary, then an empty result.
           emit({ type: 'system', subtype: 'compact_boundary', session_id: 's' });
@@ -141,6 +154,19 @@ describe('next dev Claude worker', () => {
     const worker = startWorker();
     worker.turn('r1', 'narrated');
     expect(said(await worker.until('turn_complete')).join('')).toBe('Reading.\n\n\u001e\n\nDone.');
+    await worker.close();
+  });
+
+  it('reports how full the context is, from the main agent only', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'usage');
+    const frames = await worker.until('turn_complete');
+    const usage = frames.filter(frame => frame.type === 'context_usage').map(frame => frame.usage);
+    expect(usage.at(-1)).toEqual({
+      inputTokens: 5, cacheCreationInputTokens: 100, cacheReadInputTokens: 1200,
+      contextTokens: 1305, contextWindow: 1000000,
+    });
+    expect(usage.every(item => (item as { contextTokens: number }).contextTokens < 9000)).toBe(true);
     await worker.close();
   });
 

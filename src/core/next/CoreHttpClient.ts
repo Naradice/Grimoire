@@ -142,6 +142,17 @@ export interface CoreRun {
   permissionMode?: string;
   errorMessage?: string;
   outputText?: string;
+  /** How full the provider's context was at its last report. */
+  contextUsage?: CoreContextUsage;
+}
+
+/** What a provider told Core about its context; the window is absent until it is known. */
+export interface CoreContextUsage {
+  contextTokens: number;
+  inputTokens?: number;
+  cacheCreationInputTokens?: number;
+  cacheReadInputTokens?: number;
+  contextWindow?: number;
 }
 
 export interface CoreRunState extends CoreRun {
