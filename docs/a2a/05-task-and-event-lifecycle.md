@@ -1,113 +1,181 @@
 # 05 - Task and Event Lifecycle Design
 
-Status: Phase 0 draft, 2026-12-18. Task states are A2A 1.0. Everything else on this page is Grimoire design.
+Status: revision 2 (review of `53cddc64`). Task states are A2A 1.0 (N). Everything else is Grimoire (G).
+Changed: sections 3 (close_thread), 4 (wait conditions, new), 5 (durable actions, new), 8, 10.
 
 ## 1. Three separate state machines
 
-| Machine | Owner | Values | Standard? |
+| Machine | Owner | Values | Class |
 |---|---|---|---|
-| Task state | Task Manager | `SUBMITTED, WORKING, INPUT_REQUIRED, AUTH_REQUIRED, COMPLETED, FAILED, CANCELED, REJECTED` | A2A 1.0 |
-| Agent run state | Agent Runtime (existing `runs.status` + provider session) | `queued, running, completed, failed, cancelled`; session `active, waiting, closed` | Grimoire, existing |
-| Thread lifecycle | Existing thread/tab | open, idle, closed | Grimoire, existing |
+| Task state | Task Manager | `SUBMITTED, WORKING, INPUT_REQUIRED, AUTH_REQUIRED, COMPLETED, FAILED, CANCELED, REJECTED` | N |
+| Run state | Agent Runtime (`runs.status`, provider session) | `queued, running, completed, failed, cancelled`; session `active, waiting, closed` | existing |
+| Thread lifecycle | thread/tab | open, idle, closed | existing |
 
-Run `completed` means "one turn ended", never Task `COMPLETED`.
+A run `completed` means one turn ended, never Task `COMPLETED`. Closing a thread is never task
+cancellation, and cancelling a task never deletes a thread.
 
-## 2. Task state transitions (Grimoire-defined; the spec gives only classes)
+## 2. Task state transitions (G; the spec gives classes only)
 
-| From | Allowed to | Trigger |
+| From | To | Trigger |
 |---|---|---|
-| (new) | `SUBMITTED` | request accepted and persisted |
-| `SUBMITTED` | `WORKING`, `REJECTED`, `CANCELED`, `FAILED` | assignee starts / refuses / requester cancels / cannot start |
+| (new) | `SUBMITTED` | request accepted and persisted. `SUBMITTED` with `hold_reason` set is a *held* task (waiting for a dependency); it is received but not started, which is what `SUBMITTED` means in A2A |
+| `SUBMITTED` | `WORKING`, `REJECTED`, `CANCELED`, `FAILED` | assignee starts, refuses, requester cancels, cannot start |
 | `WORKING` | `COMPLETED`, `FAILED`, `CANCELED`, `INPUT_REQUIRED`, `AUTH_REQUIRED` | explicit `report_task`, error, cancel, question |
-| `INPUT_REQUIRED` | `WORKING`, `CANCELED`, `FAILED` | answer received, cancel, timeout/unanswerable |
-| `AUTH_REQUIRED` | `WORKING`, `CANCELED`, `FAILED`, `REJECTED` | grant, cancel, denied |
-| `COMPLETED`, `FAILED`, `CANCELED`, `REJECTED` | none | terminal; a repeat of the same terminal event is a no-op, a different one is rejected and logged |
+| `INPUT_REQUIRED` | `WORKING`, `CANCELED`, `FAILED` | answer message, cancel, unanswerable/timeout |
+| `AUTH_REQUIRED` | `WORKING`, `CANCELED`, `FAILED`, `REJECTED` | grant, cancel, deadline, denied |
+| terminal states | none | a repeated identical terminal report is a no-op; a different one is a `rejected_transition` event |
 
-Any other transition is refused with a typed error and recorded as a rejected event (audit). Re-work after
-completion is a **new task** referencing the old one (`referenceTaskIds`), as A2A does not reopen terminal
-tasks.
+Resume of an interrupted task is a message with the same `taskId` (N for INPUT_REQUIRED, 3.4.3; for
+AUTH_REQUIRED the spec defines no resume, so Grimoire uses the same rule, deferred item D3 in doc 01).
+Re-work after a terminal state is a new task referencing the old one (`referenceTaskIds`); terminal tasks
+refuse messages (N, 3.1.1).
 
-## 3. Agent run state vs task state
+## 3. Thread close, task cancel (review P1-02)
 
-`WORKING` with run state `idle` (no run, session closed or waiting) is legal. It is held legal only while a
-**resume condition** exists. Resume conditions, evaluated by the Scheduler:
+| Operation | Effect on thread | Effect on task |
+|---|---|---|
+| `close_thread` (unchanged) | closes the thread as today; run questions closed as today; pending human input handled exactly as today | **none.** If the thread was serving a non-terminal task, the task becomes *unserved*: `serving_thread = NULL`, event `serving_thread_closed` (store; wake per policy) |
+| `cancel_task` (new, explicit) | none by itself; the serving run, if any, is cancelled (existing run cancel) | `CANCELED`; waits cancelled; pending actions of the task `abandoned`; linked inbox item closed (existing close behaviour) |
+| `reassign_task` (new) | a new serving thread is bound | state unchanged |
 
-1. a message addressed to the task arrives (from requester, a person via inbox, or a peer);
-2. a task it depends on or waits for reaches a required state (group/dependency, doc 06);
-3. a process task of its provider session finishes (existing `background_task` wake);
-4. a timer set by the agent (`report_task` with `resume_after`, within budget);
-5. a person answers the linked inbox item.
+An unserved non-terminal task is valid only with an active wait or inside stalled-task recovery (section 4);
+otherwise it fails with `grimoire.reason = "unserved"` after `unserved_deadline` (default 30 minutes) and the
+escalation target is woken. Pending human input of a closed thread is **not** silently answered into the
+task: the inbox item keeps its existing close semantics, and the task is told through the event.
 
-If an agent's turn ends, the task is `WORKING` and **none** of 1-5 exists, the Scheduler applies the
-**stalled-task rule** (Scenario H): wake the agent with a short "task not reported" prompt, at most
-`max_stall_resumes` times (default 2, spaced by `stall_backoff`); then move the task to `FAILED` with
-`grimoire.reason = "stalled"` and wake the escalation target. No state is ever "forgotten". The prompt
-text and budget counters are Phase 3 details.
+## 4. Wait conditions (review P1-04)
 
-## 4. Event model
+A "registered wait" is data. "A message might arrive" is not.
 
-Event kinds (each row in `task_events`): `task_created`, `status_update` (carries state, optional message),
-`message` (either direction), `artifact_update`, `policy_decision` (wake/suppress with reason),
-`wake_requested`, `rejected_transition`. The first four correspond to A2A objects and may be serialized to
-a peer; the last three are internal and are never sent.
+**Table** `task_waits(wait_id PK, task_id, kind, target_ref, condition_json, deadline_at, on_deadline,
+status, created_by, created_at_ms, satisfied_event_id NULL)`; `status` in `active, satisfied, expired,
+cancelled`.
 
-Every event has `event_id`, `task_id`, per-task `seq`, `source` (agent id or transport), `created_at`.
+| `kind` | `target_ref` | Satisfied when | Typical creator |
+|---|---|---|---|
+| `message_from` | agent / thread / task id | a message from the target arrives on this task (optionally `intent = answer`) | agent via `wait_for`, or the system when an agent asked a peer a `question` |
+| `task_state` | another task id | that task reaches one of the listed states | dependency, `wait_for` |
+| `group` | group id | group satisfied (doc 06 section 5) | system when a group is created |
+| `inbox_answer` | inbox item id | the item is answered | system on `INPUT_REQUIRED` routed to a person |
+| `process_task` | provider session task id (existing `background_tasks`) | that process task ends | system |
+| `timer` | none | `deadline_at` reached (a deliberate sleep) | agent via `wait_for` |
 
-Processing pipeline (plan 3.3), each step independent:
+Rules:
 
-1. receive -> 2. dedup by `event_id` -> 3. persist event + update task row (one transaction) ->
-4. publish to the client feed (`durable_events`) -> 5. Scheduler evaluates policy -> 6. optional wake
-(creates a run) -> 7. context for the woken agent is built from the compact view only.
+1. **Every wait has a deadline.** `deadline_at` is required; a role cannot set it beyond the Core security
+   cap `max_wait` (default 24 h; human waits 7 days). No deadline is not an option.
+2. **`on_deadline`** is one of `wake_assignee` (default, with a "wait expired" context), `escalate`,
+   `fail_task`. A human wait expires through `remind` (repeating, bounded) -> `escalate` -> `fail_task`
+   with `grimoire.reason = "unanswered"`. An explicit role policy `human_wait: no_expiry` may remove the final
+   failure, but the task then shows as *waiting for a person* in the UI and remains subject to reminders;
+   this is the one allowed unbounded case and it needs an explicit policy.
+3. **Validity of WORKING-without-run:** a `WORKING` task with no queued/running run must have >= 1 `active`
+   wait. Otherwise it is *stalled*.
+4. **Stalled-task recovery (bounded):** on the turn end that leaves a task stalled, the Scheduler enqueues a
+   `Wake` ("task not reported") at most `max_stall_resumes` times (default 2) with backoff
+   `stall_backoff` (default 30 s, then 5 min). The counter is stored on the task. After the last, the task is
+   `FAILED` with `grimoire.reason = "stalled"` and the escalation target is woken. The counter resets when
+   the agent registers a wait or reports a state.
+5. **Cancellation:** terminal state or `cancel_task` sets all active waits `cancelled` in the same
+   transaction. A cancelled group or dependency cancels the waits that point at it.
+6. **Satisfaction** is evaluated when an event commits (the event that could satisfy it is the trigger) and
+   produces a `Wake` action. A wait is satisfied at most once.
+7. **Restart recovery:** the timer set is rebuilt from `deadline_at` of `active` waits. For each active wait
+   the condition is re-evaluated against current state (it may have become true while Core was down); true ->
+   `satisfied` + `Wake`; deadline passed -> `expired` + the `on_deadline` action. This is idempotent because
+   it goes through the action outbox (section 5).
+8. A wait on a **remote** task additionally registers reconciliation: at start and on reconnect the peer is
+   read (`GetTask`), never resubmitted (ADR-016).
 
-Steps 1-4 never start an LLM. Step 5 is pure over persisted state, so it can be re-run after a restart.
+## 5. Durable scheduler actions (review P1-01)
 
-## 5. Compact context for a woken agent
+Full design is ADR-013. Summary of the life of one decision:
 
-Only: task id, state, result summary (first artifact text, bounded), required action (for input/auth),
-artifact references (ids, names, sizes), error summary when failed. History and logs are fetched through
-`get_task`. Quoted peer content is fenced and labelled untrusted.
+```
+event arrives
+  BEGIN
+    dedup by event_id / dedup_key        (drop duplicate; no action)
+    insert event, update task row
+    decide(event, state, policy_ref) -> actions   (pure)
+    insert actions (action_id = hash(event, ordinal, kind, target)), ON CONFLICT DO NOTHING
+  COMMIT                                  <- crash before: nothing exists, the producer retries
+worker claims action (pending -> executing, lease)
+  effect + mark done in ONE transaction   <- crash before: lease expires, action re-run
+                                          <- crash after: done, never re-run
+```
 
-## 6. Human input
+Crash points and outcomes:
 
-`INPUT_REQUIRED` + routing target "person" creates one inbox item (existing `local_inbox` / wordstation)
-and stores `inbox_ref` on the task. **The inbox owns the answer; the task owns the state.** The answer
-event arrives from the inbox, is persisted as a `message` event, and moves the task to `WORKING` and wakes
-the assignee. On restart, reconciliation compares task `INPUT_REQUIRED` against inbox status: answered but
-task not advanced -> advance; task terminal but item open -> close the item. Cancelling the task closes the
-item (existing "closed run questions" behaviour).
+| Crash point | State on disk | Recovery | Result |
+|---|---|---|---|
+| before the event transaction commits | nothing | producer retries by operation id / message id | no loss, no duplicate |
+| after commit, before execution | event, task, `pending` action | start-up claims it | executed once |
+| during execution, before effect commits | `executing` with lease, no effect | lease expiry -> re-run | executed once |
+| after effect commit | effect and `done` committed together | none | not re-executed |
+| after effect of a **non-database** step (provider process start for a created run) | run row `queued`, process absent | existing run-queue recovery, verified in Phase 1 step 1 | at most one run for the action id |
+| remote effect, outcome unknown | action `unknown` | reconcile by reading the peer | never blindly resent |
 
-## 7. Recovery and duplicates (Scenario G)
+Retry defaults (Core configuration, overridable only downward by roles): `Wake` 5 attempts, backoff 1 s,
+x4, cap 5 min; `StartHeldTask`/`CreateRoutedTask` 5; `Escalate` 8. Exhausted -> `failed` + a
+`policy_decision` event + an `Escalate` to the person inbox. Action rows of terminal tasks are `abandoned`
+at the terminal transition, and removed after the task's retention.
 
-On start Core loads non-terminal tasks. For each:
-- local task with a run recorded `lost` -> state stays; Scheduler applies section 3;
-- remote task -> `GetTask` (and re-subscribe if supported) before anything else; if the peer is unreachable
-  the task stays as is with `grimoire.sync = "unknown"`; **never resubmitted**;
-- events with a known `event_id` are dropped; unprocessed events (persisted, no `policy_decision`) are
-  re-evaluated once.
+## 6. Event model
 
-## 8. Wake-up defaults (Grimoire, not A2A; plan 6.1)
+Kinds (rows of `task_events`): A2A-visible: `task_created`, `status_update`, `message`, `artifact_update`;
+internal only (never sent to a peer): `policy_decision`, `rejected_transition`, `serving_thread_closed`,
+`wait_registered`, `wait_satisfied`, `wait_expired`, `group_sealed`, `group_satisfied`, `remote_snapshot`,
+`mechanism_handoff`. Each has `event_id`, `task_id`, per-task `seq`, `source`, `created_at_ms`.
 
-| Event | Persist | UI | Wake requester |
+Pipeline (plan 3.3, each step independent): receive -> dedup -> persist event, task and actions (one
+transaction) -> publish to the client feed (`durable_events`, best effort) -> action execution (wake etc.) ->
+compact context for the woken agent. Steps up to persist never start an LLM.
+
+## 7. Compact context for a woken agent
+
+Task id, state, result summary (bounded), required action (input/auth), artifact references (id, name,
+size), error summary when failed, and for messages the message text fenced as quoted peer content. History
+and logs come through `get_task`.
+
+## 8. Human input
+
+`INPUT_REQUIRED` routed to a person creates one inbox item and a `inbox_answer` wait; `inbox_ref` is stored on
+the task. **The inbox owns the answer, the task owns the state.** The answer commits as a `message` event, the
+wait is `satisfied`, the task returns to `WORKING` and the assignee is woken. The existing inbox delivery to
+the thread (`ask_human` answers) stays as the path for `legacy` and `shadow` units. Reconciliation at start:
+answered item + `INPUT_REQUIRED` task -> advance; terminal task + open item -> close the item.
+
+## 9. Recovery
+
+Non-terminal tasks load at start. Local: waits and actions recovered (sections 4, 5). Remote: read before
+anything else, never resubmit, mark `grimoire.sync = "unknown"` while unreachable. Duplicate events dropped by
+identity (ADR-016). Scenario G.
+
+## 10. Default wake table (G)
+
+| Event | Persist | UI | Wake |
 |---|---|---|---|
 | `SUBMITTED`, `WORKING`, progress message, artifact update | yes | yes | no |
-| `INPUT_REQUIRED` | yes | yes | per routing (requester default) |
-| `AUTH_REQUIRED` | yes | yes | policy (default: person) |
-| `COMPLETED` | yes | yes | policy (default: yes, subject to sync) |
-| `FAILED`, `REJECTED` | yes | yes | yes |
-| `CANCELED` | yes | yes | no when the requester canceled; policy otherwise |
+| `INPUT_REQUIRED` | yes | yes | per routing (default `requester`) |
+| `AUTH_REQUIRED` | yes | yes | policy (default `person`) |
+| `COMPLETED` | yes | yes | policy (default: `requester`, subject to group sync) |
+| `FAILED`, `REJECTED` | yes | yes | yes (`requester`, escalation on failure to wake) |
+| `CANCELED` | yes | yes | no if the requester cancelled; else policy |
+| `serving_thread_closed` | yes | yes | `requester` (default) |
+| `message` | yes | yes | by intent, doc 06 section 8 |
 
-## 9. Reliability matrix
+## 11. Reliability matrix
 
 | Hazard | Handling |
 |---|---|
-| Duplicate event | `event_id` unique key |
-| Out-of-order event | per-task seq for local; remote events checked against state rules; late non-terminal after terminal is stored, ignored |
-| Disconnect | transport state `unreachable`, task state untouched; reconnect -> `GetTask` |
-| Remote silent | per-task `deadline`; on expiry query, then policy (escalate/fail) |
-| Core restart | section 7 |
-| Provider crash | run `failed`/`lost`; section 3 stalled-task rule, task not failed by the crash alone |
-| Cancel | CancelTask -> `CANCELED`; run cancel as existing; remote cancel is a request, state follows the peer |
-| Retry double execution | idempotency via `message_id`/operation id (existing `workflow_operations` pattern) |
-| Dependency cycle | rejected at creation (graph check) |
-| Infinite delegation | depth and per-root budget (`max_delegation_depth`, root budget counter) |
-| Persist vs process mismatch | one transaction for event + task row; policy evaluation is replayable |
+| Duplicate event | internal `event_id` (local), `dedup_key` (remote) |
+| Out of order | per-task seq + transition rules; late non-terminal after terminal stored as `rejected_transition` |
+| Disconnect | transport state `unreachable`; task untouched; reconcile on reconnect |
+| Remote silent | per-task `deadline`; read, then policy |
+| Core restart | sections 4, 5, 9 |
+| Provider crash | run `failed`/`lost`; stalled-task rule; task not failed by the crash alone |
+| Cancel | `cancel_task`; remote cancel is a request, state follows the peer (A2A may return `TaskNotCancelable`) |
+| Retry double execution | action id / operation id / `messageId` |
+| Dependency cycle | rejected at creation |
+| Infinite delegation | depth and root budget counters, live constraint check |
+| Persist vs process mismatch | one transaction for event + task + actions |

@@ -21,7 +21,7 @@ Core, not an adaptation inside Core. That changes its size and risk (see doc 07)
 | Provider sessions, background tasks | `sessions.rs`, `sessions_http.rs`, `docs/background-work.md` | A provider session owns the process and outlives runs; a provider that wakes itself creates a run with `spawn_source = "background_task"`; `background_tasks` table | SQLite; tasks recorded `lost` after a crash, never resent |
 | Durable events | `events.rs` | `durable_events(seq, event_type, thread_id, run_id, payload_json, created_at_ms)`, `durable_event_window`, catch-up and SSE stream (`/events`, `/events/stream`) | SQLite, **pruned by retention** (`prune`) |
 | Agents, projects | `agents.rs`, `agents_http.rs` | `projects`, `agents` (status dormant/active/archived), `project_authorizations`, `session_leases`; isolation modes | SQLite |
-| Profiles and roles | `profiles.rs`, `profiles_http.rs` | Profile/Role CRUD, resolver, immutable run snapshots (M1) | SQLite. Not read in full in Phase 0 |
+| Profiles and roles | `profiles.rs`, `profiles_http.rs` | Profile/Role CRUD, resolver, immutable run snapshots (M1). `Role{id, name, knowledge_ref_path, default_profile_id, allowed_profile_ids, max_spawn_depth, max_children, version}`, `Profile{..., max_children, permission_mode, version}`. `GLOBAL_MAX_CHILDREN = 4`, `GLOBAL_MAX_SPAWN_DEPTH = 2`; limits combine with `min_opt` (most restrictive wins); `run_snapshots` rows are immutable (triggers forbid UPDATE/DELETE) and hold the resolved limits | SQLite, versioned. Read in the second pass (review P2-06) |
 | Child threads (prototype) | `workflow.rs`, `workflow_http.rs` | `threads.parent_thread_id`, `spawn_child_with_options`, `MAX_CHILDREN = 4`, `MAX_DEPTH = 2`, `workflow_operations` (idempotent operation ids), `/fixtures/threads/{thread}/children`, `.../advance`, `.../complete` | SQLite. Routes are under `/fixtures`: a test and prototype surface, not the path real chats use |
 | Inbox mirror | `workflow.rs` (`local_inbox`), `inbox_tools.rs`, `docs/inbox-mailbox.md` | Questions, answers, revisions, delivery states; `ask_human` can register with wordstation from Core while Obsidian is closed | SQLite plus outbox to wordstation |
 | Delivery | `delivery.rs` | `delivery_journal`, `delivery_receipts`; fault injection (timeout, drop-after-write, conflict) for exactly-once-ish sends | SQLite |
@@ -68,7 +68,11 @@ reloads. Every turn end of a child still produces a notice and a parent turn.
   `core/docs` contain no RSS or latency baseline. A baseline must be created (doc 08).
 - Real use of Core's `/fixtures/...` child routes by the plugin: the client sends `parentThreadId` on
   thread creation, but how Core uses it outside the fixtures was not traced. **Open.**
-- `profiles.rs` role resolution and its relation to vault role notes. **Open** (doc 04, ADR-008).
+- How a vault role note becomes a Core `roles` row today. Core has the versioned `roles` table and
+  resolver, the plugin has the role note; the sync between them was not traced. ADR-008 decides the
+  target ownership (doc 04); the current sync path must be read at the start of Phase 1.
+- Whether a `queued` run is re-dispatched after a Core restart. The durable-action design (ADR-013)
+  assumes it is, or that a Wake action can recreate it; Phase 1 step 1 verifies this.
 
 ## Migration decision per function (summary; details in doc 07)
 

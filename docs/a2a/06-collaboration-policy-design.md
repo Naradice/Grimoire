@@ -1,118 +1,218 @@
 # 06 - Collaboration Policy Design
 
-Status: Phase 0 draft, 2026-12-18. All of this is Grimoire policy. None of it is part of A2A.
+Status: revision 2 (review of `53cddc64`). All of this is Grimoire (G). None of it is A2A.
+Changed: sections 2-3 (formal resolution), 4 (groups), 5-6 (ownership, routing), 8 (messaging) are new or rewritten.
 
-## 1. Policy model
+## 1. Policy kinds
 
-One schema, seven policies, stored per layer (Core Security, Project, Role, Task; see ADR-009).
-Constraints combine most-restrictive; defaults take the most specific layer.
+Two kinds with different resolution rules (ADR-009):
 
-| Policy | Kind | Fields (proposed) | Existing counterpart |
-|---|---|---|---|
-| Delegation | constraint | `allowed_roles[]` with `max` concurrent, `max_delegation_depth` | role frontmatter `spawn: [{role, max}]` |
-| Communication | constraint | `allowed_targets[]` (agents/roles that may be messaged directly) | none (today only parent/child) |
-| Execution budget | constraint | `max_parallel_tasks`, `max_retries`, `spawn_budget` (starts since last person input), `max_usage` (plan window %), `task_deadline`, `max_stall_resumes` | `spawn_budget`, `spawn_max_usage`; Core `MAX_CHILDREN=4`, `MAX_DEPTH=2` |
-| Notification | default | per event: `store_only`, `notify_requester`, `notify:<agent>`, `person`, `escalate` | child-turn-end notice (fixed) |
-| Wake-up | default | per event: `wake` / `no_wake`, `debounce_ms` | fixed |
-| Synchronization | default | `immediate`, `any`, `all`, `manual`; `priority_events: [failed, input_required]` | none |
-| Routing | default | `on_completed.target`, `on_failed.target`, artifact hand-off target | none |
-| Escalation | default | `target`, `on_budget_exceeded`, `on_unrecoverable_failure`, `on_stalled` | none |
+- **Constraints** limit what is allowed: allowed/denied targets, delegation, communication, limits, budgets,
+  deadlines, security.
+- **Defaults** choose behaviour: notification, wake, synchronization, routing, escalation, `human_wait`.
 
-Existing role frontmatter stays valid and is read as the Delegation and Budget policies. New keys are added
-under `communication`, `notification`, `synchronization`, `routing`, `escalation`, `execution` as in the
-plan's example, which is adopted as the **shape** (the example in the plan was marked conceptual; it is
-confirmed here with `spawn` kept as an alias of `delegation.allowed_roles`). A role note with none of the
-new keys behaves like today **plus** the explicit-completion rule (doc 07).
+| Policy | Kind | Fields |
+|---|---|---|
+| Delegation | constraint | `delegation.allowed_roles[]` (`role`, `max`), `delegation.denied_roles[]`, `max_delegation_depth` |
+| Communication | constraint | `communication.allowed_targets[]`, `communication.denied_targets[]` |
+| Execution budget | constraint | `max_parallel_tasks`, `max_retries`, `spawn_budget`, `max_usage`, `task_deadline`, `max_wait`, `max_stall_resumes`, `root_budget` |
+| Notification | default | per event: `store_only`, `notify:<target>`, `person`, `escalate` |
+| Wake-up | default | per event: `wake` / `no_wake`, `debounce_ms` |
+| Synchronization | default | `immediate`, `any`, `all`, `manual`; `priority_events` |
+| Routing | default | `on_completed`, `on_failed`: `target`, `artifacts: attach|none` |
+| Escalation | default | `target`, `on_budget_exceeded`, `on_unrecoverable_failure`, `on_stalled`, `on_wait_expired` |
 
-## 2. Primitives the scheduler uses
+Existing frontmatter (`spawn`, `spawn_budget`, `spawn_max_usage`) stays valid and maps to `delegation` and
+`execution` (ADR-008).
 
-- **Task Group**: `task_groups(group_id, owner_agent, policy, state)` and `task_group_members`. Created by
-  the requester when delegating several tasks with `sync = all|any`. The group fires a *single* wake event.
-- **Dependency**: `task_dependencies(task_id, depends_on_task_id, required_state)`. A task with unmet
-  dependencies is created `SUBMITTED` and **held** (not started); the Scheduler starts it when satisfied.
-  Cycle check at creation. If a dependency ends `FAILED/CANCELED/REJECTED`, the dependent is `CANCELED`
-  with `grimoire.reason = "dependency"` and escalation applies.
-- **Routing rule**: on a task event, name the next target (a new task with the finished artifacts
-  attached, or a notification).
+## 2. Layers
 
-## 3. Scheduler decision function
+`Core Security` (Core configuration, compiled limits such as `GLOBAL_MAX_CHILDREN`, `GLOBAL_MAX_SPAWN_DEPTH`,
+`max_wait` caps; never settable from a vault) -> `Project` -> `Role` -> `Task` (overrides given when a task or
+group is created). A layer may be absent. A layer is stored as a versioned policy document (ADR-008).
 
-`decide(event, task, policies, groups, budgets) -> [Action]` where an action is one of
-`Wake(agent, compact_context)`, `StartHeldTask(task)`, `CreateRoutedTask(...)`, `Escalate(target, reason)`,
-`Suppress(reason)`. It is deterministic over persisted state so it is testable without a provider and
-replayable after a crash. Each result is recorded as a `policy_decision` event.
+## 3. Formal resolution, field by field
 
-## 4. The four styles on the one model
+Notation: a field is **missing** if the key is absent or its YAML value is `null`; **empty** if it is an
+explicit `[]` or `{}`; otherwise **set**. `null` is treated as missing and produces a validation warning.
 
-Notation: T = task, `-> X` = wake X. "Store" = persisted + shown, no wake.
+| Field type | Missing | Empty | Set | Effective value across layers |
+|---|---|---|---|---|
+| Allow-list (`allowed_roles`, `allowed_targets`) | layer has no opinion | layer allows **nothing** | layer allows exactly these | **intersection** of all layers that are set or empty. If no layer is set, the closed default of the field applies: delegation = none (preserves today's "a role with no `spawn` starts nothing"); communication = own requester and own children only |
+| Deny-list (`denied_*`) | no opinion | no denies | these denied | **union** over all layers; deny beats allow |
+| Numeric limit (`max_*`, `*_budget`, `*_deadline`) | no opinion | n/a (invalid) | the limit | **minimum** over layers that set it, and the Core security cap. `0` means "none allowed". Negative, non-integer or non-numeric -> invalid |
+| Counter-based budget (`spawn_budget`, `root_budget`) | no opinion | n/a | allowance | minimum of allowances; the **count of use** is kept per scope (since last person input / per root task) and is never reset by a policy change |
+| Default (notification, wake, sync, routing, escalation, `human_wait`) | inherit the less specific layer's value | an empty map means "no override at this layer", same as missing | the layer's value | **field-level** most specific wins: Task > Role > Project > built-in default. Merged per key, not per document |
+| Boolean flags (`legacy_turn_end_completes`) | built-in default | n/a | value | most specific wins; a flag cannot be set at Project/Task level if the schema marks it role-only |
 
-### Hierarchical (PM, Developer, Reviewer)
-Policy: PM `sync = all` over the group, `priority_events: [failed, input_required]`; workers
-`notification.progress = store_only`.
+**Conflicts.**
 
+- *Notification vs routing:* independent. A routed task and a notification to the same agent are one
+  `Wake` (action id includes the target agent, so it is deduplicated, ADR-013).
+- *A resolved target the communication constraint forbids:* the action is dropped with a `policy_decision`
+  event, and `escalation.target` is tried; if that is also forbidden, the action goes to **`person`**, which is
+  never blockable by a role or task policy (security floor).
+- *Two defaults at equal specificity* cannot occur: each layer holds one value per field; within a layer a
+  duplicate key is a validation error.
+- *`any`/`all` with `priority_events`:* priority events always win over group satisfaction (section 5).
+
+**Mandatory constraints at execution time.** Constraints are **not** snapshotted. The delegation,
+communication, depth, root-budget and deadline checks are evaluated again when an action executes (and when a
+task is created), with the *current* Security and Project layers and the **minimum** of the snapshot and
+current Role values. Tightening applies immediately; loosening a Role applies to tasks created afterwards.
+Defaults **are** snapshotted: a task records `policy_ref` (role id + version, project version, hash of
+task overrides) at creation and uses that resolved default set for its whole life.
+
+**Validation.** Core validates every published document (JSON schema + semantic checks: types, ranges,
+known keys, role ids exist, no duplicate keys, roles in `allowed_*` not self-referential cycles beyond
+`max_delegation_depth`). Unknown keys are preserved and warned, except in the `security` namespace where they
+are rejected.
+
+**Invalid configuration handling.** Rejected as a whole at publication; the previous accepted version stays
+in force; if the role has no accepted version, delegation and routing for it **fail closed** with reason
+`policy-invalid`. A running task never loses its snapshot because a later edit was invalid.
+
+**Policy changes during active tasks.** See "Mandatory constraints at execution time". Role removed:
+active tasks keep their snapshot; new delegation to the role is refused.
+
+**Snapshots and versions.** `roles.version` increments on every accepted publication; `policy_snapshots`
+holds the immutable document per version (ADR-008). `tasks.policy_ref` points at it. `policy_decision` events
+record which version decided.
+
+## 4. Primitives
+
+- **Task Group**: section 5.
+- **Dependency** `task_dependencies(task_id, depends_on_task_id, required_state)`: the dependent is created
+  `SUBMITTED` with `hold_reason = "dependency"` and released by `StartHeldTask` when satisfied. Cycle check at
+  creation. A dependency that ends `FAILED/CANCELED/REJECTED` cancels the dependent with
+  `grimoire.reason = "dependency"` and escalation applies.
+- **Routing rule** `routing_rule_id` on a role policy entry: on a task event, create a next task (section 6).
+
+## 5. Task groups (review P2-01)
+
+`task_groups(group_id, owner, workflow_id, sync, state, required_states, priority_events, open_deadline,
+epoch)`; `task_group_members(group_id, task_id)`.
+
+| State | Meaning | Membership |
+|---|---|---|
+| `open` | being assembled | members may be added by the owner |
+| `sealed` | membership final | no additions; an addition is refused (`group-sealed`) |
+| `satisfied` | sync condition met | final |
+| `cancelled` | owner cancelled the group, or it was sealed empty | members that are non-terminal are cancelled (`cancel_task` on each) |
+
+- **Finality.** Membership is final when the group is **sealed**. Creating a group with its full member list
+  in one call (the batch `start_thread` form) seals it at creation. Incremental creation requires an
+  explicit `seal_group`. An `open` group is never evaluated, so `all` cannot be satisfied while tasks are
+  still being added. An `open` group not sealed within `open_deadline` (default 60 s) is sealed as it stands
+  and a `policy_decision` records it.
+- **Satisfaction.** `all`: every member is in `required_states` (default `COMPLETED`). `any`: the first member
+  reaches `required_states`. `manual`: never evaluated; the owner reads with `get_task`. `immediate`: no group
+  logic, each event is decided on its own.
+- **Priority events.** A member entering a state in `priority_events` (default `FAILED`, `REJECTED`,
+  `INPUT_REQUIRED`, `AUTH_REQUIRED`) wakes the owner once for that event with the compact status, without
+  waiting for the group; the group stays sealed and keeps counting unless `fail_fast: true`, which cancels
+  the remaining members.
+- **Wake counts.** Satisfaction wakes the owner **exactly once** (action id = `group_id + epoch +
+  "satisfied"`). Priority events wake once per (member, event). Wakes within `debounce_ms` for one owner
+  merge into one `Wake` whose context lists all of them.
+- **After the wake.** If the owner adds more tasks it creates a **new group** (new epoch); a satisfied group
+  is never reopened. A member that is *terminal* at seal time counts at once, so an all-terminal group
+  satisfies at seal.
+- **Cancellation.** `cancel_task` on one member removes it from the satisfaction requirement only if
+  `required_states` includes `CANCELED`; otherwise the group continues to wait on the remaining members and
+  the cancelled member is reported as a priority-class event (`CANCELED` is listed when the cancel was
+  not made by the owner).
+
+## 6. Ownership and routing inheritance (review P2-02)
+
+| Identifier | Meaning | Set |
+|---|---|---|
+| `requester` | immediate delegator of this task | at creation |
+| `root_task_id` | first task of the delegation tree | inherited |
+| `workflow_id`, `workflow_owner` | optional named workflow and the agent/thread that gets its final outcome | at root creation; inherited; default owner = root's requester |
+| `assignee` | agent serving this task | at creation / `reassign_task` |
+| `routed_from_task_id` | provenance of a routed task | at routing |
+| `notification_targets` | resolved per event from policy using symbolic targets | at decision time |
+
+Symbolic targets: `requester`, `workflow_owner`, `root_requester`, `previous_assignee`, `agent:<id>`,
+`person`. `notify_requester` of the first draft is retired.
+
+**A routed task** (created by a routing rule on task T1 completion) inherits:
+
+| Inherited unchanged | Set new | Computed |
+|---|---|---|
+| `context_id`, `root_task_id`, `workflow_id`, `workflow_owner`, root budget counters, task-level policy overrides of the workflow | `task_id` (derived from the action id), `assignee` (routing target), `routed_from_task_id = T1` | `requester`: by `routed_requester` rule, default **`workflow_owner`** (so the next stage's failures and questions reach the owner rather than a finished stage); `depth + 1`; inputs = T1 artifacts as `referenceTaskIds` and artifact parts; constraints = intersection of the assignee's and workflow's constraints |
+
+**Final-stage notification.** In a Waterfall, the last stage's policy is `on_completed: notify:workflow_owner`.
+Because `workflow_owner` is inherited unchanged through any number of routing stages, the final stage
+reaches the same owner without chain walking and without an ambiguous "requester". The PM is not woken
+between stages because intermediate stages set `on_completed: route` and `notification.completed: store_only`.
+
+## 7. The four styles on the one model
+
+Notation: `T` task, `->X` wake X, "store" = persisted and shown, no wake.
+
+**Hierarchical** - PM creates a sealed group `G{T1->Developer, T2->Reviewer}`, `sync = all`,
+`priority_events` default.
 ```
-PM creates group G{T1->Developer, T2->Reviewer}
-T1 SUBMITTED, T2 SUBMITTED        store
-T1 WORKING, progress x N          store                       (no PM wake)
-T1 COMPLETED                      group G: 1/2 done           suppress
-T2 COMPLETED                      G satisfied                 -> PM once, compact results of T1+T2
-T2 FAILED (any time)              priority event              -> PM
+T1,T2 SUBMITTED; progress x N           store
+T1 COMPLETED                            G: 1/2             no wake
+T2 COMPLETED                            G satisfied        ->PM once
+T2 FAILED at any time                   priority           ->PM (once for this event)
 ```
 
-### Waterfall (Designer, Developer, QA, Reviewer)
-Policy: `routing.on_completed.target` per role, or dependencies declared up front; PM not in the loop.
-
+**Waterfall** - routing rules, `workflow_owner = PM`.
 ```
-T1(Designer) COMPLETED  -> routing: create T2(Developer) with T1.artifacts   [PM not woken]
-T2 COMPLETED            -> create T3(QA) with T2.artifacts
-T3 COMPLETED            -> create T4(Reviewer)
-T4 COMPLETED            -> notify PM (last stage: on_completed = requester)
-Any FAILED / budget     -> escalation.target = PM
-```
-Equivalent with dependencies: T2 `depends_on T1:COMPLETED` held, and so on.
-
-### Agile (PM assigns and re-plans)
-Policy: PM `sync = any` or `manual` with a `debounce_ms`; workers store progress; `COMPLETED` wakes PM.
-
-```
-PM creates T1..T3 individually (no group)   T1 COMPLETED -> PM (debounce 5 s; T2 done within window -> one wake with both)
-PM evaluates, creates T4 from results       T4 created as a new task referencing T1
+T1(Designer) COMPLETED   rule: route -> create T2(Developer), requester = PM, inputs = T1 artifacts   (PM not woken)
+T2 COMPLETED             route -> T3(QA)
+T3 COMPLETED             route -> T4(Reviewer)
+T4 COMPLETED             on_completed: notify:workflow_owner           ->PM once
+any FAILED / budget      escalation.target                              ->PM
 ```
 
-### Peer-to-peer (Developer, QA direct)
-Policy: Developer `communication.allowed_targets: [qa]`, QA `[developer]`; PM only on the root task.
+**Agile** - PM individual tasks (no group), `notification.completed: notify:requester`, `debounce_ms: 5000`:
+two completions within 5 s merge into one wake.
 
+**Peer-to-peer** - Developer and QA each list the other in `communication.allowed_targets`; QA review
+requests are messages/tasks under the Developer's root task.
 ```
 T_root(PM -> Developer) WORKING
-Developer creates T_a(QA review)  child of T_root     QA: COMPLETED with defects  -> Developer
-Developer fixes, creates T_b(QA re-check)             ... loop counted in root budget (max_retries)
-No defects: Developer reports T_root COMPLETED         -> PM once
-Budget or depth exceeded                               -> escalation.target = PM
+Developer -> QA: message{intent: revision_request?/question} in task T_a   ->QA
+QA -> Developer: message{intent: answer} / T_a status          ->Developer      (PM not woken)
+loop counted by root_budget / max_retries; exceeded           escalation.target ->PM
+Developer reports T_root COMPLETED                            on_completed: requester ->PM once
 ```
 
-### Mixed
-Layers compose because policy is per role and per task: project-level Agile for PM, a Waterfall chain
-created as a dependency set inside one implementation task, Developer/QA peers inside it, and a final
-Hierarchical approval group owned by PM. The Scheduler needs no per-style code; the mixture is only
-different policy values on different tasks. (Phase 3 must prove this with a test for each style plus one
-mixed case; see doc 08.)
+**Mixed** - policy differs per role and per task (project-level Agile for PM; a Waterfall chain inside one
+implementation task, a peer loop inside its Developer/QA stage, a final Hierarchical approval group). The
+Scheduler has no per-style code.
 
-## 5. Scenario coverage check
+## 8. General agent-to-agent messaging (review P2-03)
 
-| Scenario | Covered by |
-|---|---|
-| A progress suppression | Notification default `store_only` + wake table |
-| B all-sync of 3 tasks | Task Group `sync = all` |
-| C waterfall | routing / dependencies |
-| D peer review with budget | communication + `max_retries` + escalation |
-| E human input | doc 05 section 6 |
-| F local/remote | same `AgentEndpoint` and same policies |
-| G recovery | doc 05 section 7 |
-| H turn without completion | doc 05 section 3 stalled-task rule |
+Ordinary communication is an A2A `Message` with `taskId` set (the task is the conversation anchor; a
+free-floating chat without a task is outside this design). `send_to_thread` becomes `send_message` on the
+child's task with the same arguments. Direction: requester <-> assignee, plus peers allowed by
+`communication.allowed_targets`. The sender's intent is a hint in `metadata["grimoire.intent"]`; absent means
+`info`.
 
-## 6. Open policy questions
+| Intent | Stored | Wakes recipient | Wait interaction |
+|---|---|---|---|
+| `question` | yes | **yes** (unless policy says `store_only` for a role pair) | sender may register `message_from` wait for the answer |
+| `answer` | yes | **only if** an active wait of the recipient matches this sender/task, or the recipient's policy says so; otherwise stored | satisfies a matching wait (once) |
+| `info` | yes | **no** (visible via `get_task`, appears in the next wake's compact context) | none |
+| `revision_request` | yes | **yes**, and the assignee's task returns to `WORKING` if it was `INPUT_REQUIRED` | on a **terminal** task: refused as in A2A; the sender creates a new task referencing it |
+| `artifact_ref` | yes (artifact id + task reference in a part) | no | none; the recipient fetches the artifact |
 
-1. Where role-note policy is parsed and validated (plugin or Core): ADR-008.
-2. Whether `any` should count `INPUT_REQUIRED` as satisfying (proposal: only if listed in `priority_events`).
-3. Per-task override syntax in `start_thread` arguments.
-4. Debounce vs the existing 1500 ms gather: proposal is to keep 1500 ms as the default debounce.
+Rules shared by all: duplicates dropped by `messageId` (the sender's, scoped to the task); a wake is an
+ordinary `Wake` action (ADR-013) and is debounced; a message from an agent outside the communication
+constraint is dropped and escalated (section 3); the recipient never receives raw history, only the
+compact context. A **bidirectional** exchange inside one task therefore needs no extra protocol: each
+`question` wakes its recipient, each matching `answer` satisfies the asker's wait, and the **requester of the
+root is not woken** by messages between two other agents (Acceptance scenario I, doc 08).
+
+## 9. Scenario coverage
+
+A progress suppression: defaults (section 3). B `all`-sync: groups (5). C waterfall: routing + inheritance
+(6, 7). D peer review: communication + budgets + escalation (7, 8). E human input: doc 05 section 8.
+F local/remote: same endpoint and policy. G recovery: doc 05 sections 4, 5, 9. H turn without completion:
+doc 05 section 4. I bidirectional messaging: section 8.

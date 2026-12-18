@@ -1,64 +1,68 @@
 # 09 - Updated Implementation Roadmap
 
-Status: Phase 0 draft, 2026-12-18. Changes against the plan are marked **Changed**.
+Status: revision 2 (review of `53cddc64`).
 
-## Changes proposed to the plan
+## Changes proposed to the plan (cumulative)
 
-1. **Changed.** Phase 2 is not "migrate inside Core": the parent-notification, spawn policy and tool server
-   are in the plugin. Split it into 2a (shadow recording) and 2b (cut-over behind `core.a2a.tasks`).
-2. **Changed.** Phase 1 begins with a performance baseline (none exists).
-3. **Changed.** Task states on the wire are `TASK_STATE_*` (A2A 1.0), not lowercase hyphenated names.
-4. **Changed.** Library decision is deferred to a spike at the start of Phase 4; Phase 1 uses own types.
-5. **Added.** ADR-008 spike in Phase 1: read `profiles.rs` and decide where policy lives before Phase 2b.
-6. **Added.** Explicit per-role escape hatch `legacy_turn_end_completes` for roles that cannot call
-   `report_task`.
-7. First remote binding is HTTP+JSON (+SSE); gRPC is not planned.
-8. The plan's "do not merge to `master`" is read as `main`; work goes `next` <- work branch.
+1. Phase 2 is a move of logic from the plugin into Core, split into 2a (shadow) and 2b (managed).
+2. Phase 1 begins with a baseline and with verification of two facts the design assumes (queued-run recovery,
+   role-note to Core `roles` sync path).
+3. Task states on the wire are `TASK_STATE_*`.
+4. The library decision is deferred to a spike at the start of Phase 4.
+5. Per-unit mechanism ownership replaces a global switch (ADR-014).
+6. Durable scheduler outbox and persistent waits are foundation work, not scheduler polish (ADR-013, 015).
+7. `close_thread` is unchanged; `cancel_task` is separate (ADR-005).
+8. Policy ownership is decided now (ADR-008); Core validates and enforces.
+9. First remote binding HTTP+JSON/SSE; gRPC not planned. `main` is the protected branch (the plan says `master`).
 
 ## Phases
 
-| Phase | Scope | Exit (additions to the plan's list in bold) |
+| Phase | Scope | Exit criteria beyond the plan's |
 |---|---|---|
-| 1 Internal foundation | tables `tasks`, `task_events`, `agent_cards`; Task Manager; transition table; `LocalEndpoint`; dedup; restart restore; **baseline recorded; no HTTP between agents** | plan's list + **rejected transitions logged; idle RSS within limit** |
-| 2a Shadow | tasks recorded for child threads via the thin plugin client; tools `report_task`, `get_task`; `shadow` flag | **recorded wake counts comparable with today** |
-| 2b Cut-over | Scheduler v0 (wake table), explicit completion, inbox link, compatibility adapters, stalled-task rule, double-notice guard | plan's list + **parity gate (doc 07)** |
-| 3 Scheduler and policy | groups, dependencies, sync, routing, budgets, escalation, role policy snapshot | plan's list + **mixed-style test** |
-| 4 External client | spike on `a2a-lf`; card fetch with ETag cache, HTTP+JSON binding, auth, send/stream/get/cancel, untrusted-content fencing | plan's list |
-| 5 Server | card publication from explicit public subset, endpoint, authN/Z, budgets for external tasks | plan's list + **outbound leak test** |
+| 1 Internal foundation | tables, Task Manager, transition table, `LocalEndpoint`, dedup, restart restore, **durable action outbox, wait conditions, mechanism column, policy document types and validator, identity columns reserved** | baseline recorded; **T1, T2, T3, T6 pass at storage level with fake executors**; idle RSS within limit; existing tests green |
+| 2a Shadow | thin plugin client, `report_task`/`get_task`/`cancel_task`, policy publication, `shadow` mechanism | recorded wake counts comparable to legacy |
+| 2b Managed | Scheduler v0, explicit completion, inbox link, compatibility adapters, stalled-task rule, double-notice guard, hand-off | plan's list + parity gate (doc 07) + **T4, T5, T10 pass** |
+| 3 Scheduler and policy | groups with sealing, dependencies, sync, routing and ownership, budgets, escalation | plan's list + **T7, T8, T9** + mixed-style test |
+| 4 External client | spike on `a2a-lf`, card cache, HTTP+JSON, auth, send/stream/get/cancel, remote identity and reconciliation | plan's list + remote duplicate/reconnect tests |
+| 5 Server | card publication from explicit public subset, endpoint, authN/Z, budgets | plan's list + outbound leak test |
 | 6 Multi-Core | discovery, cross-core dependency, optimization, retire legacy | plan's list |
 
-## Phase 1 concrete implementation plan
+## Phase 1 implementation plan (revised)
 
-All in `core/` unless stated; branch `feat/a2a-phase1` from `next`; no plugin behaviour change.
+Branch `feat/a2a-phase1` from `next`, in `core/` only; **no plugin behaviour change**. About 2 500-3 200
+lines of Rust with tests. No new dependency (ids: reuse how `runs.rs` creates ids; a stable hash for action
+ids is a small function or an existing hasher, to be confirmed).
 
-1. **Baseline** (half day): script that records idle RSS, peak RSS during the synthetic scenario,
-   start time, DB size. Run on `76562534`, save the numbers in `docs/a2a/baseline-2026-12.md`.
-2. **Module `core/src/a2a/`** (new, not a new crate): `model.rs` (Task, TaskState, TaskStatus, Message,
-   Part, Artifact, update events; serde ProtoJSON enum names), `state.rs` (transition table, pure),
-   `ids.rs` (task, context, event ids).
-3. **Storage** `core/src/a2a/store.rs`: `initialize(tx)` following the pattern of `workflow::initialize`;
-   tables `tasks`, `task_events` (unique `event_id`), `task_messages` or messages inside events,
-   `task_artifacts`. Foreign keys to `threads` optional for requester/serving thread.
-4. **Task Manager** `manager.rs`: `create_task`, `send_message`, `apply_status`, `cancel_task`, `get_task`,
-   `list_tasks`; each mutation is one `IMMEDIATE` transaction writing row + event, refusing illegal
-   transitions with a typed error and a `rejected_transition` event.
-5. **LocalEndpoint** trait and implementation (ADR-003). A subscription uses the existing `committed`
-   broadcast pattern in `Runs` (a `broadcast::channel`) plus catch-up by per-task seq.
-6. **Client feed**: emit `task_event` rows into `durable_events` after commit (best effort; history stays in
-   `task_events`).
-7. **Agent Registry**: add `kind`, `card_json` columns to `agents` (idempotent ALTER like `workflow.rs`),
-   resolve logical id to thread/session.
-8. **HTTP surface for the plugin** (localhost, existing axum router): `POST /tasks`, `GET /tasks/{id}`,
-   `GET /tasks?...`, `POST /tasks/{id}/cancel`, `POST /tasks/{id}/messages`. Internal shape, not the A2A
-   wire; the A2A endpoint is Phase 5.
-9. **Tests**: transition table exhaustive; dedup; restart restore (open DB twice); same-event replay;
-   concurrent status writes; plus a regression run of the existing `core/tests/contract.rs`.
-10. **Docs**: update `core/README.md` and `core/docs/` with the module; `CHANGELOG.md` not needed
-    (no user-facing change).
+1. **Verification and baseline.** (a) Read how a queued run is re-dispatched at start; if it is not, Wake's
+   run row is created and a minimal dispatcher is added in step 6. (b) Read how a vault role note reaches
+   Core `roles` today. (c) Record the baseline of doc 08 on `76562534` into `docs/a2a/baseline-2026-12.md`.
+2. **Module `core/src/a2a/`**: `model.rs` (A2A types, ProtoJSON), `state.rs` (pure transition table),
+   `ids.rs` (task, context, event, action ids).
+3. **Storage** `store.rs` with `initialize(tx)`: `tasks` (incl. `mechanism`, `mechanism_state`, `policy_ref`,
+   `root_task_id`, `workflow_id`, remote columns NULL), `task_events` (unique `event_id`, nullable `dedup_key`,
+   remote columns), `task_artifacts`, `task_waits`, `scheduler_actions`, `task_groups`, `task_group_members`,
+   `task_dependencies`, `legacy_notices`, `policy_snapshots` (immutable by trigger). Idempotent `ALTER` for
+   later columns, like `workflow.rs`.
+4. **Task Manager**: `create_task`, `send_message`, `apply_status`, `cancel_task`, `reassign_task`,
+   `get_task`, `list_tasks`; each mutation one `IMMEDIATE` transaction writing row, event and (through a
+   pluggable `decide`) actions; illegal transitions refused with a typed error and recorded.
+5. **Outbox executor**: claim/lease/retry/abandon logic and the four executor kinds with idempotency keys;
+   fake executors in tests. Wait-condition engine: register, evaluate, expire, restart rebuild.
+6. **LocalEndpoint** trait and implementation; subscription over the existing `broadcast` pattern plus
+   catch-up by per-task seq; `task_event` rows into `durable_events` (best effort). If step 1(a) found no
+   queued-run recovery, the minimal dispatcher goes here.
+7. **Policy**: document types, validator (doc 06 section 3), resolver as pure functions, `PUT
+   /roles/{id}/policy` storing a `policy_snapshots` row and incrementing `roles.version`. No scheduler use yet.
+8. **Registry**: `kind`, `card_json` on `agents`; logical id resolution.
+9. **HTTP surface** (localhost, existing axum router, internal shape, not the A2A wire): tasks create/get/
+   list/cancel/reassign/messages, waits, groups, policy publish.
+10. **Tests**: transition table; dedup; restart restore; **T1, T2, T3, T6** with crash points; policy
+    resolution table (T8 at unit level); group sealing (T7 at storage level); regression run of
+    `core/tests/contract.rs`.
+11. **Docs**: `core/README.md` and `core/docs/a2a.md` for the module.
 
-Estimated size: about 1500-2000 lines of Rust with tests. No new dependency (uuid via existing means or a
-small id generator; to be checked against how `runs.rs` creates ids).
+Out of Phase 1: scheduler policy logic beyond a trivial `decide`, any plugin change, any remote transport.
 
-## Open items that block or shape later phases
+## Phase 0 Exit Criteria status
 
-See the report; the tracked list is in doc 04 (ADR-005 open point, ADR-008) and doc 06 section 6.
+See doc 10.
