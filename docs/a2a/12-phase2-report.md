@@ -1,101 +1,140 @@
 # 12. Phase 2: what was built, measured and left out
 
-Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged to `main`.
+Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the
+intermediate report reviewed at `58349d82`.
 
-**Short version.** Core now runs the whole managed path itself: a task made by a person or an agent wakes its
-assignee as a real provider run, reports come back through agent tools, and the requester is woken once with a
-compact context. **The Obsidian plugin does not use any of it yet**, so nothing changes for a person using the
-plugin, and the parent-agent token saving has not been measured with a real provider.
+**Short version.** With managed tasks turned on, a role thread in the plugin is registered as an agent, can
+delegate to the roles its note allows, is woken in its own provider session with its own settings, and gets a
+person's inbox answer to an escalation. **Phase 2 is not complete**: it has not been run inside Obsidian or with a
+real provider, delegated role agents have no chat tab, `start_thread` still uses the old path, and there is no
+shadow comparison or token measurement.
 
-## 1. Built
+## 1. Milestones
 
-| Piece | Where | Notes |
-|---|---|---|
-| Scheduler worker | `core/src/a2a_service.rs`, started in `main.rs` | One tokio task; wakes on durable events (100 ms coalescing) and a 2 s timer; does nothing when there is no open work. `GRIMOIRE_CORE_A2A=0` turns it off |
-| Real `AgentRuntime` | `CoreRuntime` | A wake is a provider run; the run's operation id is the dispatch id |
-| Admission boundary (P2-B) | `dispatch::admission`, `Runs::create_provider_run_admitted` | Checked inside the transaction that creates the run |
-| Cancellation and hand-off after admission | `dispatch::revocable`, `provider_http::stop_run` | Canceled or fenced tasks have their runs stopped |
-| Per-dispatch revalidation | `scheduler::tick` | Record attempt, confirm, call, record, one dispatch at a time |
-| Settling runs | `a2a_service::settle` | Run started: task `WORKING`. Run ended: dispatch complete; a task still `WORKING` with no open delegated task goes to `turn_ended` |
-| Escalation to the inbox | `InboxSink` | Through `register_notice`; one item per escalation id |
-| Wake context | `a2a_service::wake_context` | Task id, reasons, state, the brief (assignee) or its first 160 characters (requester), latest status, artifact ids. Under 2 kB in the end-to-end test |
-| Operator routes (Core token) | `core/src/a2a_http.rs` `/a2a/...` | Create, list, query, read, message, cancel, reassign, publish a role policy, `threads/{id}/managed` |
-| Agent routes (thread key) | `/tools/tasks/...` | delegate, report, get, list, message, cancel |
-| Agent tools | `src/coreTools/taskTools.ts` | Offered only to threads whose context lists them; Core gives that to the threads it makes |
+| Milestone | State |
+|---|---|
+| 2B Runtime integration | Done, synthetic provider only |
+| 2C Plugin integration | Partly |
+| 2D Human interaction | Done against a stand-in inbox server |
+| 2E Migration | Partly |
+| 2F Integration evaluation | Not done through the plugin |
 
-### P2-A authorization
+## 2. 2B Runtime integration
 
-* The agent of a tool call is `threads.agent_id` of the thread whose key is used. A thread with no agent is refused;
-  nothing in a request names the caller.
-* An agent cannot supply a task id, context, root, depth, workflow, owner or routing fields. Ancestry comes from a
-  `parentTaskId` that the caller must be working on and that has not ended.
-* A message is authorized against the recipient the scheduler will pick (`decider::message_recipient`, shared).
-* Assignees must be registered and not archived; a named serving thread must be bound to that agent; reassignment
-  checks the new assignee and, for an agent, delegation to its role.
-* Agents have no subscription route.
+**Session continuity.** A wake resumes the last provider session of its thread. It starts a new one for a thread
+that has none, and marks `replaced` (and tells the agent) when the thread had a conversation it cannot resume:
+another provider, or a session the provider reports as gone. The `a2a_wake` event records `resumed`, `new` or
+`replaced`. A plugin turn after a wake is moved to the session the wake ended in. Task, thread, run and provider
+session ids stay separate. All real adapters declare resume. The plugin's transcript replay for a lost session is
+**not** used by wakes: Core does not hold the transcript.
 
-### P2-B runtime admission
+**Shared execution configuration.** Core keeps the launch settings of the last turn somebody started on a thread
+(`thread_execution`): provider, model, reasoning, permission mode, compaction limit, profile, memory refs, project
+folders and rules, MCP servers. Wakes use them. A delegated agent's own thread takes the delegating thread's
+settings. Role-note words are published by the plugin and put in front of a wake that starts a new session.
+MCP environment values, headers and URLs are kept in memory only: after a restart such a thread is not woken until
+it has had a turn. Images are not carried.
 
-* The admission check and run creation are one transaction, so a cancellation or hand-off is ordered before or after
-  it: before, the run is refused; after, the run exists and is revoked by the next pass.
-* A cancellation that lands between run creation and process start is seen by `launch_run`.
-* One queued or running turn per thread; a busy thread makes the dispatch retry.
-* Duplicate-start prevention (the operation id) and cancellation enforcement (admission, revocation) are separate.
-* `inspect` answers `NotFound` only when no operation record exists, which is written with the run before any
-  process starts.
+**One turn per thread.** Run creation refuses a second queued or running run on a thread (`session_busy`), for
+plugin turns, wakes and provider background turns alike. The plugin already retries that refusal.
 
-## 2. Tests
+**Credentials.** See `13-credential-boundary.md`. Core does not isolate an agent with a shell from the operator
+token. Managed execution is off until turned on, `full_access` wakes need separate consent, and thread keys expire
+and can be revoked.
+
+## 3. 2C Plugin integration
+
+| Item | State |
+|---|---|
+| Role-note publication, role mapping (by note path), policy from `spawn:` | Done |
+| Agent registration with stable identities, thread binding | Done; an agent per conversation, and one per delegable role |
+| Managed-thread task tools | Done, **only with the wordstation inbox**, whose tool server carries them |
+| Commands to turn managed tasks on and off | Done, with a statement of the trust boundary |
+| Core turns in chat | Partly: a woken run on a conversation's thread shows as working, then its final answer. No wake prompt, no live stream, failures are silent |
+| Delegated role agents' threads | **No chat view** (`a2a-*` threads have no conversation) |
+| Duplicate state in the plugin | None added beyond an in-memory set of registered conversations |
+
+`spawn_budget`, `spawn_max_usage` and the per-role `max` are not enforced by Core for delegated tasks (Core
+refuses a policy that carries the first two, so they are not published).
+
+## 4. 2D Human interaction
+
+Escalations are addressed to Core's own delivery adapter (`grimoire-core`) in the existing inbox. Core claims the
+delivery, gives the answer to the task as the person's message (id = delivery id, so a repeat changes nothing),
+and reports the result. The woken agent is shown the message. Pending deliveries are kept by the inbox server, so
+they survive a Core restart. An answer for a task that has ended is reported `skipped`. A question asked by the
+delegating agent with `ask_human` takes the plugin's existing path.
+
+Tested with a stand-in server, **not** with the real wordstation: that Core's token may claim these deliveries is
+read from its code, not observed.
+
+## 5. 2E Migration
+
+* **Ownership is per unit.** `delegate_task` makes a managed task; `start_thread` stays the old path. No unit has
+  two notifiers.
+* **Hand-off** (`POST /a2a/handoff`, one task or all): one transaction moves open tasks to `legacy` under a new
+  epoch, abandons pending actions and waits, and leaves the requester one notice. Running turns finish. The plugin
+  sends the notice into the thread and marks it delivered. Handing back everything turns managed tasks off.
+* **Not done:** shadow comparison; moving `start_thread`'s spawn and parent notification into Core; a plugin
+  command for the hand-off; finding notices for a thread whose chat is closed (they wait 30 days).
+* **Deviation from doc 07:** one on/off switch instead of `off|shadow|on`, and turning it off **pauses** managed
+  tasks instead of letting them finish.
+
+**A decision for the reviewer.** Moving `start_thread` into Core means Core drives the child's turns. The child
+tab would then show final answers only, not the live stream it shows today. That is a visible change to existing
+behaviour, so it was not made.
+
+## 6. 2F Evaluation
+
+Shown with the real Core binary and a synthetic provider (`core/tests/a2a.rs`), **not** through Obsidian:
+
+| Requirement | Evidence |
+|---|---|
+| Ten progress reports, zero parent wakes; one completion, one wake | Test |
+| Parent keeps its context | Same session resumed (test; synthetic session) |
+| Inbox answer resumes the right agent | Test with stand-in inbox |
+| Folders, role instructions, permissions preserved | Instructions and permission mode tested; folders not tested |
+| Plugin turns and wakes never overlap on a thread | Test |
+| Restart and hand-off lose or duplicate nothing | Tests |
+| Existing features | Plugin and Core suites below |
+
+**Tokens.** Not measured. A synthetic provider reports none, and a real comparison needs paid runs, which need
+approval. By size only: today's notice carries up to 12,000 characters of child replies; a wake here was under
+2 kB. The number of parent wakes and task success were not compared against the old path.
+
+## 7. Tests
 
 | Suite | Result |
 |---|---|
-| `cargo test --release --bin grimoire-core` | 131 passed, 1 ignored |
-| `cargo test --release --test a2a` (new; real binary, real worker, synthetic provider) | 5 passed |
-| `cargo test --release --test contract -- --test-threads=4` | 99 passed |
-| Plugin unit tests (all), typecheck, lint, build | 11222 passed, 8 skipped; clean |
+| Core unit tests | 132 passed, 1 ignored |
+| `tests/a2a.rs` end to end | 12 passed |
+| Contract suite, `--test-threads=4` | 99 passed (default parallelism not re-run, not claimed) |
+| Plugin unit | 11225 passed, 8 skipped |
+| Plugin integration | 239 passed, 231 skipped (27 of 38 suites are skipped by the project) |
+| Typecheck, lint, release build | Clean |
 
-The default-parallelism contract suite was not re-run and is still **not** claimed to pass (doc 11, section 15).
+Clippy reports unused-code warnings in Phase 1 modules.
 
-The end-to-end tests show: ten progress reports wake no parent; one completion (reported twice) wakes it once, on
-the delegating thread, without the child's transcript; a restart wakes nobody again; keys reach only their agent's
-tasks; cancel stops the running provider process; a silent assignee is resumed without waking the parent; an input
-request wakes the requester, an answer resumes the assignee, and a failure reaches the inbox exactly once.
+## 8. Idle cost
 
-## 3. Measurements
+Release build, managed tasks on, 60 s after 5 s of settling, one run each:
 
-Release build, empty database, 90 s windows after 5 s of settling, two runs each:
+| Waiting tasks | Completed tasks | CPU ms | Working set MiB | Private MiB |
+|---|---|---|---|---|
+| 0 | 0 | 234 | 9.82 | 2.20 |
+| 10 | 0 | 250 | 9.58 | 2.14 |
+| 100 | 0 | 94 | 9.60 | 1.95 |
+| 1,000 | 0 | 484 | 9.58 | 1.90 |
+| 0 | 10,000 | 156 | 9.46 | 1.96 |
+| 100 | 10,000 | 203 | 9.61 | 1.96 |
 
-| | worker off (`GRIMOIRE_CORE_A2A=0`) | worker on |
-|---|---|---|
-| CPU time in 90 s | 219 ms, 219 ms | 219 ms, 188 ms |
-| Working set | 9.19 MiB | 9.21 to 9.25 MiB |
-| Private | 2.14 MiB | 2.13 to 2.17 MiB |
+The spread below 300 ms is noise. 1,000 waiting tasks cost under 1% of one core. Rows were inserted directly, so
+they carry no history, messages or actions; active-path cost under load was not measured.
 
-No difference beyond noise. Not measured: idle cost with many open tasks or waits (while any are open the worker
-makes a pass every 2 s; Phase 1 measured an idle pass of 8 to 10 ms over 200 tasks).
+## 9. Remaining risks
 
-## 4. Requirements not met
-
-| Requirement | State |
-|---|---|
-| Actual parent-agent input tokens reduced | **Not measured.** It needs paid runs of a real provider. By size only: today's notice carries up to 12,000 characters of child replies into an existing parent conversation; a wake here is under 2 kB in a fresh session. `scripts/token-usage.mjs` can count both for Claude |
-| Human input and resumption through the existing Inbox | **Partly.** Escalations are registered in the inbox. An answer typed there cannot reach a Core-made thread: the plugin delivers answers, and only to its own conversations. Resumption works through `POST /a2a/tasks/{id}/messages` or an agent's `message_task` |
-| Role-note publication | The route exists. The plugin does not publish role notes, and vault roles are not mapped to Core roles and agents |
-| Compact wake in the plugin's chat | Not built. Core-made turns do not show in a chat tab, and plugin threads have no agent, so they cannot delegate tasks |
-| `legacy_notices` and hand-off; migration of parent notification and spawn policy | Not built. The plugin's notification is unchanged. There can be no duplicate today because no plugin thread serves a task; a plugin that binds agents must first consult `threads/{id}/managed` |
-| Shadow comparison | Not built |
-| Legacy and managed paths produce no duplicates | Holds only by construction, as above; not tested with the plugin |
-
-## 5. Risks and limits
-
-* **No working folder.** A Core-made wake runs without a project folder or the role note's instructions, in the
-  provider's default work directory, with the profile's permission mode. This is enough for the path, not for real
-  work, and is the first thing to close before real use.
-* **A fresh session per wake.** It keeps the parent's context small, and it means a woken agent knows only the wake
-  context and what it reads with `get_task`.
-* **Identity is as strong as the thread key and the sandbox.** Keys are stored in clear and do not expire. An agent
-  that can run a shell may be able to read the connection file that holds Core's token, which is the person's
-  authority. This predates A2A.
-* A turn started by the plugin on a thread that a wake is using is not blocked for providers that keep no session:
-  the one-turn-per-thread check is applied to wakes, not to `POST /threads/{id}/runs`.
-* Recovery backoff is 30 s then 5 min, so a silent agent takes minutes to be failed; the full chain is covered by
-  unit tests, the end-to-end test stops at the first resume.
+* Nothing has run with a real provider: resume behaviour, tool-server startup and session ids there are unproven.
+* The credential boundary (13).
+* A woken turn that needs an approval, in a mode that asks, waits for a person who may not be looking.
+* A role agent's thread cannot be read from the chat; its work is visible only through its task.
+* Recovery backoff is 30 s then 5 min.

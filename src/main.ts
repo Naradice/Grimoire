@@ -324,21 +324,6 @@ export default class GrimoirePlugin extends Plugin {
         },
       });
 
-      for (const [id, name, enabled] of [
-        ['core-managed-tasks-on', 'Turn on Core managed tasks', true],
-        ['core-managed-tasks-off', 'Turn off Core managed tasks', false],
-      ] as const) {
-        this.registerShellCommand({
-          id,
-          name,
-          checkCallback: (checking: boolean) => {
-            if (!this.readCoreConnection) return false;
-            if (!checking) void this.setCoreManagedTasks(enabled);
-            return true;
-          },
-        });
-      }
-
       this.registerShellCommand({
         id: 'open-view',
         name: t('plugin.openChatView'),
@@ -357,6 +342,21 @@ export default class GrimoirePlugin extends Plugin {
             callback: () => { void this.activateCoreWorkspace(); },
           });
         }
+      }
+
+      for (const [id, name, enabled] of [
+        ['core-managed-tasks-on', 'Turn on Core managed tasks', true],
+        ['core-managed-tasks-off', 'Turn off Core managed tasks', false],
+      ] as const) {
+        this.registerShellCommand({
+          id,
+          name,
+          checkCallback: (checking: boolean) => {
+            if (!this.readCoreConnection) return false;
+            if (!checking) void this.setCoreManagedTasks(enabled);
+            return true;
+          },
+        });
       }
 
       this.registerShellCommand({

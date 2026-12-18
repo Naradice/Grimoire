@@ -153,7 +153,19 @@ impl LaunchSecrets {
 }
 
 /// The provider session the thread's conversation is in: the last one a run of this provider reported.
+/// `None` when the latest turn was refused because that session is gone, so that the next one starts
+/// afresh instead of failing the same way for ever.
 pub(crate) fn last_session(tx: &Transaction<'_>, thread: &str, provider_id: &str) -> rusqlite::Result<Option<String>> {
+    let latest_error: Option<Option<String>> = tx
+        .query_row(
+            "SELECT error_message FROM runs WHERE thread_id = ?1 AND provider_id = ?2 ORDER BY rowid DESC LIMIT 1",
+            [thread, provider_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if latest_error.flatten().is_some_and(|error| session_is_gone(&error)) {
+        return Ok(None);
+    }
     tx.query_row(
         "SELECT session_id FROM runs WHERE thread_id = ?1 AND provider_id = ?2 AND session_id IS NOT NULL
           ORDER BY rowid DESC LIMIT 1",
@@ -161,6 +173,14 @@ pub(crate) fn last_session(tx: &Transaction<'_>, thread: &str, provider_id: &str
         |r| r.get(0),
     )
     .optional()
+}
+
+/// The providers' words for it, as the plugin reads them too.
+fn session_is_gone(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("no conversation found")
+        || error.contains("no rollout found")
+        || (error.contains("session") && (error.contains("not found") || error.contains("does not exist")))
 }
 
 /// Whether the thread has had any provider session before, of any provider.
@@ -185,4 +205,17 @@ pub(crate) fn continued_session(
         )
         .optional()?;
     Ok(moved.unwrap_or_else(|| given.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_lost_session_is_told_apart_from_other_failures() {
+        for lost in ["No conversation found with session ID x", "no rollout found", "Session abc was not found"] {
+            assert!(super::session_is_gone(lost), "{lost}");
+        }
+        for other in ["rate limited", "model not found"] {
+            assert!(!super::session_is_gone(other), "{other}");
+        }
+    }
 }

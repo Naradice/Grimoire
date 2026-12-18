@@ -110,6 +110,14 @@ in Phase 4 and later.
 
 What of this is built, and what is not, is in `12-phase2-report.md`.
 
+| Milestone (intermediate review) | State |
+|---|---|
+| 2B Runtime integration | Done; real providers not yet exercised |
+| 2C Plugin integration | Partly: no chat view of role-agent threads; not run in Obsidian |
+| 2D Human interaction | Done against a stand-in inbox server |
+| 2E Migration | Partly: hand-off and notices done; shadow comparison and `start_thread` migration not |
+| 2F Integration evaluation | Not done through the plugin; no real-provider token measurement |
+
 ## Phase 0 Exit Criteria status
 
 See doc 10.

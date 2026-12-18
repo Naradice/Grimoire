@@ -1092,7 +1092,7 @@ fn held_and_routed_tasks_work_without_groups_or_dependencies_and_nothing_makes_t
     // The tables for groups and dependencies do not exist yet.
     let tables: i64 = sql(&runs, |tx| {
         tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('task_groups', 'task_dependencies', 'legacy_notices')",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('task_groups', 'task_dependencies')",
             [],
             |r| r.get(0),
         )
