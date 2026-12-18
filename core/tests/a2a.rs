@@ -101,7 +101,7 @@ impl Fixture {
         let key = key[key.len() - 64..].to_owned();
         self.sql(|db| {
             db.execute(
-                "INSERT OR IGNORE INTO grimoire_tool_threads (thread_id, key, context, registered_at) VALUES (?1, ?2, ?3, 0)",
+                "INSERT OR IGNORE INTO grimoire_tool_threads (thread_id, key, context, registered_at) VALUES (?1, ?2, ?3, CAST(unixepoch() AS INTEGER) * 1000)",
                 [thread, &key, r#"{"tools":["get_task"],"origin":{"conversationId":"x","providerId":"x","threadTitle":"x"},"openItems":[],"openInVault":0}"#],
             )?;
             db.query_row("SELECT key FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |r| r.get(0))
@@ -148,6 +148,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 /// A project, a synthetic provider profile, the roles pm / developer / qa with one agent each, and
 /// a pm that may delegate to developers only.
 fn world(core: &Core) {
+    operator(core, "PUT", "/a2a/settings", json!({ "enabled": true }));
     operator(core, "POST", "/projects", json!({ "id": "p1", "name": "P" }));
     operator(core, "POST", "/profiles", json!({ "id": "prof", "name": "Synthetic", "providerId": "acp-synthetic", "permissionMode": "read_only" }));
     for (role, agent) in [("pm", "pm-a"), ("developer", "dev-a"), ("qa", "qa-a")] {
@@ -473,4 +474,37 @@ fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
     });
     let answers = fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'message' AND payload_json LIKE '%green, the person says%'");
     assert_eq!(answers, 1, "one answer, given once");
+}
+
+#[test]
+fn nothing_is_woken_until_managed_execution_is_turned_on_and_never_with_full_access_unasked() {
+    let fixture = Fixture::new("gate");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": false }));
+    let new_task = |id: &str| json!({ "assigneeAgent": "dev-a", "message": { "messageId": id, "text": "do it" } });
+    let task = operator(&core, "POST", "/a2a/tasks", new_task("m1"))["task"]["id"].as_str().unwrap().to_owned();
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 0, "off means off");
+
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'full_access'", []));
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": true }));
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 0, "full access needs its own consent: {}", state_of(&core, &task));
+}
+
+#[test]
+fn a_thread_key_can_be_revoked_and_expires() {
+    let fixture = Fixture::new("keys");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let key = fixture.key_of(&pm_thread);
+    assert_eq!(tool(&core, &key, "list", json!({})).0, 200);
+    fixture.sql(|db| db.execute("UPDATE grimoire_tool_threads SET registered_at = 0", []));
+    assert_eq!(tool(&core, &key, "list", json!({})).0, 401, "expired");
+    fixture.sql(|db| db.execute("UPDATE grimoire_tool_threads SET registered_at = unixepoch() * 1000", []));
+    assert_eq!(http(core.address, "DELETE", &format!("/a2a/threads/{pm_thread}/key"), TOKEN, None).0, 200);
+    assert_eq!(tool(&core, &key, "list", json!({})).0, 401, "revoked");
+    assert_eq!(http(core.address, "DELETE", &format!("/a2a/threads/{pm_thread}/key"), &key, None).0, 401, "an agent is not an operator");
 }

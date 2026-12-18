@@ -12,7 +12,7 @@ use crate::a2a::manager::{self, A2aError, Mechanism, NewTask, Remote, TaskFilter
 use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::policy::{self, PublishError};
 use crate::events::DurableEvent;
-use crate::{AppState, inbox_tools};
+use crate::{AppState, a2a_service, inbox_tools};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -35,6 +35,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/tasks/{id}/reassign", post(reassign))
         .route("/a2a/roles/{id}/policy", put(publish_policy))
         .route("/a2a/threads/{id}/agent", put(bind_agent))
+        .route("/a2a/settings", get(read_settings).put(write_settings))
+        .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
 }
 
@@ -255,8 +257,14 @@ fn agent_of(state: &AppState, headers: &HeaderMap) -> Result<(String, String), R
     let agent: Option<String> = state
         .runs
         .with_transaction(|tx| {
+            // An archived agent's thread is nobody's.
             let agent: Option<Option<String>> = tx
-                .query_row("SELECT agent_id FROM threads WHERE id = ?1", [&thread], |r| r.get(0))
+                .query_row(
+                    "SELECT a.id FROM threads t LEFT JOIN agents a ON a.id = t.agent_id AND a.status != 'archived'
+                      WHERE t.id = ?1",
+                    [&thread],
+                    |r| r.get(0),
+                )
                 .optional()?;
             Ok::<_, rusqlite::Error>((agent.flatten(), Vec::<DurableEvent>::new()))
         })
@@ -404,4 +412,23 @@ async fn bind_agent(State(state): State<Arc<AppState>>, Path(id): Path<String>, 
         Ok(Json(json!({ "threadId": id, "agentId": body.agent_id })))
     })
     .await
+}
+
+async fn read_settings(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!(a2a_service::managed(&state.runs)?)))).await
+}
+
+async fn write_settings(
+    State(state): State<Arc<AppState>>,
+    Json(value): Json<a2a_service::Managed>,
+) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        a2a_service::set_managed(&state.runs, value)?;
+        Ok(Json(json!(value)))
+    })
+    .await
+}
+
+async fn revoke_key(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!({ "revoked": state.runs.revoke_tool_key(&id)? })))).await
 }

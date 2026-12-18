@@ -223,6 +223,21 @@ impl AgentRuntime for CoreRuntime {
         };
         let provider_id = kept.as_ref().map(|k| k.provider_id.clone()).or_else(|| request.provider_id.clone());
         let permission_mode = kept.as_ref().map(|k| k.permission_mode.clone());
+        let mode = match &permission_mode {
+            Some(mode) => Ok(Some(mode.clone())),
+            None => state.runs.with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((wake_mode(tx, &request.agent_id)?, Vec::new()))
+            }),
+        };
+        match (mode, managed(&state.runs)) {
+            (Ok(mode), Ok(settings)) if mode.as_deref() == Some("full_access") && !settings.allow_full_access => {
+                return StartOutcome::Rejected(
+                    "full_access wakes are not allowed: nothing would stand between the agent and Core's own credential".to_owned(),
+                );
+            }
+            (Ok(_), Ok(_)) => {}
+            (Err(error), _) | (_, Err(error)) => return StartOutcome::Unavailable(error.to_string()),
+        }
         let session = state.runs.with_transaction(|tx| {
             let session = match provider_id.as_deref() {
                 Some(provider) => thread_execution::last_session(tx, &thread, provider)?,
@@ -478,6 +493,40 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     })
 }
 
+const SETTINGS: &str = "a2a_managed";
+
+/// Whether Core may run agents on its own. Off until a person turns it on: see the trust boundary in
+/// `docs/a2a/13-credential-boundary.md`.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Managed {
+    pub enabled: bool,
+    /// Also wake threads whose permission mode asks a person for nothing.
+    #[serde(default)]
+    pub allow_full_access: bool,
+}
+
+pub(crate) fn managed(runs: &crate::runs::Runs) -> rusqlite::Result<Managed> {
+    Ok(runs.setting(SETTINGS)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+pub(crate) fn set_managed(runs: &crate::runs::Runs, value: Managed) -> rusqlite::Result<()> {
+    runs.keep_setting(SETTINGS, &serde_json::to_string(&value).map_err(|_| rusqlite::Error::InvalidQuery)?)
+}
+
+/// The permission mode a wake would have: the thread's own, else its agent's profile.
+fn wake_mode(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT p.permission_mode FROM agents a
+           LEFT JOIN roles r ON r.id = a.role_id
+           JOIN profiles p ON p.id = COALESCE(a.profile_id, r.default_profile_id)
+          WHERE a.id = ?1",
+        [agent],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 const INBOX_EVERY: Duration = Duration::from_secs(5);
 
 /// The single scheduler worker. It wakes on Core's durable events (with a short pause, so a burst
@@ -508,7 +557,11 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
                 a2a_inbox::pull(&worker_state);
             }
             if has_work(&worker_state)? {
-                pass(&worker_state)?;
+                if managed(&worker_state.runs)?.enabled {
+                    pass(&worker_state)?;
+                } else {
+                    settle(&worker_state.runs, inbox_tools::now(), &RecoveryLimits::default())?;
+                }
             }
             Ok::<_, rusqlite::Error>(())
         })

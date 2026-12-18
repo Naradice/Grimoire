@@ -371,6 +371,9 @@ fn item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     Ok(Item { id: row.get(0)?, server_id: row.get(1)?, request: row.get(2)?, state: row.get(3)? })
 }
 
+/// A thread key stops working this long after the thread was last described or woken.
+pub(crate) const KEY_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
 const ITEM: &str = "SELECT id, server_id, request, state FROM grimoire_tool_items";
 
 impl Runs {
@@ -390,6 +393,11 @@ impl Runs {
         )
     }
 
+    /// Forgets the thread's key, so that the next description mints another.
+    pub(crate) fn revoke_tool_key(&self, thread: &str) -> rusqlite::Result<bool> {
+        Ok(self.db().execute("DELETE FROM grimoire_tool_threads WHERE thread_id = ?1", [thread])? > 0)
+    }
+
     /// The key of a thread that may use any tool.
     fn tool_key(&self, thread: &str) -> rusqlite::Result<Option<String>> {
         self.db().query_row(
@@ -402,8 +410,9 @@ impl Runs {
 
     fn tool_thread(&self, key: &str) -> rusqlite::Result<Option<(String, String, i64)>> {
         self.db().query_row(
-            "SELECT thread_id, context, registered_at FROM grimoire_tool_threads WHERE key = ?1",
-            [key],
+            "SELECT thread_id, context, registered_at FROM grimoire_tool_threads
+             WHERE key = ?1 AND registered_at > ?2",
+            params![key, now() - KEY_LIFETIME_MS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()
     }
@@ -470,12 +479,12 @@ impl Runs {
         ).map(drop)
     }
 
-    fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
+    pub(crate) fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
         self.db().query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [name], |row| row.get(0))
             .optional()
     }
 
-    fn keep_setting(&self, name: &str, value: &str) -> rusqlite::Result<()> {
+    pub(crate) fn keep_setting(&self, name: &str, value: &str) -> rusqlite::Result<()> {
         self.db().execute(
             "INSERT INTO grimoire_tool_settings (name, value) VALUES (?1, ?2)
              ON CONFLICT (name) DO UPDATE SET value = ?2",
@@ -591,6 +600,14 @@ fn add_task_tools(tools: &mut Vec<String>) {
 
 /// Gives a thread that serves an agent the task tools, keeping whatever a surface described.
 pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rusqlite::Result<()> {
+    runs.db().execute(
+        "DELETE FROM grimoire_tool_threads WHERE thread_id = ?1 AND registered_at <= ?2",
+        params![thread, now() - KEY_LIFETIME_MS],
+    )?;
+    runs.db().execute(
+        "UPDATE grimoire_tool_threads SET registered_at = ?3 WHERE thread_id = ?1 AND registered_at <= ?2",
+        params![thread, now() - KEY_LIFETIME_MS + 24 * 60 * 60 * 1000, now()],
+    )?;
     let existing: Option<String> = runs
         .db()
         .query_row("SELECT context FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |row| row.get(0))
