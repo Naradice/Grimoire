@@ -5,7 +5,7 @@ use crate::profiles_http::map_profile_error;
 use crate::project_launch::{self, ProjectInput, ProjectLaunch};
 use crate::database_path;
 use crate::turn_images;
-use crate::provider::{Answer, Decision, McpServer, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider::{Answer, Decision, McpServer, ProviderAdapter, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, sessions_http, workflow};
 use axum::extract::rejection::JsonRejection;
@@ -334,12 +334,8 @@ async fn start_run(
     };
 
     let run_id = thread_run.run.id.clone();
-    let cancel_flag = state.run_cancels.register(&run_id);
-    let exec_state = state.clone();
-    let adapter = resolved.adapter;
-    let provider_id = resolved.provider_id;
     let provider_request = ProviderRunRequest {
-        run_id: run_id.clone(),
+        run_id,
         thread_id,
         prompt: req.prompt,
         resume_session_id: req.resume_session_id,
@@ -351,26 +347,22 @@ async fn start_run(
         project,
         images,
     };
-
-    std::thread::spawn(move || {
-        let sink = CoreProviderSink {
-            state: exec_state.clone(),
-            run_id: run_id.clone(),
-            provider_id,
-            cancel_flag,
-        };
-        match exec_state.runs.session_of_run(&run_id) {
-            Ok(Some(session)) => sessions_http::run_turn(
-                &exec_state, &session, adapter.as_ref(), &provider_request, &sink,
-            ),
-            _ => adapter.execute(provider_request, &sink),
-        }
-        let _ = exec_state.runs.release_session_lease(&run_id);
-        exec_state.processes.unregister_run_process(&run_id);
-        exec_state.run_cancels.unregister(&run_id);
-    });
+    launch_run(&state, resolved.adapter, resolved.provider_id, provider_request);
 
     Ok((StatusCode::CREATED, Json(thread_run)))
+}
+
+/// Stops a run: its flag, its process, its record, and its turn in a kept session.
+pub(crate) fn stop_run(state: &AppState, run_id: &str) -> crate::workflow::Result<RunState> {
+    state.run_cancels.mark_cancelled(run_id);
+    state.processes.cancel_run_process(run_id);
+    let session = state.runs.session_of_run(run_id).ok().flatten();
+    let cancelled = state.runs.cancel_run(run_id)?;
+    // A session's turn is interrupted; its process and tasks stay.
+    if let Some(session) = session {
+        sessions_http::interrupt(state, &session, run_id);
+    }
+    Ok(cancelled)
 }
 
 async fn cancel_run(
@@ -380,20 +372,39 @@ async fn cancel_run(
     state.run_cancels.mark_cancelled(&run_id);
     let cancel_state = state.clone();
     let id = run_id.clone();
-    let run_state = tokio::task::spawn_blocking(move || {
-        cancel_state.processes.cancel_run_process(&id);
-        let session = cancel_state.runs.session_of_run(&id).ok().flatten();
-        let cancelled = cancel_state.runs.cancel_run(&id)?;
-        // A session's turn is interrupted; its process and tasks stay.
-        if let Some(session) = session {
-            sessions_http::interrupt(&cancel_state, &session, &id);
-        }
-        Ok(cancelled)
-    })
+    let run_state = tokio::task::spawn_blocking(move || stop_run(&cancel_state, &id))
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(map_workflow_error)?;
     Ok(Json(run_state))
+}
+
+/// Runs an already created run on its own thread. A cancellation that committed between the run's
+/// creation and its registration here is seen now rather than lost.
+pub(crate) fn launch_run(
+    state: &Arc<AppState>,
+    adapter: Arc<dyn ProviderAdapter>,
+    provider_id: String,
+    request: ProviderRunRequest,
+) {
+    let run_id = request.run_id.clone();
+    let cancel_flag = state.run_cancels.register(&run_id);
+    if state.runs.is_run_cancelled(&run_id).unwrap_or(false) {
+        state.run_cancels.mark_cancelled(&run_id);
+    }
+    let exec_state = state.clone();
+    std::thread::spawn(move || {
+        let sink = CoreProviderSink { state: exec_state.clone(), run_id: run_id.clone(), provider_id, cancel_flag };
+        match exec_state.runs.session_of_run(&run_id) {
+            Ok(Some(session)) => sessions_http::run_turn(
+                &exec_state, &session, adapter.as_ref(), &request, &sink,
+            ),
+            _ => adapter.execute(request, &sink),
+        }
+        let _ = exec_state.runs.release_session_lease(&run_id);
+        exec_state.processes.unregister_run_process(&run_id);
+        exec_state.run_cancels.unregister(&run_id);
+    });
 }
 
 pub(crate) struct CoreProviderSink {

@@ -81,44 +81,34 @@ pub(crate) fn tick(runs: &Runs, services: &Services<'_>, now: i64, limits: &Reco
         })?;
     }
 
-    // Record every attempt first, in one commit: a crash during any call leaves a trace per attempt.
-    let attempts = runs.with_transaction(|tx| {
-        let mut taken = Vec::new();
-        for _ in 0..BATCH {
-            let Some(attempt) = dispatch::begin_attempt(tx, now)? else { break };
-            taken.push(attempt);
-        }
-        Ok::<_, rusqlite::Error>((taken, Vec::<DurableEvent>::new()))
-    })?;
-    // Then check each once more, right before its call: it may have been cancelled, fenced by a
-    // hand-off, or forbidden by a policy imposed since it was made (read-only unless one is).
-    let attempts = if attempts.is_empty() {
-        attempts
-    } else {
-        runs.with_transaction(|tx| {
-            let mut still = Vec::new();
-            for attempt in attempts {
-                if let Some(confirmed) = dispatch::confirm_before_call(tx, now, &attempt)? {
-                    still.push(confirmed);
-                }
-            }
-            Ok::<_, rusqlite::Error>((still, Vec::<DurableEvent>::new()))
+    // Runs already admitted for work that has since been canceled or handed over are stopped.
+    let revoked = runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((dispatch::revocable(tx)?, Vec::<DurableEvent>::new())))?;
+    for dispatch_row in revoked {
+        services.runtime.cancel(&dispatch_row.dispatch_id);
+        runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((dispatch::mark_revoked(tx, now, &dispatch_row)?, Vec::<DurableEvent>::new())))?;
+    }
+
+    // One dispatch at a time (P2-B): record the attempt, revalidate it immediately before its own
+    // call, call with no transaction open, record the answer.
+    for _ in 0..BATCH {
+        let Some(attempt) = runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((dispatch::begin_attempt(tx, now)?, Vec::<DurableEvent>::new()))
         })?
-    };
-    if !attempts.is_empty() {
-        let outcomes: Vec<_> = attempts
-            .into_iter()
-            .map(|attempt| {
-                let outcome = services.runtime.start(&attempt.request());
-                (attempt, outcome)
-            })
-            .collect();
-        report.dispatches_started = outcomes.iter().filter(|(_, o)| matches!(o, dispatch::StartOutcome::Started { .. })).count();
+        else {
+            break;
+        };
+        let Some(attempt) = runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((dispatch::confirm_before_call(tx, now, &attempt)?, Vec::<DurableEvent>::new()))
+        })?
+        else {
+            continue;
+        };
+        let outcome = services.runtime.start(&attempt.request());
+        if matches!(outcome, dispatch::StartOutcome::Started { .. }) {
+            report.dispatches_started += 1;
+        }
         runs.with_transaction(|tx| {
-            for (attempt, outcome) in outcomes {
-                dispatch::record_start(tx, now, &attempt, outcome)?;
-            }
-            Ok::<_, rusqlite::Error>(((), Vec::<DurableEvent>::new()))
+            Ok::<_, rusqlite::Error>((dispatch::record_start(tx, now, &attempt, outcome)?, Vec::<DurableEvent>::new()))
         })?;
     }
 

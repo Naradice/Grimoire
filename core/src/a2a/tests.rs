@@ -1438,12 +1438,18 @@ fn the_local_endpoint_starts_a_task_from_a_message_and_publishes_to_the_feed() {
     let runs = db.open();
     let endpoint = LocalEndpoint::new(&runs);
     let (human, system) = (Caller::Human, Caller::System);
+    // Work is only handed to registered agents.
+    sql(&runs, |tx| {
+        tx.execute("INSERT INTO projects (id, name, updated_at_ms) VALUES ('p1', 'P', 0)", [])?;
+        tx.execute("INSERT INTO agents (id, name, project_id, status, updated_at_ms) VALUES ('dev', 'D', 'p1', 'active', 0)", [])
+    });
     let mut feed = endpoint.subscribe(&human).unwrap();
     let task = endpoint
         .send_message(
             &human,
             SendRequest {
                 task_id: None,
+                parent_task_id: None,
                 new_task: Some(new_task(Mechanism::Managed, None)),
                 message: message("m1", "question"),
                 remote: Remote::default(),

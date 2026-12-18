@@ -25,6 +25,8 @@ use tokio::sync::broadcast;
 pub(crate) struct SendRequest {
     pub task_id: Option<String>,
     pub new_task: Option<NewTask>,
+    /// For an agent creating a task: the task it is doing this for. Ancestry is derived from it.
+    pub parent_task_id: Option<String>,
     pub message: Message,
     pub remote: Remote,
 }
@@ -90,7 +92,7 @@ impl AgentEndpoint for LocalEndpoint<'_> {
                     id
                 }
                 (None, Some(mut new)) => {
-                    authz::authorize_create(tx, caller, &new)?;
+                    authz::authorize_create(tx, caller, &mut new, request.parent_task_id.as_deref())?;
                     new.message = Some(request.message);
                     manager::create_task(tx, &mut ctx, new)?.task_id
                 }
@@ -167,6 +169,12 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             let mut ctx = Ctx::new((self.clock)(), self.decider);
             let task = manager::read_task(tx, task_id)?;
             authz::authorize_task(tx, caller, &task, Op::Reassign)?;
+            if let Some(to) = assignee_agent {
+                authz::assignable(tx, to)?;
+            }
+            if let (Some(thread), Some(agent)) = (serving_thread, assignee_agent.or(task.assignee_agent.as_deref())) {
+                authz::thread_of(tx, thread, agent)?;
+            }
             // Handing work to another agent is delegation, and is checked as such.
             if let (Caller::Agent(from), Some(to)) = (caller, assignee_agent) {
                 let role = resolver::resolve_agent(tx, to)?.and_then(|a| a.role_id).ok_or(A2aError::Denied)?;

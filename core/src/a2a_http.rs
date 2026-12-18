@@ -1,0 +1,387 @@
+//! HTTP surface of the internal task shape (Phase 2). Two boundaries, one `Caller` each:
+//! * `/a2a/...` behind Core's token: the person's surface (`Caller::Human`);
+//! * `/tools/tasks/...` behind a thread's key: that thread's agent (`Caller::Agent`), taken from the
+//!   thread's binding and never from anything in the request.
+//!
+//! Requests carry no relationships: identity, ancestry, ownership and mechanism are Core's to say.
+
+use crate::a2a::authz::{self, Caller};
+use crate::a2a::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
+use crate::a2a::ids::stable_id;
+use crate::a2a::manager::{self, A2aError, Mechanism, NewTask, Remote, TaskFilter};
+use crate::a2a::model::{Message, Part, Role, TaskState};
+use crate::a2a::policy::{self, PublishError};
+use crate::events::DurableEvent;
+use crate::{AppState, inbox_tools};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::OptionalExtension;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const MAX_TEXT: usize = 16_000;
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/a2a/tasks", post(create).get(list))
+        .route("/a2a/tasks/query", post(query))
+        .route("/a2a/tasks/{id}", get(read))
+        .route("/a2a/tasks/{id}/messages", post(say))
+        .route("/a2a/tasks/{id}/cancel", post(cancel))
+        .route("/a2a/tasks/{id}/reassign", post(reassign))
+        .route("/a2a/roles/{id}/policy", put(publish_policy))
+        .route("/a2a/threads/{id}/managed", get(managed))
+}
+
+pub(crate) fn tool_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/tools/tasks/delegate", post(tool_delegate))
+        .route("/tools/tasks/report", post(tool_report))
+        .route("/tools/tasks/get", post(tool_get))
+        .route("/tools/tasks/list", post(tool_list))
+        .route("/tools/tasks/message", post(tool_message))
+        .route("/tools/tasks/cancel", post(tool_cancel))
+}
+
+fn refuse(error: A2aError) -> Response {
+    let (status, code) = match error {
+        A2aError::Denied => (StatusCode::FORBIDDEN, "denied"),
+        A2aError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        A2aError::Invalid(why) => (StatusCode::BAD_REQUEST, why),
+        A2aError::Unsupported(why) => (StatusCode::CONFLICT, why),
+        A2aError::NotCancelable => (StatusCode::CONFLICT, "not_cancelable"),
+        A2aError::ThreadBusy => (StatusCode::CONFLICT, "thread_busy"),
+        A2aError::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database"),
+        _ => (StatusCode::CONFLICT, "refused"),
+    };
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+async fn blocking<T: Send + 'static>(call: impl FnOnce() -> Result<T, A2aError> + Send + 'static) -> Result<T, Response> {
+    tokio::task::spawn_blocking(call)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+        .map_err(refuse)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Said {
+    text: String,
+    message_id: String,
+    intent: Option<String>,
+}
+
+fn message_of(state: &AppState, said: &Said) -> Result<Message, A2aError> {
+    let safe = |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b));
+    if said.text.is_empty() || said.text.len() > MAX_TEXT || said.text.contains(&state.token) || !safe(&said.message_id) {
+        return Err(A2aError::Invalid("message"));
+    }
+    Ok(Message {
+        message_id: said.message_id.clone(),
+        context_id: None,
+        task_id: None,
+        role: Role::Agent,
+        parts: vec![Part::text(&said.text)],
+        metadata: said.intent.as_ref().map(|intent| json!({ "grimoire.intent": intent })),
+        extensions: Vec::new(),
+        reference_task_ids: Vec::new(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Create {
+    requester_agent: Option<String>,
+    assignee_agent: String,
+    serving_thread: Option<String>,
+    message: Said,
+}
+
+async fn create(State(state): State<Arc<AppState>>, Json(req): Json<Create>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        let mut new = NewTask::new(Mechanism::Managed);
+        new.requester_agent = req.requester_agent.clone();
+        new.assignee_agent = Some(req.assignee_agent.clone());
+        new.serving_thread = req.serving_thread.clone();
+        let task = LocalEndpoint::new(&state.runs).send_message(
+            &Caller::Human,
+            SendRequest {
+                task_id: None,
+                parent_task_id: None,
+                new_task: Some(new),
+                message: message_of(&state, &req.message)?,
+                remote: Remote::default(),
+            },
+        )?;
+        Ok(Json(json!({ "task": task })))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Filter {
+    state: Option<String>,
+    assignee_agent: Option<String>,
+    requester_agent: Option<String>,
+    page_token: Option<String>,
+}
+
+fn list_for(state: &AppState, caller: &Caller, filter: Filter) -> Result<Value, A2aError> {
+    let wanted = match filter.state {
+        Some(text) => Some(serde_json::from_value::<TaskState>(Value::String(text)).map_err(|_| A2aError::Invalid("state"))?),
+        None => None,
+    };
+    let page = LocalEndpoint::new(&state.runs).list_tasks(
+        caller,
+        TaskFilter {
+            state: wanted,
+            assignee_agent: filter.assignee_agent,
+            requester_agent: filter.requester_agent,
+            page_token: filter.page_token,
+            ..TaskFilter::default()
+        },
+    )?;
+    Ok(json!({ "tasks": page.tasks, "nextPageToken": page.next_page_token }))
+}
+
+async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || list_for(&state, &Caller::Human, Filter::default()).map(Json)).await
+}
+
+async fn query(State(state): State<Arc<AppState>>, Json(filter): Json<Filter>) -> Result<Json<Value>, Response> {
+    blocking(move || list_for(&state, &Caller::Human, filter).map(Json)).await
+}
+
+async fn read(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!({ "task": LocalEndpoint::new(&state.runs).get_task(&Caller::Human, &id, None)? })))).await
+}
+
+fn send_to(state: &AppState, caller: &Caller, task_id: String, said: &Said) -> Result<Value, A2aError> {
+    let task = LocalEndpoint::new(&state.runs).send_message(
+        caller,
+        SendRequest {
+            task_id: Some(task_id),
+            parent_task_id: None,
+            new_task: None,
+            message: message_of(state, said)?,
+            remote: Remote::default(),
+        },
+    )?;
+    Ok(json!({ "task": task }))
+}
+
+async fn say(State(state): State<Arc<AppState>>, Path(id): Path<String>, Json(said): Json<Said>) -> Result<Json<Value>, Response> {
+    blocking(move || send_to(&state, &Caller::Human, id, &said).map(Json)).await
+}
+
+async fn cancel(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!({ "task": LocalEndpoint::new(&state.runs).cancel_task(&Caller::Human, &id)? })))).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reassign {
+    serving_thread: Option<String>,
+    assignee_agent: Option<String>,
+}
+
+async fn reassign(State(state): State<Arc<AppState>>, Path(id): Path<String>, Json(req): Json<Reassign>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        let task = LocalEndpoint::new(&state.runs).reassign_task(
+            &Caller::Human,
+            &id,
+            req.serving_thread.as_deref(),
+            req.assignee_agent.as_deref(),
+        )?;
+        Ok(Json(json!({ "task": task })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Publish {
+    document: Value,
+    source_hash: String,
+    source_path: Option<String>,
+}
+
+async fn publish_policy(State(state): State<Arc<AppState>>, Path(role): Path<String>, Json(req): Json<Publish>) -> Response {
+    let done = tokio::task::spawn_blocking(move || {
+        state.runs.with_transaction(|tx| {
+            let result = policy::publish(tx, &role, &req.document, &req.source_hash, req.source_path.as_deref(), crate::a2a::endpoint::now_ms());
+            Ok::<_, rusqlite::Error>((result, Vec::<DurableEvent>::new()))
+        })
+    })
+    .await;
+    match done {
+        Ok(Ok(Ok(_))) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(Err(PublishError::RoleNotFound))) => (StatusCode::NOT_FOUND, Json(json!({ "error": "role_not_found" }))).into_response(),
+        Ok(Ok(Err(error))) => (StatusCode::BAD_REQUEST, Json(json!({ "error": "policy_rejected", "detail": format!("{error:?}") }))).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Whether a thread serves a managed task that has not ended: a surface that announces children
+/// itself must not announce these (one notification path, not two).
+async fn managed(State(state): State<Arc<AppState>>, Path(thread): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        state.runs.with_transaction(|tx| {
+            let ids: Vec<String> = tx
+                .prepare(
+                    "SELECT task_id FROM tasks WHERE serving_thread = ?1 AND mechanism = 'managed'
+                        AND state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+                )?
+                .query_map([&thread], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok::<_, A2aError>((Json(json!({ "managed": !ids.is_empty(), "taskIds": ids })), Vec::new()))
+        })
+    })
+    .await
+}
+
+// ---- The agent's tools --------------------------------------------------------------------
+
+/// The agent a thread key stands for: the thread's binding, or nobody.
+fn agent_of(state: &AppState, headers: &HeaderMap) -> Result<(String, String), Response> {
+    let thread = inbox_tools::thread_of_key(state, headers).map_err(IntoResponse::into_response)?;
+    let agent: Option<String> = state
+        .runs
+        .with_transaction(|tx| {
+            let agent: Option<Option<String>> = tx
+                .query_row("SELECT agent_id FROM threads WHERE id = ?1", [&thread], |r| r.get(0))
+                .optional()?;
+            Ok::<_, rusqlite::Error>((agent.flatten(), Vec::<DurableEvent>::new()))
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    agent
+        .map(|agent| (thread, agent))
+        .ok_or_else(|| (StatusCode::FORBIDDEN, Json(json!({ "error": "thread_has_no_agent" }))).into_response())
+}
+
+async fn as_agent(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    call: impl FnOnce(&AppState, Caller, &str) -> Result<Value, A2aError> + Send + 'static,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let (thread, agent) = agent_of(&state, &headers)?;
+        call(&state, Caller::agent(agent), &thread).map(Json).map_err(refuse)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Delegate {
+    operation_id: String,
+    assignee_agent: String,
+    text: String,
+    parent_task_id: Option<String>,
+}
+
+async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Delegate>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, thread| {
+        let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
+        let said = Said { text: req.text, message_id: req.operation_id, intent: Some("instruction".to_owned()) };
+        let message = message_of(state, &said)?;
+        // The same operation asked twice is one task.
+        let task_id = stable_id("task", &[agent, &said.message_id]);
+        let mut new = NewTask::new(Mechanism::Managed);
+        new.requester_agent = Some(agent.clone());
+        new.requester_thread = Some(thread.to_owned());
+        new.assignee_agent = Some(req.assignee_agent.clone());
+        let task = state.runs.with_transaction(|tx| {
+            if let Ok(existing) = manager::get_task(tx, &task_id, Some(0), false) {
+                return Ok::<_, A2aError>((existing, Vec::new()));
+            }
+            authz::authorize_create(tx, &caller, &mut new, req.parent_task_id.as_deref())?;
+            new.task_id = Some(task_id.clone());
+            new.message = Some(message);
+            let mut ctx = manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            manager::create_task(tx, &mut ctx, new)?;
+            let task = manager::get_task(tx, &task_id, Some(0), false)?;
+            Ok((task, ctx.feed))
+        })?;
+        Ok(json!({ "task": task }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Report {
+    operation_id: String,
+    task_id: String,
+    state: String,
+    text: Option<String>,
+}
+
+async fn tool_report(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Report>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| {
+        let to = serde_json::from_value::<TaskState>(Value::String(req.state.clone())).map_err(|_| A2aError::Invalid("state"))?;
+        let message = match req.text {
+            Some(text) => Some(message_of(state, &Said { text, message_id: req.operation_id.clone(), intent: None })?),
+            None => None,
+        };
+        let task = LocalEndpoint::new(&state.runs).report_status(
+            &caller,
+            StatusReport {
+                task_id: req.task_id,
+                to,
+                message,
+                event_id: Some(stable_id("evt", &[&caller.source(), &req.operation_id])),
+                failure_reason: None,
+            },
+        )?;
+        Ok(json!({ "task": task }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfTask {
+    task_id: String,
+}
+
+async fn tool_get(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<OfTask>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| {
+        Ok(json!({ "task": LocalEndpoint::new(&state.runs).get_task(&caller, &req.task_id, Some(20))? }))
+    })
+    .await
+}
+
+async fn tool_list(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(filter): Json<Filter>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| list_for(state, &caller, filter)).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskMessage {
+    task_id: String,
+    operation_id: String,
+    text: String,
+    intent: Option<String>,
+}
+
+async fn tool_message(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<TaskMessage>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| {
+        send_to(state, &caller, req.task_id, &Said { text: req.text, message_id: req.operation_id, intent: req.intent })
+    })
+    .await
+}
+
+async fn tool_cancel(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<OfTask>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| {
+        Ok(json!({ "task": LocalEndpoint::new(&state.runs).cancel_task(&caller, &req.task_id)? }))
+    })
+    .await
+}

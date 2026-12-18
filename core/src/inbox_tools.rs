@@ -553,6 +553,11 @@ fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Contex
     Ok((thread, serde_json::from_str(&context).map_err(internal)?, since))
 }
 
+/// The thread a key stands for, for routes that need nothing else about it.
+pub(crate) fn thread_of_key(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    keyed_thread(state, headers).map(|(thread, _, _)| thread)
+}
+
 /// The thread and project a key stands for. A thread with no project has none to own services.
 ///
 /// The third value says whom to tell about the thread's services: the conversation that
@@ -568,6 +573,23 @@ pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(Strin
         "vaultName": context.vault_name,
     });
     Ok((thread, origin.project_id.clone(), notify))
+}
+
+/// Gives a thread Core made for an agent its task tools. A thread the plugin described keeps its
+/// own description.
+pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rusqlite::Result<()> {
+    if runs.tool_key(thread)?.is_some() {
+        return Ok(());
+    }
+    let context = json!({
+        "tools": ["delegate_task", "report_task", "get_task", "list_tasks", "message_task"],
+        "origin": { "conversationId": thread, "providerId": "core", "threadTitle": title },
+        "openItems": [],
+        "openInVault": 0,
+    });
+    let key = random_hex(32).map_err(rusqlite_io)?;
+    runs.put_tool_context(thread, &context.to_string(), &key)?;
+    Ok(())
 }
 
 /// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for

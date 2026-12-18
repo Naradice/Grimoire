@@ -1,4 +1,6 @@
 mod a2a;
+mod a2a_http;
+mod a2a_service;
 mod agents;
 mod agents_http;
 mod database_path;
@@ -234,10 +236,12 @@ async fn serve() -> Result<(), &'static str> {
         .merge(migration::routes())
         .merge(inbox_tools::routes())
         .merge(services_http::routes())
+        .merge(a2a_http::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
         .merge(services_http::tool_routes())
+        .merge(a2a_http::tool_routes())
         .with_state(state.clone());
 
     let bound = listener
@@ -247,6 +251,9 @@ async fn serve() -> Result<(), &'static str> {
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
     let watching = tokio::spawn(services_http::keep_watching(state.clone()));
+    // The one scheduler worker. `GRIMOIRE_CORE_A2A=0` keeps tasks recorded and wakes nobody.
+    let scheduling = (env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"))
+        .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -256,6 +263,9 @@ async fn serve() -> Result<(), &'static str> {
     let worker_result = worker.await;
     let _ = retries.await;
     let _ = watching.await;
+    if let Some(scheduling) = scheduling {
+        let _ = scheduling.await;
+    }
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {
         sessions_http::end_all(&shutdown_state);

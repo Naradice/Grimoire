@@ -41,6 +41,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             created_ms INTEGER NOT NULL,
             attempted_ms INTEGER,
             started_ms INTEGER,
+            settled_ms INTEGER,
             inspected_ms INTEGER,
             finished_ms INTEGER
         );
@@ -93,6 +94,9 @@ pub(crate) trait AgentRuntime {
     /// runtime that cannot establish that (it restarted and lost its table, a call may still be in
     /// flight on a queue) must answer `Unknown`, which Core treats as an unknown outcome.
     fn inspect(&self, dispatch_id: &str) -> Inspection;
+    /// Stops a run of a dispatch whose task was canceled or handed to another mechanism after the run
+    /// was admitted. Duplicate-start prevention (the id) does not do this; this does.
+    fn cancel(&self, _dispatch_id: &str) {}
 }
 
 #[derive(Clone, Debug)]
@@ -365,6 +369,59 @@ pub(crate) fn confirm_before_call(tx: &Transaction<'_>, now: i64, dispatch: &Dis
         outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, "wake_blocked_by_policy")?;
     }
     Ok(None)
+}
+
+/// The runtime's admission check (P2-B). It is meant to run **inside the transaction that creates
+/// the run**, so that it and a cancellation or hand-off are serialized: either the cancellation
+/// committed first and the run is refused, or the run exists first and the cancellation revokes it
+/// (`revocable`). `None` admits.
+pub(crate) fn admission(tx: &Transaction<'_>, dispatch_id: &str, thread: &str) -> rusqlite::Result<Option<&'static str>> {
+    let Some(dispatch) = read(tx, dispatch_id)? else { return Ok(Some("unknown_dispatch")) };
+    if dispatch.status != "attempted" {
+        return Ok(Some("not_being_attempted"));
+    }
+    if let Some(reason) = hold_failure(tx, &dispatch)? {
+        return Ok(Some(reason));
+    }
+    let reasons = &dispatch.request.reasons;
+    let kept = super::resolver::allowed_reasons(tx, &dispatch.task_id, &dispatch.agent_id, reasons)?;
+    if kept.is_empty() && !reasons.is_empty() {
+        return Ok(Some("blocked_by_policy"));
+    }
+    if super::resolver::resolve_agent(tx, &dispatch.agent_id)?.is_none_or(|a| a.status == "archived") {
+        return Ok(Some("agent_unavailable"));
+    }
+    // One turn per thread at a time, whatever the provider keeps.
+    let busy: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running'))",
+        [thread],
+        |r| r.get(0),
+    )?;
+    Ok(busy.then_some("thread_busy"))
+}
+
+/// Admitted or possibly admitted dispatches whose run must be stopped: the task was canceled, or its
+/// mechanism changed hands. A task that completed does **not** revoke: the run that reported the
+/// completion is still finishing.
+pub(crate) fn revocable(tx: &Transaction<'_>) -> rusqlite::Result<Vec<DispatchRow>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {COLUMNS} FROM wake_dispatches d
+          WHERE d.status IN ('attempted', 'started') AND EXISTS (
+                SELECT 1 FROM tasks t JOIN scheduler_actions a ON a.task_id = t.task_id
+                 WHERE a.action_id = d.action_id
+                   AND (t.mechanism != 'managed' OR t.mechanism_epoch != a.epoch
+                        OR (t.state = 'TASK_STATE_CANCELED' AND a.validity = 'obsolete_on_terminal')))"
+    ))?;
+    let rows = stmt.query_map([], row)?.collect();
+    rows
+}
+
+pub(crate) fn mark_revoked(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
+        "UPDATE wake_dispatches SET status = 'cancelled', last_error = 'revoked', finished_ms = ?4
+          WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now],
+    )? > 0)
 }
 
 /// Why a dispatch may no longer be called, or `None`.

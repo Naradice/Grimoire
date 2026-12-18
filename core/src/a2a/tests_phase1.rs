@@ -997,13 +997,13 @@ fn delegation_and_messaging_follow_the_role_policy_and_default_closed() {
     let endpoint = LocalEndpoint::new(&runs);
     let denied = endpoint.send_message(
         &Caller::agent("dev-agent"),
-        SendRequest { task_id: Some(id.clone()), new_task: None, message: message("x1", "info"), remote: Remote::default() },
+        SendRequest { task_id: Some(id.clone()), parent_task_id: None, new_task: None, message: message("x1", "info"), remote: Remote::default() },
     );
     assert!(matches!(denied, Err(A2aError::Denied)));
     assert_eq!(events(&runs, &id, "message"), 1, "only the brief");
     let allowed = endpoint.send_message(
         &Caller::agent("pm-agent"),
-        SendRequest { task_id: Some(id), new_task: None, message: message("x2", "info"), remote: Remote::default() },
+        SendRequest { task_id: Some(id), parent_task_id: None, new_task: None, message: message("x2", "info"), remote: Remote::default() },
     );
     assert!(allowed.is_ok());
 }
@@ -1434,7 +1434,7 @@ fn every_endpoint_operation_checks_the_caller() {
     let id = job(&runs, T0);
     let endpoint = LocalEndpoint::new(&runs);
     let (pm, dev, qa, ghost) = (Caller::agent("pm-agent"), Caller::agent("dev-agent"), Caller::agent("qa-agent"), Caller::agent("nobody"));
-    let msg = |text: &str| SendRequest { task_id: Some(id.clone()), new_task: None, message: message(text, "info"), remote: Remote::default() };
+    let msg = |text: &str| SendRequest { task_id: Some(id.clone()), parent_task_id: None, new_task: None, message: message(text, "info"), remote: Remote::default() };
     let report = |to: TaskState| super::endpoint::StatusReport { task_id: id.clone(), to, message: None, event_id: None, failure_reason: None };
 
     // An unregistered identity is refused everywhere, and a registered stranger to the task too.
@@ -1463,7 +1463,7 @@ fn every_endpoint_operation_checks_the_caller() {
         let mut new = new_task(Mechanism::Managed, None);
         new.requester_agent = Some(as_agent.into());
         new.assignee_agent = Some(to.into());
-        SendRequest { task_id: None, new_task: Some(new), message: message("n", "instruction"), remote: Remote::default() }
+        SendRequest { task_id: None, parent_task_id: None, new_task: Some(new), message: message("n", "instruction"), remote: Remote::default() }
     };
     assert!(matches!(endpoint.send_message(&pm, create("pm-agent", "dev-agent")), Err(A2aError::Denied)), "delegation is closed by default");
     publish(&runs, "pm", json!({ "delegation": { "allowed_roles": ["developer"] } }), "pm-d");

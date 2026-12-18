@@ -593,6 +593,19 @@ impl Runs {
         input: &ResolveRunInput<'_>,
         settings: &str,
     ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
+        self.create_provider_run_admitted(providers, operation_id, input, settings, &|_| Ok(None))
+    }
+
+    /// As `create_resolved_provider_run`, but `admit` decides inside the same transaction whether a
+    /// new run may exist at all; a replay of an operation that already has a run is not asked.
+    pub(crate) fn create_provider_run_admitted(
+        &self,
+        providers: &ProviderRegistry,
+        operation_id: &str,
+        input: &ResolveRunInput<'_>,
+        settings: &str,
+        admit: &dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<Option<&'static str>>,
+    ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let thread_exists: bool = transaction.query_row(
@@ -626,6 +639,9 @@ impl Runs {
             ));
         }
 
+        if let Some(reason) = admit(&transaction)? {
+            return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+        }
         let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
@@ -973,6 +989,14 @@ impl Runs {
         )?;
         self.commit_with_event(transaction, event)?;
         Ok(true)
+    }
+
+    pub(crate) fn is_run_cancelled(&self, run_id: &str) -> rusqlite::Result<bool> {
+        self.connection.lock().unwrap().query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND status = 'cancelled')",
+            [run_id],
+            |row| row.get(0),
+        )
     }
 
     pub(crate) fn cancel_run(&self, run_id: &str) -> workflow::Result<RunState> {

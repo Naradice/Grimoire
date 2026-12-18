@@ -20,6 +20,16 @@ const SYSTEM_FAILURES: [&str; 5] = ["stalled", "recovery_budget", "root_budget",
 
 pub(crate) struct PolicyDecider;
 
+/// Who a message from `source` is for, and why they would be woken: the requester hears the assignee,
+/// the assignee hears everyone else. Authorization checks this same recipient (P2-A).
+pub(crate) fn message_recipient<'a>(task: &'a TaskRow, source: &str) -> (Option<&'a str>, ActionPurpose) {
+    if task.assignee_agent.as_deref() == Some(source) {
+        (task.requester_agent.as_deref(), ActionPurpose::RequesterInput)
+    } else {
+        (task.assignee_agent.as_deref(), ActionPurpose::AssigneeInput)
+    }
+}
+
 fn wake(task: &TaskRow, purpose: ActionPurpose, agent: &str) -> NewAction {
     let mut action = NewAction::new(ActionKind::Wake, purpose, &task.task_id);
     action.target = json!({ "agent": agent });
@@ -148,11 +158,7 @@ impl Decider for PolicyDecider {
                 let intent = event.payload.get("intent").and_then(Value::as_str).unwrap_or("info");
                 // The other party of the task. A message between two agents outside it never
                 // reaches this event: the endpoint refuses it.
-                let (recipient, purpose) = if task.assignee_agent.as_deref() == Some(event.source.as_str()) {
-                    (task.requester_agent.as_deref(), ActionPurpose::RequesterInput)
-                } else {
-                    (task.assignee_agent.as_deref(), ActionPurpose::AssigneeInput)
-                };
+                let (recipient, purpose) = message_recipient(task, &event.source);
                 let Some(recipient) = recipient else { return Ok(Vec::new()) };
                 if recipient == event.source {
                     return Ok(Vec::new());
