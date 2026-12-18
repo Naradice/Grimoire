@@ -347,14 +347,18 @@ function onMessage(message) {
     for (const id of live) {
       if (!tasks.has(id)) tasks.set(id, { live: true });
     }
-    for (const [id, task] of tasks) task.live = live.has(id);
+    // A wakeup is not in the SDK's list, so only the tasks it names change here.
+    for (const [id, task] of tasks) if (!task.wakeup) task.live = live.has(id);
     awaitAnswers();
   } else if (message.type === 'system' && message.subtype === 'task_notification') {
     const task = tasks.get(message.task_id);
     if (task) task.status = message.status;
   } else if (message.type === 'assistant' || message.type === 'user') {
     reportActivity(message);
-    if (message.type === 'assistant') reportUsage(message);
+    if (message.type === 'assistant') {
+      reportUsage(message);
+      trackWakeups(message);
+    }
   } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
     // A compaction streams no text and its result names no request, so the boundary
     // is the only sign that the turn Claude is on is the person's.
@@ -384,6 +388,25 @@ function onMessage(message) {
       beginTurn(mine);
     }
     endTurn(message);
+  }
+}
+
+// A wakeup Claude schedules starts a turn of its own when its timer ends, and the SDK does not
+// list it as a background task. Until it ends, the session must stay alive, so it counts as a
+// live task. Once it is due it is no longer live, and the turn it begins answers it.
+function trackWakeups(message) {
+  const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
+  for (const block of blocks) {
+    if (block?.type !== 'tool_use' || block.name !== 'ScheduleWakeup' || !block.id) continue;
+    const delay = Number(block.input?.delaySeconds);
+    const id = `wakeup:${block.id}`;
+    if (!Number.isFinite(delay) || delay <= 0 || tasks.has(id)) continue;
+    const task = { live: true, wakeup: true };
+    tasks.set(id, task);
+    setTimeout(() => {
+      task.live = false;
+      awaitAnswers();
+    }, delay * 1000);
   }
 }
 
