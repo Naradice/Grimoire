@@ -1,4 +1,4 @@
-const { copyFileSync, existsSync, mkdirSync, rmSync } = require('fs');
+const { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } = require('fs');
 const path = require('path');
 
 const LOCAL_BUILD_FILES = ['main.js', 'manifest.json', 'styles.css', 'CHANGELOG.md'];
@@ -50,9 +50,24 @@ function copyToObsidianVaults(pluginPaths, {
   }
 }
 
+/**
+ * The vault a deliberate deploy builds into, read from `.env.prod` in `root`. A build copies
+ * itself into a vault only when `OBSIDIAN_VAULT` is set, and nothing sets it by default.
+ */
+function readDeployVault(root) {
+  const file = path.join(root, '.env.prod');
+  if (!existsSync(file)) {
+    throw new Error('.env.prod is missing. Put OBSIDIAN_VAULT=<vault path> in it to deploy there.');
+  }
+  const vault = parseEnvFile(readFileSync(file, 'utf8')).OBSIDIAN_VAULT;
+  if (!vault) throw new Error('.env.prod has no OBSIDIAN_VAULT.');
+  return vault;
+}
+
 module.exports = {
   LOCAL_BUILD_FILES,
   copyToObsidianVaults,
   parseEnvFile,
+  readDeployVault,
   resolveObsidianTargets,
 };

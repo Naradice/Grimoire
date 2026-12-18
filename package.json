@@ -8,6 +8,7 @@
     "build:css": "node scripts/build-css.mjs",
     "dev": "npm run build:css && node esbuild.config.mjs",
     "build": "node scripts/build.mjs production && npm run build:core-tools",
+    "deploy": "node scripts/deploy.mjs",
     "build:core-tools": "node scripts/build-core-tools.mjs",
     "prebuild:release": "npm run lint && npm run review:source && npm run review:css && npm run review:deps",
     "build:release": "node scripts/build-release.mjs",

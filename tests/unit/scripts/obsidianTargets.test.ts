@@ -5,6 +5,7 @@ import { join } from 'path';
 import {
   copyToObsidianVaults,
   parseEnvFile,
+  readDeployVault,
   resolveObsidianTargets,
 } from '../../../scripts/obsidianTargets.js';
 
@@ -68,5 +69,13 @@ describe('local build targets', () => {
     }
     expect(readFileSync(join(first, 'data.json'), 'utf8')).toBe('{"tabs":1}');
     expect(existsSync(join(first, '.codex-vendor'))).toBe(false);
+  });
+
+  it('reads the deploy vault only from .env.prod', () => {
+    expect(() => readDeployVault(root)).toThrow('.env.prod is missing');
+    writeFileSync(join(root, '.env.prod'), 'OTHER=1\n');
+    expect(() => readDeployVault(root)).toThrow('no OBSIDIAN_VAULT');
+    writeFileSync(join(root, '.env.prod'), 'OBSIDIAN_VAULT=C:\\Vaults\\main\n');
+    expect(readDeployVault(root)).toBe('C:\\Vaults\\main');
   });
 });
