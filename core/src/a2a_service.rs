@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SUMMARY_CHARS: usize = 600;
+const ASKED_CHARS: usize = 160;
 
 fn clip(text: &str, max: usize) -> String {
     let mut clipped: String = text.chars().take(max).collect();
@@ -66,9 +67,14 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest) -> r
         if why.is_empty() { "work".to_owned() } else { why.join(", ") },
         task.state.as_str(),
     );
-    // The requester wrote the brief; repeating it to them is the cost this exists to avoid.
-    if let Some(brief) = brief.filter(|b| !b.is_empty() && is_assignee) {
-        out.push_str(&format!("Task: {}\n", clip(&brief, SUMMARY_CHARS)));
+    // A wake is a fresh session, so the requester is reminded of what it asked, in short; the assignee
+    // needs the whole brief.
+    if let Some(brief) = brief.filter(|b| !b.is_empty()) {
+        if is_assignee {
+            out.push_str(&format!("Task: {}\n", clip(&brief, SUMMARY_CHARS)));
+        } else {
+            out.push_str(&format!("You asked: {}\n", clip(&brief, ASKED_CHARS)));
+        }
     }
     if let Some(latest) = latest.filter(|l| !l.is_empty()) {
         out.push_str(&format!("Latest: {}\n", clip(&latest, SUMMARY_CHARS)));
@@ -97,10 +103,10 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
             Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
         })
     };
-    if let Some(thread) = &request.thread_id {
-        if bound(thread).map_err(|e| e.to_string())? {
-            return Ok(thread.clone());
-        }
+    if let Some(thread) = &request.thread_id
+        && bound(thread).map_err(|e| e.to_string())?
+    {
+        return Ok(thread.clone());
     }
     let own = format!("a2a-{}", request.agent_id);
     if !bound(&own).map_err(|e| e.to_string())? {
@@ -220,10 +226,10 @@ impl AgentRuntime for CoreRuntime {
     }
 
     fn cancel(&self, dispatch_id: &str) {
-        if let Ok(Some((run, status))) = self.run_of(dispatch_id) {
-            if status == "queued" || status == "running" {
-                let _ = provider_http::stop_run(&self.state, &run);
-            }
+        if let Ok(Some((run, status))) = self.run_of(dispatch_id)
+            && (status == "queued" || status == "running")
+        {
+            let _ = provider_http::stop_run(&self.state, &run);
         }
     }
 }

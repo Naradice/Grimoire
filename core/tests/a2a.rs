@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +51,10 @@ impl Fixture {
     }
 
     fn start(&self) -> Core {
+        self.start_with_inbox(None)
+    }
+
+    fn start_with_inbox(&self, inbox: Option<SocketAddr>) -> Core {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -63,6 +68,13 @@ impl Fixture {
             .env_remove("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        if let Some(inbox) = inbox {
+            let token = self.root.join("inbox-token");
+            fs::write(&token, "inbox-test-token").unwrap();
+            command
+                .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{inbox}"))
+                .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", token);
+        }
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -168,9 +180,11 @@ fn ten_progress_reports_wake_nobody_and_one_completion_wakes_the_parent_once_wit
     let fixture = Fixture::new("e2e");
     let core = fixture.start();
     world(&core);
-    let (task, pm_thread, pm_key) = delegated(&fixture, &core, "op-1", "[slow-cancel] build the thing");
+    // The marker that holds the developer's run open sits beyond what the requester is reminded of.
+    let brief = format!("build the thing {} [slow-cancel]", "carefully ".repeat(20));
+    let (task, pm_thread, pm_key) = delegated(&fixture, &core, "op-1", &brief);
     // The same operation again is the same task.
-    let (_, again) = tool(&core, &pm_key, "delegate", json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[slow-cancel] build the thing" }));
+    let (_, again) = tool(&core, &pm_key, "delegate", json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": brief }));
     assert_eq!(again["task"]["id"], task.as_str());
 
     wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
@@ -195,6 +209,7 @@ fn ten_progress_reports_wake_nobody_and_one_completion_wakes_the_parent_once_wit
         fixture.sql(|db| db.query_row("SELECT thread_id, output_text FROM runs WHERE agent_id = 'pm-a'", [], |r| Ok((r.get(0)?, r.get(1)?))));
     assert_eq!(run_thread, pm_thread, "the parent is woken on the thread that delegated");
     assert!(output.contains("completion_notice") && output.contains("it is built") && output.contains(&task), "{output}");
+    assert!(output.contains("You asked: build the thing"), "{output}");
     assert!(output.len() < 2_000, "compact context, got {} bytes", output.len());
     assert!(!output.contains("step 3"), "no transcript of the child");
 
@@ -268,4 +283,71 @@ fn an_agent_that_ends_its_turn_without_reporting_is_resumed_without_waking_the_p
     }
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
     assert_eq!(fixture.runs_of("pm-a"), 0);
+}
+
+/// Stands in for the inbox server: records what is posted and accepts it.
+fn inbox() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = posted.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            if head.starts_with("POST /api/v1/items") {
+                seen.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+            }
+            let answer = r#"{"item":{"id":"itm_1"}}"#;
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (address, posted)
+}
+
+#[test]
+fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_reaches_the_inbox_once() {
+    let fixture = Fixture::new("inbox");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    world(&core);
+    operator(&core, "PUT", "/a2a/roles/pm/policy", json!({ "document": { "delegation": { "allowed_roles": ["developer"] }, "escalation": { "on_failed": "person" } }, "sourceHash": "pm-2" }));
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &format!("ask before you act {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let dev_key = fixture.key_of("a2a-dev-a");
+    let ask = json!({ "operationId": "ask", "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "which colour?" });
+    assert_eq!(tool(&core, &dev_key, "report", ask).0, 200);
+    wait_for("the requester to hear of it", || fixture.runs_of("pm-a") == 1);
+
+    // The answer wakes the assignee again, once its first turn has ended.
+    let first: String = fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE agent_id = 'dev-a'", [], |r| r.get(0)));
+    operator(&core, "POST", &format!("/runs/{first}/cancel"), json!({}));
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/messages"), json!({ "messageId": "answer", "text": "blue" }));
+    wait_for("the assignee to be resumed", || fixture.runs_of("dev-a") >= 2);
+
+    let fail = json!({ "operationId": "fail", "taskId": task, "state": "TASK_STATE_WORKING" });
+    assert_eq!(tool(&core, &dev_key, "report", fail).0, 200);
+    let failed = json!({ "operationId": "gave-up", "taskId": task, "state": "TASK_STATE_FAILED", "text": "no" });
+    assert_eq!(tool(&core, &dev_key, "report", failed).0, 200);
+    wait_for("the person to be told", || !posted.lock().unwrap().is_empty());
+    std::thread::sleep(QUIET);
+    let items = posted.lock().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0].contains(&task), "{}", items[0]);
 }

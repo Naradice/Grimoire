@@ -582,7 +582,7 @@ pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rus
         return Ok(());
     }
     let context = json!({
-        "tools": ["delegate_task", "report_task", "get_task", "list_tasks", "message_task"],
+        "tools": ["delegate_task", "report_task", "get_task", "list_tasks", "message_task", "cancel_task"],
         "origin": { "conversationId": thread, "providerId": "core", "threadTitle": title },
         "openItems": [],
         "openInVault": 0,

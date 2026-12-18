@@ -86,6 +86,26 @@ describe('the grimoire tool script of a Core run', () => {
       .toEqual([['POST /tools/services/start', `Bearer ${KEY}`, 'web'], ['POST /tools/services/stop', `Bearer ${KEY}`, 'web']]);
   });
 
+  it('offers the task tools only to a thread Core gave them to, and relays them with the key', async () => {
+    context = { ...context, tools: ['report_task'] };
+    answers['POST /tools/tasks/report'] = { task: { id: 'task-1' } };
+
+    const { tools } = await rpc('tools/list');
+    const names = tools.map((tool: { name: string }) => tool.name);
+    const result = await rpc('tools/call', {
+      name: 'report_task', arguments: { taskId: 'task-1', state: 'TASK_STATE_COMPLETED' },
+    });
+    const withheld = await rpc('tools/call', { name: 'delegate_task', arguments: {} });
+
+    expect(names).toContain('report_task');
+    expect(names).not.toContain('delegate_task');
+    expect(result.isError).toBeUndefined();
+    expect(withheld.isError).toBe(true);
+    const call = seen.find(entry => entry.route === 'POST /tools/tasks/report');
+    expect(call?.auth).toBe(`Bearer ${KEY}`);
+    expect(call?.body).toMatchObject({ taskId: 'task-1', operationId: expect.any(String) });
+  });
+
   it('registers a question through Core with the thread key', async () => {
     const result = await ask({ kind: 'decision', question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }] });
 

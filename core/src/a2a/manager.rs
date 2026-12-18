@@ -547,7 +547,8 @@ pub(crate) fn send_message(
         ctx,
         task_id,
         "message",
-        json!({ "message": message, "intent": intent }),
+        // `resumes`: said to a task that was waiting for somebody, by somebody other than its assignee.
+        json!({ "message": message, "intent": intent, "resumes": row.state.is_interrupted() && row.assignee_agent.as_deref() != Some(source) }),
         source,
         Some(event_id),
         remote,

@@ -108,6 +108,8 @@ Phase 2 (revised after review 4), in order:
 Task groups, advanced dependencies and advanced collaboration policies stay in Phase 3; remote interoperability
 in Phase 4 and later.
 
+What of this is built, and what is not, is in `12-phase2-report.md`.
+
 ## Phase 0 Exit Criteria status
 
 See doc 10.

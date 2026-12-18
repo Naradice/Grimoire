@@ -15,6 +15,7 @@ import {
   WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
 } from '../core/mcp/grimoireToolDefinitions';
 import { callServiceTool, isServiceTool, SERVICE_TOOL_DEFINITIONS } from './serviceTools';
+import { callTaskTool, isTaskTool, TASK_TOOL_DEFINITIONS } from './taskTools';
 
 /** Core's description of the calling thread (`GET /tools/inbox/context`). */
 interface ThreadContext {
@@ -69,7 +70,8 @@ export async function handleToolMessage(
       // wordstation takes no clarification, so it is not offered.
       const tools = getGrimoireToolDefinitions(capabilitiesOf(context, environment))
         .filter(tool => tool.name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME);
-      return reply({ tools: [...tools, ...SERVICE_TOOL_DEFINITIONS] });
+      const tasks = TASK_TOOL_DEFINITIONS.filter(tool => context.tools.includes(tool.name));
+      return reply({ tools: [...tools, ...SERVICE_TOOL_DEFINITIONS, ...tasks] });
     }
     if (method === 'tools/call') {
       return reply(await callTool(line, message.params ?? {}, environment));
@@ -97,6 +99,9 @@ async function callTool(
   }
   const context = await readContext(environment);
   if (!context.tools.includes(name)) return failure(`The ${name} tool is not available in this conversation.`);
+  if (isTaskTool(name)) {
+    return callTaskTool(name, args, (method, route, body) => core(environment, method, route, body));
+  }
   if (!INBOX_TOOLS.has(name)) return forward(line, context.pluginServerUrl);
 
   let queued = false;

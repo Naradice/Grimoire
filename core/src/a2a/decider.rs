@@ -163,8 +163,11 @@ impl Decider for PolicyDecider {
                 if recipient == event.source {
                     return Ok(Vec::new());
                 }
+                // A task waiting for input is resumed by whatever is said to its assignee.
+                let answers = event.payload.get("resumes").and_then(Value::as_bool) == Some(true);
                 let default = match intent {
                     "question" | "revision_request" => "wake",
+                    _ if answers => "wake",
                     _ => "no_wake",
                 };
                 let policy = policy_for_task(tx, &task.task_id, Some(recipient))?;
