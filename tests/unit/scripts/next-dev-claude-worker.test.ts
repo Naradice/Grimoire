@@ -166,7 +166,7 @@ const children = new Set<ReturnType<typeof spawn>>();
 
 function startWorker(extra: Record<string, string> = {}) {
   const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude'], {
-    stdio: 'pipe', env: { ...process.env, ...extra },
+    stdio: 'pipe', env: { ...process.env, GRIMOIRE_CLAUDE_WAKEUP_MIN_S: '0.2', ...extra },
   });
   children.add(child);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();

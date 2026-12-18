@@ -18,6 +18,10 @@ const MESSAGE_BREAK = '\n\n\u001e\n\n';
 const CANCELLED_NOTE = 'I cancelled my previous request. Do not carry it out, now or later.';
 // How long an ended task waits for the turn that answers it before it is reported.
 const ANSWER_GRACE_MS = Number(process.env.GRIMOIRE_CLAUDE_TASK_GRACE_MS) || 15_000;
+// The runtime fires a wakeup a few seconds after its time (64-69s for a 60s request) and clamps the
+// delay to [60, 3600], so a wakeup is given a longer grace than a task that has just ended.
+const WAKEUP_GRACE_MS = Math.max(ANSWER_GRACE_MS, Number(process.env.GRIMOIRE_CLAUDE_WAKEUP_GRACE_MS) || 90_000);
+const WAKEUP_MIN_S = Number(process.env.GRIMOIRE_CLAUDE_WAKEUP_MIN_S) || 60;
 
 let sdk;
 let sessionId;
@@ -153,7 +157,7 @@ function reportEnded(id) {
 function awaitAnswers() {
   for (const [id, task] of tasks) {
     if (task.live || task.timer || current) continue;
-    task.timer = setTimeout(() => reportEnded(id), ANSWER_GRACE_MS);
+    task.timer = setTimeout(() => reportEnded(id), task.wakeup ? WAKEUP_GRACE_MS : ANSWER_GRACE_MS);
   }
 }
 
@@ -398,7 +402,12 @@ function trackWakeups(message) {
   const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
   for (const block of blocks) {
     if (block?.type !== 'tool_use' || block.name !== 'ScheduleWakeup' || !block.id) continue;
-    const delay = Number(block.input?.delaySeconds);
+    if (block.input?.stop === true) {
+      // The runtime cancels the pending wakeups; none will begin a turn.
+      for (const [key, task] of tasks) if (task.wakeup) reportEnded(key);
+      continue;
+    }
+    const delay = Math.min(3600, Math.max(WAKEUP_MIN_S, Number(block.input?.delaySeconds)));
     const id = `wakeup:${block.id}`;
     if (!Number.isFinite(delay) || delay <= 0 || tasks.has(id)) continue;
     const task = { live: true, wakeup: true };
