@@ -45,7 +45,7 @@ import { getVaultPath } from '../../../utils/path';
 import { BrowserSelectionController } from '../controllers/BrowserSelectionController';
 import { CanvasSelectionController } from '../controllers/CanvasSelectionController';
 import { ConversationController } from '../controllers/ConversationController';
-import { InputController } from '../controllers/InputController';
+import { InputController, isObservedTurn } from '../controllers/InputController';
 import { NavigationController } from '../controllers/NavigationController';
 import { SelectionController } from '../controllers/SelectionController';
 import { StreamController } from '../controllers/StreamController';
@@ -1887,9 +1887,12 @@ export async function destroyTab(tab: TabData): Promise<void> {
   // Invalidate any in-flight stream so sendMessage finally-blocks skip
   // DOM/save work against a torn-down tab (mirrors createNew({ force })).
   if (tab.state.isStreaming) {
+    // A turn that only watches a run Core began has nothing to cancel: closing the chat stops
+    // the watching, and the run is stopped by its Stop button or by Core.
+    const watching = isObservedTurn(tab.state.messages);
     tab.state.cancelRequested = true;
     tab.state.bumpStreamGeneration();
-    tab.controllers.inputController?.cancelStreaming();
+    if (!watching) tab.controllers.inputController?.cancelStreaming();
   }
   tab.controllers.streamController?.resetStreamingState();
   tab.state.isStreaming = false;

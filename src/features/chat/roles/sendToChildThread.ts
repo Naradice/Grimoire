@@ -1,4 +1,5 @@
 import type { ThreadSendArgs, ThreadSendOutcome } from '../../../core/threads/threadSend';
+import { normalizeRolePath } from '../../../core/threads/threadSpawn';
 import type GrimoirePlugin from '../../../main';
 import { bindTabToConversation } from '../tabs/bindTabToConversation';
 import { getTabTitle } from '../tabs/Tab';
@@ -6,6 +7,7 @@ import type { TabData } from '../tabs/types';
 import { conversationOf, findChildThread } from './findChildThread';
 import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
 import { admitChildTurn } from './spawnChildThread';
+import { startCoreChildTurn } from './startCoreChild';
 
 /**
  * Sends a follow-up into a child's own conversation, so a review's findings
@@ -83,10 +85,26 @@ export async function sendToChildThread(
         return { ok: false, reason: 'unavailable', message: `"${title}" could not be loaded, so nothing was sent.` };
       }
       if (isWorking()) return working;
+      const followUp = `${GRIMOIRE_NOTICE_PREFIX}A follow-up from the thread that started you (an agent, not the person):\n\n${message}`;
+      const core = await plugin.coreThreadMode?.(parent.providerId, tab.providerId);
+      if (core?.enabled) {
+        const conversation = plugin.getConversationSync(childConversationId);
+        const started = await startCoreChildTurn(plugin, tab, {
+          parentConversationId,
+          conversationId: childConversationId,
+          providerId: tab.providerId,
+          rolePath: normalizeRolePath(rolePath),
+          title,
+          message: followUp,
+          model: conversation?.model,
+          reasoning: conversation?.reasoning,
+        }).catch(() => ({ ok: false as const, reason: 'unavailable', message: 'Core could not be reached.' }));
+        return started.ok
+          ? { ok: true, title }
+          : { ok: false, reason: 'unavailable', message: started.message };
+      }
       admitted.spend();
-      void input.sendMessage({
-        content: `${GRIMOIRE_NOTICE_PREFIX}A follow-up from the thread that started you (an agent, not the person):\n\n${message}`,
-      }).catch(() => undefined);
+      void input.sendMessage({ content: followUp }).catch(() => undefined);
       return { ok: true, title };
     } finally {
       admitted.release();

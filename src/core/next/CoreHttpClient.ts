@@ -455,7 +455,59 @@ export interface CoreWokenRun {
   readonly status: string;
   readonly output: string;
   readonly createdAtMs: number;
+  /** `background_task` (the provider's own) or `a2a` (a run Core began for a task). */
+  readonly source?: string;
+  /** What to show as having been asked, for a run Core began. */
+  readonly display?: string;
+  /** Core tells whoever delegated when this run's task ends, so the plugin must not. */
+  readonly ownsCompletion?: boolean;
 }
+
+export interface CoreA2aSettings {
+  readonly enabled: boolean;
+  readonly allowFullAccess: boolean;
+  /** Record what managed tasks would decide while the plugin's own path does the work. */
+  readonly shadow: boolean;
+}
+
+export interface CoreA2aStatus {
+  readonly managed: CoreA2aSettings;
+  readonly paused: boolean;
+  readonly blocked: readonly { readonly taskId: string; readonly threadId: string; readonly reason: string }[];
+}
+
+/** How Core is to run a thread it has not run yet. */
+export interface CoreLaunchSettings {
+  readonly providerId: string;
+  readonly permissionMode: CorePermissionMode;
+  readonly model?: string;
+  readonly reasoning?: string;
+  readonly autoCompactTokens?: number;
+  readonly project?: CoreRunProject;
+  readonly mcpServers?: CoreMcpServer[];
+}
+
+export interface CoreSpawnRequest {
+  readonly operationId: string;
+  readonly parentThreadId: string;
+  readonly childThreadId: string;
+  readonly childRoleId: string;
+  readonly childName: string;
+  readonly text: string;
+  readonly display?: string;
+  readonly execution: CoreLaunchSettings;
+}
+
+export interface CoreSpawnAnswer {
+  readonly taskId?: string;
+  readonly refused?: string;
+  readonly message?: string;
+}
+
+export type CoreShadowEvent =
+  | { readonly event: 'started'; readonly operationId: string; readonly parentThreadId: string; readonly childThreadId: string }
+  | { readonly event: 'ended'; readonly childThreadId: string; readonly ok: boolean }
+  | { readonly event: 'notified'; readonly childThreadId: string };
 
 /** What a thread's chat cannot learn from the runs it started itself. */
 export interface CoreThreadBackground {
@@ -700,6 +752,12 @@ function createNodeLoopbackFetch(): typeof fetch {
               responseHeaders.set(key, value);
             }
           }
+          // These statuses may carry no body, and `Response` throws if given one.
+          if (status === 204 || status === 205 || status === 304) {
+            res.resume();
+            resolve(new Response(null, { status, headers: responseHeaders }));
+            return;
+          }
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
               res.on('data', (chunk: Buffer | string) => {
@@ -859,12 +917,53 @@ export class CoreHttpClient {
   }
 
   /** Whether Core may run agents on its own, and whether that includes `full_access` threads. */
-  async getA2aSettings(): Promise<{ enabled: boolean; allowFullAccess: boolean }> {
+  async getA2aSettings(): Promise<CoreA2aSettings> {
     return this.requestJson('GET', '/a2a/settings');
   }
 
-  async setA2aSettings(settings: { enabled: boolean; allowFullAccess?: boolean }): Promise<void> {
+  async setA2aSettings(settings: Partial<CoreA2aSettings> & { enabled: boolean }): Promise<void> {
     await this.requestJson('PUT', '/a2a/settings', settings);
+  }
+
+  async setA2aPaused(paused: boolean): Promise<void> {
+    await this.requestJson('PUT', '/a2a/pause', { paused });
+  }
+
+  /** Whether managed tasks are on or paused, and what waits for a person. */
+  async getA2aStatus(): Promise<CoreA2aStatus> {
+    return this.requestJson('GET', '/a2a/status');
+  }
+
+  /** Gives every open managed task back to the plugin's own path. Managed tasks go off. */
+  async handoffA2a(): Promise<{ taskIds: string[] }> {
+    return this.requestJson('POST', '/a2a/handoff', {});
+  }
+
+  /** `start_thread`, run by Core. A refusal comes back as an answer. */
+  async spawnThread(request: CoreSpawnRequest): Promise<CoreSpawnAnswer> {
+    return this.requestJson('POST', '/a2a/spawn', request);
+  }
+
+  /** A person wrote to the thread: what it started so far no longer counts against its budget. */
+  async reportPersonWrote(threadId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/threads/${encodeURIComponent(threadId)}/person`, {});
+  }
+
+  async publishRoleExecution(roleId: string, execution: CoreLaunchSettings): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/execution`, execution);
+  }
+
+  /** The threads that have a notice waiting, whether or not their chat is open. */
+  async getThreadsWithNotices(): Promise<{ threadIds: string[] }> {
+    return this.requestJson('GET', '/a2a/notices');
+  }
+
+  async sendShadowEvent(event: CoreShadowEvent): Promise<void> {
+    await this.requestJson('POST', '/a2a/shadow', event);
+  }
+
+  async getShadowReport(): Promise<{ compared: number; differing: number }> {
+    return this.requestJson('GET', '/a2a/shadow');
   }
 
   async publishRolePolicy(

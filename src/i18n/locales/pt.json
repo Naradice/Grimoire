@@ -250,6 +250,7 @@
         "replayed": "Não foi possível retomar a sessão anterior, então este chat continua em uma nova, com as mensagens recentes reenviadas a ela."
       },
       "coreTasks": {
+        "ran": "O Grimoire Core executou um turno nesta conversa.",
         "running": "Tarefas em segundo plano em execução: {count}",
         "stop": "Parar",
         "stopFailed": "Não foi possível parar a tarefa. Tente novamente quando a resposta atual terminar.",

@@ -250,6 +250,7 @@
         "replayed": "La session précédente n’a pas pu être reprise : ce chat continue dans une nouvelle session, à laquelle les derniers messages sont renvoyés."
       },
       "coreTasks": {
+        "ran": "Grimoire Core a exécuté un tour dans ce fil.",
         "running": "Tâches en arrière-plan en cours : {count}",
         "stop": "Arrêter",
         "stopFailed": "Impossible d’arrêter la tâche. Réessayez à la fin de la réponse en cours.",

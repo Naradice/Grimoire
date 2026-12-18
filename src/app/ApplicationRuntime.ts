@@ -417,6 +417,11 @@ export class ApplicationRuntime {
   }
 
   /** `null` for a provider that does not run in Grimoire Core. */
+  /** The Core chat execution of a provider, where Core runs it. */
+  coreExecution(providerId: ProviderId): CoreChatExecution | undefined {
+    return this.coreChat.get(providerId);
+  }
+
   followCoreConversation(
     providerId: ProviderId,
     conversationId: string,

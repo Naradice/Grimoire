@@ -307,7 +307,7 @@ async fn start_run(
     let db_spawn_source = req.spawn_source.clone();
     // Kept, before the fields are moved on, so that a wake can run this thread the same way.
     let execution_input = (
-        req.mcp_servers.iter().filter(|server| server.name != "grimoire").cloned().collect::<Vec<_>>(),
+        req.mcp_servers.iter().filter(|server| !crate::inbox_tools::is_grimoire_server(&server.name)).cloned().collect::<Vec<_>>(),
         req.project.clone(),
     );
     let db_settings = launch_fingerprint(
@@ -365,6 +365,14 @@ async fn start_run(
         eprintln!("Could not keep a thread's run settings; wakes on it will use its agent's defaults.");
     }
     let run_id = thread_run.run.id.clone();
+    // For an agent's thread: what a new provider session is told, should this one be lost.
+    let said_state = state.clone();
+    let (said_run, said_thread, said) = (run_id.clone(), thread_id.clone(), req.prompt.clone());
+    let _ = tokio::task::spawn_blocking(move || match said_state.runs.thread_agent(&said_thread)? {
+        Some(_) => crate::a2a_spawn::keep_said(&said_state.runs, &said_run, &said_thread, &said),
+        None => Ok(()),
+    })
+    .await;
     let provider_request = ProviderRunRequest {
         run_id,
         thread_id,

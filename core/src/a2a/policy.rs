@@ -233,7 +233,8 @@ pub(crate) fn parse(document: &Value) -> Result<Parsed, Vec<String>> {
 /// would let a role believe it was constrained or configured when nothing happens, so `publish`
 /// rejects them by name, with the phase that will implement them (P1-05).
 pub(crate) fn unsupported(document: &PolicyDocument) -> Vec<String> {
-    const ENFORCED_LIMITS: [&str; 3] = ["max_stall_resumes", "max_recovery_total", "root_budget"];
+    // `spawn_budget` and `max_usage` are held by `a2a_spawn::admit`.
+    const ENFORCED_LIMITS: [&str; 5] = ["max_stall_resumes", "max_recovery_total", "root_budget", "spawn_budget", "max_usage"];
     let mut problems = Vec::new();
     for name in document.limits.keys() {
         if !ENFORCED_LIMITS.contains(&name.as_str()) {

@@ -1,140 +1,118 @@
-# 12. Phase 2: what was built, measured and left out
+# 12. Phase 2: what was built, checked and left open
 
-Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the
-intermediate report reviewed at `58349d82`.
+Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the report
+reviewed at `6a621aaf`.
 
-**Short version.** With managed tasks turned on, a role thread in the plugin is registered as an agent, can
-delegate to the roles its note allows, is woken in its own provider session with its own settings, and gets a
-person's inbox answer to an escalation. **Phase 2 is not complete**: it has not been run inside Obsidian or with a
-real provider, delegated role agents have no chat tab, `start_thread` still uses the old path, and there is no
-shadow comparison or token measurement.
+**Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
+tab draws the run live. The requester is woken once when it ends, in its own provider session. This was run inside
+a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker. **Still open: the test against a
+real wordstation** (section 7) and anything with a real provider (section 9).
 
-## 1. Milestones
+## 1. `start_thread` in Core
 
-| Milestone | State |
+The `start_thread` tool is unchanged for the agent. The plugin resolves the role, model, project and tool setup as
+before, opens the child's conversation and tab, and asks Core to start the run (`POST /a2a/spawn`). Core admits it,
+creates the task and owns the execution. The tab watches that run through the existing run-polling stream: a turn
+marked `observedRunId` follows a run instead of starting one, so it draws text, tool calls, state and failures as
+a plugin turn does. Nothing per token is written as a task event, and drawing never wakes anyone.
+
+| Behaviour | Result in Obsidian |
 |---|---|
-| 2B Runtime integration | Done, synthetic provider only |
-| 2C Plugin integration | Partly |
-| 2D Human interaction | Done against a stand-in inbox server |
-| 2E Migration | Partly |
-| 2F Integration evaluation | Not done through the plugin |
+| Child created by `start_thread`, streaming in its tab | Passed |
+| Closing the tab | Stops the watching only; the run goes on. The Stop button still cancels |
+| Reopening while running | Drawn again from the start, live; no new run |
+| Reopening after it ended | One question, one whole answer |
+| Plugin reload mid-run | Child restored and streaming; no new run; one wake |
+| Core restart mid-run | Task failed `core_restarted_before_completion`; requester told once, on its session |
+| Follow-up with `send_to_thread` | Child's session resumed; one wake |
 
-## 2. 2B Runtime integration
+## 2. Inbox independence
 
-**Session continuity.** A wake resumes the last provider session of its thread. It starts a new one for a thread
-that has none, and marks `replaced` (and tells the agent) when the thread had a conversation it cannot resume:
-another provider, or a session the provider reports as gone. The `a2a_wake` event records `resumed`, `new` or
-`replaced`. A plugin turn after a wake is moved to the session the wake ended in. Task, thread, run and provider
-session ids stay separate. All real adapters declare resume. The plugin's transcript replay for a lost session is
-**not** used by wakes: Core does not hold the transcript.
+Delegation, reports, messages and task queries need no wordstation: the tool server is given to Core whether or
+not one is configured (`grimoire_tasks` when a thread has only task tools). The inbox is used only for questions
+to a person.
 
-**Shared execution configuration.** Core keeps the launch settings of the last turn somebody started on a thread
-(`thread_execution`): provider, model, reasoning, permission mode, compaction limit, profile, memory refs, project
-folders and rules, MCP servers. Wakes use them. A delegated agent's own thread takes the delegating thread's
-settings. Role-note words are published by the plugin and put in front of a wake that starts a new session.
-MCP environment values, headers and URLs are kept in memory only: after a restart such a thread is not woken until
-it has had a turn. Images are not carried.
+## 3. Spawn constraints
 
-**One turn per thread.** Run creation refuses a second queued or running run on a thread (`session_busy`), for
-plugin turns, wakes and provider background turns alike. The plugin already retries that refusal.
+The per-role `max`, `spawn_budget` and `spawn_max_usage` are published with the role's policy and enforced by
+Core. A limit is never dropped. Core cannot read plan usage, so a `delegate_task` to a role with a usage cap is
+refused; `start_thread` checks usage in the plugin first and passes. `max` was seen refusing a third child in
+Obsidian; budget and usage are covered by tests.
 
-**Credentials.** See `13-credential-boundary.md`. Core does not isolate an agent with a shell from the operator
-token. Managed execution is off until turned on, `full_access` wakes need separate consent, and thread keys expire
-and can be revoked.
+## 4. Migration
 
-## 3. 2C Plugin integration
-
-| Item | State |
+| Control | Effect |
 |---|---|
-| Role-note publication, role mapping (by note path), policy from `spawn:` | Done |
-| Agent registration with stable identities, thread binding | Done; an agent per conversation, and one per delegable role |
-| Managed-thread task tools | Done, **only with the wordstation inbox**, whose tool server carries them |
-| Commands to turn managed tasks on and off | Done, with a statement of the trust boundary |
-| Core turns in chat | Partly: a woken run on a conversation's thread shows as working, then its final answer. No wake prompt, no live stream, failures are silent |
-| Delegated role agents' threads | **No chat view** (`a2a-*` threads have no conversation) |
-| Duplicate state in the plugin | None added beyond an in-memory set of registered conversations |
+| Turn managed tasks off | New work takes the old path. Managed tasks carry on as managed |
+| Pause / resume | Core starts no task turn while paused |
+| Hand back | Open tasks move to the old path under a new epoch; one notice each; managed goes off |
+| Shadow | With managed off, Core records what it would have done and runs nothing; a report compares wakes with notices |
 
-`spawn_budget`, `spawn_max_usage` and the per-role `max` are not enforced by Core for delegated tasks (Core
-refuses a policy that carries the first two, so they are not published).
+The plugin suppresses its own notice only for a turn Core owns (`ownsCompletion`). Notices for a closed chat open
+it in the background. Obsidian checks: hand-off with the requester's tab closed gave one notice and no second one;
+shadow recorded one wake against one notice.
 
-## 4. 2D Human interaction
+## 5. Sessions, recovery, settings
 
-Escalations are addressed to Core's own delivery adapter (`grimoire-core`) in the existing inbox. Core claims the
-delivery, gives the answer to the task as the person's message (id = delivery id, so a repeat changes nothing),
-and reports the result. The woken agent is shown the message. Pending deliveries are kept by the inbox server, so
-they survive a Core restart. An answer for a task that has ended is reported `skipped`. A question asked by the
-delegating agent with `ask_human` takes the plugin's existing path.
+A wake resumes the thread's session; where it cannot, the new session is given the thread's last kept exchanges (12
+turns) and told so. A turn that cannot start because its MCP configuration was lost at restart is reported as
+`blocked: …`, shown once in Obsidian and retried, never dropped. A delegated role's agent runs with its own
+settings, else the role's published ones, else the requester's without model, reasoning, compaction, profile or
+memory.
 
-Tested with a stand-in server, **not** with the real wordstation: that Core's token may claim these deliveries is
-read from its code, not observed.
+## 6. Defects the real app found
 
-## 5. 2E Migration
+Stand-in tests passed while these were wrong:
 
-* **Ownership is per unit.** `delegate_task` makes a managed task; `start_thread` stays the old path. No unit has
-  two notifiers.
-* **Hand-off** (`POST /a2a/handoff`, one task or all): one transaction moves open tasks to `legacy` under a new
-  epoch, abandons pending actions and waits, and leaves the requester one notice. Running turns finish. The plugin
-  sends the notice into the thread and marks it delivered. Handing back everything turns managed tasks off.
-* **Not done:** shadow comparison; moving `start_thread`'s spawn and parent notification into Core; a plugin
-  command for the hand-off; finding notices for a thread whose chat is closed (they wait 30 days).
-* **Deviation from doc 07:** one on/off switch instead of `off|shadow|on`, and turning it off **pauses** managed
-  tasks instead of letting them finish.
+1. The plugin's loopback transport could not take a `204` answer, so publishing a role policy timed out and **no
+   role thread was ever registered in a real Obsidian** (present since `ac0b1994`).
+2. Closing a tab canceled the Core run it was watching.
+3. A reopened chat kept a half answer, or showed it twice.
+4. The plugin's tool list was quoted back to the requester inside its own request.
 
-**A decision for the reviewer.** Moving `start_thread` into Core means Core drives the child's turns. The child
-tab would then show final answers only, not the live stream it shows today. That is a visible change to existing
-behaviour, so it was not made.
+## 7. Not done: real wordstation
 
-## 6. 2F Evaluation
+No automated test starts a real wordstation, and the project's setup script
+(`scripts/next-dev-wordstation.cjs`) issues and prints access tokens and says to run it by hand. It was not run by
+the agent. Inbox answers resuming a task are still shown only against a stand-in server.
 
-Shown with the real Core binary and a synthetic provider (`core/tests/a2a.rs`), **not** through Obsidian:
-
-| Requirement | Evidence |
-|---|---|
-| Ten progress reports, zero parent wakes; one completion, one wake | Test |
-| Parent keeps its context | Same session resumed (test; synthetic session) |
-| Inbox answer resumes the right agent | Test with stand-in inbox |
-| Folders, role instructions, permissions preserved | Instructions and permission mode tested; folders not tested |
-| Plugin turns and wakes never overlap on a thread | Test |
-| Restart and hand-off lose or duplicate nothing | Tests |
-| Existing features | Plugin and Core suites below |
-
-**Tokens.** Not measured. A synthetic provider reports none, and a real comparison needs paid runs, which need
-approval. By size only: today's notice carries up to 12,000 characters of child replies; a wake here was under
-2 kB. The number of parent wakes and task success were not compared against the old path.
-
-## 7. Tests
+## 8. Tests
 
 | Suite | Result |
 |---|---|
 | Core unit tests | 132 passed, 1 ignored |
-| `tests/a2a.rs` end to end | 12 passed |
-| Contract suite, `--test-threads=4` | 99 passed (default parallelism not re-run, not claimed) |
-| Plugin unit | 11225 passed, 8 skipped |
+| `tests/a2a.rs` end to end | 18 passed |
+| Contract suite, `--test-threads=4` | 99 passed (default parallelism not run, not claimed) |
+| Plugin unit | 11236 passed, 8 skipped (before the last one-line change to the notice poll; rerun passed) |
 | Plugin integration | 239 passed, 231 skipped (27 of 38 suites are skipped by the project) |
 | Typecheck, lint, release build | Clean |
 
-Clippy reports unused-code warnings in Phase 1 modules.
+The Obsidian checks used an isolated vault, profile, Core (own port and database) and a fake Claude worker that
+calls no model. They were driven by hand-written scripts that are not in the repository.
 
-## 8. Idle cost
+## 9. Limitations and risks
 
-Release build, managed tasks on, 60 s after 5 s of settling, one run each:
+* Nothing has run with a real provider: resume, tool-server start-up and session ids there are unproven.
+* The credential boundary (13): trusted local use only.
+* Core keeps the last 12 prompts and answers of agent-bound threads in its database (`thread_said`).
+* A chat that is closed when its thread is woken is drawn when it is next opened.
+* Live drawing polls Core; a very long run reopened is redrawn from its start.
+* A woken turn that needs an approval waits for a person who may not be looking.
+* The fake worker does not ask for approvals, so approval prompts on Core-started turns were not exercised.
 
-| Waiting tasks | Completed tasks | CPU ms | Working set MiB | Private MiB |
-|---|---|---|---|---|
-| 0 | 0 | 234 | 9.82 | 2.20 |
-| 10 | 0 | 250 | 9.58 | 2.14 |
-| 100 | 0 | 94 | 9.60 | 1.95 |
-| 1,000 | 0 | 484 | 9.58 | 1.90 |
-| 0 | 10,000 | 156 | 9.46 | 1.96 |
-| 100 | 10,000 | 203 | 9.61 | 1.96 |
+## 10. Proposed paid evaluation (not run; needs approval)
 
-The spread below 300 ms is noise. 1,000 waiting tasks cost under 1% of one core. Rows were inserted directly, so
-they carry no history, messages or actions; active-path cost under load was not measured.
+Claude through the Claude Code worker, in the isolated vault and Core.
 
-## 9. Remaining risks
+| Stage | Model | Runs | What |
+|---|---|---|---|
+| A. Behaviour | `claude-haiku-5-5` | 2 | Resume after wake (recall a token); live stream and one wake; a question escalated and answered |
+| B. Comparison | `claude-haiku-5-5` | 3 old + 3 managed | One manager, two developers, a fixed two-file job with ten progress notes each |
 
-* Nothing has run with a real provider: resume behaviour, tool-server startup and session ids there are unproven.
-* The credential boundary (13).
-* A woken turn that needs an approval, in a mode that asks, waits for a person who may not be looking.
-* A role agent's thread cannot be read from the chat; its work is visible only through its task.
-* Recovery backoff is 30 s then 5 min.
+Compared per run: requester turns, requester input/output/cache tokens (from the provider's own usage reports),
+all tokens, job success, duplicate notices.
+
+Estimate, from assumed rather than measured sizes (about 40 model requests a run, 30k-token prompts mostly read
+from cache, 500 output tokens): about 10M input and 0.2M output tokens in all, **under 1 USD at API list prices**
+(Haiku 5.5: 0.10 input, 0.01 cache read, 0.50 output USD per million). Proposed cap: 3 USD. Repeating B on
+`claude-sonnet-5-5` would be about 5 USD (cap 10 USD). Under a subscription login the cost is plan usage instead.

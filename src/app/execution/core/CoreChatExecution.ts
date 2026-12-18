@@ -32,6 +32,7 @@ import {
   CoreHttpClient,
   CoreHttpError,
   type CoreInboxQuestion,
+  type CoreLaunchSettings,
   type CoreMcpServer,
   type CorePermissionMode,
   type CoreRunEvent,
@@ -52,6 +53,7 @@ import type { TodoItem } from '@/core/tools/todo';
 import { TOOL_TODO_WRITE } from '@/core/tools/toolNames';
 import type { ChatMessage, ImageAttachment, StreamChunk, UsageInfo } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
+import { isGrimoireNotice } from '@/features/chat/roles/grimoireNotice';
 import { t } from '@/i18n/i18n';
 import type GrimoirePlugin from '@/main';
 import { decodeAntigravityModelId } from '@/providers/antigravity/models';
@@ -77,7 +79,7 @@ import {
 } from '@/utils/context';
 import { appendEditorContext } from '@/utils/editor';
 
-import { type CoreManagedClient, registerManagedThread } from './coreManagedThread';
+import { type CoreManagedClient, coreRoleId, registerManagedThread } from './coreManagedThread';
 import { coreRunProject } from './coreProject';
 
 /** The providers Core can run today, under the id Core knows each one by. */
@@ -146,7 +148,43 @@ export interface CoreFollowerHooks {
   callbacks(): Readonly<ExecutionInteractionCallbacks>;
   /** Sends a notice to the thread; `false` when it cannot take one now. */
   deliverNotice?(text: string): Promise<boolean>;
+  /**
+   * Draws a run Core began, live or after the fact. `false` while the chat is busy, so that it is
+   * offered again.
+   */
+  observeRun?(run: CoreObservedRun): boolean;
 }
+
+/** A run Core began on a conversation's thread. */
+export interface CoreObservedRun {
+  readonly runId: string;
+  /** What Core asked, as the chat shows it. */
+  readonly display: string;
+  /** Core tells whoever delegated when this run's task ends. */
+  readonly ownsCompletion: boolean;
+  readonly running: boolean;
+  /** The whole answer, once the run has completed. */
+  readonly output?: string;
+}
+
+/** A child thread Core is to run, as the plugin would have run it. */
+export interface CoreChildStart {
+  readonly parentConversationId: string;
+  readonly conversationId: string;
+  readonly rolePath: string;
+  readonly title: string;
+  readonly message: string;
+  readonly projectId: string | undefined;
+  readonly model: string | undefined;
+  readonly reasoning: string | undefined;
+  readonly capabilities: GrimoireToolCapabilities | undefined;
+  readonly origin: InboxOrigin | undefined;
+  readonly operationId: string;
+}
+
+export type CoreChildOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string; readonly message: string };
 
 /** One provider's chat, run by Grimoire Core in place of a local provider process. */
 export class CoreChatExecution {
@@ -282,6 +320,17 @@ export class CoreChatExecution {
         });
       }
       for (const run of state.runs) {
+        // A run Core began is drawn as a turn, from its beginning, so there is no answer to add.
+        if (run.source === 'a2a' && hooks.observeRun) {
+          if (!saved.has(run.id) && hooks.observeRun({
+            runId: run.id,
+            display: run.display ?? '',
+            ownsCompletion: run.ownsCompletion === true,
+            running: run.status === 'running',
+            ...(run.status === 'completed' && run.output ? { output: run.output } : {}),
+          })) saved.add(run.id);
+          continue;
+        }
         if (run.status === 'completed' && !saved.has(run.id) && run.output) {
           const done = await hooks.saveAnswer({
             messageId: `assistant-core-${run.id}`,
@@ -297,7 +346,8 @@ export class CoreChatExecution {
           await client.markNoticeDelivered?.(notice.id);
         }
       }
-      const woken = state.runs.filter(run => run.status === 'running');
+      const woken = state.runs.filter(run => run.status === 'running'
+        && !(run.source === 'a2a' && hooks.observeRun));
       const recovered = await this.recoverRuns(client, threadId, hooks);
       if (stopped) return;
       const open = new Set([...woken.map(run => run.id), ...recovered]);
@@ -382,6 +432,9 @@ export class CoreChatExecution {
    */
   private async withTools(turn: PendingTurn): Promise<CoreTurn> {
     const { plugin, providerId } = this.options;
+    if (turn.observeRunId) {
+      return { prompt: turn.prompt, permissionMode: turn.permissionMode, observeRunId: turn.observeRunId };
+    }
     const mcpServers: CoreMcpServer[] = [];
     if (providerId === 'claude' && !turn.compact) {
       const managed = maybeGetClaudeWorkspaceServices(plugin)?.mcpManager.getActiveServers(turn.mentions);
@@ -444,7 +497,8 @@ export class CoreChatExecution {
       ? `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
         + `${offered.join(', ')}.`
       : '';
-    const note = toolNote + (delegation ?? '');
+    // A task's text is quoted back to whoever asked, so it carries no list of tools.
+    const note = (turn.brief ? '' : toolNote) + (delegation ?? '');
     prompt += note;
     return {
       prompt,
@@ -460,22 +514,94 @@ export class CoreChatExecution {
   }
 
   /**
+   * Has Core start a child thread, with the settings a turn of the child's own would have had:
+   * its model and project, this provider's permission mode and MCP servers, and its tools.
+   */
+  async startChild(start: CoreChildStart): Promise<CoreChildOutcome> {
+    const { plugin, providerId } = this.options;
+    const permissionMode = corePermissionMode(plugin, providerId);
+    const model = coreModel(plugin, providerId, start.model);
+    const threadId = coreThreadId({ kind: 'conversation', ownerId: start.conversationId });
+    const client = await this.client();
+    if (!client.spawnThread) return { ok: false, reason: 'unavailable', message: 'Core cannot start threads.' };
+    // The thread exists before it is described or registered.
+    await client.createThread({ threadId }).catch(() => undefined);
+    const turn = await this.withTools({
+      compact: false,
+      brief: true,
+      prompt: start.message,
+      permissionMode,
+      model,
+      reasoning: start.reasoning,
+      autoCompactTokens: getAutoCompactTokens(plugin.settings, providerId),
+      mentions: new Set<string>(),
+      capabilities: start.capabilities,
+      scopeKey: start.conversationId,
+      projectId: start.projectId,
+      conversationId: start.conversationId,
+      rolePath: start.rolePath,
+      origin: start.origin,
+      images: undefined,
+    });
+    const execution: CoreLaunchSettings = {
+      providerId: CORE_PROVIDER_IDS[providerId],
+      permissionMode: turn.permissionMode,
+      ...(turn.model ? { model: turn.model } : {}),
+      ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+      ...(turn.autoCompactTokens ? { autoCompactTokens: turn.autoCompactTokens } : {}),
+      ...(turn.project ? { project: turn.project } : {}),
+      ...(turn.mcpServers?.length ? { mcpServers: turn.mcpServers } : {}),
+    };
+    const answer = await client.spawnThread({
+      operationId: start.operationId,
+      parentThreadId: coreThreadId({ kind: 'conversation', ownerId: start.parentConversationId }),
+      childThreadId: threadId,
+      childRoleId: coreRoleId(start.rolePath),
+      childName: start.title,
+      text: turn.prompt,
+      display: start.message,
+      execution,
+    });
+    return answer.taskId
+      ? { ok: true }
+      : { ok: false, reason: answer.refused ?? 'unavailable', message: answer.message ?? 'Core did not start the thread.' };
+  }
+
+  /** Whether Core runs new delegated work itself, and whether it records what it would have done. */
+  async managedMode(): Promise<{ enabled: boolean; shadow: boolean }> {
+    try {
+      const settings = await (await this.client()).getA2aSettings?.();
+      return { enabled: settings?.enabled === true, shadow: settings?.shadow === true };
+    } catch {
+      return { enabled: false, shadow: false };
+    }
+  }
+
+  /**
    * Makes a role thread an agent's, where Core runs managed tasks. A failure costs the turn its
    * delegation, never the turn.
    */
   private async registerRole(turn: PendingTurn): Promise<string | null> {
     const { plugin } = this.options;
     const { conversationId, rolePath, projectId } = turn;
-    // Core's own tool server carries the task tools, and it needs the wordstation inbox.
-    if (!conversationId || !rolePath || plugin.settings.inboxBackend !== 'wordstation') return null;
+    if (!conversationId) return null;
     try {
       const client = await this.client();
       if (!client.getA2aSettings) return null;
+      const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
+      if (turn.byPerson) await client.reportPersonWrote?.(threadId);
+      if (!rolePath) return null;
+      const project = await coreRunProject(plugin, this.options.providerId, projectId);
       return await registerManagedThread(client as CoreManagedClient, plugin.app.vault, {
-        threadId: coreThreadId({ kind: 'conversation', ownerId: conversationId }),
+        threadId,
         conversationId,
         projectId,
         rolePath,
+        delegateExecution: {
+          providerId: CORE_PROVIDER_IDS[this.options.providerId],
+          permissionMode: turn.permissionMode,
+          ...(project ? { project } : {}),
+        },
       });
     } catch (error) {
       plugin.recordDebugLog({ error, event: 'a2a.registerFailed', level: 'warn', scope: 'core' });
@@ -603,7 +729,10 @@ export class CoreChatExecution {
         }
         lastModel = coreModel(plugin, providerId, queryOptions?.model);
         const requestRef = opaqueId('corereq');
+        const observeRunId = turn.request.observedRunId;
         this.turns.set(requestRef, {
+          ...(observeRunId ? { observeRunId } : {}),
+          byPerson: !observeRunId && !isGrimoireNotice(turn.request.text),
           compact: turn.isCompact,
           prompt: turn.isCompact || ports.currentSessionId()
             ? turn.prompt
@@ -749,6 +878,12 @@ interface PendingTurn {
   readonly origin: InboxOrigin | undefined;
   /** Pictures attached to this turn; they belong to the turn, never to the session's launch. */
   readonly images: ImageAttachment[] | undefined;
+  /** The text becomes a task's brief. */
+  readonly brief?: boolean;
+  /** The person wrote this, rather than Grimoire or Core. */
+  readonly byPerson?: boolean;
+  /** A run Core began, which this turn only watches. */
+  readonly observeRunId?: string;
 }
 
 /** The picked model as the CLI names it, or `undefined` to keep the CLI's default. */

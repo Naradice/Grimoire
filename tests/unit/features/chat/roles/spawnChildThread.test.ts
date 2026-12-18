@@ -1,7 +1,9 @@
 import { readProviderUsage } from '@/features/chat/roles/childUsage';
 import { resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { resetSpawnBudget, spawnChildThread } from '@/features/chat/roles/spawnChildThread';
+import { startCoreChildTurn } from '@/features/chat/roles/startCoreChild';
 
+jest.mock('@/features/chat/roles/startCoreChild', () => ({ startCoreChildTurn: jest.fn() }));
 jest.mock('@/features/chat/roles/resolveChildModel', () => ({ resolveChildModel: jest.fn() }));
 jest.mock('@/features/chat/tabs/tabSettings', () => ({ resolveBlankTabModel: () => 'sonnet' }));
 jest.mock('@/features/chat/roles/childUsage', () => ({
@@ -233,5 +235,51 @@ describe('starting a thread below another', () => {
         role: 'Roles/Developer', message: 'Go',
       })).resolves.toMatchObject({ ok: true });
     });
+  });
+});
+
+describe('starting a thread where Core runs it', () => {
+  function managed() {
+    const base = setup();
+    const plugin = Object.assign(base.plugin, {
+      coreThreadMode: jest.fn(async () => ({ enabled: true, shadow: false })),
+      createConversation: jest.fn(async () => ({ id: 'conv-child' })),
+      updateConversation: jest.fn(async () => undefined),
+      deleteConversation: jest.fn(async () => undefined),
+    });
+    const closeTab = jest.fn(async () => true);
+    Object.assign(plugin.getAllViews()[0].getTabManager(), { closeTab });
+    return { ...base, plugin, closeTab };
+  }
+
+  beforeEach(() => jest.mocked(startCoreChildTurn).mockReset());
+
+  it('has Core run the first message and sends nothing from the plugin', async () => {
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: true });
+    const { plugin, parent, createTab, sendMessage } = managed();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: 'Build it', title: 'T-001',
+    });
+
+    expect(outcome).toEqual({ ok: true, threadId: 'conv-child', title: 'T-001' });
+    expect(createTab).toHaveBeenCalledWith('conv-child', undefined, expect.objectContaining({ activate: false }));
+    expect(startCoreChildTurn).toHaveBeenCalledWith(plugin, expect.anything(), expect.objectContaining({
+      parentConversationId: 'conv-parent', conversationId: 'conv-child', message: 'Build it',
+    }));
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('leaves no tab or conversation behind where Core refuses', async () => {
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: false, reason: 'budget', message: 'Stop.' });
+    const { plugin, parent, closeTab } = managed();
+
+    const outcome = await spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: 'Build it',
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'budget', message: 'Stop.' });
+    expect(closeTab).toHaveBeenCalledWith('tab-child', true);
+    expect(plugin.deleteConversation).toHaveBeenCalledWith('conv-child');
   });
 });

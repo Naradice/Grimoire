@@ -324,7 +324,7 @@ pub(crate) fn codex_thread_request(
                 };
                 // Without approvals Codex refuses a tool call outright, so it would
                 // never reach the elicitation that trusts Grimoire's own tools.
-                if server.name == "grimoire" {
+                if crate::inbox_tools::is_grimoire_server(&server.name) {
                     entry["default_tools_approval_mode"] = json!("approve");
                 }
                 (server.name.clone(), entry)
@@ -482,7 +482,7 @@ pub(crate) fn answer_codex_request(
             let mut answer = None;
             let accept = if !empty_form {
                 false
-            } else if server == "grimoire" || request.permission_mode == PermissionMode::FullAccess {
+            } else if crate::inbox_tools::is_grimoire_server(&server) || request.permission_mode == PermissionMode::FullAccess {
                 // Grimoire's own tools reach the person through the inbox already.
                 true
             } else if request.permission_mode == PermissionMode::ReadOnly {

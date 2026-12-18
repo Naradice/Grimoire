@@ -1,6 +1,7 @@
 import { isRegisteredManagedThread } from '@/app/execution/core/coreManagedThread';
 
 import { getThreadRoleName } from '../../../core/context/threadRole';
+import { coreThreadId } from '../../../core/next/CoreExecutionBackend';
 import type GrimoirePlugin from '../../../main';
 import { type BindOutcome, bindTabToConversation } from '../tabs/bindTabToConversation';
 import { getTabTitle } from '../tabs/Tab';
@@ -54,6 +55,8 @@ interface FinishedChild {
   readonly reply: string;
   /** Why its turn failed, on one line; absent where it did not. */
   readonly failure?: string;
+  /** Called once the parent has been sent the notice. */
+  readonly told?: () => void;
 }
 
 /**
@@ -265,12 +268,23 @@ function bindWithin(
   });
 }
 
+/** Tells Core what the plugin's own path just did, where it records that beside its own decisions. */
+function shadow(plugin: GrimoirePlugin, child: TabData, event: 'ended' | 'notified'): void {
+  const id = child.state?.currentConversationId ?? child.conversationId;
+  if (!id) return;
+  const childThreadId = coreThreadId({ kind: 'conversation', ownerId: id });
+  plugin.reportShadow?.(child.providerId, event === 'ended'
+    ? { event, childThreadId, ok: !child.state?.turnFailure }
+    : { event, childThreadId });
+}
+
 function send(parentConversationId: string, parent: TabData): void {
   const titles = pending.get(parentConversationId);
   pending.delete(parentConversationId);
   if (!titles || titles.size === 0) return;
   void parent.controllers.inputController?.sendMessage({ content: noticeText([...titles.values()]) })
     .catch(() => undefined);
+  for (const child of titles.values()) child.told?.();
 }
 
 function scheduleFlush(plugin: GrimoirePlugin, parentConversationId: string): void {
@@ -291,6 +305,9 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   if (!parentConversationId) return;
   const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
   const childId = child.state?.currentConversationId ?? child.conversationId;
+  // The turn that just ended was Core's run of a Core task: Core tells the requester.
+  const asked = [...(child.state?.messages ?? [])].reverse().find(message => message.role === 'user');
+  if (asked && child.coreOwnedTurns?.has(asked.id)) return;
   // A thread that serves a Core task is Core's to report: it wakes the requester itself.
   if (childId && isRegisteredManagedThread(childId) && plugin.isCoreTaskThread) {
     void plugin.isCoreTaskThread(childId).then(managed => {
@@ -309,7 +326,11 @@ function gatherFinished(
 ): void {
   const titles = pending.get(parentConversationId) ?? new Map<string, FinishedChild>();
   const failure = child.state?.turnFailure?.replace(/\s+/g, ' ').trim().slice(0, FAILURE_CHARS);
-  titles.set(childKey(child, title), { title, reply: lastReply(child), ...(failure ? { failure } : {}) });
+  titles.set(childKey(child, title), {
+    title, reply: lastReply(child), ...(failure ? { failure } : {}),
+    told: () => shadow(plugin, child, 'notified'),
+  });
+  shadow(plugin, child, 'ended');
   pending.set(parentConversationId, titles);
   scheduleFlush(plugin, parentConversationId);
 }

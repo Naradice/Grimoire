@@ -320,6 +320,8 @@ export class InputController {
     const imageContextManager = this.deps.getImageContextManager();
     const fileContextManager = this.deps.getFileContextManager();
 
+    // A run Core began: the chat draws it, and adds nothing of its own to it.
+    const observedRunId = options?.turnRequestOverride?.observedRunId;
     const contentOverride = options?.content;
     const shouldUseInput = contentOverride === undefined;
     const originalInput = inputEl.value;
@@ -347,7 +349,7 @@ export class InputController {
 
     // A person writing to the thread is what the allowance for starting threads
     // is counted from; Grimoire's own notices are not.
-    if (!isGrimoireNotice(content)) resetSpawnBudget(state.currentConversationId);
+    if (!observedRunId && !isGrimoireNotice(content)) resetSpawnBudget(state.currentConversationId);
 
     // Check for built-in commands first (e.g., /clear, /new, /add-dir)
     const builtInCmd = options?.skipBuiltInCommandDetection
@@ -512,7 +514,7 @@ export class InputController {
         : turnSubmissionResult;
       // Read as the turn goes out, so one that waited in the queue carries the
       // role as it is now.
-      const role = isCompact ? undefined : this.deps.getThreadRole?.();
+      const role = isCompact || observedRunId ? undefined : this.deps.getThreadRole?.();
       const threadRoleContext = role
         ? await resolveThreadRole(plugin.app, role, state.messages.some(m => m.role === 'assistant'))
         : undefined;
@@ -548,7 +550,7 @@ export class InputController {
     // that runs after a turn ends writes to the messages that are on screen and
     // in the vault rather than to the copies this method built.
     let userMsg: ChatMessage = {
-      id: this.deps.generateId(),
+      id: observedRunId ? observedMessageId(observedRunId) : this.deps.generateId(),
       role: 'user',
       content: displayContent,
       displayContent,                // Original user input (for UI display)
@@ -570,7 +572,7 @@ export class InputController {
     // drawn before it was recorded, which is the one thing the barrier exists
     // to stop being possible.
     try {
-      await this.triggerTitleGeneration(userMsg);
+      if (!observedRunId) await this.triggerTitleGeneration(userMsg);
     } catch (error) {
       restoreUnsent();
       new Notice(error instanceof Error ? error.message : t('chat.ui.errors.initializeAgentFailed'));
@@ -2328,4 +2330,15 @@ export class InputController {
 /** The message a turn actually wrote, by the id it was written under. */
 function findMessage(messages: ChatMessage[], id: string | undefined): ChatMessage | undefined {
   return id ? messages.find(message => message.id === id) : undefined;
+}
+
+/** The id of the message an observed Core run is drawn under, so it is drawn once. */
+export function observedMessageId(coreRunId: string): string {
+  return `user-core-${coreRunId}`;
+}
+
+/** Whether the latest turn only watches a run Core began. */
+export function isObservedTurn(messages: readonly { id: string; role: string }[]): boolean {
+  const asked = [...messages].reverse().find(message => message.role === 'user');
+  return asked?.id.startsWith(observedMessageId('')) ?? false;
 }

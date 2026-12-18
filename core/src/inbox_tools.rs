@@ -132,10 +132,8 @@ impl InboxTools {
             }
             _ => return Err(INVALID),
         };
+        // The script alone serves the task tools, which need no inbox.
         let script = Script::from_env()?;
-        if script.is_some() && server.is_none() {
-            return Err("The grimoire tool script needs a wordstation to register with.");
-        }
         Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, sending: Mutex::default() })
     }
 
@@ -182,7 +180,14 @@ impl InboxTools {
         let Some(script) = &self.script else {
             return Ok(None);
         };
-        Ok(runs.tool_key(thread)?.map(|key| script.server(key)))
+        let Some(key) = runs.tool_key(thread)? else { return Ok(None) };
+        let mut server = script.server(key);
+        // A thread whose context holds only the task tools keeps whatever `grimoire` server the
+        // surface sent for itself, so Core's goes under its own name beside it.
+        if runs.only_task_tools(thread)? {
+            server.name = TASK_SERVER.to_owned();
+        }
+        Ok(Some(server))
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -479,6 +484,16 @@ impl Runs {
         ).map(drop)
     }
 
+    fn only_task_tools(&self, thread: &str) -> rusqlite::Result<bool> {
+        let context: Option<String> = self
+            .db()
+            .query_row("SELECT context FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |row| row.get(0))
+            .optional()?;
+        Ok(context
+            .and_then(|text| serde_json::from_str::<Context>(&text).ok())
+            .is_some_and(|context| !context.tools.is_empty() && context.tools.iter().all(|tool| TASK_TOOLS.contains(&tool.as_str()))))
+    }
+
     pub(crate) fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
         self.db().query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [name], |row| row.get(0))
             .optional()
@@ -585,6 +600,13 @@ pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(Strin
         "vaultName": context.vault_name,
     });
     Ok((thread, origin.project_id.clone(), notify))
+}
+
+pub(crate) const TASK_SERVER: &str = "grimoire_tasks";
+
+/// Whether an MCP server is one of Grimoire's own, whose tools run without asking.
+pub(crate) fn is_grimoire_server(name: &str) -> bool {
+    name == "grimoire" || name == TASK_SERVER
 }
 
 pub(crate) const TASK_TOOLS: [&str; 6] =

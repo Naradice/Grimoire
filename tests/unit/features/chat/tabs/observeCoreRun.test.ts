@@ -1,0 +1,75 @@
+import { observedMessageId } from '@/features/chat/controllers/InputController';
+import { observeCoreRun } from '@/features/chat/tabs/tabProjectionExecution';
+
+const asked = observedMessageId('run-1');
+
+function setup(messages: { id: string; role: string; content: string }[] = []) {
+  const sendMessage = jest.fn(async () => undefined);
+  const tab = { state: { isStreaming: false, messages }, controllers: { inputController: { sendMessage } } };
+  const coordinator = {
+    dropMessages: jest.fn(async () => undefined),
+    saveBackgroundAnswer: jest.fn(async () => true),
+  };
+  const look = (run: { running: boolean; output?: string }) => observeCoreRun(
+    tab as never,
+    { runId: 'run-1', display: 'Build it', ownsCompletion: true, ...run },
+    coordinator as never,
+    'conv-1',
+  );
+  return { tab, coordinator, sendMessage, look };
+}
+
+describe('drawing a run Core began', () => {
+  it('watches it once, however often it is looked at', () => {
+    const { look, sendMessage, coordinator } = setup();
+
+    look({ running: true });
+    look({ running: true });
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      turnRequestOverride: { text: 'Build it', observedRunId: 'run-1' },
+    }));
+    expect(coordinator.dropMessages).not.toHaveBeenCalled();
+  });
+
+  it('draws a half-seen run again from the start while it is still running', () => {
+    const { look, sendMessage, coordinator } = setup([
+      { id: asked, role: 'user', content: 'Build it' },
+      { id: 'assistant-run-a', role: 'assistant', content: 'Step 1.' },
+    ]);
+
+    expect(look({ running: true })).toBe(false);
+
+    expect(coordinator.dropMessages).toHaveBeenCalledWith('conv-1', [asked, 'assistant-run-a']);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('replaces a half answer with the whole one once the run has finished', async () => {
+    const { look, coordinator } = setup([
+      { id: asked, role: 'user', content: 'Build it' },
+      { id: 'assistant-run-a', role: 'assistant', content: 'Step 1.' },
+    ]);
+
+    expect(look({ running: false, output: 'Step 1. Step 2. Done.' })).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(coordinator.dropMessages).toHaveBeenCalledWith('conv-1', ['assistant-run-a']);
+    expect(coordinator.saveBackgroundAnswer).toHaveBeenCalledWith('conv-1', expect.objectContaining({
+      messageId: 'assistant-core-run-1', text: 'Step 1. Step 2. Done.',
+    }));
+  });
+
+  it('removes a second copy of the answer and then leaves the chat alone', () => {
+    const whole = [
+      { id: asked, role: 'user', content: 'Build it' },
+      { id: 'assistant-run-b', role: 'assistant', content: 'Done.' },
+    ];
+    const doubled = setup([{ id: 'assistant-run-a', role: 'assistant', content: 'Done.' }, ...whole]);
+    const tidy = setup(whole);
+
+    expect(doubled.look({ running: false, output: 'Done.' })).toBe(false);
+    expect(doubled.coordinator.dropMessages).toHaveBeenCalledWith('conv-1', ['assistant-run-a']);
+    expect(tidy.look({ running: false, output: 'Done.' })).toBe(true);
+  });
+});

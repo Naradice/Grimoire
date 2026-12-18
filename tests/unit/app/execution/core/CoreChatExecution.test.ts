@@ -928,3 +928,48 @@ describe('Grimoire tools for a Core run', () => {
     expect(input.mcpServers).toEqual([expect.objectContaining({ name: 'grimoire' })]);
   });
 });
+
+describe('a run Core began', () => {
+  it('is drawn as it goes, without starting a run or describing the thread', async () => {
+    const core = quickCore(undefined, undefined, 'done by Core');
+    const describe = jest.fn(async () => ({ key: 'k', servesTools: false }));
+    core.client.describeGrimoireTools = describe;
+    const { host, runtime } = await createRuntime(core.client);
+
+    const chunks = await collect(runtime.query(
+      runtime.prepareTurn({ text: 'Build it', observedRunId: 'core-run-1' }),
+    ));
+
+    expect(chunks).toContainEqual({ type: 'text', content: 'done by Core' });
+    expect(core.started).toEqual([]);
+    expect(describe).not.toHaveBeenCalled();
+    await runtime.cleanup();
+    await host.dispose();
+  });
+
+  it('is offered to the chat once, and not saved as a second answer', async () => {
+    const core = quickCore();
+    core.client.getThreadBackground = async () => ({
+      sessions: [],
+      runs: [{ id: 'core-run-9', status: 'completed', output: 'x', createdAtMs: 1, source: 'a2a', display: 'Build it', ownsCompletion: true }],
+    });
+    const { host, chat, runtime } = await createRuntime(core.client);
+    const observeRun = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const saveAnswer = jest.fn(async () => true);
+
+    const stop = chat.follow('conv-1', {
+      observeRun, saveAnswer, showTasks: () => {}, showWorking: () => {}, callbacks: () => ({}),
+    });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    stop();
+
+    // Busy the first time, taken the second, and never asked again.
+    expect(observeRun).toHaveBeenCalledTimes(2);
+    expect(observeRun).toHaveBeenCalledWith({
+      runId: 'core-run-9', display: 'Build it', ownsCompletion: true, running: false, output: 'x',
+    });
+    expect(saveAnswer).not.toHaveBeenCalled();
+    await runtime.cleanup();
+    await host.dispose();
+  });
+});

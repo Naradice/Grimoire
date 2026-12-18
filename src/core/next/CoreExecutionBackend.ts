@@ -47,6 +47,8 @@ export interface CoreTurn {
    * longer has. Left out when there is nothing to put in front.
    */
   readonly replayPrompt?: string;
+  /** Core began this run itself: it is watched, never started. */
+  readonly observeRunId?: string;
 }
 
 /** What a provider says when the session it was asked to resume is gone. */
@@ -326,6 +328,10 @@ class CoreRun implements ExecutionRun {
       client = await this.options.client();
       const turn = await this.options.resolveTurn(this.request.requestRef);
       this.compacting = turn.compact === true;
+      if (turn.observeRunId) {
+        await this.follow(client, turn.observeRunId);
+        return;
+      }
       const threadId = this.session.threadId;
       // Fails when the thread exists already; a thread that is really missing fails the start.
       await client.createThread({ threadId }).catch(() => undefined);
@@ -375,6 +381,10 @@ class CoreRun implements ExecutionRun {
       }
       return;
     }
+    await this.follow(client, coreRunId);
+  }
+
+  private async follow(client: CoreBackendClient, coreRunId: string): Promise<void> {
     this.coreRunId = coreRunId;
     this.options.ledger?.started(this.session.threadId, coreRunId);
     this.emit({ kind: 'run-started' });

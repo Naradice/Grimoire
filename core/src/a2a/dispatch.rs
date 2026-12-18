@@ -301,13 +301,14 @@ pub(crate) fn record_start(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRo
 
 /// Only a dispatch the runtime said it never started comes back to `created`.
 fn retry_or_fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<bool> {
-    if dispatch.attempts >= dispatch.max_attempts {
+    let blocked = reason.starts_with("blocked: ");
+    if !blocked && dispatch.attempts >= dispatch.max_attempts {
         return fail(tx, now, dispatch, reason, "dispatch_exhausted");
     }
     Ok(tx.execute(
         "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = ?4, last_error = ?5
           WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
-        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now + backoff(dispatch.attempts), reason],
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now + if blocked { 30_000 } else { backoff(dispatch.attempts) }, reason],
     )? > 0)
 }
 

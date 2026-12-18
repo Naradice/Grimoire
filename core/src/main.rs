@@ -3,6 +3,7 @@ mod a2a_handoff;
 mod a2a_http;
 mod a2a_inbox;
 mod a2a_service;
+mod a2a_spawn;
 mod agents;
 mod agents_http;
 mod database_path;

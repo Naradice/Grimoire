@@ -250,6 +250,7 @@
         "replayed": "No se pudo reanudar la sesión anterior, así que este chat continúa en una nueva a la que se reenvían los mensajes recientes."
       },
       "coreTasks": {
+        "ran": "Grimoire Core ejecutó un turno en este hilo.",
         "running": "Tareas en segundo plano en curso: {count}",
         "stop": "Detener",
         "stopFailed": "No se pudo detener la tarea. Inténtalo de nuevo cuando termine la respuesta actual.",

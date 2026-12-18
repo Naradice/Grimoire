@@ -20,17 +20,19 @@ function testWordstationPaths(root) {
 /** What the development Core needs to use this server; empty until it has been set up. */
 function testWordstationEnv(manifest, node) {
   const { coreToken } = testWordstationPaths(manifest.root);
-  if (!fs.existsSync(coreToken)) return {};
   const script = path.join(manifest.worktree, 'dist', 'core-tools', 'grimoire-tools.cjs');
+  // The tool server carries the task tools too, so it does not depend on the inbox server.
+  const tools = fs.existsSync(script) ? {
+    GRIMOIRE_CORE_TOOLS_NODE: node,
+    GRIMOIRE_CORE_TOOLS_SCRIPT: script,
+    GRIMOIRE_CORE_TOOLS_CONNECTION_FILE:
+      path.join(manifest.vault, '.obsidian', 'plugins', 'grimoire', 'core-connection.json'),
+  } : {};
+  if (!fs.existsSync(coreToken)) return tools;
   return {
     GRIMOIRE_CORE_WORDSTATION_URL: URL,
     GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE: coreToken,
-    ...(fs.existsSync(script) ? {
-      GRIMOIRE_CORE_TOOLS_NODE: node,
-      GRIMOIRE_CORE_TOOLS_SCRIPT: script,
-      GRIMOIRE_CORE_TOOLS_CONNECTION_FILE:
-        path.join(manifest.vault, '.obsidian', 'plugins', 'grimoire', 'core-connection.json'),
-    } : {}),
+    ...tools,
   };
 }
 

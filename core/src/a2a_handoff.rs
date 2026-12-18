@@ -100,3 +100,14 @@ pub(crate) fn delivered(runs: &Runs, id: &str, now: i64) -> rusqlite::Result<()>
         Ok::<_, rusqlite::Error>(((), Vec::<DurableEvent>::new()))
     })
 }
+
+/// The threads that have a notice waiting, so one whose chat is closed can be opened to hear it.
+pub(crate) fn threads_with_notices(runs: &Runs, now: i64) -> rusqlite::Result<Vec<String>> {
+    runs.with_transaction(|tx| {
+        let found = tx
+            .prepare("SELECT DISTINCT thread_id FROM legacy_notices WHERE delivered_ms IS NULL AND created_ms >= ?1")?
+            .query_map([now - KEPT_MS], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+    })
+}

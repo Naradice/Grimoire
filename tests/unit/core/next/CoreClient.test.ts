@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { CoreClientSession } from '@/core/next';
 import { CoreEventStreamClient, SseFrameParser } from '@/core/next/CoreEventStreamClient';
 import type { CoreDurableEvent, CoreSnapshot } from '@/core/next/CoreHttpClient';
@@ -1263,5 +1266,20 @@ describe('CoreClientSession projection and disconnect/reconnect', () => {
     expect(leases[0].nativeSessionId).toBe('sess-1');
 
     session.disconnect();
+  });
+});
+
+describe('the default loopback transport', () => {
+  it('finishes a request Core answers with no content', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(204).end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = new CoreHttpClient({ baseUrl: `http://127.0.0.1:${port}`, token: TEST_TOKEN, timeoutMs: 2000 });
+
+    await expect(client.publishRolePolicy('role-1', { document: {}, sourceHash: 'h' })).resolves.toBeUndefined();
+
+    await new Promise(resolve => server.close(resolve));
   });
 });

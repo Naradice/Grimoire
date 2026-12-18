@@ -12,7 +12,7 @@ use crate::a2a::manager::{self, A2aError, Mechanism, NewTask, Remote, TaskFilter
 use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::policy::{self, PublishError};
 use crate::events::DurableEvent;
-use crate::{AppState, a2a_handoff, a2a_service, inbox_tools};
+use crate::{AppState, a2a_handoff, a2a_service, a2a_spawn, inbox_tools, thread_execution};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -37,6 +37,13 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/threads/{id}/agent", put(bind_agent))
         .route("/a2a/roles/{id}/instructions", put(write_instructions))
         .route("/a2a/handoff", post(handoff))
+        .route("/a2a/spawn", post(spawn))
+        .route("/a2a/pause", put(pause))
+        .route("/a2a/status", get(status))
+        .route("/a2a/shadow", get(shadow_report).post(shadow_event))
+        .route("/a2a/threads/{id}/person", post(person_wrote))
+        .route("/a2a/roles/{id}/execution", put(role_execution))
+        .route("/a2a/notices", get(all_notices))
         .route("/a2a/threads/{id}/notices", get(thread_notices))
         .route("/a2a/notices/{id}/delivered", post(notice_delivered))
         .route("/a2a/settings", get(read_settings).put(write_settings))
@@ -111,6 +118,10 @@ struct Create {
 
 async fn create(State(state): State<Arc<AppState>>, Json(req): Json<Create>) -> Result<Json<Value>, Response> {
     blocking(move || {
+        // Off changes what new work uses; tasks already managed carry on.
+        if !a2a_service::managed(&state.runs)?.enabled {
+            return Err(A2aError::Invalid("managed_tasks_are_off"));
+        }
         let mut new = NewTask::new(Mechanism::Managed);
         new.requester_agent = req.requester_agent.clone();
         new.assignee_agent = Some(req.assignee_agent.clone());
@@ -314,6 +325,24 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
         new.requester_agent = Some(agent.clone());
         new.requester_thread = Some(thread.to_owned());
         new.assignee_agent = Some(req.assignee_agent.clone());
+        let role: Option<String> = state.runs.with_transaction(|tx| {
+            let role: Option<Option<String>> = tx
+                .query_row("SELECT role_id FROM agents WHERE id = ?1", [&req.assignee_agent], |r| r.get(0))
+                .optional()?;
+            Ok::<_, A2aError>((role.flatten(), Vec::new()))
+        })?;
+        let new_task = state.runs.with_transaction(|tx| {
+            Ok::<_, A2aError>((manager::get_task(tx, &task_id, Some(0), false).is_err(), Vec::new()))
+        })?;
+        // The role note's limits hold for a delegation as for a started thread.
+        if new_task
+            && let Some(role) = &role
+            && let Err(refused) = a2a_spawn::admit(&state.runs, agent, role, false)?
+            // A role the policy does not list is refused below, as a matter of authority.
+            && refused.code != "not-allowed"
+        {
+            return Ok(json!({ "refused": refused.code, "message": refused.message }));
+        }
         let task = state.runs.with_transaction(|tx| {
             if let Ok(existing) = manager::get_task(tx, &task_id, Some(0), false) {
                 return Ok::<_, A2aError>((existing, Vec::new()));
@@ -326,6 +355,9 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
             let task = manager::get_task(tx, &task_id, Some(0), false)?;
             Ok((task, ctx.feed))
         })?;
+        if new_task {
+            a2a_spawn::count_start(&state.runs, agent)?;
+        }
         Ok(json!({ "task": task }))
     })
     .await
@@ -491,4 +523,79 @@ async fn notice_delivered(State(state): State<Arc<AppState>>, Path(id): Path<Str
         Ok(Json(json!({ "id": id })))
     })
     .await
+}
+
+/// `start_thread` where Core runs the thread. A refusal is an answer, in the agent's words.
+async fn spawn(State(state): State<Arc<AppState>>, Json(req): Json<a2a_spawn::SpawnRequest>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        Ok(Json(match a2a_spawn::spawn(&state, req)? {
+            Ok(started) => started,
+            Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pause {
+    paused: bool,
+}
+
+async fn pause(State(state): State<Arc<AppState>>, Json(req): Json<Pause>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        a2a_service::set_paused(&state.runs, req.paused)?;
+        Ok(Json(json!({ "paused": req.paused })))
+    })
+    .await
+}
+
+async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        Ok(Json(json!({
+            "managed": a2a_service::managed(&state.runs)?,
+            "paused": a2a_service::paused(&state.runs)?,
+            "blocked": a2a_spawn::blocked(&state.runs)?,
+        })))
+    })
+    .await
+}
+
+async fn shadow_event(State(state): State<Arc<AppState>>, Json(event): Json<a2a_spawn::ShadowEvent>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        let settings = a2a_service::managed(&state.runs)?;
+        let recorded = settings.shadow && !settings.enabled && a2a_spawn::shadow(&state.runs, &event)?;
+        Ok(Json(json!({ "recorded": recorded })))
+    })
+    .await
+}
+
+async fn shadow_report(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(a2a_spawn::shadow_report(&state.runs)?))).await
+}
+
+async fn person_wrote(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        a2a_spawn::person_wrote(&state.runs, &id)?;
+        Ok(Json(json!({ "threadId": id })))
+    })
+    .await
+}
+
+/// How a thread made for this role is run when nobody has said for the thread itself.
+async fn role_execution(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<a2a_spawn::LaunchRequest>,
+) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        let execution: thread_execution::Execution = req.execution(&state).ok_or(A2aError::Invalid("execution"))?;
+        state.launch_secrets.remember(&state.runs, &a2a_spawn::role_execution_key(&id), &execution)?;
+        Ok(Json(json!({ "roleId": id })))
+    })
+    .await
+}
+
+async fn all_notices(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!({ "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())? })))).await
 }

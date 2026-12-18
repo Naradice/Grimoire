@@ -1075,6 +1075,27 @@ export class ChatExecutionCoordinator {
   }
 
   /**
+   * Takes back messages of a turn a chat only watched and stopped watching part way, so that it
+   * can be drawn again whole.
+   */
+  async dropMessages(conversationId: string, messageIds: readonly string[]): Promise<void> {
+    const entry = await this.requireEntry(conversationId);
+    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+      const saved = await this.conversations.apply(conversationId, current => ({
+        ...current,
+        messages: current.messages.filter(message => !messageIds.includes(message.id)),
+      }));
+      if (this.disposed) return;
+      this.apply(entry, {
+        kind: 'conversation-loaded',
+        conversation: saved.conversation,
+        revision: saved.revision,
+      });
+    });
+    await entry.backgroundWrites;
+  }
+
+  /**
    * Keeps an answer no turn of ours asked for.
    *
    * It belongs to the conversation rather than to a run, so it is stored as a

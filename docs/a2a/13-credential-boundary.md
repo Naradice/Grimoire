@@ -34,7 +34,13 @@ None of these has been tested per provider as a security control, and none is cl
   (`DELETE /a2a/threads/{id}/key`). Rotation is revocation: the next description mints a new key. A key is not
   rotated on a schedule, because a provider process that stays alive holds the one it was started with.
 * A thread of an archived agent loses its task tools.
+* Core keeps in its database the last 12 prompts and answers of each agent-bound thread, to hand to a session that
+  replaces one it cannot resume. MCP secrets are not among them; they are held in memory only.
 * Operation-level authorization (12, P2-A) is unchanged; agents have no subscription route.
+
+**This is an accepted limitation, not a security guarantee.** The second intermediate review (of `6a621aaf`)
+accepted the same-user credential exposure for the current trusted-local model only. This implementation must not be
+exposed to untrusted or external agents. Stronger operating-system isolation can be tracked separately.
 
 ## The trust boundary to state to a person
 

@@ -483,12 +483,11 @@ fn nothing_is_woken_until_managed_execution_is_turned_on_and_never_with_full_acc
     world(&core);
     operator(&core, "PUT", "/a2a/settings", json!({ "enabled": false }));
     let new_task = |id: &str| json!({ "assigneeAgent": "dev-a", "message": { "messageId": id, "text": "do it" } });
-    let task = operator(&core, "POST", "/a2a/tasks", new_task("m1"))["task"]["id"].as_str().unwrap().to_owned();
-    std::thread::sleep(QUIET);
-    assert_eq!(fixture.runs_of("dev-a"), 0, "off means off");
+    assert_eq!(http(core.address, "POST", "/a2a/tasks", TOKEN, Some(new_task("m0"))).0, 400, "off means no new managed work");
 
     fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'full_access'", []));
     operator(&core, "PUT", "/a2a/settings", json!({ "enabled": true }));
+    let task = operator(&core, "POST", "/a2a/tasks", new_task("m1"))["task"]["id"].as_str().unwrap().to_owned();
     std::thread::sleep(QUIET);
     assert_eq!(fixture.runs_of("dev-a"), 0, "full access needs its own consent: {}", state_of(&core, &task));
 }
@@ -553,4 +552,151 @@ fn a_hand_off_leaves_one_notice_wakes_nobody_and_survives_a_restart() {
     operator(&core, "PUT", "/a2a/settings", json!({ "enabled": true }));
     std::thread::sleep(QUIET);
     assert_eq!(fixture.runs_of("pm-a"), 0, "Core never wakes the requester of a task it gave back");
+}
+
+fn spawn(core: &Core, parent: &str, operation: &str, child: &str, text: &str) -> Value {
+    operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": operation, "parentThreadId": parent, "childThreadId": child,
+        "childRoleId": "developer", "childName": "Developer", "text": text,
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "read_only" }
+    }))
+}
+
+fn limited(core: &Core) -> String {
+    world(core);
+    operator(core, "PUT", "/a2a/roles/pm/policy", json!({ "document": {
+        "delegation": { "allowed_roles": [{ "role": "developer", "max": 1 }] },
+        "execution": { "spawn_budget": 2 }
+    }, "sourceHash": "pm-2" }));
+    thread(core, "pm-a")
+}
+
+#[test]
+fn a_started_thread_is_run_by_core_and_its_last_words_wake_the_parent_once() {
+    let fixture = Fixture::new("spawn");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    let brief = format!("do all of this: {} END-OF-BRIEF", "carefully ".repeat(100));
+    let started = spawn(&core, &pm_thread, "s1", "chat-conversation-c1", &brief);
+    let task = started["taskId"].as_str().unwrap().to_owned();
+    assert_eq!(spawn(&core, &pm_thread, "s1", "chat-conversation-c1", &brief)["taskId"], task.as_str());
+    wait_for("the child's answer to complete the task", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    wait_for("the parent to be woken", || fixture.runs_of("pm-a") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("pm-a"), 1, "one completion, one parent wake");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-conversation-c1'"), 1);
+    // What a surface draws: the first message as written, and whose job telling the parent is.
+    let seen = operator(&core, "GET", "/threads/chat-conversation-c1/background", Value::Null);
+    let run = &seen["runs"][0];
+    assert_eq!(run["source"], "a2a");
+    assert_eq!(run["ownsCompletion"], true);
+    assert!(run["display"].as_str().unwrap().contains("END-OF-BRIEF"), "{run}");
+    let woken = operator(&core, "GET", &format!("/threads/{pm_thread}/background"), Value::Null);
+    assert_eq!(woken["runs"][0]["ownsCompletion"], false);
+}
+
+#[test]
+fn a_roles_limits_hold_for_started_threads_and_delegations_alike() {
+    let fixture = Fixture::new("limits");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    let first = spawn(&core, &pm_thread, "s1", "chat-conversation-c1", "[slow-cancel] one");
+    assert!(first["taskId"].is_string(), "{first}");
+    assert_eq!(spawn(&core, &pm_thread, "s2", "chat-conversation-c2", "two")["refused"], "limit");
+    let pm_key = fixture.key_of(&pm_thread);
+    let (_, delegation) = tool(&core, &pm_key, "delegate", json!({ "operationId": "d1", "assigneeAgent": "dev-a", "text": "three" }));
+    assert_eq!(delegation["refused"], "limit", "{delegation}");
+    operator(&core, "POST", &format!("/a2a/tasks/{}/cancel", first["taskId"].as_str().unwrap()), json!({}));
+    let second = spawn(&core, &pm_thread, "s2", "chat-conversation-c2", "two");
+    assert!(second["taskId"].is_string(), "{second}");
+    wait_for("the second to end", || state_of(&core, second["taskId"].as_str().unwrap()) == "TASK_STATE_COMPLETED");
+    assert_eq!(spawn(&core, &pm_thread, "s3", "chat-conversation-c3", "over budget")["refused"], "budget");
+    operator(&core, "POST", &format!("/a2a/threads/{pm_thread}/person"), json!({}));
+    assert!(spawn(&core, &pm_thread, "s3", "chat-conversation-c3", "after the person wrote")["taskId"].is_string());
+
+    operator(&core, "PUT", "/a2a/roles/pm/policy", json!({ "document": {
+        "delegation": { "allowed_roles": ["developer"] }, "execution": { "max_usage": 90 }
+    }, "sourceHash": "pm-3" }));
+    let (_, capped) = tool(&core, &pm_key, "delegate", json!({ "operationId": "d2", "assigneeAgent": "dev-a", "text": "x" }));
+    assert_eq!(capped["refused"], "usage", "Core cannot read usage, so it refuses: {capped}");
+}
+
+#[test]
+fn turning_managed_tasks_off_leaves_open_tasks_managed_and_pause_is_what_stops_them() {
+    let fixture = Fixture::new("off-pause");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let (task, pm_thread, _) = delegated(&fixture, &core, "op-1", "work");
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": false }));
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 0, "paused: nothing starts");
+    let key = fixture.key_of(&pm_thread);
+    let (status, refused) = tool(&core, &key, "delegate", json!({ "operationId": "op-2", "assigneeAgent": "dev-a", "text": "new" }));
+    assert_eq!(status, 400, "no new managed work while off: {refused}");
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": false }));
+    wait_for("the task already managed to run", || fixture.runs_of("dev-a") == 1);
+    wait_for("its state to follow", || state_of(&core, &task) != "TASK_STATE_SUBMITTED");
+}
+
+#[test]
+fn shadow_records_what_would_have_been_decided_and_runs_nothing() {
+    let fixture = Fixture::new("shadow");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": false, "shadow": true }));
+    let pm_thread = thread(&core, "pm-a");
+    let send = |body: Value| operator(&core, "POST", "/a2a/shadow", body);
+    for child in ["c1", "c2"] {
+        send(json!({ "event": "started", "operationId": child, "parentThreadId": pm_thread, "childThreadId": child }));
+        send(json!({ "event": "ended", "childThreadId": child, "ok": true }));
+    }
+    send(json!({ "event": "notified", "childThreadId": "c1" }));
+    std::thread::sleep(QUIET);
+    let report = operator(&core, "GET", "/a2a/shadow", Value::Null);
+    assert_eq!((report["compared"].as_i64(), report["differing"].as_i64()), (Some(2), Some(1)), "{report}");
+    assert_eq!(report["tasks"][0]["managedWakes"], 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM wake_dispatches"), 0);
+}
+
+#[test]
+fn a_wake_that_needs_settings_lost_in_a_restart_is_reported_as_blocked_and_keeps_its_task() {
+    let fixture = Fixture::new("blocked");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let dev_thread = thread(&core, "dev-a");
+    let server = json!({ "name": "secret", "command": "node", "args": [], "env": { "KEY": "value" } });
+    let (status, _) = turn(&core, &dev_thread, "t1", "hello", json!({ "mcpServers": [server] }));
+    assert!(status < 300);
+    wait_for("the turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (task, _, _) = delegated(&fixture, &core, "op-1", "work");
+    drop(core);
+    let core = fixture.start();
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": false }));
+    wait_for("the block to be reported", || {
+        operator(&core, "GET", "/a2a/status", Value::Null)["blocked"].as_array().is_some_and(|b| !b.is_empty())
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_SUBMITTED", "it waits for a person, it does not fail");
+    assert_eq!(fixture.runs_of("dev-a"), 1);
+}
+
+#[test]
+fn a_delegated_role_is_run_with_the_roles_own_settings() {
+    let fixture = Fixture::new("role-exec");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "POST", "/roles", json!({ "id": "writer", "name": "writer" }));
+    operator(&core, "PUT", "/a2a/roles/pm/policy", json!({ "document": { "delegation": { "allowed_roles": ["writer"] } }, "sourceHash": "pm-w" }));
+    operator(&core, "POST", "/agents", json!({ "id": "writer-a", "name": "writer", "projectId": "p1", "roleId": "writer", "status": "active" }));
+    operator(&core, "PUT", "/a2a/roles/writer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate", json!({ "operationId": "op-1", "assigneeAgent": "writer-a", "text": "work" }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the developer's run", || fixture.runs_of("writer-a") == 1);
+    let mode: String = fixture.sql(|db| db.query_row("SELECT permission_mode FROM runs WHERE agent_id = 'writer-a'", [], |r| r.get(0)));
+    assert_eq!(mode, "approval_required", "the role's setting, not the delegating thread's read_only");
 }

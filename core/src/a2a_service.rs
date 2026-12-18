@@ -17,13 +17,15 @@ use crate::a2a::{resolver, scheduler};
 use crate::events::DurableEvent;
 use crate::profiles::{ProfileError, ResolveRunInput};
 use crate::provider::ProviderRunRequest;
-use crate::{AppState, a2a_inbox, inbox_tools, provider_http, thread_execution};
+use crate::{AppState, a2a_inbox, a2a_spawn, inbox_tools, provider_http, thread_execution};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
 const SUMMARY_CHARS: usize = 600;
+/// Marks a dispatch that waits on a person, which is not an attempt that failed.
+pub(crate) const BLOCKED: &str = "blocked: ";
 const ASKED_CHARS: usize = 160;
 
 fn clip(text: &str, max: usize) -> String {
@@ -40,7 +42,8 @@ fn text_of(message: &crate::a2a::model::Message) -> String {
 
 /// The compact context a woken agent gets: state, a summary, what is asked of it, and references.
 /// Never the child's transcript; the agent reads more with `get_task` if it needs to.
-pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest) -> rusqlite::Result<String> {
+/// `whole_brief` for a session that has not read the task: a first message is given as it was written.
+pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
     let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let brief: Option<String> = tx
         .query_row(
@@ -70,7 +73,7 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest) -> r
     // The requester is reminded of what it asked, in short; the assignee needs the whole brief.
     if let Some(brief) = brief.filter(|b| !b.is_empty()) {
         if is_assignee {
-            out.push_str(&format!("Task: {}\n", clip(&brief, SUMMARY_CHARS)));
+            out.push_str(&format!("Task: {}\n", clip(&brief, if whole_brief { 16_000 } else { SUMMARY_CHARS })));
         } else {
             out.push_str(&format!("You asked: {}\n", clip(&brief, ASKED_CHARS)));
         }
@@ -150,22 +153,39 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
     Ok(own)
 }
 
+/// The settings a wake of `thread` runs with: its own where it has had a turn or was started with
+/// some; else its role's; else where and on what provider the delegating thread runs, without that
+/// thread's model, memory or profile, which are its own and not the role's.
 fn recall_for(
-    state: &AppState, thread: &str, task: &str,
+    state: &AppState, thread: &str, agent: &str, task: &str,
 ) -> rusqlite::Result<Option<Result<thread_execution::Execution, &'static str>>> {
     if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
         return Ok(Some(found));
     }
-    let requester: Option<String> = state.runs.with_transaction(|tx| {
-        let found: Option<Option<String>> = tx
+    let (role, requester): (Option<String>, Option<String>) = state.runs.with_transaction(|tx| {
+        let role: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
+        let requester: Option<Option<String>> = tx
             .query_row("SELECT requester_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0))
             .optional()?;
-        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+        Ok::<_, rusqlite::Error>(((role.flatten(), requester.flatten()), Vec::<DurableEvent>::new()))
     })?;
-    match requester {
-        Some(requester) if requester != thread => state.launch_secrets.recall(&state.runs, &requester),
-        _ => Ok(None),
+    if let Some(role) = role
+        && let Some(found) = state.launch_secrets.recall(&state.runs, &a2a_spawn::role_execution_key(&role))?
+    {
+        return Ok(Some(found));
     }
+    let Some(requester) = requester.filter(|requester| requester != thread) else { return Ok(None) };
+    Ok(state.launch_secrets.recall(&state.runs, &requester)?.map(|found| {
+        found.map(|kept| thread_execution::Execution {
+            model: None,
+            reasoning: None,
+            auto_compact_tokens: None,
+            profile_id: None,
+            memory_refs: Vec::new(),
+            ..kept
+        })
+    }))
 }
 
 fn instructions_key(role: &str) -> String {
@@ -224,10 +244,6 @@ impl AgentRuntime for CoreRuntime {
             Ok(thread) => thread,
             Err(error) => return StartOutcome::Unavailable(error),
         };
-        let prompt = match state.runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((wake_context(tx, request)?, Vec::new()))) {
-            Ok(prompt) => prompt,
-            Err(error) => return StartOutcome::Unavailable(error.to_string()),
-        };
         // The agent gets its task tools through the thread's own key.
         if let Err(error) = inbox_tools::describe_a2a_thread(&state.runs, &thread, &agent.name) {
             return StartOutcome::Unavailable(error.to_string());
@@ -235,9 +251,13 @@ impl AgentRuntime for CoreRuntime {
         // The thread's own settings, when somebody has run it; else the agent's defaults.
         // A thread Core made for delegated work takes the delegating thread's settings, as a child
         // thread the plugin starts takes its parent's.
-        let kept = match recall_for(state, &thread, &request.task_id) {
+        let blocked = |reason: &str| {
+            let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, Some(reason));
+            StartOutcome::Unavailable(format!("{BLOCKED}{reason}"))
+        };
+        let kept = match recall_for(state, &thread, &request.agent_id, &request.task_id) {
             Ok(Some(Ok(kept))) => Some(kept),
-            Ok(Some(Err(reason))) => return StartOutcome::Unavailable(reason.to_owned()),
+            Ok(Some(Err(reason))) => return blocked(reason),
             Ok(None) => None,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
@@ -256,7 +276,7 @@ impl AgentRuntime for CoreRuntime {
                     .and_then(|root| crate::project_launch::resolve(input, &root));
                 match folder {
                     Some(folder) => Some(folder),
-                    None => return StartOutcome::Unavailable("the thread's working folder is not available".to_owned()),
+                    None => return blocked("the thread's working folder is not available"),
                 }
             }
             None => None,
@@ -300,14 +320,32 @@ impl AgentRuntime for CoreRuntime {
             // The thread had a conversation this turn cannot continue: said, never silent.
             (None, true) => "replaced",
         };
+        let context = match state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((wake_context(tx, request, session_mode != "resumed")?, Vec::new()))
+        }) {
+            Ok(context) => context,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let display = match a2a_spawn::spawned_display(&state.runs, &request.task_id) {
+            Ok(Some(first)) if session_mode == "new" => first,
+            _ => context.clone(),
+        };
+        let prompt = context;
         // A session that remembers nothing is told the role; a resumed one already was.
         let prompt = match (session_mode, role_instructions(&state.runs, &request.agent_id)) {
             ("resumed", _) | (_, Ok(None)) => prompt,
             (_, Ok(Some(instructions))) => format!("Your role:\n{instructions}\n\n{prompt}"),
             (_, Err(error)) => return StartOutcome::Unavailable(error.to_string()),
         };
+        // What Core has of the conversation is given back, so a lost session does not lose it.
         let prompt = if session_mode == "replaced" {
-            format!("{prompt}\nThis is a new session: your earlier conversation on this thread is not available.")
+            match a2a_spawn::recent_exchanges(&state.runs, &thread) {
+                Ok(Some(earlier)) => format!(
+                    "This is a new session. The recent conversation of this thread was:\n\n{earlier}\n\n---\n\n{prompt}"
+                ),
+                Ok(None) => format!("{prompt}\nThis is a new session: your earlier conversation on this thread is not available."),
+                Err(error) => return StartOutcome::Unavailable(error.to_string()),
+            }
         } else {
             prompt
         };
@@ -346,6 +384,17 @@ impl AgentRuntime for CoreRuntime {
                     )?;
                     Ok::<_, rusqlite::Error>(((), vec![event]))
                 });
+                let assignee = state.runs.with_transaction(|tx| {
+                    let found: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND assignee_agent = ?2)",
+                        [&request.task_id, &request.agent_id],
+                        |r| r.get(0),
+                    )?;
+                    Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+                });
+                let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, None);
+                let _ = a2a_spawn::record_run(&state.runs, &run_id, &display, assignee.unwrap_or(false));
+                let _ = a2a_spawn::keep_said(&state.runs, &run_id, &thread, &display);
                 provider_http::launch_run(
                     state,
                     resolved.adapter,
@@ -506,7 +555,9 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
                 rusqlite::params![row.agent_id, task.root_task_id, row.task_id],
                 |r| r.get(0),
             )?;
-            if !waiting {
+            if !waiting
+                && !a2a_spawn::finish_spawned(tx, &mut ctx, &row.task_id, &row.dispatch_id, &row.run_status)?
+            {
                 manager::turn_ended(tx, &mut ctx, &row.task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
             }
         }
@@ -541,6 +592,17 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
 }
 
 const SETTINGS: &str = "a2a_managed";
+const PAUSED: &str = "a2a_paused";
+
+/// An explicit pause: nothing new is started until a person resumes. Turning managed tasks off is
+/// not this: it changes what new work uses, and tasks already managed carry on.
+pub(crate) fn paused(runs: &crate::runs::Runs) -> rusqlite::Result<bool> {
+    Ok(runs.setting(PAUSED)?.is_some_and(|value| value == "1"))
+}
+
+pub(crate) fn set_paused(runs: &crate::runs::Runs, value: bool) -> rusqlite::Result<()> {
+    runs.keep_setting(PAUSED, if value { "1" } else { "0" })
+}
 
 /// Whether Core may run agents on its own. Off until a person turns it on: see the trust boundary in
 /// `docs/a2a/13-credential-boundary.md`.
@@ -551,6 +613,9 @@ pub(crate) struct Managed {
     /// Also wake threads whose permission mode asks a person for nothing.
     #[serde(default)]
     pub allow_full_access: bool,
+    /// Record what managed tasks would have decided, while the plugin's own path does the work.
+    #[serde(default)]
+    pub shadow: bool,
 }
 
 pub(crate) fn managed(runs: &crate::runs::Runs) -> rusqlite::Result<Managed> {
@@ -604,10 +669,10 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
                 a2a_inbox::pull(&worker_state);
             }
             if has_work(&worker_state)? {
-                if managed(&worker_state.runs)?.enabled {
-                    pass(&worker_state)?;
-                } else {
+                if paused(&worker_state.runs)? {
                     settle(&worker_state.runs, inbox_tools::now(), &RecoveryLimits::default())?;
+                } else {
+                    pass(&worker_state)?;
                 }
             }
             Ok::<_, rusqlite::Error>(())
