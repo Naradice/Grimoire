@@ -88,6 +88,12 @@ export function createTabProjectionExecution(
       showTasks: (count, stop) => showCoreTasks(tab, count, stop),
       showWorking: run => showCoreWorking(tab, providerId, run),
       callbacks: () => adapterOf(tab)?.interactionCallbacks() ?? {},
+      deliverNotice: async text => {
+        const input = tab.controllers.inputController;
+        if (!input || tab.state.isStreaming) return false;
+        await input.sendMessage({ content: text });
+        return true;
+      },
     }) ?? null,
     composition,
     providerId: tab.providerId,

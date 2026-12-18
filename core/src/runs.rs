@@ -166,6 +166,7 @@ impl Runs {
         events::initialize(&transaction)?;
         crate::a2a::store::initialize(&transaction)?;
         crate::thread_execution::initialize(&transaction)?;
+        crate::a2a_handoff::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {

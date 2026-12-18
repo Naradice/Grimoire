@@ -886,6 +886,15 @@ export class CoreHttpClient {
     return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed`);
   }
 
+  /** Notices left for a thread by a task Core handed back to the plugin. */
+  async getThreadNotices(threadId: string): Promise<{ notices: { id: string; text: string }[] }> {
+    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/notices`);
+  }
+
+  async markNoticeDelivered(noticeId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/notices/${encodeURIComponent(noticeId)}/delivered`);
+  }
+
   /** Points Core's own wordstation registration at the server chosen in settings. */
   async setWordstationRelayUrl(url: string): Promise<{ url: string }> {
     return this.requestJson('PUT', '/inbox-tools/wordstation', { url });

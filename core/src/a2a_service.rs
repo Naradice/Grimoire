@@ -475,6 +475,7 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
             let finished = !matches!(row.run_status.as_str(), "queued" | "running");
             let task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let assignee = task.assignee_agent.as_deref() == Some(row.agent_id.as_str());
+            let assignee = assignee && task.mechanism == manager::Mechanism::Managed;
             if assignee && task.state == TaskState::Submitted {
                 // Refused (for example, the thread already works on another task) is not an error.
                 let _ = manager::apply_status(

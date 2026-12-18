@@ -12,7 +12,7 @@ use crate::a2a::manager::{self, A2aError, Mechanism, NewTask, Remote, TaskFilter
 use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::policy::{self, PublishError};
 use crate::events::DurableEvent;
-use crate::{AppState, a2a_service, inbox_tools};
+use crate::{AppState, a2a_handoff, a2a_service, inbox_tools};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -36,6 +36,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/roles/{id}/policy", put(publish_policy))
         .route("/a2a/threads/{id}/agent", put(bind_agent))
         .route("/a2a/roles/{id}/instructions", put(write_instructions))
+        .route("/a2a/handoff", post(handoff))
+        .route("/a2a/threads/{id}/notices", get(thread_notices))
+        .route("/a2a/notices/{id}/delivered", post(notice_delivered))
         .route("/a2a/settings", get(read_settings).put(write_settings))
         .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
@@ -300,6 +303,9 @@ struct Delegate {
 async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Delegate>) -> Result<Json<Value>, Response> {
     as_agent(state, headers, move |state, caller, thread| {
         let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
+        if !a2a_service::managed(&state.runs)?.enabled {
+            return Err(A2aError::Invalid("managed_tasks_are_off"));
+        }
         let said = Said { text: req.text, message_id: req.operation_id, intent: Some("instruction".to_owned()) };
         let message = message_of(state, &said)?;
         // The same operation asked twice is one task.
@@ -452,6 +458,37 @@ async fn write_instructions(
     blocking(move || {
         a2a_service::set_role_instructions(&state.runs, &id, &body.text)?;
         Ok(Json(json!({ "roleId": id })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Handoff {
+    /// One task; every open managed task when absent.
+    task_id: Option<String>,
+}
+
+async fn handoff(State(state): State<Arc<AppState>>, Json(req): Json<Handoff>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        // Handing everything back also stops new managed work.
+        if req.task_id.is_none() {
+            a2a_service::set_managed(&state.runs, a2a_service::Managed::default())?;
+        }
+        let tasks = a2a_handoff::to_legacy(&state.runs, req.task_id.as_deref(), inbox_tools::now())?;
+        Ok(Json(json!({ "taskIds": tasks })))
+    })
+    .await
+}
+
+async fn thread_notices(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || Ok(Json(json!({ "notices": a2a_handoff::notices(&state.runs, &id, inbox_tools::now())? })))).await
+}
+
+async fn notice_delivered(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        a2a_handoff::delivered(&state.runs, &id, inbox_tools::now())?;
+        Ok(Json(json!({ "id": id })))
     })
     .await
 }

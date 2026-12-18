@@ -144,6 +144,8 @@ export interface CoreFollowerHooks {
   /** Called on each look; `null` when Core is on no such turn. */
   showWorking(run: CoreWorkingRun | null): void;
   callbacks(): Readonly<ExecutionInteractionCallbacks>;
+  /** Sends a notice to the thread; `false` when it cannot take one now. */
+  deliverNotice?(text: string): Promise<boolean>;
 }
 
 /** One provider's chat, run by Grimoire Core in place of a local provider process. */
@@ -287,6 +289,12 @@ export class CoreChatExecution {
             occurredAt: run.createdAtMs,
           });
           if (done) saved.add(run.id);
+        }
+      }
+      if (hooks.deliverNotice && client.getThreadNotices) {
+        for (const notice of (await client.getThreadNotices(threadId)).notices) {
+          if (stopped || !await hooks.deliverNotice(notice.text)) break;
+          await client.markNoticeDelivered?.(notice.id);
         }
       }
       const woken = state.runs.filter(run => run.status === 'running');

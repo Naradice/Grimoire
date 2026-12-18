@@ -528,3 +528,29 @@ fn a_delegated_agent_is_run_like_the_thread_that_delegated_and_told_its_role() {
     assert!(output.contains("Always write tests."), "{output}");
     assert_eq!(mode, "read_only", "the delegating thread's mode");
 }
+
+#[test]
+fn a_hand_off_leaves_one_notice_wakes_nobody_and_survives_a_restart() {
+    let fixture = Fixture::new("handoff");
+    let core = fixture.start();
+    world(&core);
+    let (task, pm_thread, _) = delegated(&fixture, &core, "op-1", &format!("build {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+
+    assert_eq!(operator(&core, "POST", "/a2a/handoff", json!({}))["taskIds"], json!([task]));
+    assert_eq!(operator(&core, "POST", "/a2a/handoff", json!({}))["taskIds"], json!([]), "once");
+    let read = |core: &Core| http(core.address, "GET", &format!("/a2a/threads/{pm_thread}/notices"), TOKEN, None).1;
+    let notices = read(&core)["notices"].as_array().unwrap().clone();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(http(core.address, "GET", "/a2a/threads/a2a-dev-a/managed", TOKEN, None).1["managed"], false);
+
+    drop(core);
+    let core = fixture.start();
+    assert_eq!(read(&core)["notices"].as_array().unwrap().len(), 1, "kept until delivered");
+    let id = notices[0]["id"].as_str().unwrap();
+    operator(&core, "POST", &format!("/a2a/notices/{id}/delivered"), json!({}));
+    assert!(read(&core)["notices"].as_array().unwrap().is_empty());
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": true }));
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("pm-a"), 0, "Core never wakes the requester of a task it gave back");
+}
