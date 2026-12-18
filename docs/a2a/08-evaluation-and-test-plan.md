@@ -126,3 +126,11 @@ started-then-lost, blind `inspect`) and `FakeSink` (idempotent by id, modes acce
 | P1-05 boundaries | twelve unsupported policy documents rejected by name and whole; supported document accepted; no hold or routed task is made implicitly; no group, dependency or legacy-notice table; module inert until `tick` |
 
 Active-path timing (`active_path_timing`, ignored by default) and the baseline script are the performance record.
+
+## Phase 1 review 4 additions
+
+Regression tests (core/src/a2a/tests_phase1.rs): rollback-safe feed; task keeps its bound policy version while a new
+task gets the new one; tightened constraint reaches a running task and a loosened one does not widen it; wake and
+routing refused when the permission was withdrawn between decision and execution; stale start answer, completion
+racing inspection, cancellation and hand-off between preparation and call, repeated ticks; every endpoint operation
+checks the caller.

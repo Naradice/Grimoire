@@ -238,13 +238,126 @@ runtime and sink, 200 tasks, 7 events each, then drain): 11 ms per event (one fs
 * **No worker starts by itself.** `scheduler::tick` is a function. Nothing calls it in this build, so Core's
   behaviour is unchanged until Phase 2 drives it from a task on the existing runtime. Opening the database
   and `recover_at_startup` execute nothing.
-* `cargo clippy` is not installed in the toolchain used here (`rustup` reports the component missing); the lint
-  gate was not run and must be run when the toolchain has it.
-* **Contract suite flakiness at full parallelism.** `core/tests/contract.rs` passes 99/99 when run with
-  `--test-threads=4` (4 of 4 runs) and in isolation, but at the default thread count it failed one test in
-  about half of the runs this week, a different test each time (`a_turn_carries_stored_images...`,
-  `migration_import_is_idempotent...`, `parallel_acp_runs_isolate_pipes...`; each waits on a synthetic provider
-  process and none touches A2A). Two full runs on this branch's first commit passed 99/99. It was **not**
-  proven to pre-date this branch: a comparison build of `76562534` in a second worktree failed two
-  location-dependent tests every run, so it says nothing. Treat as a load-sensitive test-harness issue
-  to be confirmed on `next` with the same command before relying on the default-parallelism result.
+* Clippy: see section 15.
+* The contract suite note that stood here is superseded by section 15.
+
+## 14. Review 4 corrections (R3-01 to R3-05)
+
+Correctness fixes only. No provider, plugin, HTTP surface or other Phase 2 feature was added.
+
+### 14.1 R3-01 task-bound policy snapshots (ADR-009)
+
+* `task_policy_bindings(task_id, agent_id, role_id, role_version, bound_ms)`: when a party (requester, assignee,
+  workflow owner) joins a task, it is bound to the role version in force at that moment (`0` when the role has
+  no policy). A reassignment binds the new assignee at that time; the others keep theirs. Policy snapshots are
+  immutable, so a binding is a stable reference.
+* `resolver::policy_for_task` resolves for a party on a task as three layers: Core's security layer, the
+  **bound snapshot** (supplies the defaults: notification, escalation, routing, wake), and the role's **current
+  constraints** (delegation and communication lists, limits; no defaults). Constraints combine as always
+  (allow-lists intersect, deny-lists unite, limits take the minimum). So a tightening reaches running tasks, a
+  loosening never widens a task beyond what it was bound to, and a new policy version changes only the defaults
+  of tasks made after it. A party that is not bound to the task gets its role's current policy.
+* The decider uses `policy_for_task` for every decision; `can_message` uses it when a task is given.
+* Project-level and task-level policy storage remain deferred.
+
+### 14.2 R3-02 authorization boundary
+
+* `authz::Caller` is `System` (Core's own code), `Human` (authenticated by the surface a person uses) or
+  `Agent(id)` (authenticated by the transport as holding that agent's session). It is a value handed to the
+  endpoint by whatever authenticated the caller; it is never parsed from a request, and a `source` string on an
+  event is a label, not an identity. An agent that is not registered, or is archived, is refused everywhere.
+* Every `AgentEndpoint` operation takes a `Caller`. Matrix (`Human` and `System` are trusted except that a person
+  does not report a task's state):
+
+  | Operation | Agent may |
+  |---|---|
+  | create or delegate a task | only as itself, only to a role its policy lets it delegate to (closed by default) |
+  | message | only inside a task it is party to, and only to a party its policy lets it message |
+  | report status, register a wait | only the assignee |
+  | cancel | the requester or workflow owner |
+  | reassign | the requester or workflow owner, and to a role it may delegate to |
+  | get a task or its artifacts | a party, or a party of the task's root |
+  | list tasks | the same set, applied inside the query; a caller cannot widen its own scope |
+  | subscribe | not at all until events are filtered per agent (Phase 2) |
+
+* `LocalEndpoint` must be reached only from Core's own code or from a transport that authenticates and builds
+  the `Caller` itself. Full HTTP authentication remains Phase 2 and is a precondition for exposing any route.
+
+### 14.3 R3-03 execution-time constraints
+
+* A Wake executes under the policy as it stands: reasons that came from a message by a registered agent whose
+  communication with the recipient is no longer permitted are dropped; a wake with nothing left is refused with a
+  permanent failure and escalated. Core-originated reasons (timers, notices, recovery) are not communication.
+* The same check, and a re-check of the task's state, ownership epoch and mechanism, runs again immediately
+  before the runtime call (`dispatch::confirm_before_call`).
+* A routing action requires its target to be a registered, non-archived agent whose role the finishing stage may
+  still delegate to; otherwise it fails permanently and escalates.
+
+### 14.4 R3-04 dispatch concurrency
+
+* Every dispatch state change is conditional on `(status, attempts)` as read: a runtime answer, an inspection
+  result or a retry that arrives after the row moved on changes nothing and raises nothing (`record_start`
+  returns whether it applied; `reconcile_one` reports `stale`).
+* A transaction of its own between "attempted" and the runtime call (`confirm_before_call`) cancels a dispatch
+  whose task ended, whose ownership moved, or whose permission was withdrawn.
+* `AgentRuntime::inspect` contract: `NotFound` means the dispatch did not start and never will; a runtime that
+  cannot establish that must answer `Unknown`, which Core treats as an unknown outcome (conservative, escalated).
+  `start` is idempotent by dispatch id. A call made after the final check and before it reaches the runtime
+  cannot be closed from Core's side; the idempotent id and the task's own state cover it, and the real runtime
+  (Phase 2) must honour them.
+* Tests with the fake runtime: stale start answer after a retry, completion racing inspection, cancellation and
+  ownership hand-off between preparation and call, repeated ticks.
+
+### 14.5 R3-05 rollback-safe feed
+
+Each executor effect appends to its own event list; the list joins the transaction's feed only after the effect's
+savepoint is released. A failed effect's events are neither in the database nor published. Test: an executor that
+appends an event and fails (checked to fail without the change).
+
+## 15. Contract-suite investigation and lint (review 4)
+
+**Setup.** Base `76562534` (tip of `next`) and candidate `c89721e2` (this branch, before the docs commit), each in
+its own git worktree of the same layout (`C:/tmp/a2a-base-wt`, `C:/tmp/a2a-cand-wt`, `core/` below the root), same
+toolchain (stable 1.x, `x86_64-pc-windows-msvc`), same machine, separate `CARGO_TARGET_DIR`s, built with
+`cargo test --release --test contract`. Five alternating runs of each tree in each mode:
+
+```
+cargo test --release --test contract                       # default parallelism
+cargo test --release --test contract -- --test-threads=4
+```
+
+**Results (99 tests).**
+
+| | base default | base `--test-threads=4` | candidate default | candidate `--test-threads=4` |
+|---|---|---|---|---|
+| runs with a failure beyond the two below | 1 of 5 | 0 of 5 | 3 of 5 | 0 of 5 |
+| extra failures seen | `parallel_acp_runs_isolate_pipes_require_auth_and_never_leak_tokens` | none | `migration_import_is_idempotent_across_repeated_runs_and_requires_auth`, `parallel_acp_runs_isolate_pipes...`, `knowledge_notes_read_conditional_write_conflict_is_nondestructive_and_requires_auth` | none |
+
+* **Two tests failed in every one of the 20 runs on both trees**, in this worktree layout:
+  `an_operational_core_keeps_its_own_data_and_works_only_in_the_named_vault` and
+  `real_acp_cli_registration_validates_env_and_isolated_work_dir`. Both panic at `tests/contract.rs` (153 and 2613)
+  with `AddrParseError(Socket)`: the spawned Core's first stdout line is not the listening address. They pass in the
+  repository's own folder. This is identical on base and candidate, so it is environmental and not attributable to
+  A2A; its cause (something printed before the address in a second worktree) was not chased.
+* **At default parallelism an extra, varying test failed** on both trees: base 1 of 5 runs, candidate 3 of 5. At
+  `--test-threads=4` there were none in 5 of 5 runs on each tree, plus 4 of 4 earlier runs on this branch. Each of
+  these tests starts real Core processes and waits on a synthetic provider with a fixed timeout. The failure
+  therefore **pre-exists on `next` at default parallelism**: it is a load-sensitive harness problem, not a
+  regression introduced by A2A. The sample is small, and the candidate's rate (3 of 5) is higher than the base's
+  (1 of 5); this does not show that A2A adds none, only that the base also fails. The candidate opens a few more
+  tables at startup, which cannot be excluded as a minor contributor to load.
+* **The default-parallelism contract suite is not reported as passing.** It is unresolved. It is tracked separately
+  from A2A; the suite is trusted at `--test-threads=4`, where it passed 99/99 in the repository's own folder.
+* Core unit tests (`--bin grimoire-core`): 131 passed, 1 ignored (`active_path_timing`, run by hand).
+
+**Clippy.** The component installed this time (`cargo clippy --release --all-targets`, clippy 0.1.100): no errors.
+Warnings are style and dead code: collapsible `if`s, `let`-then-return, and items "never used" because nothing calls
+the module until Phase 2 (`tick`, the runtime and sink traits, `LocalEndpoint`). Warnings in `profiles.rs` predate
+A2A. They were not fixed in this review (outside its scope); the never-used warnings disappear when Phase 2 wires
+the module in, and the style ones should be cleaned when the module is first used.
+
+**Measurements after the fixes** (`active_path_timing`, release, quiet machine, two runs): idle tick pass 7.8 to
+9.5 ms over 200 tasks; task creation 8.3 to 8.5 ms (11 ms before, so the extra binding rows cost nothing
+measurable); 7.7 to 8.0 ms per event (~10 ms before); drain of 200 wakes 1.1 to 1.2 ms per wake; database 1.6 MiB
+for 200 tasks. One earlier run taken while the contract comparison was still running read 43 ms per creation and is
+discarded as a busy-machine reading. The idle process baseline is unchanged because nothing starts at launch.

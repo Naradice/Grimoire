@@ -66,10 +66,10 @@ ids is a small function or an existing hasher, to be confirmed).
 
 Out of Phase 1: scheduler policy logic beyond a trivial `decide`, any plugin change, any remote transport.
 
-## Phase 1 exit criteria (revised after review 3)
+## Phase 1 exit criteria (revised after review 4)
 
 1. Baseline recorded and compared after the Wake and Escalate paths; idle RSS within +10 %, start within +100 ms.
-2. Existing Core tests green (unit and `contract.rs`); clippy recorded as not run until the toolchain has it.
+2. Existing Core tests green (unit and `contract.rs`); clippy run in doc 11 section 15 (no errors).
 3. Core-only end-to-end tests with a fake runtime and sink: ten progress events wake nobody, one completion wakes the
    requester once, duplicate events make no duplicate wake, pending wakes survive a restart, satisfied waits resume
    the agent, overlapping reasons merge while pending.
@@ -82,12 +82,31 @@ Out of Phase 1: scheduler policy logic beyond a trivial `decide`, any plugin cha
 7. Unsupported policy features are rejected by name at publish.
 8. T1, T2, T3, T6 with crash injection; T8 at unit level; R2-01 to R2-05 tests.
 9. No worker, no HTTP route and no plugin change: Core behaves as before until Phase 2 drives `tick`.
+10. Review 4: task-bound policy snapshots (tightening applies, defaults do not move); a caller identity and an
+    authorization check on every endpoint operation; mandatory constraints re-checked at action execution and
+    before the runtime call; dispatch transitions conditional on state and attempt; rollback-safe event feed.
+    Each has a regression test (doc 11, section 14).
+11. The default-parallelism contract-suite result is **not** claimed green until the investigation in doc 11
+    section 15 is closed.
 
-Phase 2 (revised): HTTP surface for the internal shape; a task on the existing runtime that calls `tick`; the real
-`AgentRuntime` over provider sessions with `runs`/`run_snapshots` and the F1 mapping; the inbox as the
-`EscalationSink`; plugin role-note publication (`PUT /roles/{id}/policy`); `legacy_notices` and hand-off with
-fencing; `report_task`, `get_task`, `cancel_task` and the shadow harness; then moving spawn policy and parent
-notification out of the plugin.
+Phase 2 (revised after review 4), in order:
+
+1. Authenticated caller identity and operation-level authorization before any HTTP route is enabled (doc 11, 14.2).
+2. One controlled scheduler worker on the existing runtime that calls `tick`.
+3. The real `AgentRuntime` over provider sessions with `runs`/`run_snapshots` and the F1 mapping, with
+   conservative dispatch reconciliation (`NotFound` only when the runtime can establish the dispatch never
+   started; `start` idempotent by dispatch id).
+4. A compact wake context: task state, summary, required action and artifact references.
+5. Idempotent delivery of human escalations to the Inbox (the `EscalationSink`).
+6. Role-note publication (`PUT /roles/{id}/policy`).
+7. `legacy_notices` and hand-off with fencing.
+8. Runtime-level thread concurrency enforcement.
+9. The HTTP surface for the internal shape, `report_task`, `get_task`, `cancel_task`.
+10. Shadow comparison, then migration of parent notification and spawn policy out of the plugin; measure the actual
+    parent-agent input tokens, not only the number of notifications.
+
+Task groups, advanced dependencies and advanced collaboration policies stay in Phase 3; remote interoperability
+in Phase 4 and later.
 
 ## Phase 0 Exit Criteria status
 
