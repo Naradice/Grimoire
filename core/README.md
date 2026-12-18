@@ -1,7 +1,7 @@
 # Isolated Obsidian workspace
 
 On Windows, build Core in the development manifest's `artifactDirectory/rust-target` and
-run `npm run build` with vault auto-deployment disabled. From the Grimoire-next checkout,
+run `npm run build` with vault auto-deployment disabled. From the Grimoire checkout (the `next` branch),
 run `node scripts/next-dev-core.cjs --workspace`. The launcher installs the plugin into
 the dedicated development vault, starts Core with Antigravity ACP, and writes a local
 connection file beside the plugin. Keep the launcher running across Obsidian restarts.

@@ -9,7 +9,7 @@ const { debuglog } = require('node:util');
 const { checkDevelopmentEnvironment } = require('./next-dev-preflight.cjs');
 const { testWordstationEnv } = require('./next-dev-wordstation.cjs');
 
-const WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire-next';
+const WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire';
 const TIMEOUT = 5000;
 
 function manifestStamp(stat) {
@@ -267,7 +267,7 @@ module.exports = { withDevelopmentCore };
 if (require.main === module) {
   Promise.resolve().then(async () => {
     if (process.platform !== 'win32' || path.relative(WORKTREE, path.resolve(__dirname, '..')) !== '') {
-      throw new Error('Run Core from the designated Windows Grimoire-next worktree.');
+      throw new Error('Run Core from the designated Windows Grimoire worktree (the checkout of the next branch).');
     }
     const [mode, flag, workDir] = process.argv.slice(2);
     const count = process.argv.length - 2;

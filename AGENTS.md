@@ -234,6 +234,7 @@ The `_grimoire` MCP metadata key and `grimoire-*` internal OpenCode IDs are impl
 ## Development Notes
 
 - No `console.*` in production code.
+- The `next` branch is the main line and is checked out in the Grimoire folder itself. Advance it by merging there; never move it with `git update-ref` or a merge in another worktree, which leaves the checkout's files behind the branch and shows up as a phantom revert of every merged change. The development launcher scripts under `scripts/next-dev-*.cjs` refuse to run from any other folder.
 - Prefer `rg` for searches.
 - Use structured parsers/helpers for structured data instead of ad hoc string edits when the codebase already has a suitable API.
 - Comments should explain non-obvious intent, not restate code.

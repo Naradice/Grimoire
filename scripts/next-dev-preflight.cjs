@@ -2,10 +2,10 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
-// Run from Grimoire-next with `node scripts/next-dev-preflight.cjs`.
+// Run from the Grimoire checkout with `node scripts/next-dev-preflight.cjs`.
 // Read the provisioned %LOCALAPPDATA%\Grimoire-next-dev\environment.json.
 // Its six data directories must already exist separately below that dedicated root.
-const NEXT_WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire-next';
+const NEXT_WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire';
 const DIRECTORY_FIELDS = ['vault', 'databaseDirectory', 'sessionDirectory', 'configDirectory', 'artifactDirectory', 'toolCache'];
 const MANIFEST_FIELDS = ['environment', 'readyForLaunch', 'worktree', 'root', ...DIRECTORY_FIELDS, 'listener', 'remoteInboxEnabled'];
 
@@ -114,7 +114,7 @@ function checkLoopbackPort(host, port) {
 
 async function checkDevelopmentEnvironment({ worktree, cwd, env }) {
   if (path.relative(worktree, absolutePath(cwd, 'Invocation directory')) !== '') {
-    throw new Error('Run the preflight from the Grimoire-next worktree root.');
+    throw new Error('Run the preflight from the Grimoire worktree root.');
   }
   const localAppData = absolutePath(env.LOCALAPPDATA, 'LOCALAPPDATA');
   const developmentRoot = path.join(localAppData, 'Grimoire-next-dev');
@@ -123,11 +123,11 @@ async function checkDevelopmentEnvironment({ worktree, cwd, env }) {
     throw new Error('The development root overlaps a Grimoire checkout.');
   }
 
-  inspectPath(worktree, 'Grimoire-next worktree');
+  inspectPath(worktree, 'Grimoire worktree');
   checkAutoDeployment(worktree, env);
   const manifest = readManifest(developmentRoot);
   if (path.relative(worktree, absolutePath(manifest.worktree, 'Manifest worktree')) !== '') {
-    throw new Error('The manifest worktree does not match the Grimoire-next worktree.');
+    throw new Error('The manifest worktree does not match the Grimoire worktree.');
   }
 
   if (path.relative(developmentRoot, absolutePath(manifest.root, 'Manifest root')) !== '') {
@@ -161,7 +161,7 @@ if (require.main === module) {
   const worktree = path.resolve(__dirname, '..');
   Promise.resolve().then(() => {
     if (process.platform !== 'win32' || path.relative(NEXT_WORKTREE, worktree) !== '') {
-      throw new Error('Run the preflight from the designated Windows Grimoire-next worktree.');
+      throw new Error('Run the preflight from the designated Windows Grimoire worktree (the checkout of the next branch).');
     }
     return checkDevelopmentEnvironment({ worktree, cwd: process.cwd(), env: process.env });
   }).then(() => {

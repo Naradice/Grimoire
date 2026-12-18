@@ -7,7 +7,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { checkDevelopmentEnvironment } = require('./next-dev-preflight.cjs');
 
-const WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire-next';
+const WORKTREE = 'C:\\AIWS\\tools\\obsidian_plugins\\Grimoire';
 const HTTP_TIMEOUT_MS = 10_000;
 const RUN_COMPLETE_TIMEOUT_MS = 90_000;
 const RUN_START_TIMEOUT_MS = 30_000;
@@ -188,7 +188,7 @@ async function waitForCondition(predicate, timeoutMs, message) {
 
 async function main() {
   if (process.platform !== 'win32' || path.relative(WORKTREE, path.resolve(__dirname, '..')) !== '') {
-    throw new Error('Run this smoke script from the designated Windows Grimoire-next worktree.');
+    throw new Error('Run this smoke script from the designated Windows Grimoire worktree (the checkout of the next branch).');
   }
 
   const env = { ...process.env };
