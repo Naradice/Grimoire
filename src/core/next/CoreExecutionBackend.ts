@@ -1,3 +1,4 @@
+import type { CoreManagedClient } from '@/app/execution/core/coreManagedThread';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
 import type {
   CancellationReason,
@@ -55,7 +56,9 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>
   // Only the meters ask for it, so a stand-in client need not answer.
-  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>;
+  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
+  // Managed tasks, which a stand-in without them simply does not have.
+  & Partial<CoreManagedClient>;
 
 /** Core runs this plugin instance started and has not seen end. */
 export interface CoreRunLedger {

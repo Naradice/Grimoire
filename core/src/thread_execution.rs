@@ -167,3 +167,22 @@ pub(crate) fn last_session(tx: &Transaction<'_>, thread: &str, provider_id: &str
 pub(crate) fn had_session(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
     tx.query_row("SELECT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1 AND session_id IS NOT NULL)", [thread], |r| r.get(0))
 }
+
+/// The session a surface's turn should continue. A surface remembers the session of the last turn it
+/// ran itself; where a wake has since moved the conversation on to another, that one is meant.
+pub(crate) fn continued_session(
+    tx: &Transaction<'_>, thread: &str, provider_id: &str, given: &str,
+) -> rusqlite::Result<String> {
+    let moved: Option<String> = tx
+        .query_row(
+            "SELECT later.session_id FROM runs later JOIN run_snapshots s ON s.run_id = later.id
+              WHERE later.thread_id = ?1 AND later.provider_id = ?2 AND s.spawn_source = 'a2a'
+                AND later.session_id IS NOT NULL AND later.session_id != ?3
+                AND later.rowid > (SELECT MAX(rowid) FROM runs WHERE thread_id = ?1 AND session_id = ?3)
+              ORDER BY later.rowid DESC LIMIT 1",
+            [thread, provider_id, given],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(moved.unwrap_or_else(|| given.to_owned()))
+}

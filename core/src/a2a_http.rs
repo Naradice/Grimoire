@@ -35,6 +35,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/tasks/{id}/reassign", post(reassign))
         .route("/a2a/roles/{id}/policy", put(publish_policy))
         .route("/a2a/threads/{id}/agent", put(bind_agent))
+        .route("/a2a/roles/{id}/instructions", put(write_instructions))
         .route("/a2a/settings", get(read_settings).put(write_settings))
         .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
@@ -431,4 +432,26 @@ async fn write_settings(
 
 async fn revoke_key(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, Response> {
     blocking(move || Ok(Json(json!({ "revoked": state.runs.revoke_tool_key(&id)? })))).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Instructions {
+    text: String,
+}
+
+/// The role note's words, for a wake that starts a session which has not read them.
+async fn write_instructions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Instructions>,
+) -> Result<Json<Value>, Response> {
+    if body.text.len() > MAX_TEXT || body.text.contains(&state.token) {
+        return Err(refuse(A2aError::Invalid("instructions")));
+    }
+    blocking(move || {
+        a2a_service::set_role_instructions(&state.runs, &id, &body.text)?;
+        Ok(Json(json!({ "roleId": id })))
+    })
+    .await
 }

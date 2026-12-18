@@ -1,4 +1,7 @@
 // Must run before any SDK imports to patch Electron/Node.js realm incompatibility
+import { coreThreadId } from '@/core/next/CoreExecutionBackend';
+import { confirm } from '@/shared/modals/ConfirmModal';
+
 import type { CoreConnection, CoreFollowerHooks } from './app/execution/core/CoreChatExecution';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
@@ -320,6 +323,21 @@ export default class GrimoirePlugin extends Plugin {
           return this.getView()?.getActiveTab() ?? null;
         },
       });
+
+      for (const [id, name, enabled] of [
+        ['core-managed-tasks-on', 'Turn on Core managed tasks', true],
+        ['core-managed-tasks-off', 'Turn off Core managed tasks', false],
+      ] as const) {
+        this.registerShellCommand({
+          id,
+          name,
+          checkCallback: (checking: boolean) => {
+            if (!this.readCoreConnection) return false;
+            if (!checking) void this.setCoreManagedTasks(enabled);
+            return true;
+          },
+        });
+      }
 
       this.registerShellCommand({
         id: 'open-view',
@@ -655,6 +673,34 @@ export default class GrimoirePlugin extends Plugin {
       return await readWordstationRelay(new CoreHttpClient(await this.readCoreConnection()));
     } catch {
       return null;
+    }
+  }
+
+  /** Whether this conversation's thread serves a Core task, whose requester Core wakes itself. */
+  async isCoreTaskThread(conversationId: string): Promise<boolean> {
+    if (!this.readCoreConnection) return false;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
+      return (await client.getThreadManaged(threadId)).managed;
+    } catch {
+      // Not knowing, the person's existing notification stays.
+      return false;
+    }
+  }
+
+  /** Turns Core's managed tasks on or off, after saying what turning them on trusts an agent with. */
+  private async setCoreManagedTasks(enabled: boolean): Promise<void> {
+    if (!this.readCoreConnection) return;
+    if (enabled && !await confirm(this.app, 'Core will run role agents without you watching each turn, '
+      + 'with the permission mode of the thread that delegated to them. An agent that can run commands '
+      + 'can reach Core with your authority. Turn managed tasks on?', 'Turn on')) return;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      await client.setA2aSettings({ enabled });
+      new Notice(`Core managed tasks are ${enabled ? 'on' : 'off'}.`);
+    } catch (error) {
+      new Notice(`Core did not change managed tasks: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

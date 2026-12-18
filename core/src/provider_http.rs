@@ -218,6 +218,14 @@ async fn start_run(
     if req.auto_compact_tokens.is_some_and(|tokens| !(MIN_AUTO_COMPACT_TOKENS..=MAX_AUTO_COMPACT_TOKENS).contains(&tokens)) {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
+    // A wake may have moved the conversation to a session the surface has not heard of.
+    if let (Some(given), Some(provider)) = (&req.resume_session_id, &req.provider_id) {
+        let current = state.runs.with_transaction(|tx| {
+            let current = thread_execution::continued_session(tx, &thread_id, provider, given)?;
+            Ok::<_, rusqlite::Error>((current, Vec::new()))
+        });
+        req.resume_session_id = Some(current.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?);
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256

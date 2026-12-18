@@ -858,6 +858,34 @@ export class CoreHttpClient {
     return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
   }
 
+  /** Whether Core may run agents on its own, and whether that includes `full_access` threads. */
+  async getA2aSettings(): Promise<{ enabled: boolean; allowFullAccess: boolean }> {
+    return this.requestJson('GET', '/a2a/settings');
+  }
+
+  async setA2aSettings(settings: { enabled: boolean; allowFullAccess?: boolean }): Promise<void> {
+    await this.requestJson('PUT', '/a2a/settings', settings);
+  }
+
+  async publishRolePolicy(
+    roleId: string,
+    policy: { document: unknown; sourceHash: string; sourcePath?: string },
+  ): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/policy`, policy);
+  }
+
+  async publishRoleInstructions(roleId: string, text: string): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/instructions`, { text });
+  }
+
+  async bindThreadAgent(threadId: string, agentId: string): Promise<void> {
+    await this.requestJson('PUT', `/a2a/threads/${encodeURIComponent(threadId)}/agent`, { agentId });
+  }
+
+  async getThreadManaged(threadId: string): Promise<{ managed: boolean }> {
+    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed`);
+  }
+
   /** Points Core's own wordstation registration at the server chosen in settings. */
   async setWordstationRelayUrl(url: string): Promise<{ url: string }> {
     return this.requestJson('PUT', '/inbox-tools/wordstation', { url });
@@ -1254,7 +1282,7 @@ export class CoreHttpClient {
       throw this.createHttpError(method, route, response.status, parsed, rawText);
     }
 
-    if (parsed === null) {
+    if (parsed === null && response.status !== 204) {
       throw new CoreHttpError(
         `Core HTTP ${method} ${route} returned an empty or invalid JSON body.`,
         response.status,

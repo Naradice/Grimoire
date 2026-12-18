@@ -150,6 +150,44 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
     Ok(own)
 }
 
+fn recall_for(
+    state: &AppState, thread: &str, task: &str,
+) -> rusqlite::Result<Option<Result<thread_execution::Execution, &'static str>>> {
+    if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
+        return Ok(Some(found));
+    }
+    let requester: Option<String> = state.runs.with_transaction(|tx| {
+        let found: Option<Option<String>> = tx
+            .query_row("SELECT requester_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0))
+            .optional()?;
+        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+    })?;
+    match requester {
+        Some(requester) if requester != thread => state.launch_secrets.recall(&state.runs, &requester),
+        _ => Ok(None),
+    }
+}
+
+fn instructions_key(role: &str) -> String {
+    format!("role_instructions:{role}")
+}
+
+pub(crate) fn set_role_instructions(runs: &crate::runs::Runs, role: &str, text: &str) -> rusqlite::Result<()> {
+    runs.keep_setting(&instructions_key(role), text)
+}
+
+fn role_instructions(runs: &crate::runs::Runs, agent: &str) -> rusqlite::Result<Option<String>> {
+    let role: Option<String> = runs.with_transaction(|tx| {
+        let found: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
+        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+    })?;
+    match role {
+        Some(role) => Ok(runs.setting(&instructions_key(&role))?.filter(|text| !text.is_empty())),
+        None => Ok(None),
+    }
+}
+
 pub(crate) struct CoreRuntime {
     pub(crate) state: Arc<AppState>,
 }
@@ -195,7 +233,9 @@ impl AgentRuntime for CoreRuntime {
             return StartOutcome::Unavailable(error.to_string());
         }
         // The thread's own settings, when somebody has run it; else the agent's defaults.
-        let kept = match state.launch_secrets.recall(&state.runs, &thread) {
+        // A thread Core made for delegated work takes the delegating thread's settings, as a child
+        // thread the plugin starts takes its parent's.
+        let kept = match recall_for(state, &thread, &request.task_id) {
             Ok(Some(Ok(kept))) => Some(kept),
             Ok(Some(Err(reason))) => return StartOutcome::Unavailable(reason.to_owned()),
             Ok(None) => None,
@@ -259,6 +299,12 @@ impl AgentRuntime for CoreRuntime {
             (None, false) => "new",
             // The thread had a conversation this turn cannot continue: said, never silent.
             (None, true) => "replaced",
+        };
+        // A session that remembers nothing is told the role; a resumed one already was.
+        let prompt = match (session_mode, role_instructions(&state.runs, &request.agent_id)) {
+            ("resumed", _) | (_, Ok(None)) => prompt,
+            (_, Ok(Some(instructions))) => format!("Your role:\n{instructions}\n\n{prompt}"),
+            (_, Err(error)) => return StartOutcome::Unavailable(error.to_string()),
         };
         let prompt = if session_mode == "replaced" {
             format!("{prompt}\nThis is a new session: your earlier conversation on this thread is not available.")

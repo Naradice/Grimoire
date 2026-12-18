@@ -508,3 +508,23 @@ fn a_thread_key_can_be_revoked_and_expires() {
     assert_eq!(tool(&core, &key, "list", json!({})).0, 401, "revoked");
     assert_eq!(http(core.address, "DELETE", &format!("/a2a/threads/{pm_thread}/key"), &key, None).0, 401, "an agent is not an operator");
 }
+
+#[test]
+fn a_delegated_agent_is_run_like_the_thread_that_delegated_and_told_its_role() {
+    let fixture = Fixture::new("inherit");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/instructions", json!({ "text": "Always write tests." }));
+    let pm_thread = thread(&core, "pm-a");
+    assert_eq!(turn(&core, &pm_thread, "u1", "hello", json!({})).0, 201);
+    wait_for("the first turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let pm_key = fixture.key_of(&pm_thread);
+    assert_eq!(tool(&core, &pm_key, "delegate", json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "build it" })).0, 200);
+    wait_for("the developer's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'") >= 1);
+    let (output, mode): (String, String) = fixture.sql(|db| {
+        db.query_row("SELECT output_text, permission_mode FROM runs WHERE agent_id = 'dev-a' ORDER BY rowid LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    });
+    assert!(output.contains("Always write tests."), "{output}");
+    assert_eq!(mode, "read_only", "the delegating thread's mode");
+}

@@ -1,3 +1,5 @@
+import { isRegisteredManagedThread } from '@/app/execution/core/coreManagedThread';
+
 import { getThreadRoleName } from '../../../core/context/threadRole';
 import type GrimoirePlugin from '../../../main';
 import { type BindOutcome, bindTabToConversation } from '../tabs/bindTabToConversation';
@@ -288,6 +290,23 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   const parentConversationId = child.role?.parent?.conversationId;
   if (!parentConversationId) return;
   const title = getTabTitle(child, plugin) || getThreadRoleName(child.role ?? {});
+  const childId = child.state?.currentConversationId ?? child.conversationId;
+  // A thread that serves a Core task is Core's to report: it wakes the requester itself.
+  if (childId && isRegisteredManagedThread(childId) && plugin.isCoreTaskThread) {
+    void plugin.isCoreTaskThread(childId).then(managed => {
+      if (!managed) gatherFinished(plugin, child, parentConversationId, title);
+    });
+    return;
+  }
+  gatherFinished(plugin, child, parentConversationId, title);
+}
+
+function gatherFinished(
+  plugin: GrimoirePlugin,
+  child: TabData,
+  parentConversationId: string,
+  title: string,
+): void {
   const titles = pending.get(parentConversationId) ?? new Map<string, FinishedChild>();
   const failure = child.state?.turnFailure?.replace(/\s+/g, ' ').trim().slice(0, FAILURE_CHARS);
   titles.set(childKey(child, title), { title, reply: lastReply(child), ...(failure ? { failure } : {}) });

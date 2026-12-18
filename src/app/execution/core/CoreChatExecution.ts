@@ -77,6 +77,7 @@ import {
 } from '@/utils/context';
 import { appendEditorContext } from '@/utils/editor';
 
+import { type CoreManagedClient, registerManagedThread } from './coreManagedThread';
 import { coreRunProject } from './coreProject';
 
 /** The providers Core can run today, under the id Core knows each one by. */
@@ -421,6 +422,7 @@ export class CoreChatExecution {
       server.registerSession(turn.scopeKey, turn.capabilities);
       config = server.getMcpServerConfig(turn.scopeKey);
     }
+    const delegation = await this.registerRole(turn);
     let offered = tools.map(tool => tool.name);
     if (await this.leaveToCore(turn, offered, config?.args[1])) {
       // The wordstation inbox takes no clarification.
@@ -434,10 +436,11 @@ export class CoreChatExecution {
       ? `\n\nThe MCP server \`${GRIMOIRE_TOOL_SERVER_NAME}\` offers these Grimoire tools: `
         + `${offered.join(', ')}.`
       : '';
-    prompt += toolNote;
+    const note = toolNote + (delegation ?? '');
+    prompt += note;
     return {
       prompt,
-      ...(turn.replayPrompt ? { replayPrompt: turn.replayPrompt + toolNote } : {}),
+      ...(turn.replayPrompt ? { replayPrompt: turn.replayPrompt + note } : {}),
       permissionMode: turn.permissionMode,
       mcpServers,
       model: turn.model,
@@ -446,6 +449,30 @@ export class CoreChatExecution {
       ...(project ? { project } : {}),
       ...(images.length ? { images } : {}),
     };
+  }
+
+  /**
+   * Makes a role thread an agent's, where Core runs managed tasks. A failure costs the turn its
+   * delegation, never the turn.
+   */
+  private async registerRole(turn: PendingTurn): Promise<string | null> {
+    const { plugin } = this.options;
+    const { conversationId, rolePath, projectId } = turn;
+    // Core's own tool server carries the task tools, and it needs the wordstation inbox.
+    if (!conversationId || !rolePath || plugin.settings.inboxBackend !== 'wordstation') return null;
+    try {
+      const client = await this.client();
+      if (!client.getA2aSettings) return null;
+      return await registerManagedThread(client as CoreManagedClient, plugin.app.vault, {
+        threadId: coreThreadId({ kind: 'conversation', ownerId: conversationId }),
+        conversationId,
+        projectId,
+        rolePath,
+      });
+    } catch (error) {
+      plugin.recordDebugLog({ error, event: 'a2a.registerFailed', level: 'warn', scope: 'core' });
+      return null;
+    }
   }
 
   /**
@@ -583,6 +610,7 @@ export class CoreChatExecution {
           scopeKey: conversation?.id ?? tabId,
           projectId: queryOptions?.projectId ?? conversation?.projectId,
           conversationId: conversation?.id,
+          rolePath: turn.request.threadRoleContext?.notePath,
           images: turn.request.images?.length ? [...turn.request.images] : undefined,
           origin: (adapter?.interactionCallbacks() as ExecutionInteractionCallbacks | undefined)
             ?.inboxOrigin?.() ?? undefined,
@@ -708,6 +736,8 @@ interface PendingTurn {
   readonly scopeKey: string;
   readonly projectId: string | undefined;
   readonly conversationId: string | undefined;
+  /** The thread's role note, where it has one. */
+  readonly rolePath: string | undefined;
   readonly origin: InboxOrigin | undefined;
   /** Pictures attached to this turn; they belong to the turn, never to the session's launch. */
   readonly images: ImageAttachment[] | undefined;
