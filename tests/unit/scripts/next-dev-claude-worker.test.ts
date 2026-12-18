@@ -62,6 +62,17 @@ const FAKE_SDK = dataUrl(`
             result({ origin: { kind: 'task-notification' } });
           }, 100);
           continue;
+        } else if (said === 'wakeup') {
+          // Claude schedules a wakeup and ends the turn; the wakeup then begins a turn of its own.
+          emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+            { type: 'tool_use', id: 'sw1', name: 'ScheduleWakeup', input: { delaySeconds: 0.2 } }] } });
+          text('Scheduled.', mine);
+          result(mine);
+          setTimeout(() => {
+            text('woke');
+            result({ origin: { kind: 'task-notification' } });
+          }, 300);
+          continue;
         } else if (said === 'slow') {
           text('working', mine);
           await new Promise(resolve => { release = resolve; });
@@ -411,6 +422,21 @@ describe('next dev Claude worker', () => {
     const woken = await worker.until('turn_complete');
     expect(types(woken)).toEqual(['woken_started', 'delta', 'turn_complete']);
     expect(said(woken)).toEqual(['finished']);
+    expect(woken[2].liveTasks).toEqual([]);
+    await worker.close();
+  });
+
+  it('keeps the session alive while Claude has a wakeup scheduled', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'wakeup');
+    const first = await worker.until('turn_complete');
+    const live = first[first.length - 1].liveTasks as string[];
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatch(/^wakeup:/);
+
+    const woken = await worker.until('turn_complete');
+    expect(types(woken)).toEqual(['woken_started', 'delta', 'turn_complete']);
+    expect(said(woken)).toEqual(['woke']);
     expect(woken[2].liveTasks).toEqual([]);
     await worker.close();
   });
