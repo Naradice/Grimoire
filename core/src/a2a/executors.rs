@@ -1,12 +1,12 @@
 //! Executors for actions whose whole effect is a change to the database.
 //!
-//! `Wake` starts an agent and so reaches outside the database; its executor is
-//! Phase 2 work, together with the dispatcher that turns a created run row
-//! into a provider process. Until then `BuiltinExecutor` refuses it, and no
-//! worker is started.
+//! `Wake` and `Escalate` also end here, but their executors only *record* the effect
+//! (`dispatch`, `escalation`); reaching outside the database happens afterwards, between
+//! transactions, in `scheduler::tick`.
 
 use super::ids::stable_id;
-use super::manager::{self, Ctx, Mechanism, NewTask, NoDecider};
+use super::decider::PolicyDecider;
+use super::manager::{self, Ctx, Mechanism, NewTask};
 use super::outbox::{ActionRow, Applied, ExecError, Executor};
 use crate::events::DurableEvent;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -33,6 +33,8 @@ impl Executor for BuiltinExecutor {
         match action.kind.as_str() {
             "StartHeldTask" => start_held(tx, action, now, feed),
             "CreateRoutedTask" => create_routed(tx, action, now, feed),
+            "Wake" => super::dispatch::WakeExecutor.apply(tx, action, now, feed),
+            "Escalate" => super::escalation::EscalateExecutor.apply(tx, action, now, feed),
             other => Err(ExecError::Permanent(format!("no executor for {other} in this build"))),
         }
     }
@@ -48,9 +50,9 @@ fn start_held(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut Vec
         )
         .map_err(db)?;
     if changed > 0 {
-        let decider = NoDecider;
+        let decider = PolicyDecider;
         let mut ctx = Ctx::new(now, &decider);
-        manager::record_event(
+        let event = manager::record_event(
             tx,
             &mut ctx,
             &action.task_id,
@@ -61,6 +63,9 @@ fn start_held(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut Vec
             &manager::Remote::default(),
         )
         .map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+        if let Some(event) = event {
+            manager::after_event(tx, &mut ctx, &event).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+        }
         feed.extend(ctx.feed);
     }
     Ok(Applied { result_ref: Some(action.task_id.clone()) })
@@ -100,7 +105,7 @@ fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut 
     new.policy_ref = source.policy_ref.clone();
     new.deadline_at_ms = source.deadline_at_ms;
     new.hold_reason = text(&action.target, "holdReason");
-    let decider = NoDecider;
+    let decider = PolicyDecider;
     let mut ctx = Ctx::new(now, &decider);
     let created = manager::create_task(tx, &mut ctx, new).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
     feed.extend(ctx.feed);

@@ -22,7 +22,7 @@ Status: revision 2 (review of `53cddc64`).
 
 | Phase | Scope | Exit criteria beyond the plan's |
 |---|---|---|
-| 1 Internal foundation | tables, Task Manager, transition table, `LocalEndpoint`, dedup, restart restore, **durable action outbox, wait conditions, mechanism column, policy document types and validator, identity columns reserved** | baseline recorded; **T1, T2, T3, T6 pass at storage level with fake executors**; idle RSS within limit; existing tests green |
+| 1 Internal foundation | tables, Task Manager, transition table, `LocalEndpoint`, dedup, restart restore, durable action outbox, wait conditions, mechanism column, policy validator and resolver, **policy decider, Wake and Escalate executors, dispatch boundary and recovery semantics, local agent resolution, rejection of unsupported policy** (doc 11); **HTTP, groups, dependencies and T7 deferred (review 3)** | see "Phase 1 exit criteria" below |
 | 2a Shadow | thin plugin client, `report_task`/`get_task`/`cancel_task`, policy publication, `shadow` mechanism | recorded wake counts comparable to legacy |
 | 2b Managed | Scheduler v0, explicit completion, inbox link, compatibility adapters, stalled-task rule, double-notice guard, hand-off | plan's list + parity gate (doc 07) + **T4, T5, T10 pass** |
 | 3 Scheduler and policy | groups with sealing, dependencies, sync, routing and ownership, budgets, escalation | plan's list + **T7, T8, T9** + mixed-style test |
@@ -65,6 +65,29 @@ ids is a small function or an existing hasher, to be confirmed).
 11. **Docs**: `core/README.md` and `core/docs/a2a.md` for the module.
 
 Out of Phase 1: scheduler policy logic beyond a trivial `decide`, any plugin change, any remote transport.
+
+## Phase 1 exit criteria (revised after review 3)
+
+1. Baseline recorded and compared after the Wake and Escalate paths; idle RSS within +10 %, start within +100 ms.
+2. Existing Core tests green (unit and `contract.rs`); clippy recorded as not run until the toolchain has it.
+3. Core-only end-to-end tests with a fake runtime and sink: ten progress events wake nobody, one completion wakes the
+   requester once, duplicate events make no duplicate wake, pending wakes survive a restart, satisfied waits resume
+   the agent, overlapping reasons merge while pending.
+4. Dispatch boundary: run creation, attempt, confirmed start, unknown outcome and completion are distinct states; a
+   crash at each point is tested; nothing is retried that may have run.
+5. Escalation after exhausted stall recovery, exhausted action retries, expired waits and unrecoverable failure; a
+   sink that never accepts ends `undeliverable` without a loop.
+6. Local agent resolution (identity, role, runtime, endpoint, delegation and messaging permissions) on existing
+   tables only.
+7. Unsupported policy features are rejected by name at publish.
+8. T1, T2, T3, T6 with crash injection; T8 at unit level; R2-01 to R2-05 tests.
+9. No worker, no HTTP route and no plugin change: Core behaves as before until Phase 2 drives `tick`.
+
+Phase 2 (revised): HTTP surface for the internal shape; a task on the existing runtime that calls `tick`; the real
+`AgentRuntime` over provider sessions with `runs`/`run_snapshots` and the F1 mapping; the inbox as the
+`EscalationSink`; plugin role-note publication (`PUT /roles/{id}/policy`); `legacy_notices` and hand-off with
+fencing; `report_task`, `get_task`, `cancel_task` and the shadow harness; then moving spawn policy and parent
+notification out of the plugin.
 
 ## Phase 0 Exit Criteria status
 

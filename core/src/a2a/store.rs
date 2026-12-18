@@ -165,5 +165,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             BEGIN
                 SELECT RAISE(ABORT, 'policy_snapshots are immutable');
             END;",
-    )
+    )?;
+    super::dispatch::initialize(tx)?;
+    super::escalation::initialize(tx)
 }

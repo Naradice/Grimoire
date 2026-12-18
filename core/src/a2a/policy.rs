@@ -229,6 +229,42 @@ pub(crate) fn parse(document: &Value) -> Result<Parsed, Vec<String>> {
     if errors.is_empty() { Ok(Parsed { document: parsed, warnings }) } else { Err(errors) }
 }
 
+/// Policy features a document may state and Core does not act on yet. Accepting them silently
+/// would let a role believe it was constrained or configured when nothing happens, so `publish`
+/// rejects them by name, with the phase that will implement them (P1-05).
+pub(crate) fn unsupported(document: &PolicyDocument) -> Vec<String> {
+    const ENFORCED_LIMITS: [&str; 3] = ["max_stall_resumes", "max_recovery_total", "root_budget"];
+    let mut problems = Vec::new();
+    for name in document.limits.keys() {
+        if !ENFORCED_LIMITS.contains(&name.as_str()) {
+            let phase = match name.as_str() {
+                "max_parallel_tasks" | "task_deadline_ms" | "max_wait_ms" => "Phase 2",
+                _ => "Phase 2, with spawn policy moving into Core",
+            };
+            problems.push(format!("{name} is not enforced by this Core yet ({phase})"));
+        }
+    }
+    for (key, value) in &document.defaults {
+        let supported = match key.as_str() {
+            "notification.completed" | "notification.failed" | "notification.input_required"
+            | "notification.canceled" | "notification.thread_closed" => value
+                .as_str()
+                .is_some_and(|v| matches!(v, "notify:requester" | "notify:workflow_owner" | "none" | "escalate")),
+            "escalation.on_failed" => value.as_str().is_some_and(|v| matches!(v, "person" | "none")),
+            "synchronization.default" => value.as_str() == Some("immediate"),
+            "human_wait" => value.as_str() == Some("bounded"),
+            "routing.on_complete" => value.get("assigneeAgent").and_then(Value::as_str).is_some(),
+            key if key.starts_with("wake.") => key != "wake.debounce_ms",
+            _ => false,
+        };
+        if !supported {
+            let phase = if key.starts_with("synchronization") || key.starts_with("routing") { "Phase 3, with task groups" } else { "a later phase" };
+            problems.push(format!("{key} = {value} is not supported by this Core yet ({phase})"));
+        }
+    }
+    problems
+}
+
 /// The layers, least to most specific, as docs/a2a/06 section 2 names them.
 pub(crate) struct Layer {
     pub name: &'static str,
@@ -380,6 +416,10 @@ pub(crate) fn publish(
         }
     }
     let parsed = parse(document).map_err(PublishError::Invalid)?;
+    let unsupported = unsupported(&parsed.document);
+    if !unsupported.is_empty() {
+        return Err(PublishError::Invalid(unsupported));
+    }
     let next = version + 1;
     tx.execute("UPDATE roles SET version = ?2, updated_at_ms = ?3 WHERE id = ?1", params![role_id, next, now])?;
     tx.execute(

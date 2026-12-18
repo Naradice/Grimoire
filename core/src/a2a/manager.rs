@@ -256,7 +256,7 @@ pub(crate) fn record_event(
 
 /// After an event is stored: wait satisfaction, then the scheduler's decision,
 /// whose actions are enqueued in this same transaction.
-fn after_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &EventRow) -> Result<()> {
+pub(crate) fn after_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &EventRow) -> Result<()> {
     waits::on_event(tx, ctx, event)?;
     let task = read_task(tx, &event.task_id)?;
     let actions = ctx.decider.decide(tx, &task, event)?;

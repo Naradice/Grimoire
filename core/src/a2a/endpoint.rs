@@ -8,6 +8,7 @@ use super::manager::{
     A2aError, ApplyStatus, Ctx, Decider, NewTask, NoDecider, Remote, StatusOutcome, TaskFilter, TaskPage,
 };
 use super::model::{Message, Task, TaskState};
+use super::resolver::{self, ResolvedAgent};
 use super::{manager, waits};
 use crate::events::DurableEvent;
 use crate::runs::Runs;
@@ -39,6 +40,8 @@ pub(crate) trait AgentEndpoint {
     fn list_tasks(&self, filter: &TaskFilter) -> Result<TaskPage, A2aError>;
     fn cancel_task(&self, task_id: &str, source: &str) -> Result<Task, A2aError>;
     fn subscribe(&self) -> broadcast::Receiver<DurableEvent>;
+    /// Who an agent is and where it runs; `None` for an agent this endpoint does not know.
+    fn resolve_agent(&self, agent_id: &str) -> Result<Option<ResolvedAgent>, A2aError>;
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -68,6 +71,22 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             let mut ctx = Ctx::new((self.clock)(), self.decider);
             let id = match (request.task_id, request.new_task) {
                 (Some(id), _) => {
+                    // A registered agent may message only whom its policy allows; the default is
+                    // the other party of the task. Other sources are not agents (Phase 2
+                    // authenticates the caller) and are not checked here.
+                    let task = manager::read_task(tx, &id)?;
+                    if resolver::resolve_agent(tx, &request.source)?.is_some() {
+                        let other = if task.requester_agent.as_deref() == Some(request.source.as_str()) {
+                            task.assignee_agent.as_deref()
+                        } else {
+                            task.requester_agent.as_deref()
+                        };
+                        if let Some(other) = other {
+                            if !resolver::can_message(tx, &request.source, other, Some(&task))? {
+                                return Err(A2aError::Invalid("communication is not permitted by policy"));
+                            }
+                        }
+                    }
                     manager::send_message(tx, &mut ctx, &id, request.message, &request.source, &request.remote)?;
                     id
                 }
@@ -127,6 +146,10 @@ impl AgentEndpoint for LocalEndpoint<'_> {
 
     fn subscribe(&self) -> broadcast::Receiver<DurableEvent> {
         self.runs.subscribe()
+    }
+
+    fn resolve_agent(&self, agent_id: &str) -> Result<Option<ResolvedAgent>, A2aError> {
+        self.runs.with_transaction(|tx| Ok((resolver::resolve_agent(tx, agent_id)?, Vec::new())))
     }
 }
 

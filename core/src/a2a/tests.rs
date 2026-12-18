@@ -19,14 +19,14 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-const T0: i64 = 1_000_000;
+pub(super) const T0: i64 = 1_000_000;
 
-struct Db {
-    path: PathBuf,
+pub(super) struct Db {
+    pub(super) path: PathBuf,
 }
 
 impl Db {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("grimoire-a2a-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -34,7 +34,7 @@ impl Db {
     }
 
     /// Opening is also what a restart is.
-    fn open(&self) -> Runs {
+    pub(super) fn open(&self) -> Runs {
         Runs::open(&self.path, 1024).unwrap()
     }
 }
@@ -47,7 +47,7 @@ impl Drop for Db {
     }
 }
 
-fn run<T>(
+pub(super) fn run<T>(
     runs: &Runs,
     now: i64,
     decider: &dyn Decider,
@@ -60,15 +60,15 @@ fn run<T>(
     })
 }
 
-fn sql<T>(runs: &Runs, change: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> T {
+pub(super) fn sql<T>(runs: &Runs, change: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> T {
     runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((change(tx)?, Vec::<DurableEvent>::new()))).unwrap()
 }
 
-fn thread(runs: &Runs, id: &str) {
+pub(super) fn thread(runs: &Runs, id: &str) {
     sql(runs, |tx| tx.execute("INSERT OR IGNORE INTO threads (id) VALUES (?1)", [id]));
 }
 
-fn message(id: &str, intent: &str) -> Message {
+pub(super) fn message(id: &str, intent: &str) -> Message {
     Message {
         message_id: id.to_owned(),
         context_id: None,
@@ -81,7 +81,7 @@ fn message(id: &str, intent: &str) -> Message {
     }
 }
 
-fn new_task(mechanism: Mechanism, thread_id: Option<&str>) -> NewTask {
+pub(super) fn new_task(mechanism: Mechanism, thread_id: Option<&str>) -> NewTask {
     let mut new = NewTask::new(mechanism);
     new.requester_agent = Some("pm".into());
     new.assignee_agent = Some("dev".into());
@@ -89,14 +89,14 @@ fn new_task(mechanism: Mechanism, thread_id: Option<&str>) -> NewTask {
     new
 }
 
-fn make(runs: &Runs, mechanism: Mechanism, thread_id: Option<&str>) -> TaskRow {
+pub(super) fn make(runs: &Runs, mechanism: Mechanism, thread_id: Option<&str>) -> TaskRow {
     if let Some(id) = thread_id {
         thread(runs, id);
     }
     run(runs, T0, &NoDecider, |tx, ctx| manager::create_task(tx, ctx, new_task(mechanism, thread_id))).unwrap()
 }
 
-fn status(runs: &Runs, now: i64, id: &str, to: TaskState) -> StatusOutcome {
+pub(super) fn status(runs: &Runs, now: i64, id: &str, to: TaskState) -> StatusOutcome {
     run(runs, now, &NoDecider, |tx, ctx| {
         manager::apply_status(
             tx,
@@ -107,15 +107,15 @@ fn status(runs: &Runs, now: i64, id: &str, to: TaskState) -> StatusOutcome {
     .unwrap()
 }
 
-fn row(runs: &Runs, id: &str) -> TaskRow {
+pub(super) fn row(runs: &Runs, id: &str) -> TaskRow {
     sql(runs, |tx| Ok(manager::read_task(tx, id).unwrap()))
 }
 
-fn actions(runs: &Runs, id: &str) -> Vec<ActionRow> {
+pub(super) fn actions(runs: &Runs, id: &str) -> Vec<ActionRow> {
     sql(runs, |tx| outbox::actions_for_task(tx, id))
 }
 
-fn events(runs: &Runs, id: &str, kind: &str) -> i64 {
+pub(super) fn events(runs: &Runs, id: &str, kind: &str) -> i64 {
     sql(runs, |tx| {
         tx.query_row("SELECT COUNT(*) FROM task_events WHERE task_id = ?1 AND kind = ?2", [id, kind], |r| r.get(0))
     })
@@ -157,24 +157,24 @@ impl Executor for Recording {
     }
 }
 
-fn effects(runs: &Runs) -> i64 {
+pub(super) fn effects(runs: &Runs) -> i64 {
     sql(runs, |tx| {
         tx.execute("CREATE TABLE IF NOT EXISTS test_effects (effect TEXT, task_id TEXT, purpose TEXT)", [])?;
         tx.query_row("SELECT COUNT(*) FROM test_effects", [], |r| r.get(0))
     })
 }
 
-fn wake(task: &str, purpose: ActionPurpose, trigger: &str) -> NewAction {
+pub(super) fn wake(task: &str, purpose: ActionPurpose, trigger: &str) -> NewAction {
     let mut action = NewAction::new(ActionKind::Wake, purpose, task);
     action.trigger_event_id = trigger.to_owned();
     action
 }
 
-fn claim(runs: &Runs, now: i64, lease: i64) -> Option<outbox::Claimed> {
+pub(super) fn claim(runs: &Runs, now: i64, lease: i64) -> Option<outbox::Claimed> {
     sql(runs, |tx| outbox::claim_next(tx, now, lease))
 }
 
-fn execute(runs: &Runs, now: i64, claimed: &outbox::Claimed, executor: &dyn Executor) -> Finish {
+pub(super) fn execute(runs: &Runs, now: i64, claimed: &outbox::Claimed, executor: &dyn Executor) -> Finish {
     sql(runs, |tx| {
         let mut feed = Vec::new();
         outbox::execute_claimed(tx, now, claimed, executor, &mut feed)
@@ -930,28 +930,59 @@ fn a_wake_whose_run_was_failed_at_restart_is_made_pending_again_within_its_budge
     }
     assert_eq!(execute(&runs, T0, &claimed, &MakesRun), Finish::Done);
     // Core restarts: the queued run is marked failed, never dispatched (runs.rs).
-    sql(&runs, |tx| {
-        tx.execute("UPDATE runs SET status = 'failed', error_message = 'core_restarted_before_completion'", [])
-    });
+    // What `reconcile_orphan_provider_runs` writes: the run failed, and the event keeps the status it had.
+    let orphan = |previous: &str| {
+        sql(&runs, |tx| {
+            tx.execute("UPDATE runs SET status = 'failed', error_message = 'core_restarted_before_completion'", [])?;
+            crate::events::append(
+                tx,
+                "run_failed",
+                "th-run",
+                "run-x",
+                json!({ "previousStatus": previous, "failureKind": "core_restarted_before_completion" }),
+            )?;
+            Ok(())
+        })
+    };
+    // Only queued: the provider was never reached, so the wake is made again.
+    orphan("queued");
     assert_eq!(sql(&runs, |tx| outbox::requeue_wakes_of_failed_runs(tx, T0 + 1)), 1);
     let again = &actions(&runs, &task.task_id)[0];
     assert_eq!((again.status.as_str(), again.result_ref.clone()), ("pending", None));
     // A run that really ran is left alone.
     sql(&runs, |tx| tx.execute("UPDATE runs SET status = 'completed', error_message = NULL", []));
     assert_eq!(sql(&runs, |tx| outbox::requeue_wakes_of_failed_runs(tx, T0 + 2)), 0);
+
+    // A run that was `running` may have acted: never retried, and a person is told.
+    let db2 = Db::new("failed-run-running");
+    let runs2 = db2.open();
+    let task2 = make(&runs2, Mechanism::Managed, None);
+    thread(&runs2, "th-run");
+    sql(&runs2, |tx| outbox::enqueue(tx, T0, &wake(&task2.task_id, ActionPurpose::CompletionNotice, "e1")));
+    let claimed = claim(&runs2, T0, 60_000).unwrap();
+    assert_eq!(execute(&runs2, T0, &claimed, &MakesRun), Finish::Done);
+    sql(&runs2, |tx| {
+        tx.execute("UPDATE runs SET status = 'failed', error_message = 'core_restarted_before_completion'", [])?;
+        crate::events::append(tx, "run_failed", "th-run", "run-x", json!({ "previousStatus": "running" }))?;
+        Ok(())
+    });
+    assert_eq!(sql(&runs2, |tx| outbox::requeue_wakes_of_failed_runs(tx, T0 + 1)), 1);
+    let all = actions(&runs2, &task2.task_id);
+    assert_eq!(all.iter().find(|a| a.kind == "Wake").unwrap().status, "unknown");
+    assert_eq!(all.iter().filter(|a| a.kind == "Escalate").count(), 1);
 }
 
 // ---- R2-03: bounded recovery ---------------------------------------------------------
 
-fn limits() -> RecoveryLimits {
+pub(super) fn limits() -> RecoveryLimits {
     RecoveryLimits { max_consecutive: 2, max_total: 4, root_budget: Some(100), backoff_ms: vec![10, 20] }
 }
 
-fn turn_end(runs: &Runs, now: i64, id: &str) -> Recovery {
+pub(super) fn turn_end(runs: &Runs, now: i64, id: &str) -> Recovery {
     run(runs, now, &NoDecider, |tx, ctx| manager::turn_ended(tx, ctx, id, &limits())).unwrap()
 }
 
-fn report_working(runs: &Runs, now: i64, id: &str) {
+pub(super) fn report_working(runs: &Runs, now: i64, id: &str) {
     // "Still working": a report with no change of state.
     status(runs, now, id, TaskState::Working);
 }
@@ -1115,11 +1146,11 @@ fn a_timer_renewed_every_turn_is_charged_as_recovery_and_cannot_keep_a_task_aliv
 
 // ---- Waits ---------------------------------------------------------------------------
 
-fn register(runs: &Runs, now: i64, request: RegisterWait) -> Result<String, A2aError> {
+pub(super) fn register(runs: &Runs, now: i64, request: RegisterWait) -> Result<String, A2aError> {
     run(runs, now, &NoDecider, |tx, ctx| waits::register(tx, ctx, request, WaitCaps::default()))
 }
 
-fn timer(task: &str, deadline: i64, on: OnDeadline) -> RegisterWait {
+pub(super) fn timer(task: &str, deadline: i64, on: OnDeadline) -> RegisterWait {
     RegisterWait {
         task_id: task.into(),
         kind: WaitKind::Timer,
@@ -1252,11 +1283,11 @@ fn t6_waits_survive_a_restart_and_are_re_evaluated_against_what_happened_while_d
 
 // ---- Policy (T8 at unit level) --------------------------------------------------------
 
-fn doc(value: Value) -> PolicyDocument {
+pub(super) fn doc(value: Value) -> PolicyDocument {
     policy::parse(&value).unwrap().document
 }
 
-fn layer(name: &'static str, value: Value) -> Layer {
+pub(super) fn layer(name: &'static str, value: Value) -> Layer {
     Layer { name, document: Some(doc(value)) }
 }
 
@@ -1349,7 +1380,7 @@ fn defaults_are_taken_key_by_key_from_the_most_specific_layer() {
     assert_eq!(resolved.defaults["wake.progress"], "no_wake");
 }
 
-fn role(runs: &Runs, id: &str) {
+pub(super) fn role(runs: &Runs, id: &str) {
     sql(runs, |tx| {
         tx.execute("INSERT INTO roles (id, name, version, updated_at_ms) VALUES (?1, ?1, 1, 0)", [id])
     });
@@ -1363,17 +1394,17 @@ fn publishing_a_policy_is_versioned_idempotent_immutable_and_fails_closed() {
     let publish = |value: Value, hash: &str, now: i64| {
         sql(&runs, |tx| Ok(policy::publish(tx, "developer", &value, hash, Some("Roles/Developer.md"), now)))
     };
-    let v1 = publish(json!({ "execution": { "max_retries": 3 } }), "h1", T0).unwrap();
+    let v1 = publish(json!({ "execution": { "max_stall_resumes": 3 } }), "h1", T0).unwrap();
     assert_eq!((v1.role_version, v1.changed), (2, true));
     // The same note again is not a new version.
-    let same = publish(json!({ "execution": { "max_retries": 3 } }), "h1", T0 + 1).unwrap();
+    let same = publish(json!({ "execution": { "max_stall_resumes": 3 } }), "h1", T0 + 1).unwrap();
     assert_eq!((same.role_version, same.changed), (2, false));
     // An invalid edit is rejected whole and the accepted version stays in force.
-    let invalid = publish(json!({ "execution": { "max_retries": -5 } }), "h2", T0 + 2);
+    let invalid = publish(json!({ "execution": { "max_stall_resumes": -5 } }), "h2", T0 + 2);
     assert!(matches!(invalid, Err(policy::PublishError::Invalid(_))));
     let (version, current) = sql(&runs, |tx| policy::current(tx, "developer")).unwrap();
-    assert_eq!((version, current.limits["max_retries"]), (2, 3));
-    let v2 = publish(json!({ "execution": { "max_retries": 1 } }), "h3", T0 + 3).unwrap();
+    assert_eq!((version, current.limits["max_stall_resumes"]), (2, 3));
+    let v2 = publish(json!({ "execution": { "max_stall_resumes": 1 } }), "h3", T0 + 3).unwrap();
     assert_eq!(v2.role_version, 3);
     assert_eq!(sql(&runs, |tx| tx.query_row("SELECT version FROM roles WHERE id = 'developer'", [], |r| r.get::<_, i64>(0))), 3);
     // Snapshots cannot be rewritten or removed.

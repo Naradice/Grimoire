@@ -109,3 +109,20 @@ the full local gate of AGENTS.md before pushing.
 
 A, B, E, G, H, I and T1-T10 are written in Phase 1 (storage-level) and extended to the scheduler in Phases 2-3;
 C, D in Phase 3; F in Phase 4.
+
+## Phase 1 test inventory (added after review 3)
+
+Core-only: no Obsidian, no provider, no network, no HTTP. `core/src/a2a/tests.rs` (storage, state, outbox,
+waits, policy, R2-01 to R2-05, T1, T2, T3, T6, T8) and `core/src/a2a/tests_phase1.rs` (below). The fakes are
+`FakeRuntime` (keeps its own state outside the database, scripted failures: unavailable, reject, lost call,
+started-then-lost, blind `inspect`) and `FakeSink` (idempotent by id, modes accept / transient / permanent).
+
+| Area | Tests |
+|---|---|
+| P1-01 Wake end to end | ten progress events, zero parent wakes, one completion one wake; completion reported in three forms; question twice; overlapping reasons while pending and not into a running wake; merged wake keeps a notice alive; pending wakes across two restarts; satisfied wait resumes the agent; held task and release; routing once |
+| P1-03 dispatch | crash before attempt; crash after attempt record, before call (grace, `NotFound`, retry); crash after provider start, before record (adopt, no second start, completion); runtime lost a confirmed run; indeterminate start (lost / sent); blind runtime; unavailable with backoff and exhaustion; rejected; obsolete versus surviving wakes; fencing; unregistered agent |
+| P1-02 escalation | exhausted stall recovery; exhausted action retries; expired wait; failure with / without requester or request; undeliverable sink (permanent and transient) with no loop; crash while delivering; unsupported destination |
+| P1-04 resolution | role, runtime, endpoint, profile precedence; delegation closed by default; messaging default, allow-list, deny; endpoint enforcement; recovery limits lowered not raised |
+| P1-05 boundaries | twelve unsupported policy documents rejected by name and whole; supported document accepted; no hold or routed task is made implicitly; no group, dependency or legacy-notice table; module inert until `tick` |
+
+Active-path timing (`active_path_timing`, ignored by default) and the baseline script are the performance record.

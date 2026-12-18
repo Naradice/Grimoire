@@ -1,0 +1,122 @@
+//! Local agent resolution (P1-04): from a logical agent id to everything a wake or a message
+//! needs, using the registries Core already has. Nothing here adds a table.
+//!
+//! agent id -> `agents` (name, project, status)
+//!          -> `roles` (id, version) -> latest `policy_snapshots` document
+//!          -> `profiles` (provider id = the runtime) -> local endpoint
+//!
+//! The endpoint of every agent in Phase 1 is `Local`; a remote endpoint is Phase 4 and will need
+//! its own registry fields then, not before.
+
+use super::manager::TaskRow;
+use super::policy::{self, Layer, Resolved};
+use rusqlite::{OptionalExtension, Transaction};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndpointKind {
+    Local,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedAgent {
+    pub agent_id: String,
+    pub name: String,
+    pub project_id: String,
+    pub status: String,
+    pub endpoint: EndpointKind,
+    pub role_id: Option<String>,
+    pub role_version: Option<i64>,
+    pub profile_id: Option<String>,
+    /// The runtime that runs this agent.
+    pub provider_id: Option<String>,
+}
+
+pub(crate) fn resolve_agent(tx: &Transaction<'_>, agent_id: &str) -> rusqlite::Result<Option<ResolvedAgent>> {
+    tx.query_row(
+        "SELECT a.id, a.name, a.project_id, a.status, a.role_id, r.version, a.profile_id,
+                COALESCE(p.provider_id, rp.provider_id)
+           FROM agents a
+           LEFT JOIN roles r ON r.id = a.role_id
+           LEFT JOIN profiles p ON p.id = a.profile_id
+           LEFT JOIN profiles rp ON rp.id = r.default_profile_id
+          WHERE a.id = ?1",
+        [agent_id],
+        |r| {
+            Ok(ResolvedAgent {
+                agent_id: r.get(0)?,
+                name: r.get(1)?,
+                project_id: r.get(2)?,
+                status: r.get(3)?,
+                endpoint: EndpointKind::Local,
+                role_id: r.get(4)?,
+                role_version: r.get(5)?,
+                profile_id: r.get(6)?,
+                provider_id: r.get(7)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The policy layers that bind an agent, least to most specific: Core's own constraints, then
+/// the agent's role. (The project and task layers have no storage yet; see doc 11.)
+pub(crate) fn policy_for(tx: &Transaction<'_>, agent_id: Option<&str>) -> rusqlite::Result<Resolved> {
+    let mut layers = vec![policy::core_security_layer()];
+    if let Some(agent) = agent_id.map(|id| resolve_agent(tx, id)).transpose()?.flatten() {
+        if let Some(role) = agent.role_id.as_deref() {
+            if let Some((_, document)) = policy::current(tx, role)? {
+                layers.push(Layer { name: "role", document: Some(document) });
+            }
+        }
+    }
+    Ok(policy::resolve(&layers))
+}
+
+/// May `from` start work with an agent of `to_role`? Closed by default.
+pub(crate) fn can_delegate(tx: &Transaction<'_>, from_agent: &str, to_role: &str) -> rusqlite::Result<bool> {
+    Ok(policy_for(tx, Some(from_agent))?.may_delegate_to(to_role))
+}
+
+/// May `from` message `to`? A deny wins; an allow-list is exclusive; with no list the default is
+/// the task's own parties, requester and assignee, and nobody else.
+pub(crate) fn can_message(
+    tx: &Transaction<'_>,
+    from_agent: &str,
+    to_agent: &str,
+    task: Option<&TaskRow>,
+) -> rusqlite::Result<bool> {
+    let policy = policy_for(tx, Some(from_agent))?;
+    let target_role = resolve_agent(tx, to_agent)?.and_then(|a| a.role_id);
+    let names: Vec<&str> = [Some(to_agent), target_role.as_deref()].into_iter().flatten().collect();
+    if names.iter().any(|name| policy.denied_targets.contains(*name)) {
+        return Ok(false);
+    }
+    if let Some(allowed) = &policy.allowed_targets {
+        return Ok(names.iter().any(|name| allowed.contains(*name)));
+    }
+    Ok(task.is_some_and(|task| {
+        let parties = [task.requester_agent.as_deref(), task.assignee_agent.as_deref()];
+        parties.contains(&Some(from_agent)) && parties.contains(&Some(to_agent))
+    }))
+}
+
+/// The recovery limits that bind a task's assignee: the defaults, lowered (never raised) by the
+/// role's `max_stall_resumes`, `max_recovery_total` and `root_budget`. These three are the only
+/// `execution` limits a role may state in this build (`policy::unsupported`).
+pub(crate) fn recovery_limits_for(
+    tx: &Transaction<'_>,
+    assignee: Option<&str>,
+) -> rusqlite::Result<super::manager::RecoveryLimits> {
+    let policy = policy_for(tx, assignee)?;
+    let mut limits = super::manager::RecoveryLimits::default();
+    if let Some(n) = policy.limit("max_stall_resumes") {
+        limits.max_consecutive = limits.max_consecutive.min(n);
+    }
+    if let Some(n) = policy.limit("max_recovery_total") {
+        limits.max_total = limits.max_total.min(n);
+    }
+    if let Some(n) = policy.limit("root_budget") {
+        limits.root_budget = Some(limits.root_budget.map_or(n, |current| current.min(n)));
+    }
+    Ok(limits)
+}

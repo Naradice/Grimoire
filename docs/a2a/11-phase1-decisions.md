@@ -132,17 +132,119 @@ are the only ways to end or move one. Tests: `a_thread_serves_tasks_one_after_an
 `the_database_itself_refuses_two_working_tasks_on_one_thread`,
 `closing_a_thread_leaves_the_task_alive_and_unserved_and_only_cancel_ends_it`.
 
-## 9. Scope decisions and deviations (stated, not hidden)
+## 9. Wake, dispatch and recovery (review 3, P1-01 and P1-03)
 
-* **Deferred, with invariants kept in docs:** task groups and dependencies (and test T7, group
-  sealing) move to Phase 3; the `legacy_notices` table to Phase 2.
-* **No HTTP surface in Phase 1.** The roadmap listed `POST /tasks` etc. gated by `GRIMOIRE_CORE_A2A`.
-  The module is an in-process library (`AgentEndpoint` / `LocalEndpoint`) exercised by tests, with
-  startup recovery wired in. The HTTP layer is the first Phase 2 step because nothing calls it until
-  the plugin does; adding routes now would only add attack surface. This is a deviation from
-  document 09 and is for the reviewer to accept or reverse.
-* **No executor for Wake or Escalate yet.** Only `StartHeldTask` and `CreateRoutedTask` have
-  executors; the others refuse with a permanent error in this build. No worker loop is started, so
-  Core's behaviour with Phase 1 is unchanged: no task rows exist unless something creates them.
-* The agent registry `kind` / `card_json` columns are not added; they have no reader until Phase 2.
-* `cargo clippy` is not installed in the toolchain used here; the lint gate was not run.
+### 9.1 The path
+
+```
+task event --(manager, one transaction)--> task_events row
+           --(PolicyDecider)-------------> scheduler_actions row   (same transaction)
+           --(scheduler::tick, claim+effect in one transaction)--> wake_dispatches row `created`
+           --(tick: attempt committed, then AgentRuntime::start, then outcome committed)--> `started`
+           --(runtime report or inspect)--> `completed`
+```
+
+`PolicyDecider` implements the default wake table of doc 05 section 10 and reads the role policy
+(`notification.*`, `wake.<intent>`, `escalation.on_failed`, `routing.on_complete`). Whose policy speaks:
+`notification.*` and `escalation.*` belong to the task's requester, `routing.on_complete` to the assignee's
+role, `wake.<intent>` to the agent that would be woken. A new task or a released held task wakes its
+assignee; progress (status WORKING, artifact, `info` messages) wakes nobody unless the requester sets
+`wake.progress: wake`; a completion wakes the requester once; a failure wakes the requester and also tells a
+person when the failure was the system's (`stalled`, `recovery_budget`, `root_budget`, `deadline`,
+`wait_expired`), when nobody is left to hear of it, or when the requester's role says `person`.
+
+### 9.2 Aggregation of overlapping reasons
+
+Every `Wake` for one agent on one task is one effect (`wake:{task}:{agent}`), whatever the reason.
+While that wake is `pending`, a further reason joins it: the reason is appended to its `reasons` list and its
+validity becomes the longer-lived of the two (a merged wake that includes a completion notice survives the end
+of the task). Once the action is claimed or done it absorbs nothing: the agent may not have seen the new
+event, so a new wake is made. A wake for a different agent (the requester's notice versus the assignee's
+input) is a different effect and is never merged. The runtime receives the reason list, not raw history.
+
+### 9.3 Five separate facts (F1)
+
+| Step | Recorded as | What it proves | After a crash |
+|---|---|---|---|
+| Run creation | `wake_dispatches.status = created`, in the action's own transaction | nothing about a provider | dispatch as usual |
+| Dispatch attempt | `attempted`, committed **before** `AgentRuntime::start` | a call may or may not have happened | after a grace period ask the runtime by dispatch id: `NotFound` is authoritative and the dispatch goes back to `created` (safe retry, backoff, attempt budget); `Running` or `Finished` adopts the run; `Unknown` is treated as unknown |
+| Confirmed provider start | `started`, with the runtime's reference | the runtime said it started | looked up at most once a minute; never started again |
+| Unknown outcome | `unknown` | the runtime answered `Indeterminate` to `start`, cannot answer `inspect`, or lost a run it had confirmed | **never retried**; one `Escalate` (`dispatch_outcome_unknown`) |
+| Confirmed completion | `completed` with `outcome` ok or failed | the runtime said it ended | nothing |
+
+`start` is idempotent on the runtime side by the dispatch id (a stable hash of the action id); `inspect` is
+authoritative for "never seen". Exactly-once provider execution is not claimed and not needed: a provider that
+is asked twice by the same id is asked once. Failures that are certain are handled certainly:
+`Unavailable` retries with backoff within five attempts and then fails and escalates (`dispatch_exhausted`);
+`Rejected` fails at once and escalates (`dispatch_rejected`). A dispatch whose task ended before the attempt, when
+its wake was only for a running assignee, is `cancelled`; so is one whose mechanism epoch moved (fenced).
+
+The older path through the `runs` table (`requeue_wakes_of_failed_runs`) now reads the status the run had when
+`reconcile_orphan_provider_runs` failed it: `queued` goes back to pending; `running` (or missing history) becomes
+`unknown` and escalates. Phase 2 maps a dispatch to a run row with this rule.
+
+### 9.4 Batching and cost
+
+`tick` runs a batch of claims and effects in one transaction (every executor only writes to the database), records
+a batch of attempts in one commit, calls the runtime between commits, and records the answers in one. Measured on
+this machine (doc 11 section 12) the drain cost fell from about 35 ms to about 1.5 ms per wake; ingest cost is the
+disk's fsync, the same as any other Core write.
+
+## 10. Escalation (P1-02)
+
+`Escalate` records an `escalations` row in its own transaction; `tick` then hands it to an `EscalationSink`
+(Phase 2: the human inbox; the sink must be idempotent by `escalation_id`). Delivery is at least once:
+`queued` to `delivering` (committed before the call) to `delivered`, with `delivering` returned to `queued` at
+start. Escalation is bounded in four ways: one escalation per (task, reason, source) for all time; a sink
+failure is retried six times with backoff and then the row is `undeliverable` and stays visible, with no
+further escalation; an `Escalate` action that itself fails does not escalate; `unknown` and `failed` actions
+and dispatches escalate once each. Verified after exhausted stall recovery, exhausted action retries, expired
+waits with `on_deadline: escalate`, and unrecoverable task failure.
+
+## 11. Local agent resolution and deferred boundaries (P1-04, P1-05)
+
+`resolver::resolve_agent` joins the existing `agents`, `roles` and `profiles`: logical id, role and its version,
+the runtime (`provider_id`, from the agent's own profile or else the role's default) and the `Local` endpoint.
+`LocalEndpoint::resolve_agent` exposes it. `can_delegate` is closed unless a role opens it and a deny wins;
+`can_message` defaults to the other party of the task, an allow-list is exclusive and a deny beats it, roles and
+agent ids both match; `LocalEndpoint::send_message` enforces it for registered senders (an unregistered source
+is not an agent; Phase 2 authenticates the caller). `recovery_limits_for` lowers the stall limits from the role.
+No registry column was added.
+
+Policy features that nothing acts on are **rejected at publish, by name**: `synchronization.default` other than
+`immediate`, `synchronization.priority_events`, `wake.debounce_ms`, `human_wait: no_expiry`, every `execution`
+limit except `max_stall_resumes`, `max_recovery_total` and `root_budget`, `delegation.max_delegation_depth`,
+`routing.*` other than `on_complete` with an `assigneeAgent`, and unknown notification, escalation and
+routing values. Unknown keys elsewhere are still kept with a warning.
+
+What works without groups and dependencies: `StartHeldTask` releases a task that was created with an explicit
+`hold_reason` (and wakes its assignee); nothing in policy creates a hold until Phase 3 adds dependencies.
+`CreateRoutedTask` makes one next-stage task when the assignee's role has `routing.on_complete`, at most once per
+source task and rule (unique index), inheriting context, root, workflow and owner, with depth + 1 and the
+workflow owner as requester. No fan-in, no `all`/`any` synchronization, no group table.
+
+## 12. Performance after the Wake and Escalate paths
+
+Same script and machine as section 2, release build with the executors and tables (first run excluded, 7 runs):
+see `baseline-2026-12.md`. The active path (`cargo test --release active_path -- --ignored --nocapture`, fake
+runtime and sink, 200 tasks, 7 events each, then drain): 11 ms per event (one fsync), 1.5 ms per drained wake,
+15 ms for an idle pass over 200 live runs, 1.5 MiB of database for 200 tasks.
+
+## 13. Scope decisions and deviations (stated, not hidden)
+
+* **Deferred, accepted by review 3:** HTTP surface and legacy notices (Phase 2); task groups, advanced
+  dependencies and T7 (Phase 3); remote Agent Card storage and remote registry fields (Phase 4); real provider
+  and plugin integration tests (Phase 2).
+* **No worker starts by itself.** `scheduler::tick` is a function. Nothing calls it in this build, so Core's
+  behaviour is unchanged until Phase 2 drives it from a task on the existing runtime. Opening the database
+  and `recover_at_startup` execute nothing.
+* `cargo clippy` is not installed in the toolchain used here (`rustup` reports the component missing); the lint
+  gate was not run and must be run when the toolchain has it.
+* **Contract suite flakiness at full parallelism.** `core/tests/contract.rs` passes 99/99 when run with
+  `--test-threads=4` (4 of 4 runs) and in isolation, but at the default thread count it failed one test in
+  about half of the runs this week, a different test each time (`a_turn_carries_stored_images...`,
+  `migration_import_is_idempotent...`, `parallel_acp_runs_isolate_pipes...`; each waits on a synthetic provider
+  process and none touches A2A). Two full runs on this branch's first commit passed 99/99. It was **not**
+  proven to pre-date this branch: a comparison build of `76562534` in a second worktree failed two
+  location-dependent tests every run, so it says nothing. Treat as a load-sensitive test-harness issue
+  to be confirmed on `next` with the same command before relying on the default-parallelism result.

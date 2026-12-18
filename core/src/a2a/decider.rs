@@ -1,0 +1,173 @@
+//! The policy decision: from one committed task event to the durable actions it asks for
+//! (ADR-010). Pure over the rows it reads; the manager writes the answer in the same
+//! transaction as the event.
+//!
+//! Defaults are the wake table of doc 05 section 10. Whose policy speaks:
+//! * `notification.*` and `escalation.*` belong to the task's *requester* (it is the one who wants
+//!   to hear), and `routing.on_complete` to the *assignee's* role (the stage that hands on);
+//! * `wake.<intent>` belongs to the agent that would be woken.
+
+use super::manager::{Decider, EventRow, TaskRow};
+use super::outbox::{ActionKind, ActionPurpose, NewAction};
+use super::policy::Resolved;
+use super::resolver::policy_for;
+use rusqlite::Transaction;
+use serde_json::{Value, json};
+
+/// Failure reasons that mean the agent never reported anything: nobody told the requester, so a
+/// person is told as well.
+const SYSTEM_FAILURES: [&str; 5] = ["stalled", "recovery_budget", "root_budget", "deadline", "wait_expired"];
+
+pub(crate) struct PolicyDecider;
+
+fn wake(task: &TaskRow, purpose: ActionPurpose, agent: &str) -> NewAction {
+    let mut action = NewAction::new(ActionKind::Wake, purpose, &task.task_id);
+    action.target = json!({ "agent": agent });
+    action
+}
+
+fn escalate(task: &TaskRow, reason: &str, detail: Value) -> NewAction {
+    let mut action = NewAction::new(ActionKind::Escalate, ActionPurpose::Escalation, &task.task_id);
+    action.effect_key = format!("escalate:{}:{reason}", task.task_id);
+    action.target = json!({ "to": "person", "reason": reason, "detail": detail });
+    action
+}
+
+/// What a `notification.*` value asks for.
+fn notify(task: &TaskRow, value: &str, purpose: ActionPurpose, reason: &str) -> Vec<NewAction> {
+    match value {
+        "none" => Vec::new(),
+        "escalate" => vec![escalate(task, reason, Value::Null)],
+        "notify:workflow_owner" => task
+            .workflow_owner
+            .as_deref()
+            .or(task.requester_agent.as_deref())
+            .map(|agent| vec![wake(task, purpose, agent)])
+            .unwrap_or_default(),
+        _ => task.requester_agent.as_deref().map(|agent| vec![wake(task, purpose, agent)]).unwrap_or_default(),
+    }
+}
+
+fn setting<'a>(policy: &'a Resolved, key: &str, default: &'a str) -> &'a str {
+    policy.defaults.get(key).and_then(Value::as_str).unwrap_or(default)
+}
+
+impl Decider for PolicyDecider {
+    fn decide(&self, tx: &Transaction<'_>, task: &TaskRow, event: &EventRow) -> rusqlite::Result<Vec<NewAction>> {
+        match event.kind.as_str() {
+            // A new task, or a held one released: the assignee is told there is work. Whatever
+            // else is decided for the same agent in the same transaction joins this wake.
+            "task_created" | "released" => Ok(match (task.assignee_agent.as_deref(), task.hold_reason.as_deref()) {
+                (Some(agent), None) if task.state == super::model::TaskState::Submitted => {
+                    vec![wake(task, ActionPurpose::AssigneeInput, agent)]
+                }
+                _ => Vec::new(),
+            }),
+            "status_update" => {
+                let to = event.payload.get("to").and_then(Value::as_str).unwrap_or_default();
+                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                match to {
+                    "TASK_STATE_COMPLETED" => {
+                        let mut actions = notify(
+                            task,
+                            setting(&requester, "notification.completed", "notify:requester"),
+                            ActionPurpose::CompletionNotice,
+                            "task_completed",
+                        );
+                        let assignee = policy_for(tx, task.assignee_agent.as_deref())?;
+                        if let Some(next) = assignee.defaults.get("routing.on_complete") {
+                            let mut route = NewAction::new(ActionKind::CreateRoutedTask, ActionPurpose::Routing, &task.task_id);
+                            route.effect_key = format!("route:{}:on_complete", task.task_id);
+                            route.target = json!({
+                                "ruleId": "on_complete",
+                                "assigneeAgent": next.get("assigneeAgent"),
+                            });
+                            actions.push(route);
+                        }
+                        Ok(actions)
+                    }
+                    "TASK_STATE_FAILED" | "TASK_STATE_REJECTED" => {
+                        let reason = event.payload.get("failureReason").and_then(Value::as_str).unwrap_or("failed");
+                        let mut actions = notify(
+                            task,
+                            setting(&requester, "notification.failed", "notify:requester"),
+                            ActionPurpose::FailureNotice,
+                            "task_failed",
+                        );
+                        let wanted = setting(&requester, "escalation.on_failed", "none") == "person"
+                            || SYSTEM_FAILURES.contains(&reason)
+                            || task.requester_agent.is_none();
+                        if wanted && !actions.iter().any(|a| a.kind == ActionKind::Escalate) {
+                            actions.push(escalate(task, "task_failed", json!({ "failureReason": reason })));
+                        }
+                        Ok(actions)
+                    }
+                    "TASK_STATE_INPUT_REQUIRED" => Ok(notify(
+                        task,
+                        setting(&requester, "notification.input_required", "notify:requester"),
+                        ActionPurpose::RequesterInput,
+                        "input_required",
+                    )),
+                    "TASK_STATE_AUTH_REQUIRED" => Ok(notify(
+                        task,
+                        setting(&requester, "notification.auth_required", "escalate"),
+                        ActionPurpose::RequesterInput,
+                        "auth_required",
+                    )),
+                    "TASK_STATE_CANCELED" if event.source.as_str() != task.requester_agent.as_deref().unwrap_or("") => Ok(notify(
+                        task,
+                        setting(&requester, "notification.canceled", "notify:requester"),
+                        ActionPurpose::FailureNotice,
+                        "task_canceled",
+                    )),
+                    // SUBMITTED and WORKING are progress: stored, shown, not woken, unless the
+                    // requester asked to be.
+                    "TASK_STATE_WORKING" if setting(&requester, "wake.progress", "no_wake") == "wake" => {
+                        Ok(task.requester_agent.as_deref().map(|a| wake(task, ActionPurpose::RequesterInput, a)).into_iter().collect())
+                    }
+                    _ => Ok(Vec::new()),
+                }
+            }
+            "artifact_update" => {
+                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                if setting(&requester, "wake.progress", "no_wake") == "wake" {
+                    return Ok(task.requester_agent.as_deref().map(|a| wake(task, ActionPurpose::RequesterInput, a)).into_iter().collect());
+                }
+                Ok(Vec::new())
+            }
+            "serving_thread_closed" => {
+                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                Ok(notify(
+                    task,
+                    setting(&requester, "notification.thread_closed", "notify:requester"),
+                    ActionPurpose::RequesterInput,
+                    "thread_closed",
+                ))
+            }
+            "message" => {
+                let intent = event.payload.get("intent").and_then(Value::as_str).unwrap_or("info");
+                // The other party of the task. A message between two agents outside it never
+                // reaches this event: the endpoint refuses it.
+                let (recipient, purpose) = if task.assignee_agent.as_deref() == Some(event.source.as_str()) {
+                    (task.requester_agent.as_deref(), ActionPurpose::RequesterInput)
+                } else {
+                    (task.assignee_agent.as_deref(), ActionPurpose::AssigneeInput)
+                };
+                let Some(recipient) = recipient else { return Ok(Vec::new()) };
+                if recipient == event.source {
+                    return Ok(Vec::new());
+                }
+                let default = match intent {
+                    "question" | "revision_request" => "wake",
+                    _ => "no_wake",
+                };
+                let policy = policy_for(tx, Some(recipient))?;
+                if setting(&policy, &format!("wake.{intent}"), default) == "wake" {
+                    return Ok(vec![wake(task, purpose, recipient)]);
+                }
+                Ok(Vec::new())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}

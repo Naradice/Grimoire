@@ -51,6 +51,9 @@ impl ActionKind {
 pub(crate) enum ActionPurpose {
     /// A message or answer for the assignee.
     AssigneeInput,
+    /// Something the assignee reported that the requester has to act on: an open question,
+    /// a request for input, a closed serving thread.
+    RequesterInput,
     StallResume,
     WaitSatisfied,
     WaitExpired,
@@ -73,6 +76,7 @@ impl ActionPurpose {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::AssigneeInput => "assignee_input",
+            Self::RequesterInput => "requester_input",
             Self::StallResume => "stall_resume",
             Self::WaitSatisfied => "wait_satisfied",
             Self::WaitExpired => "wait_expired",
@@ -88,6 +92,7 @@ impl ActionPurpose {
     pub(crate) fn validity(self) -> Validity {
         match self {
             Self::AssigneeInput
+            | Self::RequesterInput
             | Self::StallResume
             | Self::WaitSatisfied
             | Self::WaitExpired
@@ -163,6 +168,14 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
     if mechanism == "legacy" {
         return Ok(Enqueued::Skipped);
     }
+    // Every wake for one agent on one task is one effect: while it is pending, further reasons
+    // join it instead of starting the agent again (doc 06 section 3, "wakes merge").
+    let mut effect_key = action.effect_key.clone();
+    if action.kind == ActionKind::Wake {
+        if let Some(agent) = action.target.get("agent").and_then(Value::as_str) {
+            effect_key = format!("wake:{}:{agent}", action.task_id);
+        }
+    }
     let action_id = stable_id(
         "act",
         &[
@@ -183,7 +196,7 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT action_id FROM scheduler_actions WHERE effect_key = ?1 AND effect_mode = 'once'",
-                    [&action.effect_key],
+                    [&effect_key],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -192,20 +205,32 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
             }
         }
         EffectMode::Coalesce => {
-            let pending: Option<(String, String, i64)> = tx
+            let pending: Option<(String, String, i64, String, String)> = tx
                 .query_row(
-                    "SELECT action_id, merged_events_json, next_attempt_at_ms FROM scheduler_actions
+                    "SELECT action_id, merged_events_json, next_attempt_at_ms, target_json, validity
+                       FROM scheduler_actions
                       WHERE effect_key = ?1 AND effect_mode = 'coalesce' AND status = 'pending'",
-                    [&action.effect_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    [&effect_key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            if let Some((id, merged, next)) = pending {
+            if let Some((id, merged, next, target, validity)) = pending {
                 let mut events: Vec<Value> = serde_json::from_str(&merged).unwrap_or_default();
                 events.push(json!(action.trigger_event_id));
+                let mut target: Value = serde_json::from_str(&target).unwrap_or(Value::Null);
+                if let Some(reasons) = target.get_mut("reasons").and_then(Value::as_array_mut) {
+                    reasons.push(json!({ "purpose": action.purpose.as_str(), "event": action.trigger_event_id }));
+                }
+                // The merged wake lives as long as its longest-lived reason.
+                let validity = if validity == "survives_terminal" || action.purpose.validity() == Validity::SurvivesTerminal {
+                    "survives_terminal"
+                } else {
+                    "obsolete_on_terminal"
+                };
                 tx.execute(
-                    "UPDATE scheduler_actions SET merged_events_json = ?2, next_attempt_at_ms = ?3 WHERE action_id = ?1",
-                    params![id, Value::Array(events).to_string(), next.min(action.run_after_ms)],
+                    "UPDATE scheduler_actions SET merged_events_json = ?2, next_attempt_at_ms = ?3,
+                            target_json = ?4, validity = ?5 WHERE action_id = ?1",
+                    params![id, Value::Array(events).to_string(), next.min(action.run_after_ms), target.to_string(), validity],
                 )?;
                 return Ok(Enqueued::Coalesced(id));
             }
@@ -215,6 +240,15 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
         Validity::ObsoleteOnTerminal => "obsolete_on_terminal",
         Validity::SurvivesTerminal => "survives_terminal",
     };
+    let mut stored_target = action.target.clone();
+    if action.kind == ActionKind::Wake {
+        if let Some(map) = stored_target.as_object_mut() {
+            map.insert(
+                "reasons".to_owned(),
+                json!([{ "purpose": action.purpose.as_str(), "event": action.trigger_event_id }]),
+            );
+        }
+    }
     // A shadow task records what would have been decided and executes nothing.
     let status = if mechanism == "shadow" { "shadow" } else { "pending" };
     tx.execute(
@@ -229,8 +263,8 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
             action.task_id,
             action.trigger_event_id,
             action.ordinal,
-            action.target.to_string(),
-            action.effect_key,
+            stored_target.to_string(),
+            effect_key,
             match action.effect_mode {
                 EffectMode::Once => "once",
                 EffectMode::Coalesce => "coalesce",
@@ -253,6 +287,13 @@ pub(crate) fn abandon_obsolete_for_task(tx: &Transaction<'_>, task_id: &str, now
         "UPDATE scheduler_actions SET status = 'abandoned', abandon_reason = 'task_ended', finished_ms = ?2,
                 claim_token = NULL, lease_until_ms = NULL
           WHERE task_id = ?1 AND validity = 'obsolete_on_terminal' AND status IN ('pending', 'executing')",
+        params![task_id, now],
+    )?;
+    // A wake already done whose agent was never started has nothing left to do either.
+    tx.execute(
+        "UPDATE wake_dispatches SET status = 'cancelled', last_error = 'task_ended', finished_ms = ?2
+          WHERE task_id = ?1 AND status = 'created'
+            AND action_id IN (SELECT action_id FROM scheduler_actions WHERE task_id = ?1 AND validity = 'obsolete_on_terminal')",
         params![task_id, now],
     )
 }
@@ -518,26 +559,37 @@ pub(crate) fn recover(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<usize>
     Ok(expired.len())
 }
 
-/// A `Wake` is done once its run row exists, but the run may never start: Core marks
-/// queued runs left over from a previous process `failed` rather than dispatching them
-/// (`reconcile_orphan_provider_runs`). Creating a durable run row is therefore not
-/// proof that the provider ran, and such a wake goes back to pending, within its
-/// attempt budget (doc 02 finding F1).
+/// A `Wake` that points at a `runs` row (Phase 2 dispatch) is done once the row exists, but the
+/// run may never start: Core marks runs left over from a previous process `failed` rather than
+/// dispatching them (`reconcile_orphan_provider_runs`, doc 02 finding F1). That event records the
+/// status the run had. A run that was only `queued` never reached a provider, so the wake goes back
+/// to pending within its attempt budget. A run that was `running` may have acted: it is never
+/// retried, it becomes `unknown` and goes to a person. A run whose history is gone is treated the
+/// same way, because the safe reading of missing evidence is "may have run".
 pub(crate) fn requeue_wakes_of_failed_runs(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<usize> {
-    let ids: Vec<(String, i64, i64)> = {
+    let rows: Vec<(String, String, i64, i64, Option<String>)> = {
         let mut stmt = tx.prepare(
-            "SELECT a.action_id, a.attempts, a.max_attempts FROM scheduler_actions a
-               JOIN runs r ON r.id = a.result_ref
+            "SELECT a.action_id, a.task_id, a.attempts, a.max_attempts,
+                    (SELECT json_extract(e.payload_json, '$.previousStatus') FROM durable_events e
+                      WHERE e.run_id = r.id AND e.event_type = 'run_failed' ORDER BY e.seq DESC LIMIT 1)
+               FROM scheduler_actions a JOIN runs r ON r.id = a.result_ref
               WHERE a.kind = 'Wake' AND a.status = 'done'
                 AND r.status = 'failed' AND r.error_message = 'core_restarted_before_completion'",
         )?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let collected = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows
+        collected
     };
-    for (id, attempts, max) in &ids {
-        if attempts >= max {
+    for (id, task_id, attempts, max, previous) in &rows {
+        if previous.as_deref() != Some("queued") {
+            tx.execute(
+                "UPDATE scheduler_actions SET status = 'unknown', last_error = 'run was running when Core restarted'
+                  WHERE action_id = ?1",
+                [id],
+            )?;
+            escalate_unknown(tx, now, task_id, id, "wake_run_interrupted")?;
+        } else if attempts >= max {
             tx.execute(
                 "UPDATE scheduler_actions SET status = 'failed', last_error = 'run never started' WHERE action_id = ?1",
                 [id],
@@ -550,5 +602,21 @@ pub(crate) fn requeue_wakes_of_failed_runs(tx: &Transaction<'_>, now: i64) -> ru
             )?;
         }
     }
-    Ok(ids.len())
+    Ok(rows.len())
+}
+
+/// A person is told when an effect may have happened and cannot be confirmed. Once per source.
+pub(crate) fn escalate_unknown(
+    tx: &Transaction<'_>,
+    now: i64,
+    task_id: &str,
+    source: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    let mut escalation = NewAction::new(ActionKind::Escalate, ActionPurpose::Escalation, task_id);
+    escalation.trigger_event_id = source.to_owned();
+    escalation.effect_key = format!("escalate:{task_id}:{reason}:{source}");
+    escalation.target = json!({ "to": "person", "reason": reason, "source": source });
+    enqueue(tx, now, &escalation)?;
+    Ok(())
 }
