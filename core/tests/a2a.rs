@@ -287,6 +287,13 @@ fn an_agent_that_ends_its_turn_without_reporting_is_resumed_without_waking_the_p
 
 /// Stands in for the inbox server: records what is posted and accepts it.
 fn inbox() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    inbox_answering(Arc::default())
+}
+
+/// A task id here has one answer waiting for it, until its delivery is reported.
+type Answer = Arc<Mutex<Option<String>>>;
+
+fn inbox_answering(answer_for: Answer) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let posted = Arc::new(Mutex::new(Vec::new()));
@@ -307,10 +314,24 @@ fn inbox() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
             }
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
-            if head.starts_with("POST /api/v1/items") {
+            if head.starts_with("POST /api/v1/items ") {
                 seen.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
             }
-            let answer = r#"{"item":{"id":"itm_1"}}"#;
+            let answer = if head.starts_with("GET /api/v1/deliveries/pending?adapter=grimoire-core&") {
+                let waiting: Vec<Value> = answer_for.lock().unwrap().iter()
+                    .map(|task| json!({ "id": "dlv_1", "itemId": "itm_1", "answerId": "ans_1", "attemptCount": 0, "target": { "taskId": task } }))
+                    .collect();
+                json!({ "deliveries": waiting }).to_string()
+            } else if head.starts_with("GET /api/v1/items/itm_1 ") {
+                json!({ "item": { "id": "itm_1" }, "answers": [{ "id": "ans_1", "text": "green, the person says" }] }).to_string()
+            } else {
+                if head.starts_with("POST /api/v1/deliveries/dlv_1/result") {
+                    let said = String::from_utf8_lossy(&body).into_owned();
+                    seen.lock().unwrap().push(said);
+                    answer_for.lock().unwrap().take();
+                }
+                r#"{"item":{"id":"itm_1"}}"#.to_owned()
+            };
             let _ = write!(
                 reader.get_mut(),
                 "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
@@ -350,4 +371,106 @@ fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_reaches_the_i
     let items = posted.lock().unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
     assert!(items[0].contains(&task), "{}", items[0]);
+}
+
+/// A turn as the plugin starts it.
+fn turn(core: &Core, thread: &str, operation: &str, prompt: &str, extra: Value) -> (u16, Value) {
+    let mut body = json!({ "operationId": operation, "providerId": "acp-synthetic", "prompt": prompt, "permissionMode": "read_only" });
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        body[key] = value;
+    }
+    http(core.address, "POST", &format!("/threads/{thread}/runs"), TOKEN, Some(body))
+}
+
+#[test]
+fn a_wake_continues_the_threads_own_session_with_its_own_settings() {
+    let fixture = Fixture::new("resume");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    let pm_thread = thread(&core, "pm-a");
+    assert_eq!(turn(&core, &pm_thread, "u1", "remember: we chose blue", json!({})).0, 201);
+    wait_for("the first turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let session: String = fixture.sql(|db| db.query_row("SELECT session_id FROM runs", [], |r| r.get(0)));
+
+    let brief = format!("build the thing {} [slow-cancel]", "carefully ".repeat(20));
+    let pm_key = fixture.key_of(&pm_thread);
+    let (_, answer) = tool(&core, &pm_key, "delegate", json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": brief }));
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let dev_key = fixture.key_of("a2a-dev-a");
+    assert_eq!(tool(&core, &dev_key, "report", json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "built" })).0, 200);
+    wait_for("the parent's turn", || fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm_thread}' AND status = 'completed'")) == 2);
+    let (output, mode, resumed): (String, String, String) = fixture.sql(|db| {
+        db.query_row(
+            "SELECT output_text, permission_mode, session_id FROM runs WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            [&pm_thread],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    });
+    assert!(output.starts_with(&format!("resumed({session})")), "{output}");
+    assert_eq!(resumed, session);
+    assert_eq!(mode, "read_only", "the thread's permission mode, not the profile's");
+    let told: String = fixture.sql(|db| db.query_row("SELECT payload_json FROM durable_events WHERE event_type = 'a2a_wake' AND thread_id = ?1", [&pm_thread], |r| r.get(0)));
+    assert!(told.contains("\"sessionMode\":\"resumed\""), "{told}");
+    let fresh: String = fixture.sql(|db| db.query_row("SELECT payload_json FROM durable_events WHERE event_type = 'a2a_wake' AND thread_id = 'a2a-dev-a'", [], |r| r.get(0)));
+    assert!(fresh.contains("\"sessionMode\":\"new\""), "{fresh}");
+}
+
+#[test]
+fn one_thread_runs_one_turn_whether_the_plugin_or_a_wake_asked_first() {
+    let fixture = Fixture::new("overlap");
+    let core = fixture.start();
+    world(&core);
+    let dev_thread = thread(&core, "dev-a");
+    let (status, held) = turn(&core, &dev_thread, "u1", "[slow-cancel] the person is talking to me", json!({}));
+    assert_eq!(status, 201);
+    let held = held["run"]["id"].as_str().unwrap().to_owned();
+
+    // A wake for the same thread waits.
+    let task = operator(&core, "POST", "/a2a/tasks", json!({ "assigneeAgent": "dev-a", "servingThread": dev_thread, "message": { "messageId": "m1", "text": "[slow-cancel] and also this" } }))["task"]["id"].as_str().unwrap().to_owned();
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 1, "no second turn while the first runs");
+    operator(&core, "POST", &format!("/runs/{held}/cancel"), json!({}));
+    wait_for("the wake, once the thread is free", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'running'") == 1 && fixture.runs_of("dev-a") == 2);
+
+    // And the plugin is refused while the wake runs, with the refusal it already retries on.
+    let (status, refused) = turn(&core, &dev_thread, "u2", "another", json!({}));
+    assert_eq!((status, refused["code"].as_str().or(refused["error"].as_str())), (409, Some("session_busy")), "{refused}");
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
+}
+
+#[test]
+fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
+    let fixture = Fixture::new("answer");
+    let waiting: Answer = Arc::default();
+    let (address, posted) = inbox_answering(waiting.clone());
+    let core = fixture.start_with_inbox(Some(address));
+    world(&core);
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &format!("pick a colour {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let dev_key = fixture.key_of("a2a-dev-a");
+    let ask = json!({ "operationId": "ask", "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "which colour?" });
+    assert_eq!(tool(&core, &dev_key, "report", ask).0, 200);
+    let first: String = fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE agent_id = 'dev-a'", [], |r| r.get(0)));
+    operator(&core, "POST", &format!("/runs/{first}/cancel"), json!({}));
+
+    // The task has an escalation in the inbox, which the person answers. The marker that held the
+    // first turn open is taken out of the brief, so the resumed turn ends and shows what it was told.
+    fixture.sql(|db| {
+        db.execute_batch("PRAGMA foreign_keys = OFF")?;
+        db.execute("UPDATE task_events SET payload_json = replace(payload_json, '[slow-cancel]', '')", [])?;
+        db.execute(
+            "INSERT INTO escalations (escalation_id, action_id, task_id, destination, reason, detail_json, status, next_attempt_at_ms, created_ms)
+             VALUES ('e1', 'a1', ?1, 'person', 'input', '{}', 'delivered', 0, 0)",
+            [&task],
+        )
+    });
+    *waiting.lock().unwrap() = Some(task.clone());
+    wait_for("the answer to be delivered", || posted.lock().unwrap().iter().any(|p| p.contains("\"delivered\"")));
+    wait_for("the resumed turn to be shown the answer", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND output_text LIKE '%Message: green, the person says%'") >= 1
+    });
+    let answers = fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'message' AND payload_json LIKE '%green, the person says%'");
+    assert_eq!(answers, 1, "one answer, given once");
 }

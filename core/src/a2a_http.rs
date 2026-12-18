@@ -34,6 +34,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/tasks/{id}/cancel", post(cancel))
         .route("/a2a/tasks/{id}/reassign", post(reassign))
         .route("/a2a/roles/{id}/policy", put(publish_policy))
+        .route("/a2a/threads/{id}/agent", put(bind_agent))
         .route("/a2a/threads/{id}/managed", get(managed))
 }
 
@@ -382,6 +383,25 @@ async fn tool_message(State(state): State<Arc<AppState>>, headers: HeaderMap, Js
 async fn tool_cancel(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<OfTask>) -> Result<Json<Value>, Response> {
     as_agent(state, headers, move |state, caller, _| {
         Ok(json!({ "task": LocalEndpoint::new(&state.runs).cancel_task(&caller, &req.task_id)? }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Binding {
+    agent_id: String,
+}
+
+/// Makes an existing thread the one an agent talks in. A thread keeps the first agent it is given.
+async fn bind_agent(State(state): State<Arc<AppState>>, Path(id): Path<String>, Json(body): Json<Binding>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        state.runs.bind_thread_agent(&id, &body.agent_id)?;
+        // Ready before the thread's next turn asks for its tools.
+        if state.inbox_tools.configured() {
+            inbox_tools::describe_a2a_thread(&state.runs, &id, &id).map_err(A2aError::from)?;
+        }
+        Ok(Json(json!({ "threadId": id, "agentId": body.agent_id })))
     })
     .await
 }

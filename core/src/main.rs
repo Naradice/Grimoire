@@ -1,5 +1,6 @@
 mod a2a;
 mod a2a_http;
+mod a2a_inbox;
 mod a2a_service;
 mod agents;
 mod agents_http;
@@ -27,6 +28,7 @@ mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
 mod sessions;
+mod thread_execution;
 mod turn_images;
 mod services;
 mod services_http;
@@ -68,6 +70,7 @@ struct AppState {
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
+    launch_secrets: thread_execution::LaunchSecrets,
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
     shutdown: watch::Sender<bool>,
@@ -194,6 +197,7 @@ async fn serve() -> Result<(), &'static str> {
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
+        launch_secrets: Default::default(),
         inbox_tools,
         services,
         shutdown: shutdown_signal,

@@ -165,6 +165,7 @@ impl Runs {
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         crate::a2a::store::initialize(&transaction)?;
+        crate::thread_execution::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
@@ -642,6 +643,19 @@ impl Runs {
         if let Some(reason) = admit(&transaction)? {
             return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
         }
+        // One turn per thread at a time, however it was asked for: by the plugin, by a wake, or by a
+        // provider's own background turn that is still running.
+        let busy: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running'))",
+            [input.thread_id],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return Err(profiles::ProfileError::Conflict(
+                "session_busy",
+                "The thread is running a turn.".to_owned(),
+            ));
+        }
         let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
@@ -989,6 +1003,35 @@ impl Runs {
         )?;
         self.commit_with_event(transaction, event)?;
         Ok(true)
+    }
+
+    pub(crate) fn thread_agent(&self, thread: &str) -> rusqlite::Result<Option<String>> {
+        Ok(self
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT agent_id FROM threads WHERE id = ?1", [thread], |row| row.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn bind_thread_agent(&self, thread: &str, agent: &str) -> Result<(), crate::a2a::manager::A2aError> {
+        use crate::a2a::manager::A2aError;
+        self.with_transaction(|tx| {
+            let project: String = tx
+                .query_row("SELECT project_id FROM agents WHERE id = ?1 AND status != 'archived'", [agent], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| A2aError::Invalid("unknown_or_archived_agent"))?;
+            let changed = tx.execute(
+                "UPDATE threads SET agent_id = ?2, project_id = COALESCE(project_id, ?3)
+                  WHERE id = ?1 AND (agent_id IS NULL OR agent_id = ?2)",
+                rusqlite::params![thread, agent, project],
+            )?;
+            if changed == 0 {
+                return Err(A2aError::Invalid("thread_unknown_or_taken"));
+            }
+            Ok::<_, A2aError>(((), Vec::new()))
+        })
     }
 
     pub(crate) fn is_run_cancelled(&self, run_id: &str) -> rusqlite::Result<bool> {

@@ -12,7 +12,7 @@ const MAX_RULES: usize = 512;
 const MAX_TEXT: usize = 1024;
 
 /// What a client asks for. Folders are relative to the root, with forward slashes.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProjectInput {
     pub working_folder: String,

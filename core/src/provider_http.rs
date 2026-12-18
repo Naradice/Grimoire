@@ -7,7 +7,7 @@ use crate::database_path;
 use crate::turn_images;
 use crate::provider::{Answer, Decision, McpServer, ProviderAdapter, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
-use crate::{AppState, sessions_http, workflow};
+use crate::{AppState, sessions_http, thread_execution, workflow};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -292,10 +292,16 @@ async fn start_run(
     let db_profile_id = req.profile_id.clone();
     let db_project_id = req.project_id.clone();
     let db_agent_id = req.agent_id.clone();
+    let kept_memory_refs = memory_refs.clone();
     let db_memory_refs = memory_refs;
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
+    // Kept, before the fields are moved on, so that a wake can run this thread the same way.
+    let execution_input = (
+        req.mcp_servers.iter().filter(|server| server.name != "grimoire").cloned().collect::<Vec<_>>(),
+        req.project.clone(),
+    );
     let db_settings = launch_fingerprint(
         req.model.as_deref(), req.reasoning.as_deref(), req.auto_compact_tokens, &req.mcp_servers,
         project.as_ref(),
@@ -333,6 +339,23 @@ async fn start_run(
         return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
 
+    let execution = thread_execution::Execution {
+        provider_id: resolved.provider_id.clone(),
+        permission_mode: resolved.permission_mode.as_str().to_owned(),
+        model: req.model.clone(),
+        reasoning: req.reasoning.clone(),
+        auto_compact_tokens: req.auto_compact_tokens,
+        profile_id: req.profile_id.clone(),
+        memory_refs: kept_memory_refs,
+        project: execution_input.1,
+        mcp_servers: execution_input.0,
+    };
+    let keep_state = state.clone();
+    let keep_thread = thread_id.clone();
+    let kept = tokio::task::spawn_blocking(move || keep_state.launch_secrets.remember(&keep_state.runs, &keep_thread, &execution)).await;
+    if !matches!(kept, Ok(Ok(()))) {
+        eprintln!("Could not keep a thread's run settings; wakes on it will use its agent's defaults.");
+    }
     let run_id = thread_run.run.id.clone();
     let provider_request = ProviderRunRequest {
         run_id,
@@ -527,7 +550,7 @@ impl ProviderSink for CoreProviderSink {
 
 /// Stands for everything a session's process was started with, without keeping it:
 /// MCP environments can hold secrets.
-fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact_tokens: Option<u64>,
+pub(crate) fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact_tokens: Option<u64>,
     servers: &[McpServer], project: Option<&ProjectLaunch>,
 ) -> String {
     let mut hasher = std::hash::DefaultHasher::new();

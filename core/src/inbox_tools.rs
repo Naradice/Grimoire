@@ -264,14 +264,17 @@ impl Server {
     }
 
     fn post(&self, token: &str, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
-        let body = body.to_string();
+        self.request("POST", token, path, idempotency_key, &body.to_string())
+    }
+
+    fn request(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
         let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         // HTTP/1.0: the answer is never chunked and ends with the connection.
         write!(
             stream,
-            "POST {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+            "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
              Idempotency-Key: {idempotency_key}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
             self.address,
@@ -575,20 +578,42 @@ pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(Strin
     Ok((thread, origin.project_id.clone(), notify))
 }
 
-/// Gives a thread Core made for an agent its task tools. A thread the plugin described keeps its
-/// own description.
-pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rusqlite::Result<()> {
-    if runs.tool_key(thread)?.is_some() {
-        return Ok(());
+pub(crate) const TASK_TOOLS: [&str; 6] =
+    ["delegate_task", "report_task", "get_task", "list_tasks", "message_task", "cancel_task"];
+
+fn add_task_tools(tools: &mut Vec<String>) {
+    for tool in TASK_TOOLS {
+        if !tools.iter().any(|t| t == tool) {
+            tools.push(tool.to_owned());
+        }
     }
-    let context = json!({
-        "tools": ["delegate_task", "report_task", "get_task", "list_tasks", "message_task", "cancel_task"],
-        "origin": { "conversationId": thread, "providerId": "core", "threadTitle": title },
-        "openItems": [],
-        "openInVault": 0,
-    });
+}
+
+/// Gives a thread that serves an agent the task tools, keeping whatever a surface described.
+pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rusqlite::Result<()> {
+    let existing: Option<String> = runs
+        .db()
+        .query_row("SELECT context FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |row| row.get(0))
+        .optional()?;
+    let context = match existing.and_then(|text| serde_json::from_str::<Context>(&text).ok()) {
+        Some(mut context) => {
+            let before = context.tools.len();
+            add_task_tools(&mut context.tools);
+            if context.tools.len() == before {
+                return Ok(());
+            }
+            serde_json::to_string(&context).map_err(|_| rusqlite::Error::InvalidQuery)?
+        }
+        None => json!({
+            "tools": TASK_TOOLS,
+            "origin": { "conversationId": thread, "providerId": "core", "threadTitle": title },
+            "openItems": [],
+            "openInVault": 0,
+        })
+        .to_string(),
+    };
     let key = random_hex(32).map_err(rusqlite_io)?;
-    runs.put_tool_context(thread, &context.to_string(), &key)?;
+    runs.put_tool_context(thread, &context, &key)?;
     Ok(())
 }
 
@@ -617,6 +642,23 @@ pub(crate) fn register_notice(
         Sent::Refused(..) => state.runs.forget_item(&id)?,
     }
     Ok(true)
+}
+
+/// A read of the inbox with Core's own token; `None` when it cannot be had now.
+pub(crate) fn core_get(state: &AppState, path: &str) -> Option<Value> {
+    let server = state.inbox_tools.current()?;
+    let token = server.token().ok()?;
+    match server.request("GET", &token, path, "grimoire-core-read", "") {
+        Ok((200..=299, body)) => Some(body),
+        _ => None,
+    }
+}
+
+pub(crate) fn core_post(state: &AppState, path: &str, idempotency_key: &str, body: &Value) -> Option<Value> {
+    match state.inbox_tools.post(path, idempotency_key, body) {
+        Sent::Done(body) => Some(body),
+        _ => None,
+    }
 }
 
 /// The routes the plugin calls, behind Core's token.
@@ -718,6 +760,10 @@ async fn describe_thread(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     blocking(move || {
+        let mut context = context;
+        if state.runs.thread_agent(&thread).map_err(internal)?.is_some() {
+            add_task_tools(&mut context.tools);
+        }
         let context = serde_json::to_string(&context).map_err(internal)?;
         let key = random_hex(32).map_err(internal)?;
         let key = state.runs.put_tool_context(&thread, &context, &key).map_err(internal)?;

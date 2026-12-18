@@ -32,6 +32,10 @@ pub(crate) struct WokenRun {
     pub status: String,
     pub output: String,
     pub created_at_ms: i64,
+    /// The provider session the turn was in, so the thread's next turn continues it.
+    pub session_id: Option<String>,
+    /// `background_task` (the provider's own) or `a2a` (Core's).
+    pub source: String,
 }
 
 #[derive(Serialize)]
@@ -204,13 +208,16 @@ impl Runs {
             .lock()
             .unwrap()
             .prepare(
-                "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms
+                "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms, runs.session_id, spawn_source
                  FROM runs JOIN run_snapshots ON run_id = runs.id
-                 WHERE runs.thread_id = ?1 AND spawn_source = 'background_task'
+                 WHERE runs.thread_id = ?1 AND spawn_source IN ('background_task', 'a2a')
                  ORDER BY runs.rowid",
             )?
             .query_map([thread_id], |row| {
-                Ok(WokenRun { id: row.get(0)?, status: row.get(1)?, output: row.get(2)?, created_at_ms: row.get(3)? })
+                Ok(WokenRun {
+                    id: row.get(0)?, status: row.get(1)?, output: row.get(2)?, created_at_ms: row.get(3)?,
+                    session_id: row.get(4)?, source: row.get(5)?,
+                })
             })?
             .collect()
     }

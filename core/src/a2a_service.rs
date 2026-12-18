@@ -17,7 +17,7 @@ use crate::a2a::{resolver, scheduler};
 use crate::events::DurableEvent;
 use crate::profiles::{ProfileError, ResolveRunInput};
 use crate::provider::ProviderRunRequest;
-use crate::{AppState, inbox_tools, provider_http};
+use crate::{AppState, a2a_inbox, inbox_tools, provider_http, thread_execution};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::json;
 use std::sync::Arc;
@@ -67,8 +67,7 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest) -> r
         if why.is_empty() { "work".to_owned() } else { why.join(", ") },
         task.state.as_str(),
     );
-    // A wake is a fresh session, so the requester is reminded of what it asked, in short; the assignee
-    // needs the whole brief.
+    // The requester is reminded of what it asked, in short; the assignee needs the whole brief.
     if let Some(brief) = brief.filter(|b| !b.is_empty()) {
         if is_assignee {
             out.push_str(&format!("Task: {}\n", clip(&brief, SUMMARY_CHARS)));
@@ -78,6 +77,22 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest) -> r
     }
     if let Some(latest) = latest.filter(|l| !l.is_empty()) {
         out.push_str(&format!("Latest: {}\n", clip(&latest, SUMMARY_CHARS)));
+    }
+    // What somebody else said that caused this wake: without it an answer would arrive unseen.
+    for reason in &request.reasons {
+        let Some(event) = reason["event"].as_str() else { continue };
+        let said: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(payload_json, '$.message') FROM task_events
+                  WHERE event_id = ?1 AND task_id = ?2 AND kind = 'message' AND source != ?3",
+                [event, request.task_id.as_str(), request.agent_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(message) = said.and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok()) {
+            out.push_str(&format!("Message: {}\n", clip(&text_of(&message), SUMMARY_CHARS)));
+        }
     }
     if !artifacts.is_empty() {
         out.push_str(&format!("Artifacts: {}\n", artifacts.join(", ")));
@@ -107,6 +122,23 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
         && bound(thread).map_err(|e| e.to_string())?
     {
         return Ok(thread.clone());
+    }
+    let talked_in: Option<String> = state
+        .runs
+        .with_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT t.id FROM threads t JOIN runs r ON r.thread_id = t.id
+                      WHERE t.agent_id = ?1 ORDER BY r.rowid DESC LIMIT 1",
+                    [request.agent_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(thread) = talked_in {
+        return Ok(thread);
     }
     let own = format!("a2a-{}", request.agent_id);
     if !bound(&own).map_err(|e| e.to_string())? {
@@ -162,27 +194,97 @@ impl AgentRuntime for CoreRuntime {
         if let Err(error) = inbox_tools::describe_a2a_thread(&state.runs, &thread, &agent.name) {
             return StartOutcome::Unavailable(error.to_string());
         }
-        let mcp_servers = match state.inbox_tools.server_for(&state.runs, &thread) {
-            Ok(server) => server.into_iter().collect::<Vec<_>>(),
+        // The thread's own settings, when somebody has run it; else the agent's defaults.
+        let kept = match state.launch_secrets.recall(&state.runs, &thread) {
+            Ok(Some(Ok(kept))) => Some(kept),
+            Ok(Some(Err(reason))) => return StartOutcome::Unavailable(reason.to_owned()),
+            Ok(None) => None,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
+        let mut mcp_servers = kept.as_ref().map(|k| k.mcp_servers.clone()).unwrap_or_default();
+        match state.inbox_tools.server_for(&state.runs, &thread) {
+            Ok(Some(grimoire)) => {
+                mcp_servers.retain(|server| server.name != grimoire.name);
+                mcp_servers.push(grimoire);
+            }
+            Ok(None) => {}
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        }
+        let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
+            Some(input) => {
+                let folder = crate::database_path::resolve_provider_root()
+                    .and_then(|root| crate::project_launch::resolve(input, &root));
+                match folder {
+                    Some(folder) => Some(folder),
+                    None => return StartOutcome::Unavailable("the thread's working folder is not available".to_owned()),
+                }
+            }
+            None => None,
+        };
+        let provider_id = kept.as_ref().map(|k| k.provider_id.clone()).or_else(|| request.provider_id.clone());
+        let permission_mode = kept.as_ref().map(|k| k.permission_mode.clone());
+        let session = state.runs.with_transaction(|tx| {
+            let session = match provider_id.as_deref() {
+                Some(provider) => thread_execution::last_session(tx, &thread, provider)?,
+                None => None,
+            };
+            Ok::<_, rusqlite::Error>(((session, thread_execution::had_session(tx, &thread)?), Vec::new()))
+        });
+        let (session, had_session) = match session {
+            Ok(found) => found,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let resumes = provider_id
+            .as_deref()
+            .and_then(|id| state.providers.get_adapter(id))
+            .is_some_and(|adapter| adapter.capabilities().supports_resume);
+        let resume_session_id = session.filter(|_| resumes);
+        let session_mode = match (&resume_session_id, had_session) {
+            (Some(_), _) => "resumed",
+            (None, false) => "new",
+            // The thread had a conversation this turn cannot continue: said, never silent.
+            (None, true) => "replaced",
+        };
+        let prompt = if session_mode == "replaced" {
+            format!("{prompt}\nThis is a new session: your earlier conversation on this thread is not available.")
+        } else {
+            prompt
+        };
+        let model = kept.as_ref().and_then(|k| k.model.clone());
+        let reasoning = kept.as_ref().and_then(|k| k.reasoning.clone());
+        let auto_compact_tokens = kept.as_ref().and_then(|k| k.auto_compact_tokens);
+        let settings = provider_http::launch_fingerprint(
+            model.as_deref(), reasoning.as_deref(), auto_compact_tokens, &mcp_servers, project.as_ref(),
+        );
+        let memory_refs = kept.as_ref().map(|k| k.memory_refs.clone()).unwrap_or_default();
         let input = ResolveRunInput {
             thread_id: &thread,
             project_id: Some(&agent.project_id),
             agent_id: Some(&request.agent_id),
-            memory_refs: &[],
-            provider_id: request.provider_id.as_deref(),
+            memory_refs: &memory_refs,
+            provider_id: provider_id.as_deref(),
             role_id: None,
-            profile_id: None,
-            permission_mode: None,
-            resume_session_id: None,
+            profile_id: kept.as_ref().and_then(|k| k.profile_id.as_deref()),
+            permission_mode: permission_mode.as_deref(),
+            resume_session_id: resume_session_id.as_deref(),
             spawn_source: Some("a2a"),
         };
         let admit = |tx: &Transaction<'_>| dispatch::admission(tx, &request.dispatch_id, &thread);
-        match state.runs.create_provider_run_admitted(&state.providers, &request.dispatch_id, &input, "a2a", &admit) {
+        match state.runs.create_provider_run_admitted(&state.providers, &request.dispatch_id, &input, &settings, &admit) {
             Ok((false, existing, _)) => StartOutcome::Started { runtime_ref: existing.run.id },
             Ok((true, created, Some(resolved))) => {
                 let run_id = created.run.id.clone();
+                // What a surface needs to show this turn: which thread, which run, and which session.
+                let _ = state.runs.with_transaction(|tx| {
+                    let event = crate::events::append(
+                        tx,
+                        "a2a_wake",
+                        &thread,
+                        &run_id,
+                        json!({ "taskId": request.task_id, "dispatchId": request.dispatch_id, "sessionMode": session_mode }),
+                    )?;
+                    Ok::<_, rusqlite::Error>(((), vec![event]))
+                });
                 provider_http::launch_run(
                     state,
                     resolved.adapter,
@@ -191,13 +293,13 @@ impl AgentRuntime for CoreRuntime {
                         run_id: run_id.clone(),
                         thread_id: thread,
                         prompt,
-                        resume_session_id: None,
+                        resume_session_id,
                         permission_mode: resolved.permission_mode,
                         mcp_servers,
-                        model: None,
-                        reasoning: None,
-                        auto_compact_tokens: None,
-                        project: None,
+                        model,
+                        reasoning,
+                        auto_compact_tokens,
+                        project,
                         images: Vec::new(),
                     },
                 );
@@ -260,7 +362,12 @@ impl EscalationSink for InboxSink {
         let target = json!({ "conversationId": thread });
         let request = json!({
             "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
-            "deliverTo": { "mode": "adapter", "adapter": "grimoire", "target": target, "idempotencyGuarantee": "guaranteed" },
+            // Core takes the answer itself and gives it to the task.
+            "deliverTo": {
+                "mode": "adapter", "adapter": a2a_inbox::ADAPTER,
+                "target": { "taskId": item.task_id, "conversationId": thread },
+                "idempotencyGuarantee": "guaranteed"
+            },
             "dangerLevel": "normal",
             "type": "task",
             "title": clip(&format!("Task needs a person: {}", item.reason), 200),
@@ -362,7 +469,7 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
         let found: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM scheduler_actions WHERE status IN ('pending', 'claimed'))
                  OR EXISTS (SELECT 1 FROM wake_dispatches WHERE status IN ('created', 'attempted', 'started') OR (status = 'completed' AND settled_ms IS NULL))
-                 OR EXISTS (SELECT 1 FROM escalations WHERE status IN ('pending', 'delivering'))
+                 OR EXISTS (SELECT 1 FROM escalations WHERE status IN ('queued', 'delivering'))
                  OR EXISTS (SELECT 1 FROM task_waits WHERE status = 'active')",
             [],
             |r| r.get(0),
@@ -371,6 +478,8 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     })
 }
 
+const INBOX_EVERY: Duration = Duration::from_secs(5);
+
 /// The single scheduler worker. It wakes on Core's durable events (with a short pause, so a burst
 /// makes one pass) and on a slow timer for deadlines and retries.
 pub(crate) async fn run_worker(state: Arc<AppState>) {
@@ -378,6 +487,7 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
     let mut events = state.runs.subscribe();
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut asked_inbox = std::time::Instant::now();
     loop {
         tokio::select! {
             biased;
@@ -389,7 +499,14 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
             _ = interval.tick() => {}
         }
         let worker_state = state.clone();
+        let ask_inbox = asked_inbox.elapsed() >= INBOX_EVERY;
+        if ask_inbox {
+            asked_inbox = std::time::Instant::now();
+        }
         let done = tokio::task::spawn_blocking(move || {
+            if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
+                a2a_inbox::pull(&worker_state);
+            }
             if has_work(&worker_state)? {
                 pass(&worker_state)?;
             }
