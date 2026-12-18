@@ -453,3 +453,23 @@ pub(crate) fn current(tx: &Transaction<'_>, role_id: &str) -> rusqlite::Result<O
         Some((version, parse(&value).ok()?.document))
     }))
 }
+
+/// One specific version of a role's document: what a task bound to that version sees.
+pub(crate) fn at_version(tx: &Transaction<'_>, role_id: &str, version: i64) -> rusqlite::Result<Option<PolicyDocument>> {
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT document_json FROM policy_snapshots WHERE role_id = ?1 AND role_version = ?2",
+            params![role_id, version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(text.and_then(|text| parse(&serde_json::from_str::<Value>(&text).ok()?).ok().map(|p| p.document)))
+}
+
+impl PolicyDocument {
+    /// The part of a document that restricts what may happen (who may be delegated to and messaged,
+    /// limits), without the part that only chooses defaults (notification, wake, routing, ...).
+    pub(crate) fn constraints_only(&self) -> Self {
+        Self { defaults: BTreeMap::new(), ..self.clone() }
+    }
+}

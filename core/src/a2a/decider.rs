@@ -10,7 +10,7 @@
 use super::manager::{Decider, EventRow, TaskRow};
 use super::outbox::{ActionKind, ActionPurpose, NewAction};
 use super::policy::Resolved;
-use super::resolver::policy_for;
+use super::resolver::policy_for_task;
 use rusqlite::Transaction;
 use serde_json::{Value, json};
 
@@ -65,7 +65,7 @@ impl Decider for PolicyDecider {
             }),
             "status_update" => {
                 let to = event.payload.get("to").and_then(Value::as_str).unwrap_or_default();
-                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                let requester = policy_for_task(tx, &task.task_id, task.requester_agent.as_deref())?;
                 match to {
                     "TASK_STATE_COMPLETED" => {
                         let mut actions = notify(
@@ -74,7 +74,7 @@ impl Decider for PolicyDecider {
                             ActionPurpose::CompletionNotice,
                             "task_completed",
                         );
-                        let assignee = policy_for(tx, task.assignee_agent.as_deref())?;
+                        let assignee = policy_for_task(tx, &task.task_id, task.assignee_agent.as_deref())?;
                         if let Some(next) = assignee.defaults.get("routing.on_complete") {
                             let mut route = NewAction::new(ActionKind::CreateRoutedTask, ActionPurpose::Routing, &task.task_id);
                             route.effect_key = format!("route:{}:on_complete", task.task_id);
@@ -129,14 +129,14 @@ impl Decider for PolicyDecider {
                 }
             }
             "artifact_update" => {
-                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                let requester = policy_for_task(tx, &task.task_id, task.requester_agent.as_deref())?;
                 if setting(&requester, "wake.progress", "no_wake") == "wake" {
                     return Ok(task.requester_agent.as_deref().map(|a| wake(task, ActionPurpose::RequesterInput, a)).into_iter().collect());
                 }
                 Ok(Vec::new())
             }
             "serving_thread_closed" => {
-                let requester = policy_for(tx, task.requester_agent.as_deref())?;
+                let requester = policy_for_task(tx, &task.task_id, task.requester_agent.as_deref())?;
                 Ok(notify(
                     task,
                     setting(&requester, "notification.thread_closed", "notify:requester"),
@@ -161,7 +161,7 @@ impl Decider for PolicyDecider {
                     "question" | "revision_request" => "wake",
                     _ => "no_wake",
                 };
-                let policy = policy_for(tx, Some(recipient))?;
+                let policy = policy_for_task(tx, &task.task_id, Some(recipient))?;
                 if setting(&policy, &format!("wake.{intent}"), default) == "wake" {
                     return Ok(vec![wake(task, purpose, recipient)]);
                 }

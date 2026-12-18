@@ -88,6 +88,22 @@ fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut 
         return Ok(Applied { result_ref: Some(id) });
     }
     let source = manager::read_task(tx, &action.task_id).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+    // The next stage is delegation by the finishing stage's role. A constraint imposed since the rule
+    // was written still applies (R3-03): the target must be a registered, live agent, and its role
+    // must not be denied to the finishing stage, nor missing from an allow-list that exists.
+    if let Some(target) = text(&action.target, "assigneeAgent") {
+        let resolved = super::resolver::resolve_agent(tx, &target).map_err(db)?;
+        let Some(resolved) = resolved.filter(|a| a.status != "archived") else {
+            return Err(ExecError::Permanent(format!("routing target {target} is not a live registered agent")));
+        };
+        let policy = super::resolver::policy_for_task(tx, &action.task_id, source.assignee_agent.as_deref()).map_err(db)?;
+        if let Some(role) = resolved.role_id.as_deref() {
+            let listed = policy.allowed_roles.as_ref().is_none_or(|roles| roles.iter().any(|r| r.role == role));
+            if policy.denied_roles.contains(role) || !listed {
+                return Err(ExecError::Permanent(format!("routing to role {role} is not permitted by policy")));
+            }
+        }
+    }
     let mut new = NewTask::new(Mechanism::Managed);
     new.task_id = Some(stable_id("task", &[&action.action_id]));
     new.context_id = Some(source.context_id.clone());

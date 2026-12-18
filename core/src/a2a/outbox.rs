@@ -478,9 +478,13 @@ pub(crate) fn execute_claimed(
         return Ok(Finish::Abandoned("task_ended"));
     }
     tx.execute_batch("SAVEPOINT effect")?;
-    match executor.apply(tx, &current, now, feed) {
+    // The effect's events are collected on their own and join the transaction's feed only if the
+    // effect is kept: a rolled-back effect must not leave a published event behind (R3-05).
+    let mut effect_feed = Vec::new();
+    match executor.apply(tx, &current, now, &mut effect_feed) {
         Ok(applied) => {
             tx.execute_batch("RELEASE effect")?;
+            feed.append(&mut effect_feed);
             tx.execute(
                 "UPDATE scheduler_actions SET status = 'done', result_ref = ?2, finished_ms = ?3,
                         claim_token = NULL, lease_until_ms = NULL, last_error = NULL WHERE action_id = ?1",

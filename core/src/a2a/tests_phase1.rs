@@ -7,6 +7,7 @@
 
 use super::decider::PolicyDecider;
 use super::dispatch::{self, AgentRuntime, DispatchRequest, Inspection, StartOutcome};
+use super::authz::Caller;
 use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest};
 use super::escalation::{self, EscalationItem, EscalationSink, SinkError};
 use super::executors::BuiltinExecutor;
@@ -994,22 +995,16 @@ fn delegation_and_messaging_follow_the_role_policy_and_default_closed() {
 
     // The endpoint enforces it for a registered sender.
     let endpoint = LocalEndpoint::new(&runs);
-    let denied = endpoint.send_message(SendRequest {
-        task_id: Some(id.clone()),
-        new_task: None,
-        message: message("x1", "info"),
-        source: "dev-agent".into(),
-        remote: Remote::default(),
-    });
-    assert!(matches!(denied, Err(A2aError::Invalid(_))));
+    let denied = endpoint.send_message(
+        &Caller::agent("dev-agent"),
+        SendRequest { task_id: Some(id.clone()), new_task: None, message: message("x1", "info"), remote: Remote::default() },
+    );
+    assert!(matches!(denied, Err(A2aError::Denied)));
     assert_eq!(events(&runs, &id, "message"), 1, "only the brief");
-    let allowed = endpoint.send_message(SendRequest {
-        task_id: Some(id),
-        new_task: None,
-        message: message("x2", "info"),
-        source: "pm-agent".into(),
-        remote: Remote::default(),
-    });
+    let allowed = endpoint.send_message(
+        &Caller::agent("pm-agent"),
+        SendRequest { task_id: Some(id), new_task: None, message: message("x2", "info"), remote: Remote::default() },
+    );
     assert!(allowed.is_ok());
 }
 
@@ -1183,3 +1178,298 @@ fn active_path_timing() {
     assert_eq!(rt.started_for("pm-agent"), usize::try_from(TASKS).unwrap());
 }
 
+
+// ---- Review 4 (R3-01 .. R3-05) ------------------------------------------------------------
+
+use super::authz::Op;
+use super::manager::TaskFilter;
+use crate::events::DurableEvent;
+use rusqlite::Transaction;
+
+/// R3-05: an effect that appends an event and then fails leaves nothing in the feed.
+struct EmitThen(bool);
+
+impl Executor for EmitThen {
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        _action: &outbox::ActionRow,
+        _now: i64,
+        feed: &mut Vec<DurableEvent>,
+    ) -> Result<outbox::Applied, ExecError> {
+        let event = crate::events::append(tx, "probe", "t", "r", json!({})).map_err(|e| ExecError::Retry(e.to_string()))?;
+        feed.push(event);
+        if self.0 { Err(ExecError::Retry("boom".into())) } else { Ok(outbox::Applied { result_ref: None }) }
+    }
+}
+
+#[test]
+fn an_event_appended_by_an_effect_that_then_fails_is_not_published() {
+    let db = Db::new("r3-05");
+    let runs = db.open();
+    world(&runs);
+    job(&runs, T0);
+    let probes = |runs: &Runs| -> i64 {
+        sql(runs, |tx| tx.query_row("SELECT COUNT(*) FROM durable_events WHERE event_type = 'probe'", [], |r| r.get(0)))
+    };
+    let claimed = claim(&runs, T0, 60_000).unwrap();
+    let mut feed = Vec::new();
+    let finish = sql(&runs, |tx| outbox::execute_claimed(tx, T0, &claimed, &EmitThen(true), &mut feed));
+    assert_eq!(finish, outbox::Finish::Retried);
+    assert!(feed.is_empty(), "the failed effect's event must not reach subscribers");
+    assert_eq!(probes(&runs), 0, "and was rolled back with the effect");
+
+    let claimed = claim(&runs, T0 + 10_000_000, 60_000).unwrap();
+    let finish = sql(&runs, |tx| outbox::execute_claimed(tx, T0 + 10_000_000, &claimed, &EmitThen(false), &mut feed));
+    assert_eq!(finish, outbox::Finish::Done);
+    assert_eq!(feed.len(), 1, "a kept effect's event is published");
+    assert_eq!(probes(&runs), 1);
+}
+
+/// R3-01: a task keeps the defaults it was bound to; a later policy changes only later tasks.
+#[test]
+fn a_task_keeps_the_policy_version_it_was_bound_to_and_a_new_task_gets_the_new_one() {
+    let db = Db::new("r3-01-bind");
+    let runs = db.open();
+    world(&runs);
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    // Version 1 of pm: nothing special. The first task is bound to it.
+    publish(&runs, "pm", json!({ "escalation": { "on_failed": "none" } }), "pm-v1");
+    let old = job(&runs, T0);
+    // Version 2 asks for a person on failure. The second task is bound to it.
+    publish(&runs, "pm", json!({ "escalation": { "on_failed": "person" } }), "pm-v2");
+    let new = job(&runs, T0 + 1);
+    let bound = |id: &str| -> i64 {
+        sql(&runs, |tx| {
+            tx.query_row(
+                "SELECT role_version FROM task_policy_bindings WHERE task_id = ?1 AND agent_id = 'pm-agent'",
+                [id],
+                |r| r.get(0),
+            )
+        })
+    };
+    assert!(bound(&old) < bound(&new), "each task is bound to the version in force when it was made");
+
+    for id in [&old, &new] {
+        set(&runs, T0 + 5, id, TaskState::Working, None);
+        set(&runs, T0 + 6, id, TaskState::Failed, Some("tests failed"));
+    }
+    tick(&runs, &rt, &sink, T0 + 100);
+    tick(&runs, &rt, &sink, T0 + 200);
+    let escalated = |id: &str| actions(&runs, id).iter().any(|a| a.kind == "Escalate");
+    assert!(!escalated(&old), "the task bound to version 1 does not reach a person");
+    assert!(escalated(&new), "the task bound to version 2 does");
+
+    // Publishing version 3 (no escalation at all) does not change either existing task.
+    publish(&runs, "pm", json!({}), "pm-v3");
+    let resolved = |id: &str| {
+        sql(&runs, |tx| resolver::policy_for_task(tx, id, Some("pm-agent")))
+    };
+    assert_eq!(resolved(&old).defaults.get("escalation.on_failed"), Some(&json!("none")));
+    assert_eq!(resolved(&new).defaults.get("escalation.on_failed"), Some(&json!("person")));
+}
+
+/// R3-01: a tightening applies to a task already running, a loosening does not widen it.
+#[test]
+fn a_tightened_constraint_applies_to_running_tasks_and_a_loosened_one_does_not() {
+    let db = Db::new("r3-01-constraints");
+    let runs = db.open();
+    world(&runs);
+    publish(&runs, "developer", json!({ "communication": { "allowed_targets": ["pm-agent", "qa-agent"] } }), "d-v1");
+    let id = job(&runs, T0);
+    let task = row(&runs, &id);
+    let can = |to: &str| sql(&runs, |tx| resolver::can_message(tx, "dev-agent", to, Some(&task)));
+    assert!(can("pm-agent") && can("qa-agent"));
+    publish(&runs, "developer", json!({ "communication": { "allowed_targets": ["pm-agent"] } }), "d-v2");
+    assert!(can("pm-agent") && !can("qa-agent"), "tightened: takes effect on the running task");
+    publish(&runs, "developer", json!({ "communication": { "allowed_targets": ["pm-agent", "qa-agent", "dev-agent"] } }), "d-v3");
+    assert!(!can("dev-agent"), "loosened: never wider than what the task was bound to");
+    assert!(can("qa-agent"), "and what the task was bound to is available again once the tightening is lifted");
+}
+
+/// R3-03: a wake decided under a permission that has since been withdrawn is refused at execution.
+#[test]
+fn a_wake_caused_by_a_message_that_is_no_longer_permitted_is_refused_when_it_executes() {
+    let db = Db::new("r3-03-wake");
+    let runs = db.open();
+    world(&runs);
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = job(&runs, T0);
+    run_actions(&runs, T0);
+    tick(&runs, &rt, &sink, T0 + 1); // the assignee's creation wake is dispatched
+    set(&runs, T0 + 2, &id, TaskState::Working, None);
+    say(&runs, T0 + 3, &id, "dev-agent", "q1", "question");
+    assert!(wakes(&runs, &id).iter().any(|a| a.target["agent"] == "pm-agent" && a.status == "pending"));
+    // Between the decision and the execution the developer role may no longer talk to the PM.
+    publish(&runs, "developer", json!({ "communication": { "denied_targets": ["pm-agent"] } }), "d-deny");
+    tick(&runs, &rt, &sink, T0 + 100);
+    assert_eq!(rt.started_for("pm-agent"), 0, "the wake did not bypass the new restriction");
+    let a = wakes(&runs, &id).into_iter().find(|a| a.target["agent"] == "pm-agent").unwrap();
+    assert_ne!(a.status, "pending");
+}
+
+/// R3-03: routing to a role the finishing stage may no longer delegate to is refused.
+#[test]
+fn a_routing_rule_is_checked_against_the_constraints_in_force_when_it_executes() {
+    let db = Db::new("r3-03-route");
+    let runs = db.open();
+    world(&runs);
+    publish(&runs, "developer", json!({ "routing": { "on_complete": { "assigneeAgent": "qa-agent" } } }), "d-route");
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = job(&runs, T0);
+    set(&runs, T0, &id, TaskState::Working, None);
+    set(&runs, T0 + 1, &id, TaskState::Completed, None);
+    publish(&runs, "developer", json!({ "routing": { "on_complete": { "assigneeAgent": "qa-agent" } }, "delegation": { "denied_roles": ["qa"] } }), "d-route-deny");
+    tick(&runs, &rt, &sink, T0 + 10);
+    let routed: i64 = sql(&runs, |tx| tx.query_row("SELECT COUNT(*) FROM tasks WHERE routed_from_task_id = ?1", [&id], |r| r.get(0)));
+    assert_eq!(routed, 0, "no task was made for a role that is now denied");
+}
+
+// ---- R3-04: stale runtime answers never overwrite newer state --------------------------------
+
+fn attempted(runs: &Runs, now: i64) -> dispatch::DispatchRow {
+    sql(runs, |tx| dispatch::begin_attempt(tx, now)).unwrap()
+}
+
+#[test]
+fn a_start_answer_that_arrives_after_the_dispatch_was_retried_changes_nothing() {
+    let db = Db::new("r3-04-stale-start");
+    let runs = db.open();
+    let _ = wake_ready(&runs);
+    let first = attempted(&runs, T0 + 1);
+    // Another tick saw the attempt hang, asked the runtime, was told it never arrived, and retried.
+    sql(&runs, |tx| dispatch::reconcile_one(tx, T0 + 100_000, &first, Inspection::NotFound));
+    let second = attempted(&runs, T0 + 1_000_000);
+    assert_eq!((second.attempts, first.attempts), (2, 1));
+    // The first call's late answer now arrives.
+    let applied = sql(&runs, |tx| dispatch::record_start(tx, T0 + 1_000_001, &first, StartOutcome::Started { runtime_ref: "late".into() }));
+    assert!(!applied, "an answer to attempt 1 is not an answer to attempt 2");
+    let now = &dispatches(&runs, &second.task_id)[0];
+    assert_eq!((now.status.as_str(), now.attempts), ("attempted", 2));
+    // Attempt 2's own answer applies.
+    assert!(sql(&runs, |tx| dispatch::record_start(tx, T0 + 1_000_002, &second, StartOutcome::Started { runtime_ref: "p2".into() })));
+}
+
+#[test]
+fn a_completion_that_wins_the_race_with_an_inspection_is_not_overwritten() {
+    let db = Db::new("r3-04-complete-race");
+    let runs = db.open();
+    let _ = wake_ready(&runs);
+    let started = attempted(&runs, T0 + 1);
+    sql(&runs, |tx| dispatch::record_start(tx, T0 + 2, &started, StartOutcome::Started { runtime_ref: "p".into() }));
+    // The inspector read the row as `started`; before it applies "lost", the run completes.
+    let stale_read = sql(&runs, |tx| dispatch::read(tx, &started.dispatch_id)).unwrap();
+    assert!(sql(&runs, |tx| dispatch::record_completion(tx, T0 + 3, &started.dispatch_id, true)));
+    let outcome = sql(&runs, |tx| dispatch::reconcile_one(tx, T0 + 4, &stale_read, Inspection::NotFound));
+    assert_eq!(outcome, "stale");
+    let d = &dispatches(&runs, &started.task_id)[0];
+    assert_eq!((d.status.as_str(), d.outcome.as_deref()), ("completed", Some("ok")));
+    assert!(actions(&runs, &started.task_id).iter().all(|a| a.kind != "Escalate"), "no false alarm");
+}
+
+#[test]
+fn a_dispatch_cancelled_between_preparation_and_the_call_is_never_called() {
+    let db = Db::new("r3-04-cancel");
+    let runs = db.open();
+    let (id, _) = wake_ready(&runs);
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let prepared = attempted(&runs, T0 + 1);
+    run(&runs, T0 + 2, &PolicyDecider, |tx, ctx| manager::cancel_task(tx, ctx, &id, "pm-agent")).unwrap();
+    let still = sql(&runs, |tx| dispatch::confirm_before_call(tx, T0 + 3, &prepared));
+    assert!(still.is_none(), "the task ended and the wake only mattered while it ran");
+    assert_eq!(rt.started(), 0);
+    assert_eq!(dispatches(&runs, &id)[0].status, "cancelled");
+    tick(&runs, &rt, &sink, T0 + 10);
+    assert_eq!(rt.started(), 0);
+}
+
+#[test]
+fn a_dispatch_whose_ownership_moved_between_preparation_and_the_call_is_not_called() {
+    let db = Db::new("r3-04-handoff");
+    let runs = db.open();
+    let (id, _) = wake_ready(&runs);
+    let prepared = attempted(&runs, T0 + 1);
+    sql(&runs, |tx| tx.execute("UPDATE tasks SET mechanism_epoch = mechanism_epoch + 1 WHERE task_id = ?1", [&id]));
+    assert!(sql(&runs, |tx| dispatch::confirm_before_call(tx, T0 + 2, &prepared)).is_none());
+    let d = &dispatches(&runs, &id)[0];
+    assert_eq!((d.status.as_str(), d.last_error.as_deref()), ("cancelled", Some("fenced")));
+}
+
+#[test]
+fn repeated_ticks_start_each_dispatch_once_and_keep_the_state_machine_consistent() {
+    let db = Db::new("r3-04-ticks");
+    let runs = db.open();
+    world(&runs);
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let ids: Vec<String> = (0..5).map(|n| job(&runs, T0 + n)).collect();
+    for n in 0..6 {
+        tick(&runs, &rt, &sink, T0 + 10 + n);
+    }
+    assert_eq!(rt.started_for("dev-agent"), 5);
+    for id in &ids {
+        let d = dispatches(&runs, id);
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].status.as_str(), d[0].attempts), ("started", 1));
+    }
+    // Inspect-and-complete is idempotent however often it runs.
+    for d in ids.iter().flat_map(|id| dispatches(&runs, id)) {
+        rt.finish(&d.dispatch_id, true);
+    }
+    for n in 0..3 {
+        tick(&runs, &rt, &sink, T0 + 1_000_000 + n);
+    }
+    for id in &ids {
+        assert_eq!(dispatches(&runs, id)[0].status, "completed");
+    }
+    assert_eq!(rt.started_for("dev-agent"), 5);
+}
+
+// ---- R3-02: who may do what --------------------------------------------------------------
+
+#[test]
+fn every_endpoint_operation_checks_the_caller() {
+    let db = Db::new("r3-02");
+    let runs = db.open();
+    world(&runs);
+    let id = job(&runs, T0);
+    let endpoint = LocalEndpoint::new(&runs);
+    let (pm, dev, qa, ghost) = (Caller::agent("pm-agent"), Caller::agent("dev-agent"), Caller::agent("qa-agent"), Caller::agent("nobody"));
+    let msg = |text: &str| SendRequest { task_id: Some(id.clone()), new_task: None, message: message(text, "info"), remote: Remote::default() };
+    let report = |to: TaskState| super::endpoint::StatusReport { task_id: id.clone(), to, message: None, event_id: None, failure_reason: None };
+
+    // An unregistered identity is refused everywhere, and a registered stranger to the task too.
+    assert!(matches!(endpoint.send_message(&ghost, msg("g")), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.get_task(&ghost, &id, None), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.list_tasks(&ghost, TaskFilter::default()), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.send_message(&qa, msg("s")), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.get_task(&qa, &id, None), Err(A2aError::Denied)));
+    assert!(endpoint.list_tasks(&qa, TaskFilter::default()).unwrap().tasks.is_empty(), "a list shows only what the caller may read");
+    assert_eq!(endpoint.list_tasks(&pm, TaskFilter::default()).unwrap().tasks.len(), 1);
+    assert!(matches!(endpoint.cancel_task(&qa, &id), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.reassign_task(&qa, &id, None, Some("qa-agent")), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.report_status(&qa, report(TaskState::Working)), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.subscribe(&dev), Err(A2aError::Denied)));
+    assert!(endpoint.subscribe(&Caller::System).is_ok());
+
+    // Only the assignee reports status; only the requester cancels.
+    assert!(matches!(endpoint.report_status(&pm, report(TaskState::Working)), Err(A2aError::Denied)));
+    assert!(endpoint.report_status(&dev, report(TaskState::Working)).is_ok());
+    assert!(matches!(endpoint.cancel_task(&dev, &id), Err(A2aError::Denied)));
+    // A party may message the other party.
+    assert!(endpoint.send_message(&dev, msg("ok")).is_ok());
+
+    // An agent creates tasks only as itself, and only for a role it may delegate to (closed by default).
+    let create = |as_agent: &str, to: &str| {
+        let mut new = new_task(Mechanism::Managed, None);
+        new.requester_agent = Some(as_agent.into());
+        new.assignee_agent = Some(to.into());
+        SendRequest { task_id: None, new_task: Some(new), message: message("n", "instruction"), remote: Remote::default() }
+    };
+    assert!(matches!(endpoint.send_message(&pm, create("pm-agent", "dev-agent")), Err(A2aError::Denied)), "delegation is closed by default");
+    publish(&runs, "pm", json!({ "delegation": { "allowed_roles": ["developer"] } }), "pm-d");
+    assert!(endpoint.send_message(&pm, create("pm-agent", "dev-agent")).is_ok());
+    assert!(matches!(endpoint.send_message(&pm, create("pm-agent", "qa-agent")), Err(A2aError::Denied)));
+    assert!(matches!(endpoint.send_message(&pm, create("dev-agent", "dev-agent")), Err(A2aError::Denied)), "not as someone else");
+    assert!(matches!(endpoint.reassign_task(&pm, &id, None, Some("qa-agent")), Err(A2aError::Denied)));
+    let _ = Op::Read;
+}

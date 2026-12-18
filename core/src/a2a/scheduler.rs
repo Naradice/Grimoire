@@ -90,6 +90,21 @@ pub(crate) fn tick(runs: &Runs, services: &Services<'_>, now: i64, limits: &Reco
         }
         Ok::<_, rusqlite::Error>((taken, Vec::<DurableEvent>::new()))
     })?;
+    // Then check each once more, right before its call: it may have been cancelled, fenced by a
+    // hand-off, or forbidden by a policy imposed since it was made (read-only unless one is).
+    let attempts = if attempts.is_empty() {
+        attempts
+    } else {
+        runs.with_transaction(|tx| {
+            let mut still = Vec::new();
+            for attempt in attempts {
+                if let Some(confirmed) = dispatch::confirm_before_call(tx, now, &attempt)? {
+                    still.push(confirmed);
+                }
+            }
+            Ok::<_, rusqlite::Error>((still, Vec::<DurableEvent>::new()))
+        })?
+    };
     if !attempts.is_empty() {
         let outcomes: Vec<_> = attempts
             .into_iter()

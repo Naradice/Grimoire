@@ -19,6 +19,8 @@ pub(crate) enum A2aError {
     /// The task is held for a dependency and cannot start yet.
     Held,
     Invalid(&'static str),
+    /// The caller is not who it needs to be for this operation (R3-02).
+    Denied,
     Database(rusqlite::Error),
 }
 
@@ -355,6 +357,9 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
             new.deadline_at_ms,
         ],
     )?;
+    for party in [&new.requester_agent, &new.assignee_agent, &new.workflow_owner].into_iter().flatten() {
+        super::resolver::bind_task_policy(tx, &task_id, party, ctx.now)?;
+    }
     let source = new.requester_agent.clone().unwrap_or_else(|| "system".to_owned());
     let created = record_event(
         tx,
@@ -696,6 +701,10 @@ pub(crate) fn reassign_task(
                 assignee_agent = COALESCE(?3, assignee_agent), updated_ms = ?4 WHERE task_id = ?1",
         params![task_id, serving_thread, assignee_agent, ctx.now],
     )?;
+    if let Some(agent) = assignee_agent {
+        // A new assignee is bound to the policy in force now; the others keep theirs.
+        super::resolver::bind_task_policy(tx, task_id, agent, ctx.now)?;
+    }
     if let Some(event) = record_event(
         tx,
         ctx,
@@ -947,6 +956,8 @@ pub(crate) struct TaskFilter {
     pub requester_agent: Option<String>,
     pub assignee_agent: Option<String>,
     pub serving_thread: Option<String>,
+    /// Limit to what this agent may see: tasks it is party to, and the trees under tasks it owns.
+    pub visible_to: Option<String>,
     pub page_size: Option<i64>,
     pub page_token: Option<String>,
 }
@@ -972,6 +983,9 @@ pub(crate) fn list_tasks(tx: &Transaction<'_>, filter: &TaskFilter, include_arti
            AND (?3 IS NULL OR requester_agent = ?3) AND (?4 IS NULL OR assignee_agent = ?4)
            AND (?5 IS NULL OR serving_thread = ?5)
            AND (state_changed_ms < ?6 OR (state_changed_ms = ?6 AND task_id < ?7))
+           AND (?9 IS NULL OR requester_agent = ?9 OR assignee_agent = ?9 OR workflow_owner = ?9
+                OR root_task_id IN (SELECT task_id FROM tasks
+                                     WHERE requester_agent = ?9 OR assignee_agent = ?9 OR workflow_owner = ?9))
          ORDER BY state_changed_ms DESC, task_id DESC LIMIT ?8"
     ))?;
     let mut rows = stmt
@@ -985,6 +999,7 @@ pub(crate) fn list_tasks(tx: &Transaction<'_>, filter: &TaskFilter, include_arti
                 cursor_ms,
                 cursor_id,
                 size + 1,
+                filter.visible_to,
             ],
             task_row,
         )?

@@ -87,7 +87,11 @@ pub(crate) enum Inspection {
 
 /// What Core needs from an agent runtime. The real one is Phase 2; tests use a fake.
 pub(crate) trait AgentRuntime {
+    /// Idempotent by `request.dispatch_id`: asked twice, it starts once and answers the same.
     fn start(&self, request: &DispatchRequest) -> StartOutcome;
+    /// `NotFound` is a claim that the dispatch never started and never will: Core retries on it. A
+    /// runtime that cannot establish that (it restarted and lost its table, a call may still be in
+    /// flight on a queue) must answer `Unknown`, which Core treats as an unknown outcome.
     fn inspect(&self, dispatch_id: &str) -> Inspection;
 }
 
@@ -205,10 +209,18 @@ impl outbox::Executor for WakeExecutor {
                 if task.requester_agent.as_deref() == Some(agent.as_str()) { task.requester_thread.clone() } else { task.serving_thread.clone() }
             });
         let dispatch_id = stable_id("disp", &[&action.action_id]);
+        // Execution is the boundary where a restriction imposed since the decision is enforced: a
+        // reason that came from a communication no longer permitted is dropped, and a wake with
+        // nothing left is refused and escalated (R3-03).
+        let reasons: Vec<Value> = action.target.get("reasons").and_then(Value::as_array).cloned().unwrap_or_default();
+        let kept = super::resolver::allowed_reasons(tx, &action.task_id, &agent, &reasons).map_err(db)?;
+        if kept.is_empty() && !reasons.is_empty() {
+            return Err(ExecError::Permanent(format!("waking {agent} is no longer permitted by policy")));
+        }
         let request = json!({
             "thread": thread,
             "provider": resolved.as_ref().and_then(|a| a.provider_id.clone()),
-            "reasons": action.target.get("reasons").cloned().unwrap_or_else(|| json!([])),
+            "reasons": kept,
         });
         tx.execute(
             "INSERT OR IGNORE INTO wake_dispatches
@@ -262,55 +274,124 @@ fn backoff(attempts: i64) -> i64 {
     outbox::backoff_ms(attempts)
 }
 
-/// Step 2, second half: write down what the runtime answered.
-pub(crate) fn record_start(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, outcome: StartOutcome) -> rusqlite::Result<()> {
-    let id = &dispatch.dispatch_id;
-    match outcome {
+// Every change of state below is conditional on the state it was decided from: the row's status and
+// its attempt number (the attempt generation). A runtime answer or an inspection result that arrives
+// after the row has moved on - another tick retried it, the run completed, it was cancelled - finds
+// the condition false, changes nothing, and raises nothing (R3-04). Each returns whether it applied.
+
+/// Step 2, second half: write down what the runtime answered to attempt number `dispatch.attempts`.
+pub(crate) fn record_start(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, outcome: StartOutcome) -> rusqlite::Result<bool> {
+    Ok(match outcome {
         StartOutcome::Started { runtime_ref } => {
             tx.execute(
-                "UPDATE wake_dispatches SET status = 'started', runtime_ref = ?2, started_ms = ?3, last_error = NULL
-                  WHERE dispatch_id = ?1 AND status IN ('attempted', 'unknown')",
-                params![id, runtime_ref, now],
-            )?;
+                "UPDATE wake_dispatches SET status = 'started', runtime_ref = ?4, started_ms = ?5, last_error = NULL
+                  WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+                params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, runtime_ref, now],
+            )? > 0
         }
         StartOutcome::Unavailable(reason) => retry_or_fail(tx, now, dispatch, &reason)?,
         StartOutcome::Rejected(reason) => fail(tx, now, dispatch, &reason, "dispatch_rejected")?,
         StartOutcome::Indeterminate(reason) => mark_unknown(tx, now, dispatch, &reason)?,
-    }
-    Ok(())
+    })
 }
 
 /// Only a dispatch the runtime said it never started comes back to `created`.
-fn retry_or_fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<()> {
+fn retry_or_fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<bool> {
     if dispatch.attempts >= dispatch.max_attempts {
         return fail(tx, now, dispatch, reason, "dispatch_exhausted");
     }
-    tx.execute(
-        "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = ?2, last_error = ?3
-          WHERE dispatch_id = ?1 AND status = 'attempted'",
-        params![dispatch.dispatch_id, now + backoff(dispatch.attempts), reason],
-    )?;
-    Ok(())
+    Ok(tx.execute(
+        "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = ?4, last_error = ?5
+          WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now + backoff(dispatch.attempts), reason],
+    )? > 0)
 }
 
-fn fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str, escalation: &str) -> rusqlite::Result<()> {
-    tx.execute(
-        "UPDATE wake_dispatches SET status = 'failed', last_error = ?2, finished_ms = ?3 WHERE dispatch_id = ?1",
-        params![dispatch.dispatch_id, reason, now],
-    )?;
-    outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, escalation)
+fn fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str, escalation: &str) -> rusqlite::Result<bool> {
+    let applied = tx.execute(
+        "UPDATE wake_dispatches SET status = 'failed', last_error = ?4, finished_ms = ?5
+          WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, reason, now],
+    )? > 0;
+    if applied {
+        outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, escalation)?;
+    }
+    Ok(applied)
 }
 
-fn mark_unknown(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<()> {
-    tx.execute(
-        "UPDATE wake_dispatches SET status = 'unknown', last_error = ?2, finished_ms = ?3 WHERE dispatch_id = ?1",
-        params![dispatch.dispatch_id, reason, now],
+fn mark_unknown(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<bool> {
+    let applied = tx.execute(
+        "UPDATE wake_dispatches SET status = 'unknown', last_error = ?4, finished_ms = ?5
+          WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, reason, now],
+    )? > 0;
+    if applied {
+        outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, "dispatch_outcome_unknown")?;
+    }
+    Ok(applied)
+}
+
+/// Between recording the attempt and calling the runtime, things can change: the task ended and the
+/// wake only mattered while it ran, ownership of the task moved, the agent was archived, a policy
+/// tightened. Checked again in a transaction of its own right before the call; a dispatch that no
+/// longer holds is `cancelled` (guarded like every other change) and the runtime is not called.
+/// What happens after this check and before the call cannot be closed from here; the runtime's
+/// idempotency by dispatch id and the task's own state cover it.
+pub(crate) fn confirm_before_call(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow) -> rusqlite::Result<Option<DispatchRow>> {
+    let current = read(tx, &dispatch.dispatch_id)?;
+    if !current.is_some_and(|c| c.status == "attempted" && c.attempts == dispatch.attempts) {
+        return Ok(None);
+    }
+    let reasons = &dispatch.request.reasons;
+    let kept = super::resolver::allowed_reasons(tx, &dispatch.task_id, &dispatch.agent_id, reasons)?;
+    let blocked = kept.is_empty() && !reasons.is_empty();
+    let reason = if blocked { Some("blocked_by_policy") } else { hold_failure(tx, dispatch)? };
+    let Some(reason) = reason else {
+        if kept.len() < reasons.len() {
+            tx.execute(
+                "UPDATE wake_dispatches SET request_json = json_set(request_json, '$.reasons', json(?4))
+                  WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+                params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, Value::Array(kept).to_string()],
+            )?;
+        }
+        return read(tx, &dispatch.dispatch_id);
+    };
+    let cancelled = tx.execute(
+        "UPDATE wake_dispatches SET status = 'cancelled', last_error = ?4, finished_ms = ?5
+          WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, reason, now],
+    )? > 0;
+    if cancelled && blocked {
+        outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, "wake_blocked_by_policy")?;
+    }
+    Ok(None)
+}
+
+/// Why a dispatch may no longer be called, or `None`.
+fn hold_failure(tx: &Transaction<'_>, dispatch: &DispatchRow) -> rusqlite::Result<Option<&'static str>> {
+    let (mechanism, task_epoch, state, task_state, epoch, validity): (String, i64, String, String, i64, String) = tx.query_row(
+        "SELECT t.mechanism, t.mechanism_epoch, t.mechanism_state, t.state, a.epoch, a.validity
+           FROM tasks t JOIN scheduler_actions a ON a.task_id = t.task_id
+          WHERE a.action_id = ?1",
+        [&dispatch.action_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
-    outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, "dispatch_outcome_unknown")
+    if mechanism != Mechanism::Managed.as_str() || task_epoch != epoch || state != "stable" {
+        return Ok(Some("fenced"));
+    }
+    let ended = matches!(
+        task_state.as_str(),
+        "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED" | "TASK_STATE_REJECTED"
+    );
+    if ended && validity == "obsolete_on_terminal" {
+        return Ok(Some("task_ended"));
+    }
+    Ok(None)
 }
 
 /// Step 5: the runtime reports that the run ended. Completion does not decide the task:
-/// a task that is still `WORKING` after its run ended is `turn_ended`'s business.
+/// a task that is still `WORKING` after its run ended is `turn_ended`'s business. Accepted only for
+/// a run that is attempted or started; an `unknown` dispatch has already been given to a person.
 pub(crate) fn record_completion(tx: &Transaction<'_>, now: i64, dispatch_id: &str, ok: bool) -> rusqlite::Result<bool> {
     let changed = tx.execute(
         "UPDATE wake_dispatches SET status = 'completed', outcome = ?2, finished_ms = ?3
@@ -341,48 +422,51 @@ pub(crate) fn needing_inspection(tx: &Transaction<'_>, now: i64, grace_ms: i64, 
     Ok(rows)
 }
 
-/// Applies `inspect`'s answer to a dispatch that has no confirmed end.
+/// Applies `inspect`'s answer to a dispatch that has no confirmed end, guarded by the state the
+/// dispatch was read in. Returns what happened; `"stale"` means the row had already moved on.
 pub(crate) fn reconcile_one(
     tx: &Transaction<'_>,
     now: i64,
     dispatch: &DispatchRow,
     inspection: Inspection,
 ) -> rusqlite::Result<&'static str> {
+    let applied = |changed: usize, what: &'static str| if changed > 0 { what } else { "stale" };
     Ok(match (dispatch.status.as_str(), inspection) {
-        // The runtime never saw it: nothing can have happened, so starting again is safe.
+        // The runtime never saw it: nothing can have happened, so starting again is safe. This is
+        // only as good as the runtime's word: it must say NotFound only when it can establish that
+        // the dispatch did not start (see `AgentRuntime::inspect`).
         ("attempted", Inspection::NotFound) => {
-            retry_or_fail(tx, now, dispatch, "attempt was never received by the runtime")?;
-            "retry"
+            applied(usize::from(retry_or_fail(tx, now, dispatch, "attempt was never received by the runtime")?), "retry")
         }
-        ("started", Inspection::Running { .. }) => {
-            tx.execute("UPDATE wake_dispatches SET inspected_ms = ?2 WHERE dispatch_id = ?1", params![dispatch.dispatch_id, now])?;
-            "still_running"
-        }
-        (_, Inspection::Running { runtime_ref }) => {
+        ("started", Inspection::Running { .. }) => applied(
+            tx.execute("UPDATE wake_dispatches SET inspected_ms = ?4 WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3", params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now])?,
+            "still_running",
+        ),
+        (_, Inspection::Running { runtime_ref }) => applied(
             tx.execute(
-                "UPDATE wake_dispatches SET status = 'started', runtime_ref = ?2, started_ms = COALESCE(started_ms, ?3), inspected_ms = ?3
-                  WHERE dispatch_id = ?1",
-                params![dispatch.dispatch_id, runtime_ref, now],
-            )?;
-            "started"
-        }
-        (_, Inspection::Finished { runtime_ref, ok }) => {
+                "UPDATE wake_dispatches SET status = 'started', runtime_ref = ?4, started_ms = COALESCE(started_ms, ?5), inspected_ms = ?5
+                  WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+                params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, runtime_ref, now],
+            )?,
+            "started",
+        ),
+        (_, Inspection::Finished { runtime_ref, ok }) => applied(
             tx.execute(
-                "UPDATE wake_dispatches SET status = 'completed', runtime_ref = ?2, outcome = ?3,
-                        started_ms = COALESCE(started_ms, ?4), finished_ms = ?4 WHERE dispatch_id = ?1",
-                params![dispatch.dispatch_id, runtime_ref, if ok { "ok" } else { "failed" }, now],
-            )?;
-            "completed"
-        }
+                "UPDATE wake_dispatches SET status = 'completed', runtime_ref = ?4, outcome = ?5,
+                        started_ms = COALESCE(started_ms, ?6), finished_ms = ?6
+                  WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
+                params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, runtime_ref, if ok { "ok" } else { "failed" }, now],
+            )?,
+            "completed",
+        ),
         // We were told it started and the runtime has no record: it was lost, and what it did
         // before it was lost cannot be known.
         ("started", Inspection::NotFound) => {
-            mark_unknown(tx, now, dispatch, "runtime lost a run it had confirmed")?;
-            "unknown"
+            applied(usize::from(mark_unknown(tx, now, dispatch, "runtime lost a run it had confirmed")?), "unknown")
         }
         (_, Inspection::Unknown | Inspection::NotFound) => {
-            mark_unknown(tx, now, dispatch, "runtime cannot say whether the run happened")?;
-            "unknown"
+            applied(usize::from(mark_unknown(tx, now, dispatch, "runtime cannot say whether the run happened")?), "unknown")
         }
-    })
+    }
+    )
 }

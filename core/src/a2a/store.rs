@@ -166,6 +166,17 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 SELECT RAISE(ABORT, 'policy_snapshots are immutable');
             END;",
     )?;
+    // The role version each party of a task was bound to when it joined the task (R3-01).
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_policy_bindings (
+            task_id TEXT NOT NULL REFERENCES tasks(task_id),
+            agent_id TEXT NOT NULL,
+            role_id TEXT,
+            role_version INTEGER NOT NULL,
+            bound_ms INTEGER NOT NULL,
+            PRIMARY KEY (task_id, agent_id)
+        );",
+    )?;
     super::dispatch::initialize(tx)?;
     super::escalation::initialize(tx)
 }

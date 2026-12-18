@@ -759,6 +759,11 @@ fn t2_a_worker_whose_lease_ran_out_cannot_apply_an_action_another_worker_holds()
 fn t3_a_routed_task_is_made_once_whatever_replays_or_races() {
     let db = Db::new("t3");
     let runs = db.open();
+    // The routing target must be a registered agent (execution-time constraint, R3-03).
+    sql(&runs, |tx| {
+        tx.execute("INSERT INTO projects (id, name, updated_at_ms) VALUES ('p1', 'P', 0)", [])?;
+        tx.execute("INSERT INTO agents (id, name, project_id, status, updated_at_ms) VALUES ('developer', 'D', 'p1', 'active', 0)", [])
+    });
     let mut source = new_task(Mechanism::Managed, None);
     source.workflow_id = Some("wf-1".into());
     source.workflow_owner = Some("pm".into());
@@ -1427,50 +1432,44 @@ fn publishing_a_policy_is_versioned_idempotent_immutable_and_fails_closed() {
 
 #[test]
 fn the_local_endpoint_starts_a_task_from_a_message_and_publishes_to_the_feed() {
+    use super::authz::Caller;
     use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
     let db = Db::new("endpoint");
     let runs = db.open();
     let endpoint = LocalEndpoint::new(&runs);
-    let mut feed = endpoint.subscribe();
+    let (human, system) = (Caller::Human, Caller::System);
+    let mut feed = endpoint.subscribe(&human).unwrap();
     let task = endpoint
-        .send_message(SendRequest {
-            task_id: None,
-            new_task: Some(new_task(Mechanism::Managed, None)),
-            message: message("m1", "question"),
-            source: "pm".into(),
-            remote: Remote::default(),
-        })
+        .send_message(
+            &human,
+            SendRequest {
+                task_id: None,
+                new_task: Some(new_task(Mechanism::Managed, None)),
+                message: message("m1", "question"),
+                remote: Remote::default(),
+            },
+        )
         .unwrap();
     assert_eq!(task.status.state, TaskState::Submitted);
     assert_eq!(task.history.len(), 1);
     let event = feed.try_recv().unwrap();
     assert_eq!(event.event_type, "task_event");
 
-    let working = endpoint
-        .report_status(StatusReport {
-            task_id: task.id.clone(),
-            to: TaskState::Working,
-            message: None,
-            source: "dev".into(),
-            event_id: None,
-            failure_reason: None,
-        })
-        .unwrap();
-    assert_eq!(working.status.state, TaskState::Working);
-    let refused = endpoint.report_status(StatusReport {
+    let report = |to: TaskState| StatusReport {
         task_id: task.id.clone(),
-        to: TaskState::Submitted,
+        to,
         message: None,
-        source: "dev".into(),
         event_id: None,
         failure_reason: None,
-    });
-    assert!(refused.is_err());
+    };
+    let working = endpoint.report_status(&system, report(TaskState::Working)).unwrap();
+    assert_eq!(working.status.state, TaskState::Working);
+    assert!(endpoint.report_status(&system, report(TaskState::Submitted)).is_err());
     // The refusal is part of the record.
     assert_eq!(events(&runs, &task.id, "rejected_transition"), 1);
-    assert_eq!(endpoint.get_task(&task.id, Some(0)).unwrap().history.len(), 0);
-    assert_eq!(endpoint.list_tasks(&TaskFilter::default()).unwrap().tasks.len(), 1);
-    assert_eq!(endpoint.cancel_task(&task.id, "pm").unwrap().status.state, TaskState::Canceled);
+    assert_eq!(endpoint.get_task(&human, &task.id, Some(0)).unwrap().history.len(), 0);
+    assert_eq!(endpoint.list_tasks(&human, TaskFilter::default()).unwrap().tasks.len(), 1);
+    assert_eq!(endpoint.cancel_task(&human, &task.id).unwrap().status.state, TaskState::Canceled);
 }
 
 #[test]
