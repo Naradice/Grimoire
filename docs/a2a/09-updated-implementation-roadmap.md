@@ -1,5 +1,8 @@
 # 09 - Updated Implementation Roadmap
 
+> **Superseded in part by [11-phase1-decisions.md](11-phase1-decisions.md)** (second review R2-01 to R2-05): action validity is per purpose, not all-abandoned at terminal; the remote event key is a non-unique hint, not a UNIQUE content hash; groups, dependencies and T7 move to Phase 3. Where they differ, document 11 governs.
+
+
 Status: revision 2 (review of `53cddc64`).
 
 ## Changes proposed to the plan (cumulative)

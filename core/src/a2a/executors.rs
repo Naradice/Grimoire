@@ -1,0 +1,108 @@
+//! Executors for actions whose whole effect is a change to the database.
+//!
+//! `Wake` starts an agent and so reaches outside the database; its executor is
+//! Phase 2 work, together with the dispatcher that turns a created run row
+//! into a provider process. Until then `BuiltinExecutor` refuses it, and no
+//! worker is started.
+
+use super::ids::stable_id;
+use super::manager::{self, Ctx, Mechanism, NewTask, NoDecider};
+use super::outbox::{ActionRow, Applied, ExecError, Executor};
+use crate::events::DurableEvent;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+pub(crate) struct BuiltinExecutor;
+
+fn db(error: rusqlite::Error) -> ExecError {
+    ExecError::Retry(error.to_string())
+}
+
+fn text(target: &Value, key: &str) -> Option<String> {
+    target.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+impl Executor for BuiltinExecutor {
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        action: &ActionRow,
+        now: i64,
+        feed: &mut Vec<DurableEvent>,
+    ) -> Result<Applied, ExecError> {
+        match action.kind.as_str() {
+            "StartHeldTask" => start_held(tx, action, now, feed),
+            "CreateRoutedTask" => create_routed(tx, action, now, feed),
+            other => Err(ExecError::Permanent(format!("no executor for {other} in this build"))),
+        }
+    }
+}
+
+/// Releases a held task. A task already released is a replay, not an error.
+fn start_held(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut Vec<DurableEvent>) -> Result<Applied, ExecError> {
+    let changed = tx
+        .execute(
+            "UPDATE tasks SET hold_reason = NULL, updated_ms = ?2
+              WHERE task_id = ?1 AND hold_reason IS NOT NULL AND state = 'TASK_STATE_SUBMITTED'",
+            params![action.task_id, now],
+        )
+        .map_err(db)?;
+    if changed > 0 {
+        let decider = NoDecider;
+        let mut ctx = Ctx::new(now, &decider);
+        manager::record_event(
+            tx,
+            &mut ctx,
+            &action.task_id,
+            "released",
+            json!({ "by": action.action_id }),
+            "scheduler",
+            Some(stable_id("evt", &[&action.action_id, "released"])),
+            &manager::Remote::default(),
+        )
+        .map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+        feed.extend(ctx.feed);
+    }
+    Ok(Applied { result_ref: Some(action.task_id.clone()) })
+}
+
+/// Makes the next task of a workflow from the one that finished. Its id is derived
+/// from the action, and a rule makes at most one task from one source task (a unique
+/// index), so replay and a second claim both end at the task that already exists.
+fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut Vec<DurableEvent>) -> Result<Applied, ExecError> {
+    let rule = text(&action.target, "ruleId").ok_or_else(|| ExecError::Permanent("routing action has no ruleId".into()))?;
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT task_id FROM tasks WHERE routed_from_task_id = ?1 AND routing_rule_id = ?2",
+            params![action.task_id, rule],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some(id) = existing {
+        return Ok(Applied { result_ref: Some(id) });
+    }
+    let source = manager::read_task(tx, &action.task_id).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+    let mut new = NewTask::new(Mechanism::Managed);
+    new.task_id = Some(stable_id("task", &[&action.action_id]));
+    new.context_id = Some(source.context_id.clone());
+    new.root_task_id = Some(source.root_task_id.clone());
+    new.workflow_id = source.workflow_id.clone();
+    new.workflow_owner = source.workflow_owner.clone();
+    // The next stage answers to the workflow's owner, not to a stage that is finished.
+    new.requester_agent = source.workflow_owner.clone().or_else(|| source.requester_agent.clone());
+    new.requester_thread = source.requester_thread.clone();
+    new.assignee_agent = text(&action.target, "assigneeAgent");
+    new.serving_thread = text(&action.target, "servingThread");
+    new.routed_from_task_id = Some(source.task_id.clone());
+    new.routing_rule_id = Some(rule);
+    new.depth = source.depth + 1;
+    new.policy_ref = source.policy_ref.clone();
+    new.deadline_at_ms = source.deadline_at_ms;
+    new.hold_reason = text(&action.target, "holdReason");
+    let decider = NoDecider;
+    let mut ctx = Ctx::new(now, &decider);
+    let created = manager::create_task(tx, &mut ctx, new).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
+    feed.extend(ctx.feed);
+    Ok(Applied { result_ref: Some(created.task_id) })
+}

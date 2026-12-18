@@ -1,3 +1,4 @@
+mod a2a;
 mod agents;
 mod agents_http;
 mod database_path;
@@ -172,6 +173,7 @@ async fn serve() -> Result<(), &'static str> {
     let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
     runs.reconcile_orphan_provider_runs()
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
+    a2a::recover_at_startup(&runs).map_err(|_| "Could not recover A2A actions and waits.")?;
     runs.reconcile_orphan_sessions(backends.selected())
         .map_err(|_| "Could not reconcile orphan provider sessions.")?;
     inbox_tools.restore(&runs);

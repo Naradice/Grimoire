@@ -1,5 +1,8 @@
 # 04 - Architecture Decision Records
 
+> **Superseded in part by [11-phase1-decisions.md](11-phase1-decisions.md)** (second review R2-01 to R2-05): action validity is per purpose, not all-abandoned at terminal; the remote event key is a non-unique hint, not a UNIQUE content hash; groups, dependencies and T7 move to Phase 3. Where they differ, document 11 governs.
+
+
 Status: revision 2 (after review of `53cddc64`). All ADRs are **Proposed** until a person approves Phase 0.
 Changed in revision 2: ADR-005, 006, 008, 009, 010 modified; ADR-013 to ADR-018 new. Others unchanged.
 Classification: **N** normative A2A, **G** Grimoire decision, **D** deferred interoperability question.

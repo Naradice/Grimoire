@@ -1,5 +1,8 @@
 # 05 - Task and Event Lifecycle Design
 
+> **Superseded in part by [11-phase1-decisions.md](11-phase1-decisions.md)** (second review R2-01 to R2-05): action validity is per purpose, not all-abandoned at terminal; the remote event key is a non-unique hint, not a UNIQUE content hash; groups, dependencies and T7 move to Phase 3. Where they differ, document 11 governs.
+
+
 Status: revision 2 (review of `53cddc64`). Task states are A2A 1.0 (N). Everything else is Grimoire (G).
 Changed: sections 3 (close_thread), 4 (wait conditions, new), 5 (durable actions, new), 8, 10.
 

@@ -164,6 +164,7 @@ impl Runs {
         crate::services::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
+        crate::a2a::store::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
@@ -251,6 +252,19 @@ impl Runs {
             json!({ "status": status }),
         )?;
         self.commit_with_event(transaction, event)
+    }
+
+    /// One transaction of the A2A module: runs `change`, then commits with the client-feed
+    /// events it returns, or rolls back if it fails. The connection lock is held throughout.
+    pub(crate) fn with_transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<(T, Vec<DurableEvent>), E>,
+    ) -> Result<T, E> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (value, feed) = change(&transaction)?;
+        self.commit_with_events(transaction, feed)?;
+        Ok(value)
     }
 
     pub(crate) fn commit_with_event(
