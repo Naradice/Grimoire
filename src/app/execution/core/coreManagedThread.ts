@@ -4,7 +4,7 @@ import type { Vault } from 'obsidian';
 
 import { stripRoleFrontmatter } from '@/core/context/threadRole';
 import type { CoreHttpClient, CoreLaunchSettings } from '@/core/next/CoreHttpClient';
-import { parseThreadSpawnPolicy } from '@/core/threads/threadSpawn';
+import { parseRoleCollaboration, parseThreadSpawnPolicy } from '@/core/threads/threadSpawn';
 
 /** What registering a role thread needs of Core. */
 export type CoreManagedClient = Pick<CoreHttpClient,
@@ -46,6 +46,10 @@ async function ensure(make: () => Promise<unknown>): Promise<void> {
   await make().catch(() => undefined);
 }
 
+const howToDelegate = (agents: readonly string[]): string =>
+  `To hand work to another role, use delegate_task (or delegate_tasks for several at once) with assigneeAgent: ${agents.join(', ')}. `
+  + 'You are woken when it needs you; do not wait or poll.';
+
 /**
  * Tells Core who a role thread is, when managed tasks are on or shadowed: its role, what that role may delegate,
  * the agents it may delegate to, and the role notes' words for sessions that have not read them.
@@ -70,40 +74,69 @@ export async function registerManagedThread(
   const projectId = idOf('project', thread.projectId ?? '');
   await ensure(() => client.createProject({ id: projectId, name: thread.projectId ?? 'Vault' }));
 
-  const publishRole = async (path: string, text: string): Promise<string> => {
+  const knowRole = async (path: string): Promise<string> => {
     const roleId = coreRoleId(path);
     await ensure(() => client.createRole({ id: roleId, name: nameOf(path), knowledgeRefPath: path }));
-    await client.publishRoleInstructions(roleId, stripRoleFrontmatter(text).trim());
     return roleId;
   };
-  const roleId = await publishRole(thread.rolePath, note);
 
-  const policy = parseThreadSpawnPolicy(note);
-  const rules = policy?.rules ?? [];
+  // Every role this one can reach, by delegating or by handing on, has its own policy in force before
+  // any of them is run: Core reads the finishing role's note when a task moves on.
+  const reached = [{ path: thread.rolePath, note }];
+  const seen = new Set([thread.rolePath]);
   const delegates: string[] = [];
-  const allowed: { role: string; max: number }[] = [];
-  for (const rule of rules) {
-    const childNote = await read(rule.role);
-    if (childNote === null) continue;
-    const childRoleId = await publishRole(rule.role, childNote);
-    const agentId = idOf('agent', projectId, rule.role);
-    await ensure(() => client.createAgent({ id: agentId, name: nameOf(rule.role), projectId, roleId: childRoleId }));
-    allowed.push({ role: childRoleId, max: rule.max });
-    if (thread.delegateExecution) await client.publishRoleExecution(childRoleId, thread.delegateExecution);
-    delegates.push(`${agentId} (${nameOf(rule.role)})`);
-  }
-  await client.publishRolePolicy(roleId, {
-    // Every limit the note states is published: one Core could not hold would be refused, not dropped.
-    document: {
-      delegation: { allowed_roles: allowed },
-      execution: {
-        ...(policy?.budget === undefined ? {} : { spawn_budget: policy.budget }),
-        ...(policy?.maxUsage === undefined ? {} : { max_usage: Math.floor(policy.maxUsage) }),
+  let roleId = '';
+  for (let at = 0; at < reached.length; at += 1) {
+    const role = reached[at];
+    const policy = parseThreadSpawnPolicy(role.note);
+    const { handoffTo, handoffBrief, groupSync, wakeDebounceMs } = parseRoleCollaboration(role.note);
+    const rules = [...(policy?.rules ?? [])];
+    // Handing on is delegating to that role, so it is allowed where the note names it.
+    if (handoffTo && !rules.some(rule => rule.role === handoffTo)) rules.push({ role: handoffTo, max: 1 });
+
+    const published = await knowRole(role.path);
+    if (at === 0) roleId = published;
+    const allowed: { role: string; max: number }[] = [];
+    const names: string[] = [];
+    let handoffRole: string | null = null;
+    for (const rule of rules) {
+      const childNote = await read(rule.role);
+      if (childNote === null) continue;
+      const childRoleId = await knowRole(rule.role);
+      const agentId = idOf('agent', projectId, rule.role);
+      if (!seen.has(rule.role)) {
+        seen.add(rule.role);
+        reached.push({ path: rule.role, note: childNote });
+      }
+      await ensure(() => client.createAgent({ id: agentId, name: nameOf(rule.role), projectId, roleId: childRoleId }));
+      allowed.push({ role: childRoleId, max: rule.max });
+      if (thread.delegateExecution) await client.publishRoleExecution(childRoleId, thread.delegateExecution);
+      names.push(`${agentId} (${nameOf(rule.role)})`);
+      if (rule.role === handoffTo) handoffRole = childRoleId;
+    }
+    if (at === 0) delegates.push(...names);
+    // A thread Core runs has no note opened for it: who it may hand work to is part of its instructions.
+    const words = stripRoleFrontmatter(role.note).trim();
+    await client.publishRoleInstructions(published,
+      settings.enabled && names.length ? `${words}\n\n${howToDelegate(names)}` : words);
+    await client.publishRolePolicy(published, {
+      // Every limit the note states is published: one Core could not hold would be refused, not dropped.
+      document: {
+        delegation: { allowed_roles: allowed },
+        execution: {
+          ...(policy?.budget === undefined ? {} : { spawn_budget: policy.budget }),
+          ...(policy?.maxUsage === undefined ? {} : { max_usage: Math.floor(policy.maxUsage) }),
+        },
+        ...(handoffRole === null ? {} : {
+          routing: { on_complete: { assigneeRole: handoffRole, ...(handoffBrief ? { instruction: handoffBrief } : {}) } },
+        }),
+        ...(groupSync === undefined ? {} : { synchronization: { default: groupSync } }),
+        ...(wakeDebounceMs === undefined ? {} : { wake: { debounce_ms: wakeDebounceMs } }),
       },
-    },
-    sourceHash: idOf('note', note),
-    sourcePath: thread.rolePath,
-  });
+      sourceHash: idOf('note', role.note),
+      sourcePath: role.path,
+    });
+  }
 
   const agentId = idOf('agent', thread.conversationId);
   await ensure(() => client.createAgent({ id: agentId, name: nameOf(thread.rolePath), projectId, roleId }));
@@ -112,8 +145,5 @@ export async function registerManagedThread(
   await client.bindThreadAgent(thread.threadId, agentId);
   registered.add(thread.conversationId);
   // Shadowed, the thread is only known to Core: it delegates as it did before.
-  return settings.enabled && delegates.length
-    ? `\n\nTo hand work to another role, use delegate_task (or delegate_tasks for several at once) with assigneeAgent: ${delegates.join(', ')}. `
-      + 'You are woken when it needs you; do not wait or poll.'
-    : null;
+  return settings.enabled && delegates.length ? `\n\n${howToDelegate(delegates)}` : null;
 }

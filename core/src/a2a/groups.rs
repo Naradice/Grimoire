@@ -113,18 +113,34 @@ pub(crate) fn add(tx: &Transaction<'_>, group: &str, task: &str) -> rusqlite::Re
 
 /// Whether the word that `task` completed waits for its group, or for its owner to look.
 pub(crate) fn holds_completion(tx: &Transaction<'_>, task: &TaskRow, role_default: Option<&str>) -> rusqlite::Result<bool> {
-    let sync: Option<String> = tx
+    let group: Option<(String, String)> = tx
         .query_row(
-            "SELECT g.sync FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id WHERE m.task_id = ?1",
+            "SELECT g.sync, g.state FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
+              WHERE m.task_id = ?1",
             [&task.task_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(match sync.as_deref() {
-        Some(sync) => sync != Sync::Immediate.as_str(),
+    let (held, silent) = match group.as_ref() {
+        // Once an `any` group has spoken, and in a `manual` one, no wake of the group is to come.
+        Some((sync, state)) => (sync != Sync::Immediate.as_str(), sync == Sync::Manual.as_str() || state == "satisfied"),
         // Outside a group `any` and `all` have nothing to wait for.
-        None => role_default == Some(Sync::Manual.as_str()),
-    })
+        None => (role_default == Some(Sync::Manual.as_str()), true),
+    };
+    if !held || !silent {
+        return Ok(held);
+    }
+    // The last piece of a task still being worked on is told all the same: nothing else would
+    // bring its assignee back to finish it.
+    let Some(parent) = task.parent_task_id.as_deref() else { return Ok(true) };
+    let last: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')
+            AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent_task_id = ?1 AND task_id != ?2 AND state NOT IN
+                ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        [parent, &task.task_id],
+        |r| r.get(0),
+    )?;
+    Ok(!last)
 }
 
 /// Makes a sealed group's one wake when what it waits for has happened.

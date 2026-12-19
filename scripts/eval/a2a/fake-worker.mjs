@@ -72,6 +72,32 @@ function approval(command) {
 }
 const asking = threadId => `${HOME}/asking-${Buffer.from(threadId).toString('base64url').slice(-120)}`;
 
+/**
+ * A scenario's playbook, `play.json`: the first rule whose `has` texts are all in the prompt, and whose `lacks`
+ * texts are not, makes its tool calls, once per thread. In the arguments `{task}` is the task the wake names,
+ * `{own}` the task this thread was first given, and `{Name}` the agent the role words call `Name`.
+ */
+function playbook(frame) {
+  const file = `${HOME}/play.json`;
+  if (!existsSync(file)) return null;
+  const key = Buffer.from(frame.threadId).toString('base64url').slice(-120);
+  const known = `${HOME}/known-${key}.json`;
+  const kept = existsSync(known) ? JSON.parse(readFileSync(known, 'utf8')) : { agents: {}, own: null, done: [] };
+  for (const [, id, name] of frame.prompt.matchAll(/(agent-[\w-]+) \((\w+)\)/g)) kept.agents[name] = id;
+  const task = frame.prompt.match(/\[Grimoire task (task-[\w-]+)\]/)?.[1] ?? null;
+  if (task && !kept.own && !frame.prompt.includes('You asked:')) kept.own = task;
+  const rules = JSON.parse(readFileSync(file, 'utf8'));
+  const at = rules.findIndex((rule, index) => !kept.done.includes(index)
+    && rule.has.every(text => frame.prompt.includes(text))
+    && !(rule.lacks ?? []).some(text => frame.prompt.includes(text)));
+  if (at >= 0) kept.done.push(at);
+  writeFileSync(known, JSON.stringify(kept));
+  if (at < 0) return null;
+  const values = { ...kept.agents, task, own: kept.own };
+  const fill = value => JSON.parse(JSON.stringify(value).replace(/\{(\w+)\}/g, (whole, name) => values[name] ?? whole));
+  return fill(rules[at].calls);
+}
+
 async function turn(frame) {
   log({ event: 'turn', turnId: frame.turnId, threadId: frame.threadId, resume: frame.resumeSessionId ?? null,
     model: frame.model ?? null, permissionMode: frame.permissionMode, servers: Object.keys(frame.mcpServers ?? {}), prompt: frame.prompt });
@@ -79,6 +105,14 @@ async function turn(frame) {
   const say = text => send({ type: 'delta', text });
   const hands = await tools(frame);
   log({ event: 'tools', threadId: frame.threadId, listed: hands.list() });
+  const played = playbook(frame);
+  if (played) {
+    for (const [name, args] of played) await hands.call(name, args);
+    say('Played.');
+    hands.end();
+    send({ type: 'turn_complete', sessionId: frame.resumeSessionId ?? session, liveTasks: [] });
+    return;
+  }
   const spawnOrder = marker(frame, /\[\[spawn ([^\]]+)\]\]/);
   const childWork = frame.prompt.includes('You asked:') ? null : marker(frame, /\[\[work (\w+)\]\]/);
   const sendOrder = marker(frame, /\[\[send ([^\]]+)\]\]/);

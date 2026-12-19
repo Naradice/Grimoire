@@ -56,7 +56,7 @@ describe('registerManagedThread', () => {
 
     const note = await registerManagedThread(client, vault, thread);
 
-    expect(client.publishRoleInstructions).toHaveBeenCalledWith(expect.any(String), 'You manage.');
+    expect(client.publishRoleInstructions).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/^You manage\.\n\n.*delegate_task.*\(developer\)/));
     expect(client.publishRoleInstructions).toHaveBeenCalledWith(expect.any(String), 'You build.');
     const [, policy] = client.publishRolePolicy.mock.calls[0] as unknown as [string, {
       document: { delegation: { allowed_roles: { role: string; max: number }[] } };
@@ -100,5 +100,33 @@ describe('registerManagedThread', () => {
     await expect(registerManagedThread(client, vault, { ...thread, conversationId: 'conv-3' })).resolves.toBeNull();
 
     expect(client.bindThreadAgent).toHaveBeenCalled();
+  });
+
+  it('publishes the policy of every role it can reach, with its handoff and synchronization', async () => {
+    const notes: Record<string, string> = {
+      'roles/pm.md': '---\nspawn:\n  - role: roles/developer.md\ngroup_sync: any\nwake_debounce_ms: 2000\n---\nYou manage.',
+      'roles/developer.md': '---\nhandoff_to: roles/qa\nhandoff_brief: Test it.\n---\nYou build.',
+      'roles/qa.md': '---\nspawn:\n  - role: roles/developer.md\n---\nYou test.',
+    };
+    const vaultOf = {
+      getFileByPath: (path: string) => (path in notes ? { path } : null),
+      cachedRead: async (file: { path: string }) => notes[file.path],
+    } as never;
+    const client = fakeClient(true);
+
+    await registerManagedThread(client, vaultOf, thread);
+
+    const published = client.publishRolePolicy.mock.calls as unknown as [string, {
+      sourcePath: string;
+      document: Record<string, unknown> & { delegation: { allowed_roles: unknown[] } };
+    }][];
+    expect(published.map(([, policy]) => policy.sourcePath))
+      .toEqual(['roles/pm.md', 'roles/developer.md', 'roles/qa.md']);
+    const [[, pm], [developerRole, developer], [qaRole]] = published;
+    expect(pm.document).toMatchObject({ synchronization: { default: 'any' }, wake: { debounce_ms: 2000 } });
+    expect(developer.document.routing).toEqual({ on_complete: { assigneeRole: qaRole, instruction: 'Test it.' } });
+    expect(developer.document.delegation.allowed_roles).toEqual([{ role: qaRole, max: 1 }]);
+    const words = client.publishRoleInstructions.mock.calls as unknown as [string, string][];
+    expect(words.filter(([roleId]) => roleId === developerRole)).toEqual([[developerRole, expect.stringContaining('(qa)')]]);
   });
 });

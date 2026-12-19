@@ -10,7 +10,8 @@ they are made under the evaluation folder at run time.
 
 The evaluation folder is `%TEMP%\grimoire-a2a-eval`, or `GRIMOIRE_EVAL_HOME`.
 
-1. Build: `npm run build:release`, and `cargo build` in `core/`.
+1. Build: `npm run build:release`, `npm run build:core-tools` (the tool server Core gives its runs), and `cargo build`
+   in `core/`.
 2. `node scripts/eval/a2a/prepare.cjs` makes the vault and Obsidian profile and copies the plugin and Core into them.
 3. For the inbox scenarios, in your own terminal (it prints a pairing code): `node scripts/eval/a2a/wordstation.cjs`.
    It expects wordstation beside this repository's parent folder, built; otherwise set `WORDSTATION_REPO`.
@@ -48,6 +49,7 @@ calls the fake worker saw, which is where wake counts and resumed sessions are r
 | `real-stage-p` | Two children, ten turns each with a checkpoint question; `window.evalRun={tag:'FM1',fake:true}` for the fake worker. Parent woken twice with managed tasks on, about ten times off |
 | `waiting-and-stop` | A waiting task offers Cancel and closes its question; a chat opened again offers Stop |
 | `task-permission`, then `.check` | The question carries the agent's words; answered, the task completes, the requester is told once |
+| `styles` | Hierarchical, waterfall, agile, peer to peer and mixed, set up by role notes: the manager is woken once in each. The worker plays `play.json` |
 
 The role `PM` allows two working children and six starts before a person writes again; a scenario that exceeds
 that shows the refusal.

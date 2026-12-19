@@ -1120,3 +1120,223 @@ fn a_list_of_tasks_runs_in_dependency_order_and_wakes_the_requester_once_with_bo
     let told = output_of(&fixture, &pm_thread);
     assert!(told.contains("WRITTEN") && told.contains("TESTED") && told.contains(&first) && told.contains(&second), "{told}");
 }
+
+// ---- Phase 3, M6: five ways of working, each only policy documents and tool calls --------------
+
+/// One world shared by the styles: what differs between them is what is published here.
+struct Style {
+    fixture: Fixture,
+    core: Core,
+    operations: std::cell::Cell<u32>,
+}
+
+impl Style {
+    fn new(name: &str, policies: &[(&str, Value)]) -> Self {
+        let fixture = Fixture::new(name);
+        let core = fixture.start();
+        world(&core);
+        for (role, document) in policies {
+            operator(&core, "PUT", &format!("/a2a/roles/{role}/policy"), json!({ "document": document, "sourceHash": format!("{name}-{role}") }));
+        }
+        Self { fixture, core, operations: std::cell::Cell::new(0) }
+    }
+
+    fn operation(&self) -> String {
+        self.operations.set(self.operations.get() + 1);
+        format!("style-{}", self.operations.get())
+    }
+
+    /// A tool call by the agent whose thread this is.
+    fn call(&self, thread: &str, path: &str, mut body: Value) -> Value {
+        if matches!(path, "delegate" | "delegate-many" | "report" | "message") {
+            body["operationId"] = json!(self.operation());
+        }
+        let (status, answer) = tool(&self.core, &self.fixture.key_of(thread), path, body);
+        assert_eq!(status, 200, "{path}: {answer}");
+        answer
+    }
+
+    fn report(&self, thread: &str, task: &str, state: &str, text: &str) {
+        self.call(thread, "report", json!({ "taskId": task, "state": state, "text": text }));
+    }
+
+    fn progress(&self, thread: &str, task: &str) {
+        for n in 0..3 {
+            self.report(thread, task, "TASK_STATE_WORKING", &format!("step {n}"));
+        }
+    }
+
+    fn working(&self, task: &str) {
+        wait_for("a task to be working", || state_of(&self.core, task) == "TASK_STATE_WORKING");
+    }
+
+    /// Waits for the agent's `count`th turn to have ended.
+    fn turns(&self, agent: &str, count: i64) {
+        wait_for(&format!("turn {count} of {agent}"), || {
+            self.fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE agent_id = '{agent}' AND status = 'completed'")) >= count
+        });
+    }
+
+    fn stays(&self, agent: &str, count: i64) {
+        std::thread::sleep(QUIET);
+        assert_eq!(self.fixture.runs_of(agent), count, "turns of {agent}");
+    }
+
+    fn next_stage(&self, task: &str) -> String {
+        wait_for("the next stage", || self.fixture.count(&format!("SELECT COUNT(*) FROM tasks WHERE routed_from_task_id = '{task}'")) == 1);
+        self.fixture.sql(|db| db.query_row("SELECT task_id FROM tasks WHERE routed_from_task_id = ?1", [task], |r| r.get(0)))
+    }
+}
+
+fn id_of(answer: &Value) -> String {
+    answer["task"]["id"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned()
+}
+
+#[test]
+fn style_hierarchical_one_wake_when_all_the_pieces_are_done() {
+    let style = Style::new("hierarchical", &[("pm", json!({ "delegation": { "allowed_roles": ["developer", "qa"] } }))]);
+    let pm = thread(&style.core, "pm-a");
+    let made = style.call(&pm, "delegate-many", json!({ "groupId": "feature", "tasks": [
+        { "assigneeAgent": "dev-a", "text": "build" }, { "assigneeAgent": "qa-a", "text": "review" },
+    ] }));
+    let (build, review) = (made["tasks"][0]["id"].as_str().unwrap(), made["tasks"][1]["id"].as_str().unwrap());
+    style.working(build);
+    style.working(review);
+    style.progress("a2a-dev-a", build);
+    style.report("a2a-dev-a", build, "TASK_STATE_COMPLETED", "built");
+    style.stays("pm-a", 0);
+    style.progress("a2a-qa-a", review);
+    style.report("a2a-qa-a", review, "TASK_STATE_COMPLETED", "reviewed");
+    style.turns("pm-a", 1);
+    style.stays("pm-a", 1);
+}
+
+#[test]
+fn style_waterfall_the_owner_hears_only_from_the_last_stage() {
+    let style = Style::new("waterfall", &[("developer", json!({
+        "delegation": { "allowed_roles": ["qa"] },
+        "routing": { "on_complete": { "assigneeRole": "qa", "instruction": "Test it." } },
+    }))]);
+    let pm = thread(&style.core, "pm-a");
+    let build = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": "build" })));
+    style.working(&build);
+    style.progress("a2a-dev-a", &build);
+    style.report("a2a-dev-a", &build, "TASK_STATE_COMPLETED", "built");
+    let test = style.next_stage(&build);
+    style.working(&test);
+    style.stays("pm-a", 0);
+    style.progress("a2a-qa-a", &test);
+    style.report("a2a-qa-a", &test, "TASK_STATE_COMPLETED", "it passes");
+    style.turns("pm-a", 1);
+    style.stays("pm-a", 1);
+    assert!(output_of(&style.fixture, &pm).contains("it passes"));
+}
+
+#[test]
+fn style_agile_completions_close_together_are_one_wake() {
+    let style = Style::new("agile", &[("pm", json!({
+        "delegation": { "allowed_roles": ["developer", "qa"] }, "wake": { "debounce_ms": 4000 },
+    }))]);
+    let pm = thread(&style.core, "pm-a");
+    let one = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": "story one" })));
+    let two = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "qa-a", "text": "story two" })));
+    style.working(&one);
+    style.working(&two);
+    style.progress("a2a-dev-a", &one);
+    style.report("a2a-dev-a", &one, "TASK_STATE_COMPLETED", "ONE DONE");
+    style.report("a2a-qa-a", &two, "TASK_STATE_COMPLETED", "TWO DONE");
+    style.turns("pm-a", 1);
+    style.stays("pm-a", 1);
+    let told = output_of(&style.fixture, &pm);
+    assert!(told.contains("ONE DONE") && told.contains("TWO DONE"), "{told}");
+}
+
+#[test]
+fn style_peer_to_peer_two_agents_talk_and_the_root_requester_is_not_woken() {
+    let style = Style::new("peer", &[("developer", json!({ "delegation": { "allowed_roles": ["qa"] } }))]);
+    let pm = thread(&style.core, "pm-a");
+    let root = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": "ship it" })));
+    style.working(&root);
+    let review = id_of(&style.call("a2a-dev-a", "delegate", json!({ "assigneeAgent": "qa-a", "text": "review" })));
+    style.working(&review);
+    style.turns("dev-a", 1);
+    style.turns("qa-a", 1);
+    let say = |from: &str, intent: &str, text: &str| {
+        style.call(from, "message", json!({ "taskId": review, "intent": intent, "text": text }));
+    };
+
+    // The assignee asks and waits; the answer resumes it.
+    style.report("a2a-qa-a", &review, "TASK_STATE_INPUT_REQUIRED", "which build?");
+    style.turns("dev-a", 2);
+    say("a2a-dev-a", "answer", "build 7");
+    style.turns("qa-a", 2);
+    style.working(&review);
+    // The requester asks; the answer wakes it, being asked for.
+    say("a2a-dev-a", "question", "how far are you?");
+    style.turns("qa-a", 3);
+    say("a2a-qa-a", "answer", "half way");
+    style.turns("dev-a", 3);
+    // Said for the record, and an answer to nothing: neither wakes.
+    say("a2a-qa-a", "info", "found a typo");
+    say("a2a-qa-a", "answer", "and another thing");
+    style.stays("dev-a", 3);
+    style.report("a2a-qa-a", &review, "TASK_STATE_COMPLETED", "approved");
+    style.turns("dev-a", 4);
+    let (status, refused) = tool(&style.core, &style.fixture.key_of("a2a-dev-a"), "message",
+        json!({ "operationId": "late", "taskId": review, "intent": "revision_request", "text": "once more" }));
+    assert_ne!(status, 200, "a finished task takes no revision: {refused}");
+    style.stays("pm-a", 0);
+    style.report("a2a-dev-a", &root, "TASK_STATE_COMPLETED", "shipped");
+    style.turns("pm-a", 1);
+    style.stays("pm-a", 1);
+}
+
+#[test]
+fn style_mixed_a_group_that_holds_a_chain_wakes_once() {
+    let style = Style::new("mixed", &[
+        ("pm", json!({ "delegation": { "allowed_roles": ["developer", "designer"] } })),
+        ("developer", json!({ "delegation": { "allowed_roles": ["qa"] }, "routing": { "on_complete": { "assigneeRole": "qa" } } })),
+    ]);
+    operator(&style.core, "POST", "/roles", json!({ "id": "designer", "name": "designer", "defaultProfileId": "prof" }));
+    operator(&style.core, "POST", "/agents", json!({ "id": "art-a", "name": "art-a", "projectId": "p1", "roleId": "designer", "status": "active" }));
+    let pm = thread(&style.core, "pm-a");
+    let made = style.call(&pm, "delegate-many", json!({ "groupId": "release", "tasks": [
+        { "assigneeAgent": "dev-a", "text": "build" }, { "assigneeAgent": "art-a", "text": "draw" },
+    ] }));
+    let (build, draw) = (made["tasks"][0]["id"].as_str().unwrap(), made["tasks"][1]["id"].as_str().unwrap());
+    style.working(build);
+    style.working(draw);
+    style.report("a2a-art-a", draw, "TASK_STATE_COMPLETED", "DRAWN");
+    style.report("a2a-dev-a", build, "TASK_STATE_COMPLETED", "built");
+    let test = style.next_stage(build);
+    style.working(&test);
+    style.stays("pm-a", 0);
+    style.progress("a2a-qa-a", &test);
+    style.report("a2a-qa-a", &test, "TASK_STATE_COMPLETED", "TESTED");
+    style.turns("pm-a", 1);
+    style.stays("pm-a", 1);
+    let told = output_of(&style.fixture, &pm);
+    assert!(told.contains("DRAWN") && told.contains("TESTED"), "{told}");
+}
+
+#[test]
+fn a_task_left_open_after_its_pieces_ended_is_told_and_then_resumed() {
+    // `manual`, so that no group wake would ever bring the delegating agent back.
+    let style = Style::new("stranded", &[("developer", json!({
+        "delegation": { "allowed_roles": ["qa"] }, "synchronization": { "default": "manual" },
+    }))]);
+    let pm = thread(&style.core, "pm-a");
+    let root = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": "ship it" })));
+    style.working(&root);
+    let piece = id_of(&style.call("a2a-dev-a", "delegate", json!({ "assigneeAgent": "qa-a", "text": "review" })));
+    style.working(&piece);
+    style.turns("dev-a", 1);
+    style.turns("qa-a", 1);
+    let resumes = |task: &str| style.fixture.count(&format!(
+        "SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND task_id = '{task}'"));
+    assert_eq!(resumes(&root), 0, "waiting for its piece");
+    style.report("a2a-qa-a", &piece, "TASK_STATE_COMPLETED", "approved");
+    style.turns("dev-a", 2);
+    // That turn ended without the developer finishing its own task.
+    wait_for("the task to be resumed", || resumes(&root) == 1);
+}

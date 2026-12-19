@@ -655,6 +655,13 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
             settled += 1;
             if assignee {
                 assignee_turn_ended(tx, &mut ctx, &task, &row.dispatch_id, &row.run_status, limits)?;
+            } else if let Some(parent) = task.parent_task_id.as_deref() {
+                // A turn that heard about a delegated piece was also a turn of the work it is part of:
+                // left unfinished with nothing to wait for, that work is resumed like any other.
+                let parent = manager::read_task(tx, parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if parent.assignee_agent.as_deref() == Some(row.agent_id.as_str()) {
+                    assignee_turn_ended(tx, &mut ctx, &parent, &row.dispatch_id, &row.run_status, limits)?;
+                }
             }
         }
         settle_answered(tx, &mut ctx, limits)?;

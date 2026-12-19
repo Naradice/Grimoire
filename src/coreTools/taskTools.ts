@@ -124,7 +124,11 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       properties: {
         taskId: TASK_ID,
         text: TEXT,
-        intent: { type: 'string', enum: ['question', 'revision_request', 'info'] },
+        intent: {
+          type: 'string',
+          enum: ['question', 'answer', 'revision_request', 'info'],
+          description: 'question and revision_request wake the other side; answer wakes whoever asked; info waits to be read.',
+        },
       },
       required: ['taskId', 'text'],
     },

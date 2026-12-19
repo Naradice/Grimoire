@@ -99,6 +99,18 @@ fn asked_a_person(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<bool
     )
 }
 
+fn asked_and_unanswered(tx: &Transaction<'_>, task: &TaskRow, asker: &str, answer: &EventRow) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_events q
+          WHERE q.task_id = ?1 AND q.kind = 'message' AND q.source = ?2 AND json_extract(q.payload_json, '$.intent') = 'question'
+            AND q.rowid > COALESCE((SELECT MAX(a.rowid) FROM task_events a
+                  WHERE a.task_id = ?1 AND a.kind = 'message' AND a.source = ?3 AND a.event_id != ?4
+                    AND json_extract(a.payload_json, '$.intent') = 'answer'), 0))",
+        rusqlite::params![task.task_id, asker, answer.source, answer.event_id],
+        |r| r.get(0),
+    )
+}
+
 impl Decider for PolicyDecider {
     fn decide(&self, tx: &Transaction<'_>, task: &TaskRow, event: &EventRow) -> rusqlite::Result<Vec<NewAction>> {
         match event.kind.as_str() {
@@ -235,6 +247,8 @@ impl Decider for PolicyDecider {
                 let answers = event.payload.get("resumes").and_then(Value::as_bool) == Some(true);
                 let default = match intent {
                     "question" | "revision_request" => "wake",
+                    // An answer is heard by whoever asked and has not been answered since.
+                    "answer" if asked_and_unanswered(tx, task, recipient, event)? => "wake",
                     _ if answers => "wake",
                     _ => "no_wake",
                 };

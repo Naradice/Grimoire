@@ -287,3 +287,47 @@ process wait, so `max_wait_ms` binds only the registration point.
 Remaining risks: after a routing rule fails, a group that contains the chain is never satisfied (the person is told);
 a dependency on a routed task is released by its first stage; `root_budget`'s default now also bounds how many tasks a
 tree may hold, which a large plan would have to raise; a role can only lower it, so 20 is the ceiling.
+
+### M6: done
+
+The five styles run on one scheduler and differ only in what is published.
+
+| Style | Configured by | Manager woken |
+|---|---|---|
+| Hierarchical | one `delegate_tasks` group | once, when both pieces end |
+| Waterfall | `handoff_to` in the developer's role | once, after the last stage |
+| Agile | `wake_debounce_ms` in the manager's role, separate tasks | once for both completions |
+| Peer to peer | the developer's role may delegate to QA; `message_task` | once; the two agents' exchange does not reach it |
+| Mixed | a group whose one member hands on | once, with every result |
+
+In Rust each runs through the real Core with the synthetic provider and tool calls (`tests/a2a.rs`, `style_*`); T10 is
+the peer test. In real Obsidian with the fake worker, set up by role notes (`scenarios/styles.js`): one manager wake
+in each, 11 tasks all completed, no refused call. No scheduler code names a style.
+
+**Role notes** gained `handoff_to`, `handoff_brief`, `group_sync` and `wake_debounce_ms`. Registering a role thread now
+publishes the policy of **every** role it can reach, not only its own, and a role that may delegate is told whom in the
+instructions Core's sessions read. So a delegated agent can delegate as its own note says, within depth 2 and the
+budgets; before, it could not.
+
+Defects found and fixed here: a task whose delegated pieces had all ended could stay `WORKING` for ever; an answer to
+a question woke nobody unless the asker was waiting for input (`message_task` has the intent `answer`).
+
+## 7. Phase 3 report
+
+Exit criteria of section 3:
+
+1. M0 to M6: met, each with its tests.
+2. Five styles on one scheduler: met.
+3. `all` synchronization, no wake for progress, bounded delegation and retry: met.
+4. No human wait without reminder or escalation: met for questions asked from a task's thread. An escalation raised
+   for another reason has no deadline of its own.
+5. Restart neither loses nor repeats: covered by restarts in the deterministic tests. Not every step was interrupted
+   inside its transaction.
+6. Local gate: Core unit 161 passed (1 ignored), `a2a.rs` 36, contract 99 (`--test-threads=4`; the default-parallel
+   suite is not claimed), plugin unit 11251, integration 239, typecheck, lint, release build.
+7. Trusted-local boundary unchanged: the new routes are behind a thread's key, the new settings behind Core's token.
+8. No paid run, no merge, no external transport, no Phase 4.
+
+Not checked: any of Phase 3 with a real provider or model; the new reminders and tools against a real wordstation; a
+role note with the new keys edited by a person. Deploying this needs the Core binary, the plugin **and** the tool
+server (`npm run build:core-tools`): an old tool server offers none of the new tools and says nothing.
