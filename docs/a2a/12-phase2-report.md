@@ -134,6 +134,15 @@ Known limitations:
 
 ## 10. Real-provider evaluation (not run; needs explicit authorization)
 
+The final acceptance review accepted the implementation and the synthetic-provider results, and approved this plan
+technically. Paid execution still needs the user's explicit authorization. The known issues it accepted are in
+[15](15-phase2-known-issues.md). Nothing is merged and Phase 3 is not begun until the evaluation has been reviewed.
+
+Conditions: the isolated environment only; `claude-haiku-5-5` only; runs one at a time, with the provider's usage
+recorded after each; stop on a significant defect in Stage A, or when what remains of the budget does not cover the
+next run; no extra retries or model comparisons without approval. Under a subscription login, plan usage is
+reported separately from the estimated API-equivalent cost.
+
 Claude through the Claude Code worker, in the isolated vault and Core, `claude-haiku-5-5` only. No Sonnet run
 without a separate approval.
 
@@ -148,9 +157,9 @@ success; time; duplicate notices or runs. An engineering comparison, not a stati
 **Price, checked on the Claude API pricing page on 2026-12-19:** `claude-haiku-5-5` costs 0.10 USD per million
 input tokens, 0.125 to write the 5-minute cache, 0.01 to read it and 0.50 output, for prompts up to 100,000 tokens
 (five times that above). The estimate, from assumed rather than measured sizes (about 40 model requests a run,
-30k-token prompts mostly read from cache, 500 output tokens), is under 1 USD for all eight runs. Cap: 3 USD.
+30k-token prompts mostly read from cache, 500 output tokens), is under 1 USD for all eight runs. Budget: 3 USD.
 
-**The cap is not enforced by software.** Core passes the worker no spending limit. It would be kept by running one
+**The budget is an operational target, not an enforced limit or a guarantee.** Core passes the worker no spending limit. It would be followed by running one
 run at a time, adding up the provider's reported usage after each, and stopping when the next run could pass 3 USD.
 A workspace spend limit set by the account holder would be the firm guard.
 
