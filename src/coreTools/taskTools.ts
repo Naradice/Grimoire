@@ -9,6 +9,20 @@ import type { CoreCall } from './serviceTools';
  */
 const TASK_ID = { type: 'string', description: 'The task id.' };
 const TEXT = { type: 'string', description: 'What to say. Keep it short; it is read by another agent.' };
+const ASSIGNEE = { type: 'string', description: 'The agent to do the work.' };
+const GROUP = {
+  groupId: {
+    type: 'string',
+    description: 'A short name of yours for tasks that belong together. You are woken for them as sync says.',
+  },
+  sync: {
+    type: 'string',
+    enum: ['all', 'any', 'manual'],
+    description: 'all (default): one wake when every task has ended. any: at the first that completes; '
+      + 'the others keep running. manual: no wake for completions. Failures and questions always reach you.',
+  },
+  failFast: { type: 'boolean', description: 'Cancel the rest of the group when one fails.' },
+};
 
 export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
@@ -19,12 +33,54 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        assigneeAgent: { type: 'string', description: 'The agent to do the work.' },
+        assigneeAgent: ASSIGNEE,
         text: TEXT,
         parentTaskId: { type: 'string', description: 'The task you are working on, if this is part of it.' },
+        ...GROUP,
+        dependsOn: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Ids of tasks you delegated that must complete first. If one fails, this one is canceled.',
+        },
       },
       required: ['assigneeAgent', 'text'],
     },
+  },
+  {
+    name: 'delegate_tasks',
+    description: 'Hand several pieces of work to other agents at once, as one group. Prefer it to several '
+      + 'delegate_task calls when you need the results together. Do not poll and do not wait in this turn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...GROUP,
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 16,
+          items: {
+            type: 'object',
+            properties: {
+              assigneeAgent: ASSIGNEE,
+              text: TEXT,
+              after: {
+                type: 'array',
+                items: { type: 'integer', minimum: 0 },
+                description: 'Places in this list, from 0, of earlier tasks that must complete first.',
+              },
+            },
+            required: ['assigneeAgent', 'text'],
+          },
+        },
+      },
+      required: ['groupId', 'tasks'],
+    },
+  },
+  {
+    name: 'seal_group',
+    description: 'Say that a group you filled with delegate_task has all its tasks. '
+      + 'A group nobody seals is sealed after a minute without a new task.',
+    inputSchema: { type: 'object', properties: { groupId: GROUP.groupId }, required: ['groupId'] },
   },
   {
     name: 'report_task',
@@ -82,6 +138,8 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
 
 const ROUTES: Readonly<Record<string, string>> = {
   delegate_task: 'delegate',
+  delegate_tasks: 'delegate-many',
+  seal_group: 'seal-group',
   report_task: 'report',
   get_task: 'get',
   list_tasks: 'list',
@@ -90,7 +148,7 @@ const ROUTES: Readonly<Record<string, string>> = {
 };
 
 /** The tools that change something carry an id, so Core applies each call once. */
-const WITH_OPERATION = new Set(['delegate_task', 'report_task', 'message_task']);
+const WITH_OPERATION = new Set(['delegate_task', 'delegate_tasks', 'report_task', 'message_task']);
 
 export function isTaskTool(name: string): boolean {
   return Object.hasOwn(ROUTES, name);

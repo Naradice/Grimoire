@@ -637,8 +637,10 @@ pub(crate) fn is_grimoire_server(name: &str) -> bool {
     name == "grimoire" || name == TASK_SERVER
 }
 
-pub(crate) const TASK_TOOLS: [&str; 6] =
-    ["delegate_task", "report_task", "get_task", "list_tasks", "message_task", "cancel_task"];
+pub(crate) const TASK_TOOLS: [&str; 8] = [
+    "delegate_task", "delegate_tasks", "seal_group", "report_task", "get_task", "list_tasks", "message_task",
+    "cancel_task",
+];
 
 fn add_task_tools(tools: &mut Vec<String>) {
     for tool in TASK_TOOLS {

@@ -173,7 +173,11 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, now: i64, action: &NewAction) -> rus
     let mut effect_key = action.effect_key.clone();
     if action.kind == ActionKind::Wake {
         if let Some(agent) = action.target.get("agent").and_then(Value::as_str) {
-            effect_key = format!("wake:{}:{agent}", action.task_id);
+            // Debounced notices for one thread merge across tasks, so several ends make one turn.
+            effect_key = match action.target.get("debounceThread").and_then(Value::as_str) {
+                Some(thread) => format!("wake:debounce:{agent}:{thread}"),
+                None => format!("wake:{}:{agent}", action.task_id),
+            };
         }
     }
     let action_id = stable_id(

@@ -14,6 +14,7 @@ pub(crate) mod dispatch;
 pub(crate) mod endpoint;
 pub(crate) mod escalation;
 pub(crate) mod executors;
+pub(crate) mod groups;
 pub(crate) mod human;
 pub(crate) mod ids;
 pub(crate) mod lineage;
@@ -29,6 +30,8 @@ pub(crate) mod waits;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_groups;
 #[cfg(test)]
 mod tests_human;
 #[cfg(test)]

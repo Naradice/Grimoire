@@ -1028,9 +1028,8 @@ fn policy_features_that_nothing_acts_on_yet_are_rejected_by_name() {
     let runs = db.open();
     world(&runs);
     for (n, (doc, mention)) in [
-        (json!({ "synchronization": { "default": "all" } }), "synchronization.default"),
         (json!({ "synchronization": { "priority_events": ["failed"] } }), "synchronization.priority_events"),
-        (json!({ "wake": { "debounce_ms": 500 } }), "wake.debounce_ms"),
+        (json!({ "wake": { "debounce_ms": 600_000 } }), "wake.debounce_ms"),
         (json!({ "execution": { "max_children": 3 } }), "max_children"),
         (json!({ "execution": { "max_parallel_tasks": 1 } }), "max_parallel_tasks"),
         (json!({ "execution": { "task_deadline_ms": 1000 } }), "task_deadline_ms"),
@@ -1074,7 +1073,7 @@ fn policy_features_that_nothing_acts_on_yet_are_rejected_by_name() {
 }
 
 #[test]
-fn held_and_routed_tasks_work_without_groups_or_dependencies_and_nothing_makes_them_implicitly() {
+fn nothing_makes_a_group_a_dependency_or_a_routed_task_implicitly() {
     let db = Db::new("deferred-boundary");
     let runs = db.open();
     world(&runs);
@@ -1089,15 +1088,11 @@ fn held_and_routed_tasks_work_without_groups_or_dependencies_and_nothing_makes_t
     let count: i64 = sql(&runs, |tx| tx.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)));
     assert_eq!(count, 1);
     assert_eq!(sql(&runs, |tx| tx.query_row("SELECT COUNT(*) FROM tasks WHERE hold_reason IS NOT NULL", [], |r| r.get::<_, i64>(0))), 0);
-    // The tables for groups and dependencies do not exist yet.
-    let tables: i64 = sql(&runs, |tx| {
-        tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('task_groups', 'task_dependencies')",
-            [],
-            |r| r.get(0),
-        )
+    // A task made on its own is in no group and waits for no other.
+    let rows: i64 = sql(&runs, |tx| {
+        tx.query_row("SELECT (SELECT COUNT(*) FROM task_groups) + (SELECT COUNT(*) FROM task_dependencies)", [], |r| r.get(0))
     });
-    assert_eq!(tables, 0);
+    assert_eq!(rows, 0);
 }
 
 #[test]

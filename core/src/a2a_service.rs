@@ -47,6 +47,58 @@ fn text_of(message: &crate::a2a::model::Message) -> String {
 /// Never the child's transcript. A requester gets the report itself, so that it need not read the
 /// task again, and is told when something was left out.
 /// `whole_brief` for a session that has not read the task: a first message is given as it was written.
+/// The other work this wake is about: a group that finished, notices merged into one, or what a task
+/// that starts now was waiting for.
+fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String) -> rusqlite::Result<()> {
+    let mut others: Vec<String> = tx
+        .prepare(
+            "SELECT m.task_id FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
+              WHERE g.owner_agent = ?2 AND g.state = 'satisfied'
+                AND g.group_id = (SELECT group_id FROM task_group_members WHERE task_id = ?1)
+              ORDER BY m.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for event in request.reasons.iter().filter_map(|r| r["event"].as_str()) {
+        let task: Option<String> = tx
+            .query_row("SELECT task_id FROM task_events WHERE event_id = ?1", [event], |r| r.get(0))
+            .optional()?;
+        others.extend(task);
+    }
+    let needed: Vec<String> = tx
+        .prepare(
+            "SELECT d.depends_on FROM task_dependencies d JOIN tasks t ON t.task_id = d.task_id
+              WHERE d.task_id = ?1 AND t.assignee_agent = ?2 ORDER BY d.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    others.extend(needed);
+    let cancelled_with_it: Vec<String> = tx
+        .prepare(
+            "WITH RECURSIVE below(id) AS (
+                SELECT task_id FROM task_dependencies WHERE depends_on = ?1
+                UNION SELECT d.task_id FROM task_dependencies d JOIN below ON d.depends_on = below.id)
+             SELECT t.task_id FROM below JOIN tasks t ON t.task_id = below.id
+              WHERE t.requester_agent = ?2 AND t.failure_reason = 'dependency' ORDER BY t.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    others.extend(cancelled_with_it);
+    let mut said = std::collections::BTreeSet::from([request.task_id.clone()]);
+    for id in others {
+        if !said.insert(id.clone()) {
+            continue;
+        }
+        let (state, result): (String, Option<String>) = tx.query_row(
+            "SELECT state, json_extract(status_message_json, '$.parts[0].text') FROM tasks WHERE task_id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        out.push_str(&format!("Also task {id}: {state}. {}\n", clip(&result.unwrap_or_default(), 600)));
+    }
+    Ok(())
+}
+
 pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
     let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let brief: Option<String> = tx
@@ -105,6 +157,7 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
     if let Some(failure) = failure.filter(|_| reports) {
         out.push_str(&format!("Failure: {failure}.\n"));
     }
+    also_ended(tx, request, &mut out)?;
     // What somebody else said that caused this wake: without it an answer would arrive unseen.
     for reason in &request.reasons {
         let Some(event) = reason["event"].as_str() else { continue };
@@ -781,6 +834,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     let services = scheduler::Services { runtime: &runtime, sink: &sink, decider: &PolicyDecider };
     settle(&state.runs, now_ms(), &limits)?;
     crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
+    crate::a2a::groups::tick(&state.runs, now_ms())?;
     scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
     Ok(())
 }
@@ -788,7 +842,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
-        if crate::a2a::human::has_work(tx)? {
+        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? {
             return Ok((true, Vec::new()));
         }
         let found: bool = tx.query_row(

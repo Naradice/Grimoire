@@ -1069,3 +1069,50 @@ fn a_question_asked_from_a_task_thread_is_waited_for_and_shown_there() {
     assert_eq!(background(&core)["waiting"], Value::Null);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM human_waits WHERE status = 'open'"), 0);
 }
+
+#[test]
+fn a_list_of_tasks_runs_in_dependency_order_and_wakes_the_requester_once_with_both_results() {
+    let fixture = Fixture::new("group");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let pm_key = fixture.key_of(&pm_thread);
+    let body = json!({ "operationId": "g1", "groupId": "release", "tasks": [
+        { "assigneeAgent": "dev-a", "text": format!("write it {} [slow-cancel]", "carefully ".repeat(20)) },
+        { "assigneeAgent": "dev-a", "text": format!("test it {} [slow-cancel]", "carefully ".repeat(20)), "after": [0] },
+    ] });
+    let (status, made) = tool(&core, &pm_key, "delegate-many", body.clone());
+    assert_eq!(status, 200, "{made}");
+    let id = |n: usize| made["tasks"][n]["id"].as_str().unwrap_or_else(|| panic!("{made}")).to_owned();
+    let (first, second) = (id(0), id(1));
+    // The same call again is the same two tasks.
+    assert_eq!(tool(&core, &pm_key, "delegate-many", body).1, made);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 2);
+    // A sealed group takes no more.
+    let (_, more) = tool(&core, &pm_key, "delegate", json!({ "operationId": "g2", "assigneeAgent": "dev-a", "text": "more", "groupId": "release" }));
+    assert_eq!(more["refused"], "not-allowed", "{more}");
+
+    wait_for("the first to be working", || state_of(&core, &first) == "TASK_STATE_WORKING");
+    std::thread::sleep(QUIET);
+    assert_eq!((state_of(&core, &second), fixture.runs_of("dev-a")), ("TASK_STATE_SUBMITTED".to_owned(), 1), "held");
+    let dev_key = fixture.key_of("a2a-dev-a");
+    let finish = |task: &str, operation: &str, text: &str| {
+        let run: String = fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE agent_id = 'dev-a' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+        let (status, answer) = tool(&core, &dev_key, "report", json!({ "operationId": operation, "taskId": task, "state": "TASK_STATE_COMPLETED", "text": text }));
+        assert_eq!(status, 200, "{answer}");
+        operator(&core, "POST", &format!("/runs/{run}/cancel"), json!({}));
+    };
+    finish(&first, "done-1", "WRITTEN");
+    wait_for("the second to be working", || state_of(&core, &second) == "TASK_STATE_WORKING");
+    assert_eq!(fixture.runs_of("pm-a"), 0, "one of two, no wake");
+    // What it waited for reaches the one that takes over.
+    assert!(fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a'") == 2);
+    finish(&second, "done-2", "TESTED");
+    wait_for("the requester to be woken", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 1
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("pm-a"), 1, "one group, one wake");
+    let told = output_of(&fixture, &pm_thread);
+    assert!(told.contains("WRITTEN") && told.contains("TESTED") && told.contains(&first) && told.contains(&second), "{told}");
+}

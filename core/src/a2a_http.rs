@@ -6,6 +6,7 @@
 //! Requests carry no relationships: identity, ancestry, ownership and mechanism are Core's to say.
 
 use crate::a2a::authz::{self, Caller};
+use crate::a2a::groups;
 use crate::a2a::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, Mechanism, NewTask, Remote, TaskFilter};
@@ -55,6 +56,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 pub(crate) fn tool_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/tools/tasks/delegate", post(tool_delegate))
+        .route("/tools/tasks/delegate-many", post(tool_delegate_many))
+        .route("/tools/tasks/seal-group", post(tool_seal_group))
         .route("/tools/tasks/report", post(tool_report))
         .route("/tools/tasks/get", post(tool_get))
         .route("/tools/tasks/list", post(tool_list))
@@ -325,61 +328,210 @@ struct Delegate {
     assignee_agent: String,
     text: String,
     parent_task_id: Option<String>,
+    /// Tasks of one group are heard of as its synchronization says.
+    group_id: Option<String>,
+    sync: Option<String>,
+    #[serde(default)]
+    fail_fast: bool,
+    /// Tasks of this caller that have to complete first.
+    #[serde(default)]
+    depends_on: Vec<String>,
 }
 
-async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Delegate>) -> Result<Json<Value>, Response> {
-    as_agent(state, headers, move |state, caller, thread| {
-        let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
-        if !a2a_service::managed(&state.runs)?.enabled {
-            return Err(A2aError::Invalid("managed_tasks_are_off"));
-        }
-        let said = Said { text: req.text, message_id: req.operation_id, intent: Some("instruction".to_owned()) };
-        let message = message_of(state, &said)?;
-        // The same operation asked twice is one task.
-        let task_id = stable_id("task", &[agent, &said.message_id]);
-        let mut new = NewTask::new(Mechanism::Managed);
-        new.requester_agent = Some(agent.clone());
-        new.requester_thread = Some(thread.to_owned());
-        new.assignee_agent = Some(req.assignee_agent.clone());
-        let role: Option<String> = state.runs.with_transaction(|tx| {
-            let role: Option<Option<String>> = tx
-                .query_row("SELECT role_id FROM agents WHERE id = ?1", [&req.assignee_agent], |r| r.get(0))
-                .optional()?;
-            Ok::<_, A2aError>((role.flatten(), Vec::new()))
-        })?;
-        // Limits are checked and the task made in one transaction, so delegations asked at once
-        // cannot pass a limit together.
-        let mut limited = None;
-        let made = state.runs.with_transaction(|tx| {
-            if let Ok(existing) = manager::get_task(tx, &task_id, Some(0), false) {
-                return Ok::<_, A2aError>((existing, Vec::new()));
+/// Several tasks made at once, as one group that is sealed when they are.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DelegateMany {
+    operation_id: String,
+    group_id: String,
+    sync: Option<String>,
+    #[serde(default)]
+    fail_fast: bool,
+    tasks: Vec<OneOfMany>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OneOfMany {
+    assignee_agent: String,
+    text: String,
+    /// Places, counted from zero, of earlier tasks in this list that have to complete first.
+    #[serde(default)]
+    after: Vec<usize>,
+}
+
+struct Wanted {
+    task_id: String,
+    assignee: String,
+    message: Message,
+    parent: Option<String>,
+    depends_on: Vec<String>,
+}
+
+struct Grouped {
+    name: String,
+    sync: Option<groups::Sync>,
+    fail_fast: bool,
+}
+
+fn grouped(name: Option<String>, sync: Option<String>, fail_fast: bool) -> Result<Option<Grouped>, A2aError> {
+    let sync = sync.map(|text| groups::Sync::parse(&text).ok_or(A2aError::Invalid("sync"))).transpose()?;
+    match name {
+        Some(name) => Ok(Some(Grouped { name, sync, fail_fast })),
+        None if sync.is_none() && !fail_fast => Ok(None),
+        None => Err(A2aError::Invalid("group_name")),
+    }
+}
+
+/// Makes the delegated tasks in one transaction: limits are checked and the tasks made together, so
+/// delegations asked at once cannot pass a limit, and a list is made whole or not at all.
+fn delegate(
+    state: &AppState, caller: &Caller, agent: &str, thread: &str, wanted: Vec<Wanted>, group: Option<Grouped>,
+    seal: bool,
+) -> Result<Result<Vec<Value>, a2a_spawn::Refusal>, A2aError> {
+    if !a2a_service::managed(&state.runs)?.enabled {
+        return Err(A2aError::Invalid("managed_tasks_are_off"));
+    }
+    let mut limited = None;
+    let made = state.runs.with_transaction(|tx| {
+        let mut ctx = manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+        let mut tasks = Vec::new();
+        // The same operation asked twice makes the same tasks, once.
+        if wanted.first().is_some_and(|first| manager::read_task(tx, &first.task_id).is_ok()) {
+            for one in &wanted {
+                tasks.push(manager::get_task(tx, &one.task_id, Some(0), false)?);
             }
+            return Ok::<_, A2aError>((tasks, Vec::new()));
+        }
+        let group = group
+            .as_ref()
+            .map(|g| groups::open(tx, agent, &g.name, g.sync, g.fail_fast, ctx.now))
+            .transpose()?;
+        for one in wanted {
+            let role: Option<Option<String>> = tx
+                .query_row("SELECT role_id FROM agents WHERE id = ?1", [&one.assignee], |r| r.get(0))
+                .optional()?;
             // The role note's limits hold for a delegation as for a started thread.
-            if let Some(role) = &role
-                && let Err(refused) = a2a_spawn::admit_in(tx, agent, role, false)?
+            if let Some(role) = role.flatten()
+                && let Err(refused) = a2a_spawn::admit_in(tx, agent, &role, false)?
                 // A role the policy does not list is refused below, as a matter of authority.
                 && refused.code != "not-allowed"
             {
                 limited = Some(refused);
                 return Err(A2aError::Denied);
             }
-            authz::authorize_create(tx, &caller, &mut new, req.parent_task_id.as_deref())?;
-            new.task_id = Some(task_id.clone());
-            new.message = Some(message);
-            let mut ctx = manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            let mut new = NewTask::new(Mechanism::Managed);
+            new.requester_agent = Some(agent.to_owned());
+            new.requester_thread = Some(thread.to_owned());
+            new.assignee_agent = Some(one.assignee);
+            authz::authorize_create(tx, caller, &mut new, one.parent.as_deref())?;
+            for other in &one.depends_on {
+                if groups::above(tx, other, new.parent_task_id.as_deref())? {
+                    return Err(A2aError::Invalid("dependency_cycle"));
+                }
+            }
+            if groups::depend(tx, agent, &one.task_id, &one.depends_on)? {
+                new.hold_reason = Some("dependency".to_owned());
+            }
+            if let Some(group) = &group {
+                groups::add(tx, group, &one.task_id)?;
+            }
+            new.task_id = Some(one.task_id.clone());
+            new.message = Some(one.message);
             manager::create_task(tx, &mut ctx, new)?;
             a2a_spawn::count_start(tx, agent)?;
-            let task = manager::get_task(tx, &task_id, Some(0), false)?;
-            Ok((task, ctx.feed))
-        });
-        let task = match made {
-            Ok(task) => task,
-            Err(error) => {
-                let Some(refused) = limited.or_else(|| a2a_spawn::lineage_refusal(&error)) else { return Err(error) };
-                return Ok(json!({ "refused": refused.code, "message": refused.message }));
-            }
+            tasks.push(manager::get_task(tx, &one.task_id, Some(0), false)?);
+        }
+        if let Some(group) = group.as_ref().filter(|_| seal) {
+            groups::seal_id(tx, &mut ctx, group)?;
+        }
+        Ok((tasks, ctx.feed))
+    });
+    match made {
+        Ok(tasks) => Ok(Ok(tasks.iter().map(|task| json!(task)).collect())),
+        Err(error) => match limited.or_else(|| a2a_spawn::lineage_refusal(&error)) {
+            Some(refused) => Ok(Err(refused)),
+            None => Err(error),
+        },
+    }
+}
+
+fn instruction(state: &AppState, message_id: String, text: String) -> Result<Message, A2aError> {
+    message_of(state, &Said { text, message_id, intent: Some("instruction".to_owned()) })
+}
+
+async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Delegate>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, thread| {
+        let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
+        let wanted = Wanted {
+            task_id: stable_id("task", &[agent, &req.operation_id]),
+            assignee: req.assignee_agent,
+            message: instruction(state, req.operation_id, req.text)?,
+            parent: req.parent_task_id,
+            depends_on: req.depends_on,
         };
-        Ok(json!({ "task": task }))
+        let group = grouped(req.group_id, req.sync, req.fail_fast)?;
+        Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false)? {
+            Ok(tasks) => json!({ "task": tasks[0] }),
+            Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
+        })
+    })
+    .await
+}
+
+async fn tool_delegate_many(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<DelegateMany>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, thread| {
+        let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
+        if req.tasks.is_empty() || req.tasks.len() > 16 {
+            return Err(A2aError::Invalid("tasks"));
+        }
+        let mut ids: Vec<String> = Vec::new();
+        let mut wanted = Vec::new();
+        for (place, one) in req.tasks.into_iter().enumerate() {
+            let operation = format!("{}-{place}", req.operation_id);
+            let task_id = stable_id("task", &[agent, &operation]);
+            // Only an earlier one can be waited for, so a list cannot go round.
+            let depends_on = one
+                .after
+                .iter()
+                .map(|at| ids.get(*at).cloned().ok_or(A2aError::Invalid("dependency_cycle")))
+                .collect::<Result<_, _>>()?;
+            ids.push(task_id.clone());
+            wanted.push(Wanted {
+                task_id,
+                assignee: one.assignee_agent,
+                message: instruction(state, operation, one.text)?,
+                parent: None,
+                depends_on,
+            });
+        }
+        let group = grouped(Some(req.group_id), req.sync, req.fail_fast)?;
+        Ok(match delegate(state, &caller, agent, thread, wanted, group, true)? {
+            // What was made, without the briefs the caller has just written.
+            Ok(tasks) => json!({ "tasks": tasks.iter()
+                .map(|task| json!({ "id": task["id"], "status": { "state": task["status"]["state"] } }))
+                .collect::<Vec<_>>() }),
+            Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfGroup {
+    group_id: String,
+}
+
+async fn tool_seal_group(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<OfGroup>) -> Result<Json<Value>, Response> {
+    as_agent(state, headers, move |state, caller, _| {
+        let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
+        state.runs.with_transaction(|tx| {
+            let mut ctx = manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            groups::seal(tx, &mut ctx, agent, &req.group_id)?;
+            Ok::<_, A2aError>(((), ctx.feed))
+        })?;
+        Ok(json!({ "sealed": req.group_id }))
     })
     .await
 }

@@ -114,12 +114,26 @@ impl Decider for PolicyDecider {
                 let requester = policy_for_task(tx, &task.task_id, task.requester_agent.as_deref())?;
                 match to {
                     "TASK_STATE_COMPLETED" => {
-                        let mut actions = notify(
-                            task,
-                            setting(&requester, "notification.completed", "notify:requester"),
-                            ActionPurpose::CompletionNotice,
-                            "task_completed",
-                        );
+                        let synchronization =
+                            requester.defaults.get("synchronization.default").and_then(Value::as_str);
+                        let mut actions = if super::groups::holds_completion(tx, task, synchronization)? {
+                            Vec::new()
+                        } else {
+                            notify(
+                                task,
+                                setting(&requester, "notification.completed", "notify:requester"),
+                                ActionPurpose::CompletionNotice,
+                                "task_completed",
+                            )
+                        };
+                        let debounce = requester.defaults.get("wake.debounce_ms").and_then(Value::as_i64);
+                        if let Some(debounce) = debounce.filter(|ms| *ms > 0) {
+                            for action in actions.iter_mut().filter(|a| a.kind == ActionKind::Wake) {
+                                action.target["debounceMs"] = json!(debounce);
+                                action.target["debounceThread"] =
+                                    json!(task.requester_thread.as_deref().unwrap_or_default());
+                            }
+                        }
                         let assignee = policy_for_task(tx, &task.task_id, task.assignee_agent.as_deref())?;
                         if let Some(next) = assignee.defaults.get("routing.on_complete") {
                             let mut route = NewAction::new(ActionKind::CreateRoutedTask, ActionPurpose::Routing, &task.task_id);
@@ -168,7 +182,10 @@ impl Decider for PolicyDecider {
                         ActionPurpose::RequesterInput,
                         "auth_required",
                     )),
-                    "TASK_STATE_CANCELED" if event.source.as_str() != task.requester_agent.as_deref().unwrap_or("") => Ok(notify(
+                    // Work cancelled with a failed group member or dependency is listed with that failure.
+                    "TASK_STATE_CANCELED"
+                        if event.source.as_str() != task.requester_agent.as_deref().unwrap_or("")
+                            && !matches!(event.source.as_str(), "group" | "dependency") => Ok(notify(
                         task,
                         setting(&requester, "notification.canceled", "notify:requester"),
                         ActionPurpose::FailureNotice,

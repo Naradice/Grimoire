@@ -166,6 +166,9 @@ pub(crate) fn lineage_refusal(error: &manager::A2aError) -> Option<Refusal> {
         "delegation_depth" => refusal("limit", "Delegation is already as deep as it may go. Do this yourself, or report back."),
         "delegation_cycle" => refusal("not-allowed", "That agent or role is already further up this delegation. Send it a message instead."),
         "ambiguous_task" => refusal("unavailable", "Core cannot tell which of your tasks this is part of. Delegate from a turn about one task."),
+        "group_sealed" => refusal("not-allowed", "That group is sealed. Use a new groupId."),
+        "dependency_ended" => refusal("unavailable", "A task this one depends on did not complete."),
+        "dependency_cycle" => refusal("not-allowed", "A task cannot wait for itself or for the work it is part of."),
         _ => return None,
     })
 }

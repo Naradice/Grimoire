@@ -113,7 +113,7 @@ export async function registerManagedThread(
   registered.add(thread.conversationId);
   // Shadowed, the thread is only known to Core: it delegates as it did before.
   return settings.enabled && delegates.length
-    ? `\n\nTo hand work to another role, use delegate_task with assigneeAgent: ${delegates.join(', ')}. `
+    ? `\n\nTo hand work to another role, use delegate_task (or delegate_tasks for several at once) with assigneeAgent: ${delegates.join(', ')}. `
       + 'You are woken when it needs you; do not wait or poll.'
     : null;
 }

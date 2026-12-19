@@ -1,0 +1,299 @@
+//! Task groups and dependencies (Phase 3, M2 and M3; docs/a2a/06, sections 4 and 5).
+//!
+//! A group only decides when its owner hears that work is done. A failure, a question and a request for
+//! authorization are told as each happens, whatever the group says.
+//!
+//! What ends badly spreads one way: a dependency that fails or is cancelled cancels what depends on it,
+//! and `fail_fast` cancels a group's other members. Nothing is cancelled because another task succeeded.
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::json;
+
+use super::ids::stable_id;
+use super::manager::{self, A2aError, ApplyStatus, Ctx, EventRow, TaskRow};
+use super::model::TaskState;
+use super::outbox::{self, ActionKind, ActionPurpose, NewAction};
+use crate::events::DurableEvent;
+use crate::runs::Runs;
+
+/// How long an open group waits for another member before it is sealed as it stands.
+pub(crate) const OPEN_MS: i64 = 60_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sync {
+    Immediate,
+    Any,
+    All,
+    Manual,
+}
+
+impl Sync {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Immediate => "immediate",
+            Self::Any => "any",
+            Self::All => "all",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        [Self::Immediate, Self::Any, Self::All, Self::Manual].into_iter().find(|s| s.as_str() == text)
+    }
+}
+
+pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_groups (
+            group_id TEXT PRIMARY KEY NOT NULL,
+            owner_agent TEXT NOT NULL,
+            name TEXT NOT NULL,
+            sync TEXT NOT NULL,
+            fail_fast INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'open',
+            seal_by_ms INTEGER NOT NULL,
+            created_ms INTEGER NOT NULL,
+            UNIQUE (owner_agent, name)
+        );
+        CREATE TABLE IF NOT EXISTS task_group_members (
+            task_id TEXT PRIMARY KEY NOT NULL,
+            group_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS task_dependencies (
+            task_id TEXT NOT NULL,
+            depends_on TEXT NOT NULL,
+            PRIMARY KEY (task_id, depends_on)
+        );
+        CREATE INDEX IF NOT EXISTS task_dependents ON task_dependencies (depends_on);",
+    )
+}
+
+/// The group `owner` calls `name`, made if there is none. Membership of a sealed one is final.
+pub(crate) fn open(
+    tx: &Transaction<'_>, owner: &str, name: &str, sync: Option<Sync>, fail_fast: bool, now: i64,
+) -> Result<String, A2aError> {
+    if name.is_empty() || name.len() > 80 {
+        return Err(A2aError::Invalid("group_name"));
+    }
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT group_id, state FROM task_groups WHERE owner_agent = ?1 AND name = ?2",
+            [owner, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, state)) = found {
+        if state != "open" {
+            return Err(A2aError::Invalid("group_sealed"));
+        }
+        tx.execute("UPDATE task_groups SET seal_by_ms = ?2 WHERE group_id = ?1", params![id, now + OPEN_MS])?;
+        return Ok(id);
+    }
+    let sync = match sync {
+        Some(sync) => sync,
+        None => super::resolver::policy_for(tx, Some(owner))?
+            .defaults
+            .get("synchronization.default")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Sync::parse)
+            .unwrap_or(Sync::All),
+    };
+    let id = stable_id("group", &[owner, name]);
+    tx.execute(
+        "INSERT INTO task_groups (group_id, owner_agent, name, sync, fail_fast, seal_by_ms, created_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, owner, name, sync.as_str(), fail_fast, now + OPEN_MS, now],
+    )?;
+    Ok(id)
+}
+
+pub(crate) fn add(tx: &Transaction<'_>, group: &str, task: &str) -> rusqlite::Result<()> {
+    tx.execute("INSERT OR IGNORE INTO task_group_members (task_id, group_id) VALUES (?1, ?2)", [task, group]).map(drop)
+}
+
+/// Whether the word that `task` completed waits for its group, or for its owner to look.
+pub(crate) fn holds_completion(tx: &Transaction<'_>, task: &TaskRow, role_default: Option<&str>) -> rusqlite::Result<bool> {
+    let sync: Option<String> = tx
+        .query_row(
+            "SELECT g.sync FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id WHERE m.task_id = ?1",
+            [&task.task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match sync.as_deref() {
+        Some(sync) => sync != Sync::Immediate.as_str(),
+        // Outside a group `any` and `all` have nothing to wait for.
+        None => role_default == Some(Sync::Manual.as_str()),
+    })
+}
+
+/// Makes a sealed group's one wake when what it waits for has happened.
+fn evaluate(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, group: &str, cause: &str) -> Result<(), A2aError> {
+    let found: Option<(String, String)> = tx
+        .query_row("SELECT owner_agent, sync FROM task_groups WHERE group_id = ?1 AND state = 'sealed'", [group], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((owner, sync)) = found else { return Ok(()) };
+    let (open, completed): (i64, Option<String>) = tx.query_row(
+        "SELECT COUNT(*) FILTER (WHERE t.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED',
+                    'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')),
+                MAX(CASE WHEN t.state = 'TASK_STATE_COMPLETED' THEN t.task_id END)
+           FROM task_group_members m JOIN tasks t ON t.task_id = m.task_id WHERE m.group_id = ?1",
+        [group],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let met = match Sync::parse(&sync) {
+        Some(Sync::All) => open == 0,
+        Some(Sync::Any) => completed.is_some() || open == 0,
+        _ => return Ok(()),
+    };
+    if !met {
+        return Ok(());
+    }
+    tx.execute("UPDATE task_groups SET state = 'satisfied' WHERE group_id = ?1", [group])?;
+    // Where nothing completed, every end was already told as it happened.
+    let Some(completed) = completed else { return Ok(()) };
+    let mut wake = NewAction::new(ActionKind::Wake, ActionPurpose::CompletionNotice, &completed);
+    wake.trigger_event_id = cause.to_owned();
+    wake.ordinal = 100;
+    wake.target = json!({ "agent": owner });
+    outbox::enqueue(tx, ctx.now, &wake)?;
+    Ok(())
+}
+
+pub(crate) fn seal(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, owner: &str, name: &str) -> Result<(), A2aError> {
+    let group: String = tx
+        .query_row("SELECT group_id FROM task_groups WHERE owner_agent = ?1 AND name = ?2", [owner, name], |r| r.get(0))
+        .optional()?
+        .ok_or(A2aError::NotFound)?;
+    seal_id(tx, ctx, &group)
+}
+
+pub(crate) fn seal_id(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, group: &str) -> Result<(), A2aError> {
+    tx.execute("UPDATE task_groups SET state = 'sealed' WHERE group_id = ?1 AND state = 'open'", [group])?;
+    // Members that ended before the seal count at once.
+    evaluate(tx, ctx, group, &stable_id("evt", &[group, "sealed"]))
+}
+
+/// Records what `task` waits for and says whether it is held. A dependency is a task the same requester
+/// made; one that already ended badly, or that the new task is part of, is refused.
+pub(crate) fn depend(
+    tx: &Transaction<'_>, requester: &str, task: &str, depends_on: &[String],
+) -> Result<bool, A2aError> {
+    let mut held = false;
+    for other in depends_on {
+        let found = manager::read_task(tx, other)?;
+        if found.requester_agent.as_deref() != Some(requester) {
+            return Err(A2aError::Denied);
+        }
+        if found.state.is_terminal() && found.state != TaskState::Completed {
+            return Err(A2aError::Invalid("dependency_ended"));
+        }
+        held |= found.state != TaskState::Completed;
+        tx.execute("INSERT OR IGNORE INTO task_dependencies (task_id, depends_on) VALUES (?1, ?2)", [task, other])?;
+    }
+    Ok(held)
+}
+
+/// Whether `task` is an ancestor of `of`, or `of` itself: waiting on it from below would never end.
+pub(crate) fn above(tx: &Transaction<'_>, task: &str, of: Option<&str>) -> Result<bool, A2aError> {
+    let mut next = of.map(str::to_owned);
+    for _ in 0..32 {
+        let Some(id) = next else { break };
+        if id == task {
+            return Ok(true);
+        }
+        next = manager::read_task(tx, &id)?.parent_task_id;
+    }
+    Ok(false)
+}
+
+/// Called after every stored event.
+pub(crate) fn on_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &EventRow) -> Result<(), A2aError> {
+    if event.kind != "status_update" {
+        return Ok(());
+    }
+    let task = manager::read_task(tx, &event.task_id)?;
+    if !task.state.is_terminal() {
+        return Ok(());
+    }
+    let dependents: Vec<String> = tx
+        .prepare("SELECT task_id FROM task_dependencies WHERE depends_on = ?1 ORDER BY task_id")?
+        .query_map([&task.task_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for dependent in dependents {
+        if task.state != TaskState::Completed {
+            cancel(tx, ctx, &dependent, "dependency", &event.event_id)?;
+            continue;
+        }
+        let waiting: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks t ON t.task_id = d.depends_on
+              WHERE d.task_id = ?1 AND t.state != 'TASK_STATE_COMPLETED')",
+            [&dependent],
+            |r| r.get(0),
+        )?;
+        if !waiting {
+            let mut release = NewAction::new(ActionKind::StartHeldTask, ActionPurpose::Dependency, &dependent);
+            release.trigger_event_id = event.event_id.clone();
+            outbox::enqueue(tx, ctx.now, &release)?;
+        }
+    }
+    let group: Option<(String, bool)> = tx
+        .query_row(
+            "SELECT g.group_id, g.fail_fast FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
+              WHERE m.task_id = ?1",
+            [&task.task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((group, fail_fast)) = group else { return Ok(()) };
+    if fail_fast && matches!(task.state, TaskState::Failed | TaskState::Rejected) {
+        let others: Vec<String> = tx
+            .prepare("SELECT task_id FROM task_group_members WHERE group_id = ?1 AND task_id != ?2 ORDER BY task_id")?
+            .query_map([&group, &task.task_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for other in others {
+            cancel(tx, ctx, &other, "group", &event.event_id)?;
+        }
+    }
+    evaluate(tx, ctx, &group, &event.event_id)
+}
+
+fn cancel(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, why: &'static str, cause: &str) -> Result<(), A2aError> {
+    if manager::read_task(tx, task)?.state.is_terminal() {
+        return Ok(());
+    }
+    manager::apply_status(
+        tx,
+        ctx,
+        ApplyStatus {
+            task_id: task,
+            to: TaskState::Canceled,
+            message: None,
+            source: why,
+            event_id: Some(stable_id("evt", &[task, why, cause])),
+            failure_reason: Some(why),
+        },
+    )
+    .map(drop)
+}
+
+pub(crate) fn has_work(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT EXISTS (SELECT 1 FROM task_groups WHERE state = 'open')", [], |r| r.get(0))
+}
+
+/// Seals the groups whose owner has stopped adding to them.
+pub(crate) fn tick(runs: &Runs, now: i64) -> rusqlite::Result<()> {
+    runs.with_transaction(|tx| {
+        let due: Vec<String> = tx
+            .prepare("SELECT group_id FROM task_groups WHERE state = 'open' AND seal_by_ms <= ?1")?
+            .query_map([now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ctx = Ctx::new(now, &super::decider::PolicyDecider);
+        for group in due {
+            seal_id(tx, &mut ctx, &group).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        }
+        Ok::<_, rusqlite::Error>(((), ctx.feed as Vec<DurableEvent>))
+    })
+}

@@ -267,8 +267,12 @@ pub(crate) fn after_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &Event
     for (ordinal, mut action) in actions.into_iter().enumerate() {
         action.trigger_event_id = event.event_id.clone();
         action.ordinal = i64::try_from(ordinal).unwrap_or(0);
+        if let Some(wait) = action.target.get("debounceMs").and_then(serde_json::Value::as_i64) {
+            action.run_after_ms = ctx.now + wait;
+        }
         outbox::enqueue(tx, ctx.now, &action)?;
     }
+    super::groups::on_event(tx, ctx, event)?;
     Ok(())
 }
 

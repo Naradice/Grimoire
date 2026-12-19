@@ -252,11 +252,12 @@ pub(crate) fn unsupported(document: &PolicyDocument) -> Vec<String> {
                 .as_str()
                 .is_some_and(|v| matches!(v, "notify:requester" | "notify:workflow_owner" | "none" | "escalate")),
             "escalation.on_failed" => value.as_str().is_some_and(|v| matches!(v, "person" | "none")),
-            "synchronization.default" => value.as_str() == Some("immediate"),
+            "synchronization.default" => value.as_str().and_then(super::groups::Sync::parse).is_some(),
+            "wake.debounce_ms" => value.as_i64().is_some_and(|ms| (0..=60_000).contains(&ms)),
             "human_wait" => value.as_str().is_some_and(|v| matches!(v, "bounded" | "no_expiry")),
             "human_wait.fail_after_ms" => value.as_i64().is_some_and(|ms| ms > 0),
             "routing.on_complete" => value.get("assigneeAgent").and_then(Value::as_str).is_some(),
-            key if key.starts_with("wake.") => key != "wake.debounce_ms",
+            key if key.starts_with("wake.") => true,
             _ => false,
         };
         if !supported {

@@ -216,3 +216,38 @@ Deviations:
 Remaining risks: an escalation raised for another reason (authorization required, a task failing) still has no
 deadline of its own; reminders and expiry do not run while managed tasks are paused; the inbox outage is shown only
 on the waiting task's chat; reminders were checked against the fake server, not against wordstation.
+
+### M2 and M3: done
+
+`a2a/groups.rs` holds `task_groups`, `task_group_members` and `task_dependencies`. `delegate_task` takes `groupId`,
+`sync`, `failFast` and `dependsOn`; `delegate_tasks` makes up to 16 tasks in one transaction as a sealed group, with
+`after` for the order inside the list; `seal_group` seals one filled task by task, and a group nobody seals is sealed
+60 s after its last task. A role's `synchronization.default` and `wake.debounce_ms` are now enforced, so they are
+accepted.
+
+**How a failure spreads.** A dependency that ends `FAILED`, `REJECTED` or `CANCELED` cancels what depends on it,
+down the chain, with reason `dependency`. A group spreads nothing unless `failFast`, which cancels the other members
+when one fails or is rejected. A success never cancels anything. The requester gets one wake for the failure, and it
+lists what was cancelled with it.
+
+**What synchronization does not hold back.** Failures, rejections, requests for input and cancellations by others
+wake as before; a request for authorization goes to the person as before. Only the news of a completion waits.
+
+Exit criteria, by deterministic tests (`a2a/tests_groups.rs`, one end to end in `tests/a2a.rs`): all, any, manual,
+sealing, the deadline, dependency release and failure, debounce, and state across a restart. A cycle cannot be made:
+a task may wait only for tasks that already exist or come earlier in its list, and never for one it is part of.
+Under `immediate`, the earlier scenarios pass unchanged. Gate: Core unit 153 passed (1 ignored), `a2a.rs` 30,
+contract 99 (`--test-threads=4`), plugin unit 11250 passed, integration 239, typecheck, lint, release build.
+
+Deviations from document 06:
+
+* `all` is satisfied when every member has **ended**, not when every member has completed: otherwise one failure
+  would keep the finished results from ever being announced. With nothing completed there is no group wake, because
+  each end was already told.
+* A canceled member counts as ended.
+* `required_states` and `priority_events` are fixed, not configurable, and a policy that names the second is rejected.
+* A dependency cycle is excluded by construction, so there is no separate check over the graph.
+
+Remaining risks: not run in real Obsidian or with a real provider; a dependent's assignee is given the result of
+what it waited for, which shares that text with another role; dependencies cancelled by the requester's own
+`cancel_task` wake nobody; a dependent that the dependency rule cancels is not escalated to the person.
