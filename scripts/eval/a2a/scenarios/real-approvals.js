@@ -32,9 +32,10 @@
     const inbox = ev.plugin().inbox;
     if (!asked.length && Math.round((Date.now() - started) / 1000) % 5 === 0) {
       await inbox.resync();
-      const entry = inbox.entries().find(e => e.item.status === 'open' && /colou?r/i.test(e.item.question));
+      const entry = inbox.entries().find(e => e.item.status === 'open' && e.item.origin.threadTitle === 'Beta' && e.item.createdAt >= started);
       if (entry) {
-        await inbox.answer(entry.item.id, { text: 'Green' });
+        const green = (entry.item.options || []).find(o => /green/i.test(o.label));
+        await inbox.answer(entry.item.id, green ? { optionId: green.id } : { text: 'Green' });
         asked.push({ at: Math.round((Date.now() - started) / 1000), question: entry.item.question });
       }
     }

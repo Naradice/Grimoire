@@ -188,7 +188,7 @@ an approval, asks the person and finishes in the turn that carries the answer (`
 
 | Finding | Change | Seen in Obsidian (fake worker) |
 |---|---|---|
-| Duplicate completion notice | As above | One completion wake, no plugin notice. With managed tasks off the plugin notice still arrives once. **Not yet seen with the real provider, so not closed** |
+| Duplicate completion notice | As above | One completion wake, no plugin notice. With managed tasks off the plugin notice still arrives once. Confirmed with the real provider below |
 | Requester woken by a question for a person | Core holds the `INPUT_REQUIRED` wake when the child has asked a person during this run, unless the requester's policy sets `notification.input_required`. A question for the requester wakes it as before | The parent ran no turn before the answer |
 | No notice for a background approval | `GET /a2a/notices` also lists approvals that Core-started task runs wait on. The plugin opens the child's tab behind, raises a `Notice` naming the thread (click: go to the card) and takes it away when the wait ends | Background tab, closed tab and closed chat panel: the click showed the card |
 
@@ -200,8 +200,47 @@ Checks: Core unit 132 passed, 1 ignored; `tests/a2a.rs` 19 passed; contract 99 p
 parallelism not run); plugin unit 11245 passed, 8 skipped; integration 239 passed, 231 skipped; typecheck, lint and
 release build clean.
 
-### Left to run, with approval
+### Retest and Stage B
 
-Stage A run 2 again, then Stage B (3 old + 3 managed), all `claude-haiku-5-5`. Cumulative use so far is the two
-Stage A runs: 26 requests; 52 input, 40,562 cache write, 718,376 cache read and 5,404 output tokens; about 0.015 USD
-at list prices. The 3 USD figure is an operational target and not an enforced limit.
+Authorized by the user. `claude-haiku-5-5` only, same isolated setup, runs one at a time. The Core database and chat
+records left by the fake-worker runs were moved aside first, so that no old task could start a paid turn.
+
+**Stage A run 2, repeated (`real-approvals`, managed): passed.** One command allowed and one refused as chosen; the
+answer resumed the child; the child completed in that turn; **the parent was woken once, with no plugin notice and no
+wake for the question**, although the child did report `INPUT_REQUIRED`. The duplicate notice is closed. The run's
+time is not comparable: the script first answered a leftover question from a fake run (fixed in the script), and the
+real one was answered by hand about five minutes later, within the same run. 15 requests, 0.0102 USD.
+
+**Stage B (`real-stage-b`): one child runs a command that needs approval, asks the person a colour, and reports.** All
+six runs succeeded: file written, colour repeated by the parent. Each approval card was answered after a fixed 17 s.
+
+| Run | Parent wakes | Parent tokens | All agents' tokens | Requests (all) | Cost USD | Time |
+|---|---|---|---|---|---|---|
+| Legacy 1 | 2 | 142,763 | 256,181 | 9 | 0.0051 | 47 s |
+| Legacy 2 | 2 | 142,750 | 256,229 | 9 | 0.0051 | 44 s |
+| Legacy 3 | 2 | 142,437 | 256,051 | 9 | 0.0050 | 43 s |
+| Managed 1 | 1 | 143,540 | 354,556 | 12 | 0.0070 | 44 s |
+| Managed 2 | 1 | 172,590 | 382,832 | 13 | 0.0071 | 44 s |
+| Managed 3 | 1 | 113,295 | 327,544 | 11 | 0.0068 | 49 s |
+| **Legacy mean** | 2 | 142,650 | 256,154 | 9 | 0.0051 | 45 s |
+| **Managed mean** | 1 | 143,142 | 354,977 | 12 | 0.0069 | 46 s |
+
+Tokens are input, cache write, cache read and output added; cache reads are most of them. Three runs a side on one
+small task: a comparison, not a benchmark.
+
+**What it shows.** Managed tasks halve the parent's wakes. They do **not** yet reduce the parent's tokens (+0.3 %),
+and the whole run costs more (+39 % tokens, +37 % cost). Two causes, both seen in the session files:
+
+1. The completion wake says "read what you need with get_task", so the parent usually spends two requests
+   (tool search, `get_task`) on a report it already has. Managed 3 did not, and used 21 % fewer parent tokens.
+2. The child reports state several times, and in all three runs first tried `COMPLETED` from `INPUT_REQUIRED`, which
+   Core refuses, costing two further requests.
+
+Also seen with the real provider: the background approval notice appeared in all three managed runs (the legacy path
+raises none).
+
+### Cumulative use
+
+104 requests; 208 input, 180,611 cache write, 2,834,840 cache read and 20,714 output tokens; about **0.061 USD at
+list prices**, over nine runs. Whether the account is billed per token or by plan was not inspected. The 3 USD figure
+is an operational target and not an enforced limit.
