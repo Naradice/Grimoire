@@ -20,18 +20,36 @@ function testWordstationPaths(root) {
 /** What the development Core needs to use this server; empty until it has been set up. */
 function testWordstationEnv(manifest, node) {
   const { coreToken } = testWordstationPaths(manifest.root);
-  if (!fs.existsSync(coreToken)) return {};
   const script = path.join(manifest.worktree, 'dist', 'core-tools', 'grimoire-tools.cjs');
+  // The tool server carries the task tools too, so it does not depend on the inbox server.
+  const tools = fs.existsSync(script) ? {
+    GRIMOIRE_CORE_TOOLS_NODE: node,
+    GRIMOIRE_CORE_TOOLS_SCRIPT: script,
+    GRIMOIRE_CORE_TOOLS_CONNECTION_FILE:
+      path.join(manifest.vault, '.obsidian', 'plugins', 'grimoire', 'core-connection.json'),
+  } : {};
+  if (!fs.existsSync(coreToken)) return tools;
   return {
     GRIMOIRE_CORE_WORDSTATION_URL: URL,
     GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE: coreToken,
-    ...(fs.existsSync(script) ? {
-      GRIMOIRE_CORE_TOOLS_NODE: node,
-      GRIMOIRE_CORE_TOOLS_SCRIPT: script,
-      GRIMOIRE_CORE_TOOLS_CONNECTION_FILE:
-        path.join(manifest.vault, '.obsidian', 'plugins', 'grimoire', 'core-connection.json'),
-    } : {}),
+    ...tools,
   };
+}
+
+// Core also takes a task's answer back itself, so it reads items and deliveries.
+const CORE_SCOPES = ['items:register', 'items:read', 'items:write', 'deliveries:read', 'deliveries:ack'];
+
+/**
+ * Replaces Core's token on a wordstation already set up. The permissions belong to the account and
+ * not to the token, so a token for the old account would be as narrow: a new account is made.
+ */
+function newCoreToken(root, cli) {
+  const paths = testWordstationPaths(root);
+  const { token } = cli([
+    'token', 'create', '--principal', `adp_grimoire_core_${Date.now()}`, '--type', 'adapter', '--name', 'Grimoire Core',
+    '--source-system', 'grimoire', '--scopes', CORE_SCOPES.join(','),
+  ]);
+  fs.writeFileSync(paths.coreToken, token, { mode: 0o600 });
 }
 
 /** Creates the Core's token file and returns what the person has to enter by hand. */
@@ -46,13 +64,13 @@ function setUp(root, cli) {
   const pluginToken = createToken('adp_grimoire_plugin', 'Grimoire plugin', [
     'items:register', 'items:read', 'items:write', 'items:sync', 'deliveries:read', 'deliveries:ack',
   ]);
-  const coreToken = createToken('adp_grimoire_core', 'Grimoire Core', ['items:register', 'items:write']);
+  const coreToken = createToken('adp_grimoire_core', 'Grimoire Core', CORE_SCOPES);
   // Written last: its presence means the setup finished.
   fs.writeFileSync(paths.coreToken, coreToken, { mode: 0o600 });
   return { pairingCode: initialPairingCode, pluginToken };
 }
 
-module.exports = { setUp, testWordstationEnv, testWordstationPaths };
+module.exports = { newCoreToken, setUp, testWordstationEnv, testWordstationPaths };
 
 if (require.main === module) {
   const root = path.join(process.env.LOCALAPPDATA, 'Grimoire-next-dev');
@@ -72,6 +90,12 @@ if (require.main === module) {
     if (result.status !== 0) throw new Error(`wordstation ${args[0]} failed (exit ${result.status}).`);
     return JSON.parse(result.stdout.slice(result.stdout.indexOf('{')));
   };
+  // The recovery step works beside a running server and starts none.
+  if (process.argv[2] === 'new-core-token') {
+    newCoreToken(root, cli);
+    process.stdout.write('Core has a new token. It is read at Core\u2019s next request; nothing needs a restart.\n');
+    return;
+  }
   if (fs.existsSync(paths.coreToken)) {
     // What the first run printed is not kept anywhere, so it cannot be shown again.
     process.stdout.write(`Already set up, so nothing new is issued. To start over, stop this and delete ${paths.directory}\n`);

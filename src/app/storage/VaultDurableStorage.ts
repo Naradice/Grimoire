@@ -10,7 +10,13 @@ const LOCK_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
 
 const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
-const backingStoreQueues = new WeakMap<object, Map<string, Promise<void>>>();
+/**
+ * Kept on the vault object, not in the module: a plugin reload evaluates the
+ * module again while the unloading instance is still writing, and a second set
+ * of queues would let the new one "recover" a record halfway through its write.
+ */
+const QUEUES = Symbol.for('grimoire.durableStorage.queues');
+type QueueHolder = { [QUEUES]?: Map<string, Promise<void>> };
 
 export interface AtomicTextFileAdapter {
   /** Stable identity shared by every adapter instance for the same live vault. */
@@ -37,13 +43,8 @@ export class VaultDurableStorage implements DurableStorage {
     options: { readonly wait?: (milliseconds: number) => Promise<void> } = {},
   ) {
     this.wait = options.wait ?? delayThroughWindow;
-    const existingQueues = backingStoreQueues.get(adapter.coordinationKey);
-    if (existingQueues) {
-      this.queues = existingQueues;
-    } else {
-      this.queues = new Map();
-      backingStoreQueues.set(adapter.coordinationKey, this.queues);
-    }
+    const holder = adapter.coordinationKey as QueueHolder;
+    this.queues = holder[QUEUES] ??= new Map<string, Promise<void>>();
   }
 
   read(path: string): Promise<string | null> {

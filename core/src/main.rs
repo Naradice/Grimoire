@@ -1,3 +1,9 @@
+mod a2a;
+mod a2a_handoff;
+mod a2a_http;
+mod a2a_inbox;
+mod a2a_service;
+mod a2a_spawn;
 mod agents;
 mod agents_http;
 mod database_path;
@@ -24,6 +30,7 @@ mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
 mod sessions;
+mod thread_execution;
 mod turn_images;
 mod services;
 mod services_http;
@@ -65,6 +72,7 @@ struct AppState {
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
+    launch_secrets: thread_execution::LaunchSecrets,
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
     shutdown: watch::Sender<bool>,
@@ -72,12 +80,17 @@ struct AppState {
 
 /// Raised when a change to the HTTP API would break the plugin that speaks it.
 const API_VERSION: u32 = 1;
+/// Collaboration between agents' tasks: groups, dependencies, routing and budgets (Phase 3).
+const CAPABILITIES: &[&str] = &["tasks.v3"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Version {
     api_version: u32,
     version: &'static str,
+    /// What this Core can do beyond what `api_version` promises; a plugin looks for what it needs.
+    capabilities: &'static [&'static str],
+    tool_server: inbox_tools::ToolServer,
 }
 
 #[derive(Serialize)]
@@ -172,6 +185,7 @@ async fn serve() -> Result<(), &'static str> {
     let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
     runs.reconcile_orphan_provider_runs()
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
+    a2a::recover_at_startup(&runs).map_err(|_| "Could not recover A2A actions and waits.")?;
     runs.reconcile_orphan_sessions(backends.selected())
         .map_err(|_| "Could not reconcile orphan provider sessions.")?;
     inbox_tools.restore(&runs);
@@ -190,6 +204,7 @@ async fn serve() -> Result<(), &'static str> {
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
+        launch_secrets: Default::default(),
         inbox_tools,
         services,
         shutdown: shutdown_signal,
@@ -205,8 +220,17 @@ async fn serve() -> Result<(), &'static str> {
         )
         .route(
             "/version",
-            get(|| async {
-                Json(Version { api_version: API_VERSION, version: env!("CARGO_PKG_VERSION") })
+            get(|State(state): State<Arc<AppState>>| async move {
+                let tool_server = tokio::task::spawn_blocking(move || state.inbox_tools.tool_server()).await;
+                tool_server.map(|tool_server| {
+                    Json(Version {
+                        api_version: API_VERSION,
+                        version: env!("CARGO_PKG_VERSION"),
+                        capabilities: CAPABILITIES,
+                        tool_server,
+                    })
+                })
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
             }),
         )
         .route("/fixtures/thread-run", post(create_thread_run))
@@ -232,10 +256,12 @@ async fn serve() -> Result<(), &'static str> {
         .merge(migration::routes())
         .merge(inbox_tools::routes())
         .merge(services_http::routes())
+        .merge(a2a_http::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
         .merge(services_http::tool_routes())
+        .merge(a2a_http::tool_routes())
         .with_state(state.clone());
 
     let bound = listener
@@ -245,6 +271,9 @@ async fn serve() -> Result<(), &'static str> {
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
     let watching = tokio::spawn(services_http::keep_watching(state.clone()));
+    // The one scheduler worker. `GRIMOIRE_CORE_A2A=0` keeps tasks recorded and wakes nobody.
+    let scheduling = (env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"))
+        .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -254,6 +283,9 @@ async fn serve() -> Result<(), &'static str> {
     let worker_result = worker.await;
     let _ = retries.await;
     let _ = watching.await;
+    if let Some(scheduling) = scheduling {
+        let _ = scheduling.await;
+    }
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {
         sessions_http::end_all(&shutdown_state);

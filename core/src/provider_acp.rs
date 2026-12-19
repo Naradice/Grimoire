@@ -388,7 +388,7 @@ pub(crate) fn handle_server_message(
 /// Whether Antigravity is asking about a tool of the `grimoire` MCP server. The
 /// server name is Antigravity's own field, beside the arguments the model wrote.
 fn is_grimoire_tool(tool_call: &Value) -> bool {
-    tool_call["rawInput"]["ServerName"] == "grimoire"
+    tool_call["rawInput"]["ServerName"].as_str().is_some_and(crate::inbox_tools::is_grimoire_server)
         && tool_call["title"].as_str().is_some_and(|title| title.starts_with("MCP Tool "))
 }
 

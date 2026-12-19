@@ -292,6 +292,8 @@ describe('diagnostic redaction (D7)', () => {
     // Printed by being asserted. A new event shows up as a diff here, which is
     // the moment to ask what it carries — not after it has been carrying it.
     expect([...new Set(sites.map(site => site.event))].sort()).toEqual([
+      // Core refused a role thread's registration: the error text is sanitized by the client.
+      'a2a.registerFailed',
       // The composition root's events, which this gate did not read until it
       // learned the `report` port the root logs through: startup and shutdown
       // failures, both stores' migration requirements, and what agent recovery

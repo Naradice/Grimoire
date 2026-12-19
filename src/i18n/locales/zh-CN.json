@@ -250,8 +250,13 @@
         "replayed": "无法恢复之前的会话，因此此聊天将在新会话中继续，并重新发送最近的消息。"
       },
       "coreTasks": {
+        "needsApproval": "“{title}”需要你的批准。点击打开。",
+        "ran": "Grimoire Core 在此线程上运行了一轮。",
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",
+        "waiting": "正在等待你在收件箱中回答。",
+        "waitingInboxDown": "正在等待你回答，但无法连接收件箱服务器。",
+        "cancelTask": "取消任务",
         "stopFailed": "无法停止任务。请在当前回复结束后重试。",
         "settingsChanged": "有后台任务正在以之前的模型、权限或 MCP 设置运行。请停止任务或恢复设置后重新发送。"
       },
@@ -1878,6 +1883,7 @@
       "unreachable": "Grimoire Core 未送达：{count} 条。Core 无法连接 {url}。请检查 wordstation 是否在运行；Core 会继续重试。",
       "unauthorized": "Grimoire Core 未送达：{count} 条。{url} 处的服务器不接受 Core 的令牌。请用按钮把此连接的令牌交给 Core。",
       "tokenMissing": "Grimoire Core 未送达：{count} 条。Core 没有 wordstation 的令牌。请用按钮把此连接的令牌交给 Core。",
+      "missingScopes": "Grimoire Core 用于 {url} 的令牌缺少权限：{missing}。对其任务的回答无法送达。请在 Grimoire 设置中按“把此连接的令牌交给 Core”，等待中的回答随后会送达。",
       "unsupported": "此 Grimoire Core 版本过旧，无法跟随该地址。请更新并重启。",
       "notConfigured": "Grimoire Core 启动时没有配置 wordstation，因此其问题无法到达此服务器。请在 ops.json 中设置 wordstationUrl，添加令牌文件，然后重启 Core。",
       "notLocal": "Grimoire Core 只能发送到本机的 wordstation（http://127.0.0.1:端口），无法发送到 {url}。",
@@ -1915,7 +1921,12 @@
       "confirmStop": "要停止 Grimoire Core 吗？其中运行的所有代理都会停止。",
       "logEmpty": "日志为空。",
       "incompatibleNotice": "Grimoire Core 的版本与插件不符。请在设置中重启。",
-      "startFailedNotice": "Grimoire Core 启动失败：{reason}"
+      "startFailedNotice": "Grimoire Core 启动失败：{reason}",
+      "problem": {
+        "coreOutdated": "Core 版本早于此插件：任务间协作不可用。请重新构建 Core（cargo build --release）并重启。",
+        "toolServerOutdated": "Core 的工具服务器版本早于 Core：代理缺少任务工具。请运行 npm run build:core-tools。",
+        "toolServerMissing": "Core 没有工具服务器，代理无法使用任务工具。请运行 npm run build:core-tools 并重启 Core。"
+      }
     }
   },
   "plugin": {

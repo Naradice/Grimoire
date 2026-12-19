@@ -63,7 +63,7 @@ export function getThreadRoleName(role: ThreadRole): string {
   return role.notePath?.split('/').pop()?.replace(/\.md$/i, '') ?? '';
 }
 
-function stripFrontmatter(note: string): string {
+export function stripRoleFrontmatter(note: string): string {
   return note.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '');
 }
 
@@ -86,7 +86,7 @@ export function buildThreadRoleContext(
   note: string | null,
   hasAnswer: boolean,
 ): ThreadRoleTurnContext {
-  const body = [note === null ? '' : stripFrontmatter(note).trim(), role.instructions ?? '']
+  const body = [note === null ? '' : stripRoleFrontmatter(note).trim(), role.instructions ?? '']
     .filter(Boolean)
     .join('\n\n');
   const revision = revisionOf(`${role.notePath ?? ''}\n${body}`);

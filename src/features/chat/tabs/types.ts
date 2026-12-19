@@ -240,6 +240,10 @@ export interface TabData {
 
   /** Finished a turn while another tab was open, and not looked at since. Not saved. */
   hasUnread?: boolean;
+  /** Messages of turns whose end Core itself reports to whoever delegated them. */
+  coreOwnedTurns?: Set<string>;
+  /** Messages of runs Core began that this tab is watching or has watched. */
+  coreWatchedTurns?: Set<string>;
 
   /** Explicit lifecycle state. */
   lifecycleState: TabLifecycleState;

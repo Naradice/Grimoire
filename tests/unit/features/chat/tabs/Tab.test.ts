@@ -400,6 +400,7 @@ jest.mock('@/features/chat/controllers/ConversationController', () => ({
 }));
 
 jest.mock('@/features/chat/controllers/InputController', () => ({
+  isObservedTurn: jest.fn(() => false),
   InputController: jest.fn().mockImplementation(() => {
     mockInputController = createMockInputController();
     return mockInputController;
@@ -1603,6 +1604,22 @@ describe('Tab - Destruction', () => {
 
       expect(result).toBeInstanceOf(Promise);
       await result; // Should resolve without error
+    });
+
+    it.each([
+      ['stops its running turn', false, 1],
+      ['leaves the turn running for a chat that serves a task', true, 0],
+    ])('closing a streaming chat %s', async (_name, keepTurn, cancels) => {
+      const tab = createTab(createMockOptions());
+      const cancelStreaming = jest.fn();
+      tab.controllers.inputController = {
+        cancelStreaming, dismissPendingApproval: jest.fn(), destroyResumeDropdown: jest.fn(),
+      } as any;
+      tab.state.isStreaming = true;
+
+      await destroyTab(tab, { keepTurn });
+
+      expect(cancelStreaming).toHaveBeenCalledTimes(cancels);
     });
 
     it('should call cleanup functions for event listeners', async () => {

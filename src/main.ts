@@ -1,5 +1,14 @@
 // Must run before any SDK imports to patch Electron/Node.js realm incompatibility
-import type { CoreConnection, CoreFollowerHooks } from './app/execution/core/CoreChatExecution';
+import { coreThreadId } from '@/core/next/CoreExecutionBackend';
+import { confirm } from '@/shared/modals/ConfirmModal';
+
+import { CoreApprovalNotices } from './app/execution/core/coreApprovalNotices';
+import type {
+  CoreChildOutcome,
+  CoreChildStart,
+  CoreConnection,
+  CoreFollowerHooks,
+} from './app/execution/core/CoreChatExecution';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
 
@@ -66,8 +75,9 @@ import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
 import { DEFAULT_WORDSTATION_URL } from './core/inbox/wordstationProtocol';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
-import { CoreHttpClient } from './core/next/CoreHttpClient';
+import { CoreHttpClient,type CoreShadowEvent } from './core/next/CoreHttpClient';
 import {
+  assessWordstationRelay,
   giveWordstationRelayToken,
   readWordstationRelay,
   syncWordstationRelay,
@@ -121,6 +131,7 @@ import {
 import { noticeNewInboxItem } from './features/chat/inbox/inboxNotice';
 import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
+import { bindTabToConversation } from './features/chat/tabs/bindTabToConversation';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
 import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
 import { CORE_WORKSPACE_VIEW, CoreWorkspaceView } from './features/core-workspace/CoreWorkspaceView';
@@ -172,6 +183,11 @@ export interface BackgroundWork {
   /** Part of the count is a turn the CLI began by itself, usually the agent called back to report. */
   readonly answering: boolean;
 }
+
+/** How often Core is asked for notices that may belong to a closed chat. */
+const CORE_NOTICE_POLL_MS = 15_000;
+/** How often Core's wordstation token is checked for answers it could not take. */
+const CORE_ACCESS_CHECK_MS = 5 * 60_000;
 
 const NO_BACKGROUND_WORK: BackgroundWork = { count: 0, answering: false };
 
@@ -333,12 +349,45 @@ export default class GrimoirePlugin extends Plugin {
         const coreConfigPath = `${this.manifest.dir}/core-connection.json`;
         if (this.coreProcess || await this.app.vault.adapter.exists(coreConfigPath)) {
           this.registerView(CORE_WORKSPACE_VIEW, leaf => new CoreWorkspaceView(leaf, coreConfigPath));
+          this.registerInterval(window.setInterval(() => void this.lookForCoreNotices(), CORE_NOTICE_POLL_MS));
           this.registerShellCommand({
             id: 'open-core-workspace',
             name: 'Open Core workspace',
             callback: () => { void this.activateCoreWorkspace(); },
           });
         }
+      }
+
+      for (const [id, name, enabled] of [
+        ['core-managed-tasks-on', 'Turn on Core managed tasks', true],
+        ['core-managed-tasks-off', 'Turn off Core managed tasks', false],
+      ] as const) {
+        this.registerShellCommand({
+          id,
+          name,
+          checkCallback: (checking: boolean) => {
+            if (!this.readCoreConnection) return false;
+            if (!checking) void this.setCoreManagedTasks(enabled);
+            return true;
+          },
+        });
+      }
+      for (const [id, name, run] of [
+        ['core-managed-tasks-pause', 'Pause Core managed tasks', (client: CoreHttpClient) => this.pauseCoreTasks(client, true)],
+        ['core-managed-tasks-resume', 'Resume Core managed tasks', (client: CoreHttpClient) => this.pauseCoreTasks(client, false)],
+        ['core-managed-tasks-handoff', 'Hand open Core tasks back to this plugin', (client: CoreHttpClient) => this.handoffCoreTasks(client)],
+        ['core-managed-tasks-shadow', 'Start or stop comparing with Core managed tasks', (client: CoreHttpClient) => this.toggleCoreShadow(client)],
+        ['core-managed-tasks-shadow-report', 'Show the Core managed tasks comparison', (client: CoreHttpClient) => this.showCoreShadow(client)],
+      ] as const) {
+        this.registerShellCommand({
+          id,
+          name,
+          checkCallback: (checking: boolean) => {
+            if (!this.readCoreConnection) return false;
+            if (!checking) void this.withCore(run);
+            return true;
+          },
+        });
       }
 
       this.registerShellCommand({
@@ -658,12 +707,206 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
+  /**
+   * Whether this conversation's thread serves a Core task, whose requester Core wakes itself. A task that
+   * ended since `turnAskedAt` ended in that turn, and counts.
+   */
+  async isCoreTaskThread(conversationId: string, turnAskedAt?: number): Promise<boolean> {
+    if (!this.readCoreConnection) return false;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
+      return (await client.getThreadManaged(threadId, turnAskedAt)).managed;
+    } catch {
+      // Not knowing, the person's existing notification stays.
+      return false;
+    }
+  }
+
+  /** Turns Core's managed tasks on or off, after saying what turning them on trusts an agent with. */
+  private async setCoreManagedTasks(enabled: boolean): Promise<void> {
+    if (!this.readCoreConnection) return;
+    if (enabled && !await confirm(this.app, 'Core will run role agents without you watching each turn, '
+      + 'with the permission mode of the thread that delegated to them. An agent that can run commands '
+      + 'can reach Core with your authority. Turn managed tasks on?', 'Turn on')) return;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      await client.setA2aSettings({ ...await client.getA2aSettings(), enabled });
+      new Notice(enabled
+        ? 'Core managed tasks are on.'
+        : 'Core managed tasks are off for new work. Tasks already managed carry on; pause or hand them back to stop that.');
+    } catch (error) {
+      new Notice(`Core did not change managed tasks: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async withCore(run: (client: CoreHttpClient) => Promise<void>): Promise<void> {
+    if (!this.readCoreConnection) return;
+    try {
+      await run(new CoreHttpClient(await this.readCoreConnection()));
+    } catch (error) {
+      new Notice(`Core did not do that: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async pauseCoreTasks(client: CoreHttpClient, paused: boolean): Promise<void> {
+    await client.setA2aPaused(paused);
+    new Notice(paused
+      ? 'Core starts no more task turns until you resume. Turns already running finish.'
+      : 'Core managed tasks are resumed.');
+  }
+
+  private async handoffCoreTasks(client: CoreHttpClient): Promise<void> {
+    if (!await confirm(this.app, 'Core stops managing its open tasks, and managed tasks go off. Each '
+      + 'thread that delegated gets one notice. Nothing is canceled.', 'Hand back')) return;
+    const { taskIds } = await client.handoffA2a();
+    new Notice(`${taskIds.length} task(s) handed back.`);
+  }
+
+  private async toggleCoreShadow(client: CoreHttpClient): Promise<void> {
+    const settings = await client.getA2aSettings();
+    await client.setA2aSettings({ ...settings, shadow: !settings.shadow });
+    new Notice(settings.shadow
+      ? 'Core no longer records what managed tasks would decide.'
+      : settings.enabled
+        ? 'Comparison starts once managed tasks are off.'
+        : 'Core records what managed tasks would decide. Nothing is run by it.');
+  }
+
+  private async showCoreShadow(client: CoreHttpClient): Promise<void> {
+    const { compared, differing } = await client.getShadowReport();
+    new Notice(`${compared} thread(s) compared, ${differing} with a different number of notices.`, 0);
+  }
+
+  /** Tasks Core has already said wait for a person. */
+  private readonly toldBlocked = new Set<string>();
+
+  /**
+   * Opens, without showing it, a chat that Core has a notice for and no tab holds, so that the
+   * notice reaches it; and says once when a task waits for a person.
+   */
+  /** Says once, per cause, that Core's wordstation token cannot bring answers back. */
+  private async checkCoreWordstationAccess(): Promise<void> {
+    if (this.settings.inboxBackend !== 'wordstation' || Date.now() < this.nextAccessCheck) return;
+    const reading = await this.readCoreWordstation();
+    if (!reading) return;
+    this.nextAccessCheck = Date.now() + CORE_ACCESS_CHECK_MS;
+    const { key, params } = assessWordstationRelay(reading, this.wordstationBaseUrl());
+    const told = key === 'missingScopes' || key === 'unauthorized' || key === 'tokenMissing' ? key : null;
+    if (told && told !== this.toldAccess) {
+      new Notice(t(`settings.wordstationRelay.${told}`, params), 0);
+    }
+    this.toldAccess = told;
+  }
+
+  private nextAccessCheck = 0;
+  private toldAccess: string | null = null;
+
+  private async lookForCoreNotices(): Promise<void> {
+    if (!this.readCoreConnection) return;
+    try {
+      await this.checkCoreWordstationAccess();
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const { threadIds, approvals } = await client.getThreadsWithNotices();
+      for (const threadId of threadIds) {
+        const conversation = this.conversationOfCoreThread(threadId);
+        if (conversation) await this.openInBackground(conversation.id);
+      }
+      await this.coreApprovals.update(approvals ?? []);
+      for (const task of (await client.getA2aStatus()).blocked) {
+        if (this.toldBlocked.has(task.taskId)) continue;
+        this.toldBlocked.add(task.taskId);
+        new Notice(`A Grimoire task is waiting: ${task.reason}.`, 0);
+      }
+    } catch {
+      // Core is away or older; the next look finds what was missed.
+    }
+  }
+
+  private conversationOfCoreThread(threadId: string): { id: string; title: string } | null {
+    return this.getConversationList()
+      .find(item => coreThreadId({ kind: 'conversation', ownerId: item.id }) === threadId) ?? null;
+  }
+
+  /** The chat view and tab showing a conversation, if any does. */
+  private tabOfConversation(conversationId: string) {
+    for (const view of this.getAllViews()) {
+      const manager = view.getTabManager();
+      const tab = manager?.getAllTabs()
+        .find(item => (item.state.currentConversationId ?? item.conversationId) === conversationId);
+      if (manager && tab) return { view, manager, tab };
+    }
+    return null;
+  }
+
+  private readonly coreApprovals = new CoreApprovalNotices<Notice>({
+    conversationFor: threadId => this.conversationOfCoreThread(threadId),
+    isInFront: conversationId => {
+      const found = this.tabOfConversation(conversationId);
+      return !!found && found.manager.getActiveTab()?.id === found.tab.id
+        && found.view.containerEl.offsetParent !== null;
+    },
+    open: conversationId => this.openInBackground(conversationId),
+    notify: (title, reveal) => {
+      const notice = new Notice(t('chat.ui.coreTasks.needsApproval', { title }), 0);
+      notice.messageEl.addEventListener('click', reveal);
+      return notice;
+    },
+    dismiss: notice => notice.hide(),
+    reveal: conversationId => void this.revealConversationTab(conversationId),
+  });
+
+  /** Brings a conversation's tab forward, opening the chat panel and the tab where they are closed. */
+  private async revealConversationTab(conversationId: string): Promise<void> {
+    if (this.getAllViews().length === 0) await this.activateView();
+    await this.openInBackground(conversationId);
+    const found = this.tabOfConversation(conversationId);
+    if (!found) return;
+    await revealWorkspaceLeaf(this.app.workspace, found.view.leaf);
+    await found.manager.switchToTab(found.tab.id);
+  }
+
+  private async openInBackground(conversationId: string): Promise<void> {
+    const managers = this.getAllViews()
+      .map(view => view.getTabManager())
+      .filter((manager): manager is NonNullable<typeof manager> => !!manager);
+    if (managers.some(manager => manager.holdsConversation(conversationId))) return;
+    const tab = await managers[0]?.createTab(conversationId, undefined, { activate: false, bypassTabLimit: true });
+    if (tab) await bindTabToConversation(tab, conversationId);
+  }
+
+  /** Whether Core runs child threads itself, where it runs both providers; `null` where it does not. */
+  async coreThreadMode(
+    parentProviderId: ProviderId,
+    childProviderId: ProviderId,
+  ): Promise<{ enabled: boolean; shadow: boolean } | null> {
+    const child = this.applicationRuntime?.coreExecution(childProviderId);
+    if (!child || !this.applicationRuntime?.coreExecution(parentProviderId)) return null;
+    return child.managedMode();
+  }
+
+  async startCoreChild(providerId: ProviderId, start: CoreChildStart): Promise<CoreChildOutcome> {
+    const core = this.applicationRuntime?.coreExecution(providerId);
+    return core
+      ? core.startChild(start)
+      : { ok: false, reason: 'unavailable', message: 'Core does not run that provider.' };
+  }
+
+  reportShadow(providerId: ProviderId, event: CoreShadowEvent): void {
+    if (!this.applicationRuntime?.coreExecution(providerId)) return;
+    void this.withCore(client => client.sendShadowEvent(event));
+  }
+
   private async startCore(): Promise<void> {
     const status = await this.coreProcess?.start().catch((error: unknown) => ({
       state: 'stopped' as const,
       error: error instanceof Error ? error.message : String(error),
     }));
     if (status?.state === 'running') void this.syncCoreWordstation();
+    // A Core with no tool server at all may be meant; an older part never is.
+    for (const problem of status && 'problems' in status ? status.problems ?? [] : []) {
+      if (problem !== 'toolServerMissing') new Notice(t(`settings.core.problem.${problem}`), 0);
+    }
     if (!status || status.state === 'running') return;
     this.recordDebugLog({
       data: { state: status.state },
@@ -1953,6 +2196,7 @@ export default class GrimoirePlugin extends Plugin {
     const adapter = this.storage.getAdapter();
     const durableStorage = new VaultDurableStorage(adapter);
     const useWordstation = this.settings.inboxBackend === 'wordstation';
+    const hadCredential = useWordstation && !!this.getWordstationToken();
     const store: InboxBackend = useWordstation
       ? new WordstationInboxStore(durableStorage, {
         baseUrl: this.settings.wordstationUrl || DEFAULT_WORDSTATION_URL,
@@ -1966,8 +2210,26 @@ export default class GrimoirePlugin extends Plugin {
       return;
     }
     this.inbox = store;
+    let refused = false;
     store.onChange(() => {
-      if (this.inbox === store) this.refreshInboxViews();
+      if (this.inbox !== store) return;
+      // Seen once just after pairing and not reproduced: keep what tells the causes apart.
+      const status = store.connectionStatus?.();
+      if (status?.errorCode === 'UNAUTHORIZED' && !refused) {
+        this.recordDebugLog({
+          data: {
+            credentialAtStart: hadCredential,
+            credentialNow: !!this.getWordstationToken(),
+            paired: !!this.isWordstationPaired?.(),
+            reload: generation,
+          },
+          event: 'inbox.unauthorized',
+          level: 'warn',
+          scope: 'plugin',
+        });
+      }
+      refused = status?.errorCode === 'UNAUTHORIZED';
+      this.refreshInboxViews();
     });
     store.onRegistered(item => {
       if (this.inbox !== store) return;

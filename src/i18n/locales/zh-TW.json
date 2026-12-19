@@ -250,8 +250,13 @@
         "replayed": "無法恢復先前的工作階段，因此此聊天將在新的工作階段中繼續，並重新傳送最近的訊息。"
       },
       "coreTasks": {
+        "needsApproval": "「{title}」需要你的核准。點擊即可開啟。",
+        "ran": "Grimoire Core 在此討論串上執行了一輪。",
         "running": "執行中的背景工作：{count}",
         "stop": "停止",
+        "waiting": "正在等待你在收件匣中回覆。",
+        "waitingInboxDown": "正在等待你回覆，但無法連線到收件匣伺服器。",
+        "cancelTask": "取消任務",
         "stopFailed": "無法停止工作。請在目前回覆結束後再試一次。",
         "settingsChanged": "有背景工作正以先前的模型、權限或 MCP 設定執行。請停止工作或還原設定後重新傳送。"
       },
@@ -1878,6 +1883,7 @@
       "unreachable": "Grimoire Core 未送達：{count} 筆。Core 無法連線到 {url}。請檢查 wordstation 是否在執行；Core 會持續重試。",
       "unauthorized": "Grimoire Core 未送達：{count} 筆。{url} 的伺服器不接受 Core 的權杖。請用按鈕把此連線的權杖交給 Core。",
       "tokenMissing": "Grimoire Core 未送達：{count} 筆。Core 沒有 wordstation 的權杖。請用按鈕把此連線的權杖交給 Core。",
+      "missingScopes": "Grimoire Core 用於 {url} 的權杖缺少權限：{missing}。對其任務的回答無法送達。請在 Grimoire 設定中按「把此連線的權杖交給 Core」，等待中的回答隨後會送達。",
       "unsupported": "此 Grimoire Core 版本過舊，無法跟隨此位址。請更新並重新啟動。",
       "notConfigured": "Grimoire Core 啟動時沒有設定 wordstation，因此其問題無法抵達此伺服器。請在 ops.json 中設定 wordstationUrl，加入權杖檔案，然後重新啟動 Core。",
       "notLocal": "Grimoire Core 只能傳送到本機的 wordstation（http://127.0.0.1:連接埠），無法傳送到 {url}。",
@@ -1915,7 +1921,12 @@
       "confirmStop": "要停止 Grimoire Core 嗎？其中執行的所有代理都會停止。",
       "logEmpty": "記錄是空的。",
       "incompatibleNotice": "Grimoire Core 的版本與外掛不符。請在設定中重新啟動。",
-      "startFailedNotice": "Grimoire Core 啟動失敗：{reason}"
+      "startFailedNotice": "Grimoire Core 啟動失敗：{reason}",
+      "problem": {
+        "coreOutdated": "Core 版本早於此外掛：任務間協作無法使用。請重新建置 Core（cargo build --release）並重新啟動。",
+        "toolServerOutdated": "Core 的工具伺服器版本早於 Core：代理缺少任務工具。請執行 npm run build:core-tools。",
+        "toolServerMissing": "Core 沒有工具伺服器，代理無法使用任務工具。請執行 npm run build:core-tools 並重新啟動 Core。"
+      }
     }
   },
   "plugin": {

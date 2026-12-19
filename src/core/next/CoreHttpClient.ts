@@ -214,6 +214,9 @@ export interface CoreMcpRemoteServer {
   headers?: Record<string, string>;
 }
 
+/** Core's and the plugin's name for the collaboration features of managed tasks. */
+export const CORE_TASKS_CAPABILITY = 'tasks.v3';
+
 export interface CoreInboxQuestion {
   externalId: string;
   threadId: string;
@@ -455,12 +458,66 @@ export interface CoreWokenRun {
   readonly status: string;
   readonly output: string;
   readonly createdAtMs: number;
+  /** `background_task` (the provider's own) or `a2a` (a run Core began for a task). */
+  readonly source?: string;
+  /** What to show as having been asked, for a run Core began. */
+  readonly display?: string;
+  /** Core tells whoever delegated when this run's task ends, so the plugin must not. */
+  readonly ownsCompletion?: boolean;
 }
+
+export interface CoreA2aSettings {
+  readonly enabled: boolean;
+  readonly allowFullAccess: boolean;
+  /** Record what managed tasks would decide while the plugin's own path does the work. */
+  readonly shadow: boolean;
+}
+
+export interface CoreA2aStatus {
+  readonly managed: CoreA2aSettings;
+  readonly paused: boolean;
+  readonly blocked: readonly { readonly taskId: string; readonly threadId: string; readonly reason: string }[];
+}
+
+/** How Core is to run a thread it has not run yet. */
+export interface CoreLaunchSettings {
+  readonly providerId: string;
+  readonly permissionMode: CorePermissionMode;
+  readonly model?: string;
+  readonly reasoning?: string;
+  readonly autoCompactTokens?: number;
+  readonly project?: CoreRunProject;
+  readonly mcpServers?: CoreMcpServer[];
+}
+
+export interface CoreSpawnRequest {
+  readonly operationId: string;
+  readonly parentThreadId: string;
+  readonly childThreadId: string;
+  readonly childRoleId: string;
+  readonly childName: string;
+  readonly text: string;
+  readonly display?: string;
+  readonly execution: CoreLaunchSettings;
+}
+
+export interface CoreSpawnAnswer {
+  readonly taskId?: string;
+  readonly refused?: string;
+  readonly message?: string;
+}
+
+export type CoreShadowEvent =
+  | { readonly event: 'started'; readonly operationId: string; readonly parentThreadId: string; readonly childThreadId: string }
+  | { readonly event: 'ended'; readonly childThreadId: string; readonly ok: boolean }
+  | { readonly event: 'notified'; readonly childThreadId: string };
 
 /** What a thread's chat cannot learn from the runs it started itself. */
 export interface CoreThreadBackground {
   readonly sessions: readonly CoreBackgroundSession[];
   readonly runs: readonly CoreWokenRun[];
+  /** Set while the thread's task waits for a person's answer. */
+  readonly waiting?: { readonly taskId: string; readonly inboxDownSinceMs?: number | null };
 }
 
 export interface CoreSessionLease {
@@ -700,6 +757,12 @@ function createNodeLoopbackFetch(): typeof fetch {
               responseHeaders.set(key, value);
             }
           }
+          // These statuses may carry no body, and `Response` throws if given one.
+          if (status === 204 || status === 205 || status === 304) {
+            res.resume();
+            resolve(new Response(null, { status, headers: responseHeaders }));
+            return;
+          }
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
               res.on('data', (chunk: Buffer | string) => {
@@ -858,6 +921,93 @@ export class CoreHttpClient {
     return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
   }
 
+  /** Whether Core may run agents on its own, and whether that includes `full_access` threads. */
+  async getA2aSettings(): Promise<CoreA2aSettings> {
+    return this.requestJson('GET', '/a2a/settings');
+  }
+
+  async setA2aSettings(settings: Partial<CoreA2aSettings> & { enabled: boolean }): Promise<void> {
+    await this.requestJson('PUT', '/a2a/settings', settings);
+  }
+
+  async setA2aPaused(paused: boolean): Promise<void> {
+    await this.requestJson('PUT', '/a2a/pause', { paused });
+  }
+
+  /** Whether managed tasks are on or paused, and what waits for a person. */
+  async getA2aStatus(): Promise<CoreA2aStatus> {
+    return this.requestJson('GET', '/a2a/status');
+  }
+
+  /** Gives every open managed task back to the plugin's own path. Managed tasks go off. */
+  async handoffA2a(): Promise<{ taskIds: string[] }> {
+    return this.requestJson('POST', '/a2a/handoff', {});
+  }
+
+  /** `start_thread`, run by Core. A refusal comes back as an answer. */
+  async spawnThread(request: CoreSpawnRequest): Promise<CoreSpawnAnswer> {
+    return this.requestJson('POST', '/a2a/spawn', request);
+  }
+
+  /** A person wrote to the thread: what it started so far no longer counts against its budget. */
+  async reportPersonWrote(threadId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/threads/${encodeURIComponent(threadId)}/person`, {});
+  }
+
+  async publishRoleExecution(roleId: string, execution: CoreLaunchSettings): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/execution`, execution);
+  }
+
+  /** The threads that have a notice waiting, whether or not their chat is open. */
+  async getThreadsWithNotices(): Promise<{
+    threadIds: string[];
+    /** Runs Core began that wait for a person to allow something; an older Core names none. */
+    approvals?: { threadId: string; questionId: string }[];
+  }> {
+    return this.requestJson('GET', '/a2a/notices');
+  }
+
+  async sendShadowEvent(event: CoreShadowEvent): Promise<void> {
+    await this.requestJson('POST', '/a2a/shadow', event);
+  }
+
+  async getShadowReport(): Promise<{ compared: number; differing: number }> {
+    return this.requestJson('GET', '/a2a/shadow');
+  }
+
+  async publishRolePolicy(
+    roleId: string,
+    policy: { document: unknown; sourceHash: string; sourcePath?: string },
+  ): Promise<void> {
+    // Says that this plugin publishes everything a role note can state, so that Core can tell an older one.
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/policy`, policy, {
+      'x-grimoire-client': CORE_TASKS_CAPABILITY,
+    });
+  }
+
+  async publishRoleInstructions(roleId: string, text: string): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/instructions`, { text });
+  }
+
+  async bindThreadAgent(threadId: string, agentId: string): Promise<void> {
+    await this.requestJson('PUT', `/a2a/threads/${encodeURIComponent(threadId)}/agent`, { agentId });
+  }
+
+  /** `endedSince` also counts a task that ended since then: Core has told its requester. */
+  async getThreadManaged(threadId: string, endedSince?: number): Promise<{ managed: boolean }> {
+    const query = endedSince === undefined ? '' : `?endedSince=${endedSince}`;
+    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed${query}`);
+  }
+
+  /** Notices left for a thread by a task Core handed back to the plugin. */
+  async getThreadNotices(threadId: string): Promise<{ notices: { id: string; text: string }[] }> {
+    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/notices`);
+  }
+
+  async markNoticeDelivered(noticeId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/notices/${encodeURIComponent(noticeId)}/delivered`);
+  }
+
   /** Points Core's own wordstation registration at the server chosen in settings. */
   async setWordstationRelayUrl(url: string): Promise<{ url: string }> {
     return this.requestJson('PUT', '/inbox-tools/wordstation', { url });
@@ -939,9 +1089,10 @@ export class CoreHttpClient {
     return this.requestJson<CoreRunSnapshot>('GET', `/runs/${encodedRunId}/snapshot`);
   }
 
-  async cancelRun(runId: string): Promise<CoreRunState> {
+  /** `byPerson` marks an explicit Stop, which also cancels the task the run was doing. */
+  async cancelRun(runId: string, byPerson = false): Promise<CoreRunState> {
     const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
-    return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel`);
+    return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel${byPerson ? '?stop=person' : ''}`);
   }
 
   async createProfile(input: CoreCreateProfileInput): Promise<CoreProfile> {
@@ -1063,6 +1214,11 @@ export class CoreHttpClient {
     return this.requestJson<CoreThreadBackground>(
       'GET', `/threads/${encodeURIComponent(threadId)}/background`,
     );
+  }
+
+  /** Cancels a managed task, and with it the questions it still has open. */
+  async cancelTask(taskId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/tasks/${encodeURIComponent(taskId)}/cancel`, {});
   }
 
   async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
@@ -1219,9 +1375,10 @@ export class CoreHttpClient {
     method: 'GET' | 'POST' | 'PUT',
     route: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const headers = this.createAuthHeaders(
-      body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body !== undefined ? { 'Content-Type': 'application/json', ...extraHeaders } : extraHeaders,
     );
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(this.timeoutMs)
@@ -1254,7 +1411,7 @@ export class CoreHttpClient {
       throw this.createHttpError(method, route, response.status, parsed, rawText);
     }
 
-    if (parsed === null) {
+    if (parsed === null && response.status !== 204) {
       throw new CoreHttpError(
         `Core HTTP ${method} ${route} returned an empty or invalid JSON body.`,
         response.status,

@@ -5,11 +5,11 @@ use crate::profiles_http::map_profile_error;
 use crate::project_launch::{self, ProjectInput, ProjectLaunch};
 use crate::database_path;
 use crate::turn_images;
-use crate::provider::{Answer, Decision, McpServer, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider::{Answer, Decision, McpServer, ProviderAdapter, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
 use crate::runs::{RunState, Thread, ThreadRun};
-use crate::{AppState, sessions_http, workflow};
+use crate::{AppState, sessions_http, thread_execution, workflow};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -218,6 +218,14 @@ async fn start_run(
     if req.auto_compact_tokens.is_some_and(|tokens| !(MIN_AUTO_COMPACT_TOKENS..=MAX_AUTO_COMPACT_TOKENS).contains(&tokens)) {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
+    // A wake may have moved the conversation to a session the surface has not heard of.
+    if let (Some(given), Some(provider)) = (&req.resume_session_id, &req.provider_id) {
+        let current = state.runs.with_transaction(|tx| {
+            let current = thread_execution::continued_session(tx, &thread_id, provider, given)?;
+            Ok::<_, rusqlite::Error>((current, Vec::new()))
+        });
+        req.resume_session_id = Some(current.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?);
+    }
     if let Some(ref session_id) = req.resume_session_id {
         if session_id.is_empty()
             || session_id.len() > 256
@@ -292,10 +300,16 @@ async fn start_run(
     let db_profile_id = req.profile_id.clone();
     let db_project_id = req.project_id.clone();
     let db_agent_id = req.agent_id.clone();
+    let kept_memory_refs = memory_refs.clone();
     let db_memory_refs = memory_refs;
     let db_permission_mode = req.permission_mode.clone();
     let db_resume_session_id = req.resume_session_id.clone();
     let db_spawn_source = req.spawn_source.clone();
+    // Kept, before the fields are moved on, so that a wake can run this thread the same way.
+    let execution_input = (
+        req.mcp_servers.iter().filter(|server| !crate::inbox_tools::is_grimoire_server(&server.name)).cloned().collect::<Vec<_>>(),
+        req.project.clone(),
+    );
     let db_settings = launch_fingerprint(
         req.model.as_deref(), req.reasoning.as_deref(), req.auto_compact_tokens, &req.mcp_servers,
         project.as_ref(),
@@ -333,13 +347,44 @@ async fn start_run(
         return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
 
+    let execution = thread_execution::Execution {
+        provider_id: resolved.provider_id.clone(),
+        permission_mode: resolved.permission_mode.as_str().to_owned(),
+        model: req.model.clone(),
+        reasoning: req.reasoning.clone(),
+        auto_compact_tokens: req.auto_compact_tokens,
+        profile_id: req.profile_id.clone(),
+        memory_refs: kept_memory_refs,
+        project: execution_input.1,
+        mcp_servers: execution_input.0,
+    };
+    let keep_state = state.clone();
+    let keep_thread = thread_id.clone();
+    let kept = tokio::task::spawn_blocking(move || keep_state.launch_secrets.remember(&keep_state.runs, &keep_thread, &execution)).await;
+    if !matches!(kept, Ok(Ok(()))) {
+        eprintln!("Could not keep a thread's run settings; wakes on it will use its agent's defaults.");
+    }
     let run_id = thread_run.run.id.clone();
-    let cancel_flag = state.run_cancels.register(&run_id);
-    let exec_state = state.clone();
-    let adapter = resolved.adapter;
-    let provider_id = resolved.provider_id;
+    // For an agent's thread: what a new provider session is told, should this one be lost.
+    let said_state = state.clone();
+    let (said_run, said_thread, said) = (run_id.clone(), thread_id.clone(), req.prompt.clone());
+    let _ = tokio::task::spawn_blocking(move || match said_state.runs.thread_agent(&said_thread)? {
+        Some(_) => crate::a2a_spawn::keep_said(&said_state.runs, &said_run, &said_thread, &said),
+        None => Ok(()),
+    })
+    .await;
+    // Before the agent can say anything: the person's answer ends the wait it was asked for.
+    let resume_state = state.clone();
+    let (run, thread, operation, prompt) = (run_id.clone(), thread_id.clone(), req.operation_id.clone(), req.prompt.clone());
+    let resumed = tokio::task::spawn_blocking(move || {
+        crate::a2a_service::resume_answered(&resume_state.runs, &thread, &run, &operation, &prompt, crate::a2a::endpoint::now_ms())
+    })
+    .await;
+    if !matches!(resumed, Ok(Ok(()))) {
+        eprintln!("Could not resume the task this answer is for; it stays waiting for input.");
+    }
     let provider_request = ProviderRunRequest {
-        run_id: run_id.clone(),
+        run_id,
         thread_id,
         prompt: req.prompt,
         resume_session_id: req.resume_session_id,
@@ -351,49 +396,84 @@ async fn start_run(
         project,
         images,
     };
-
-    std::thread::spawn(move || {
-        let sink = CoreProviderSink {
-            state: exec_state.clone(),
-            run_id: run_id.clone(),
-            provider_id,
-            cancel_flag,
-        };
-        match exec_state.runs.session_of_run(&run_id) {
-            Ok(Some(session)) => sessions_http::run_turn(
-                &exec_state, &session, adapter.as_ref(), &provider_request, &sink,
-            ),
-            _ => adapter.execute(provider_request, &sink),
-        }
-        let _ = exec_state.runs.release_session_lease(&run_id);
-        exec_state.processes.unregister_run_process(&run_id);
-        exec_state.run_cancels.unregister(&run_id);
-    });
+    launch_run(&state, resolved.adapter, resolved.provider_id, provider_request);
 
     Ok((StatusCode::CREATED, Json(thread_run)))
+}
+
+/// Stops a run: its flag, its process, its record, and its turn in a kept session.
+pub(crate) fn stop_run(state: &AppState, run_id: &str) -> crate::workflow::Result<RunState> {
+    state.run_cancels.mark_cancelled(run_id);
+    state.processes.cancel_run_process(run_id);
+    let session = state.runs.session_of_run(run_id).ok().flatten();
+    let cancelled = state.runs.cancel_run(run_id)?;
+    // A session's turn is interrupted; its process and tasks stay.
+    if let Some(session) = session {
+        sessions_http::interrupt(state, &session, run_id);
+    }
+    Ok(cancelled)
+}
+
+fn stop_task_of_run(state: &AppState, run_id: &str) {
+    let cancelled = state.runs.with_transaction(|tx| {
+        let mut ctx = crate::a2a::manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+        if let Some(task) = crate::a2a::lineage::worked_by_run(tx, run_id)? {
+            crate::a2a::manager::cancel_task(tx, &mut ctx, &task.task_id, "person")?;
+        }
+        Ok::<_, crate::a2a::manager::A2aError>(((), ctx.feed))
+    });
+    if cancelled.is_err() {
+        eprintln!("Could not cancel the task of a stopped run.");
+    }
 }
 
 async fn cancel_run(
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<RunState>, StatusCode> {
     state.run_cancels.mark_cancelled(&run_id);
     let cancel_state = state.clone();
     let id = run_id.clone();
     let run_state = tokio::task::spawn_blocking(move || {
-        cancel_state.processes.cancel_run_process(&id);
-        let session = cancel_state.runs.session_of_run(&id).ok().flatten();
-        let cancelled = cancel_state.runs.cancel_run(&id)?;
-        // A session's turn is interrupted; its process and tasks stay.
-        if let Some(session) = session {
-            sessions_http::interrupt(&cancel_state, &session, &id);
+        // A person's Stop cancels the task the run was doing. Any other end of a run leaves the task.
+        if query.as_deref() == Some("stop=person") {
+            stop_task_of_run(&cancel_state, &id);
         }
-        Ok(cancelled)
+        stop_run(&cancel_state, &id)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(map_workflow_error)?;
     Ok(Json(run_state))
+}
+
+/// Runs an already created run on its own thread. A cancellation that committed between the run's
+/// creation and its registration here is seen now rather than lost.
+pub(crate) fn launch_run(
+    state: &Arc<AppState>,
+    adapter: Arc<dyn ProviderAdapter>,
+    provider_id: String,
+    request: ProviderRunRequest,
+) {
+    let run_id = request.run_id.clone();
+    let cancel_flag = state.run_cancels.register(&run_id);
+    if state.runs.is_run_cancelled(&run_id).unwrap_or(false) {
+        state.run_cancels.mark_cancelled(&run_id);
+    }
+    let exec_state = state.clone();
+    std::thread::spawn(move || {
+        let sink = CoreProviderSink { state: exec_state.clone(), run_id: run_id.clone(), provider_id, cancel_flag };
+        match exec_state.runs.session_of_run(&run_id) {
+            Ok(Some(session)) => sessions_http::run_turn(
+                &exec_state, &session, adapter.as_ref(), &request, &sink,
+            ),
+            _ => adapter.execute(request, &sink),
+        }
+        let _ = exec_state.runs.release_session_lease(&run_id);
+        exec_state.processes.unregister_run_process(&run_id);
+        exec_state.run_cancels.unregister(&run_id);
+    });
 }
 
 pub(crate) struct CoreProviderSink {
@@ -516,7 +596,7 @@ impl ProviderSink for CoreProviderSink {
 
 /// Stands for everything a session's process was started with, without keeping it:
 /// MCP environments can hold secrets.
-fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact_tokens: Option<u64>,
+pub(crate) fn launch_fingerprint(model: Option<&str>, reasoning: Option<&str>, auto_compact_tokens: Option<u64>,
     servers: &[McpServer], project: Option<&ProjectLaunch>,
 ) -> String {
     let mut hasher = std::hash::DefaultHasher::new();

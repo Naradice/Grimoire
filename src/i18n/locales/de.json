@@ -250,8 +250,13 @@
         "replayed": "Die frühere Sitzung ließ sich nicht fortsetzen. Der Chat läuft in einer neuen weiter, der die letzten Nachrichten erneut übergeben werden."
       },
       "coreTasks": {
+        "needsApproval": "„{title}“ wartet auf deine Freigabe. Zum Öffnen klicken.",
+        "ran": "Grimoire Core hat in diesem Thread eine Runde ausgeführt.",
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",
+        "waiting": "Wartet auf Ihre Antwort im Posteingang.",
+        "waitingInboxDown": "Wartet auf Ihre Antwort, aber der Posteingangsserver ist nicht erreichbar.",
+        "cancelTask": "Aufgabe abbrechen",
         "stopFailed": "Die Aufgabe konnte nicht gestoppt werden. Versuche es nach der aktuellen Antwort erneut.",
         "settingsChanged": "Eine Hintergrundaufgabe läuft mit den früheren Modell-, Berechtigungs- oder MCP-Einstellungen. Stoppe sie oder stelle die Einstellungen wieder her und sende erneut."
       },
@@ -1878,6 +1883,7 @@
       "unreachable": "Von Grimoire Core nicht zugestellt: {count}. Core erreicht {url} nicht. Prüfe, ob wordstation läuft; Core versucht es weiter.",
       "unauthorized": "Von Grimoire Core nicht zugestellt: {count}. Der Server unter {url} akzeptiert das Token von Core nicht. Gib Core mit der Schaltfläche das Token dieser Verbindung.",
       "tokenMissing": "Von Grimoire Core nicht zugestellt: {count}. Core hat kein Token für wordstation. Gib Core mit der Schaltfläche das Token dieser Verbindung.",
+      "missingScopes": "Dem Token von Grimoire Core für {url} fehlt: {missing}. Antworten auf seine Aufgaben kommen nicht an. Drücken Sie in den Grimoire-Einstellungen „Core das Token dieser Verbindung geben“; wartende Antworten werden dann zugestellt.",
       "unsupported": "Dieses Grimoire Core ist zu alt, um dieser Adresse zu folgen. Aktualisiere und starte es neu.",
       "notConfigured": "Grimoire Core wurde ohne wordstation gestartet, daher erreichen seine Fragen diesen Server nicht. Setze wordstationUrl in ops.json, lege eine Token-Datei an und starte Core neu.",
       "notLocal": "Grimoire Core kann nur an eine wordstation auf diesem Computer senden (http://127.0.0.1:Port), nicht an {url}.",
@@ -1915,7 +1921,12 @@
       "confirmStop": "Grimoire Core stoppen? Alle darin laufenden Agenten werden gestoppt.",
       "logEmpty": "Das Protokoll ist leer.",
       "incompatibleNotice": "Grimoire Core läuft in einer anderen Version, als dieses Plugin erwartet. Starte ihn in den Einstellungen neu.",
-      "startFailedNotice": "Grimoire Core wurde nicht gestartet: {reason}"
+      "startFailedNotice": "Grimoire Core wurde nicht gestartet: {reason}",
+      "problem": {
+        "coreOutdated": "Core ist älter als dieses Plugin: Die Zusammenarbeit zwischen Aufgaben ist nicht verfügbar. Core neu bauen (cargo build --release) und neu starten.",
+        "toolServerOutdated": "Der Tool-Server von Core ist älter als Core: Den Agenten fehlen Aufgaben-Tools. npm run build:core-tools ausführen.",
+        "toolServerMissing": "Core hat keinen Tool-Server, daher haben Agenten keine Aufgaben-Tools. npm run build:core-tools ausführen und Core neu starten."
+      }
     }
   },
   "plugin": {

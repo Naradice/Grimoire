@@ -2138,7 +2138,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
         relaySetting.setDesc(this.wordstationRelayText(assessment.key, assessment.params));
         // A refused or missing token is mended from here, not in Core's data folder.
         relayTokenButton?.buttonEl.toggleClass('grimoire-hidden', !(
-          assessment.key === 'unauthorized' || assessment.key === 'tokenMissing'
+          assessment.key === 'unauthorized' || assessment.key === 'tokenMissing' || assessment.key === 'missingScopes'
         ));
       };
 
@@ -2865,6 +2865,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
       case 'unreachable': return t('settings.wordstationRelay.unreachable', params);
       case 'unauthorized': return t('settings.wordstationRelay.unauthorized', params);
       case 'tokenMissing': return t('settings.wordstationRelay.tokenMissing', params);
+      case 'missingScopes': return t('settings.wordstationRelay.missingScopes', params);
       case 'unsupported': return t('settings.wordstationRelay.unsupported', params);
       case 'notConfigured': return t('settings.wordstationRelay.notConfigured', params);
       case 'notLocal': return t('settings.wordstationRelay.notLocal', params);

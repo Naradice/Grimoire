@@ -250,8 +250,13 @@
         "replayed": "Não foi possível retomar a sessão anterior, então este chat continua em uma nova, com as mensagens recentes reenviadas a ela."
       },
       "coreTasks": {
+        "needsApproval": "“{title}” precisa da sua aprovação. Clique para abrir.",
+        "ran": "O Grimoire Core executou um turno nesta conversa.",
         "running": "Tarefas em segundo plano em execução: {count}",
         "stop": "Parar",
+        "waiting": "Aguardando sua resposta na caixa de entrada.",
+        "waitingInboxDown": "Aguardando sua resposta, mas o servidor da caixa de entrada está inacessível.",
+        "cancelTask": "Cancelar tarefa",
         "stopFailed": "Não foi possível parar a tarefa. Tente novamente quando a resposta atual terminar.",
         "settingsChanged": "Uma tarefa em segundo plano está usando as configurações anteriores de modelo, permissão ou MCP. Pare-a ou restaure-as e envie novamente."
       },
@@ -1878,6 +1883,7 @@
       "unreachable": "Não entregues pelo Grimoire Core: {count}. O Core não consegue acessar {url}. Verifique se o wordstation está em execução; o Core continua tentando.",
       "unauthorized": "Não entregues pelo Grimoire Core: {count}. O servidor em {url} não aceita o token do Core. Dê ao Core o token desta conexão com o botão.",
       "tokenMissing": "Não entregues pelo Grimoire Core: {count}. O Core não tem token para o wordstation. Dê ao Core o token desta conexão com o botão.",
+      "missingScopes": "Ao token do Grimoire Core para {url} falta: {missing}. As respostas às suas tarefas não estão chegando. Nas configurações do Grimoire, pressione “Dar ao Core o token desta conexão”; as respostas pendentes serão entregues.",
       "unsupported": "Este Grimoire Core é antigo demais para seguir este endereço. Atualize-o e reinicie.",
       "notConfigured": "O Grimoire Core foi iniciado sem um wordstation, então suas perguntas não chegam a este servidor. Defina wordstationUrl em ops.json, adicione um arquivo de token e reinicie o Core.",
       "notLocal": "O Grimoire Core só pode enviar a um wordstation neste computador (http://127.0.0.1:porta), não a {url}.",
@@ -1915,7 +1921,12 @@
       "confirmStop": "Parar o Grimoire Core? Todos os agentes em execução serão parados.",
       "logEmpty": "O registro está vazio.",
       "incompatibleNotice": "O Grimoire Core está em uma versão diferente da esperada por este plugin. Reinicie-o nas configurações.",
-      "startFailedNotice": "O Grimoire Core não iniciou: {reason}"
+      "startFailedNotice": "O Grimoire Core não iniciou: {reason}",
+      "problem": {
+        "coreOutdated": "O Core é mais antigo que este plugin: a colaboração entre tarefas não está disponível. Compile o Core novamente (cargo build --release) e reinicie-o.",
+        "toolServerOutdated": "O servidor de ferramentas do Core é mais antigo que o Core: faltam ferramentas de tarefas aos agentes. Execute npm run build:core-tools.",
+        "toolServerMissing": "O Core não tem servidor de ferramentas, portanto os agentes não têm ferramentas de tarefas. Execute npm run build:core-tools e reinicie o Core."
+      }
     }
   },
   "plugin": {

@@ -250,8 +250,13 @@
         "replayed": "The earlier session could not be resumed, so this chat continues in a new one, with the recent messages repeated to it."
       },
       "coreTasks": {
+        "needsApproval": "“{title}” needs your approval. Click to open it.",
+        "ran": "Grimoire Core ran a turn on this thread.",
         "running": "Background tasks running: {count}",
         "stop": "Stop",
+        "waiting": "Waiting for your answer in the inbox.",
+        "waitingInboxDown": "Waiting for your answer, but the inbox server cannot be reached.",
+        "cancelTask": "Cancel task",
         "stopFailed": "Couldn’t stop the task. Try again when the current answer ends.",
         "settingsChanged": "A background task is running with the earlier model, permission or MCP settings. Stop it or restore them, then send again."
       },
@@ -1227,6 +1232,7 @@
       "unreachable": "Unsent from Grimoire Core: {count}. Core cannot reach {url}. Check that wordstation is running; Core keeps trying.",
       "unauthorized": "Unsent from Grimoire Core: {count}. The server at {url} does not accept Core’s token. Give Core this connection’s token with the button.",
       "tokenMissing": "Unsent from Grimoire Core: {count}. Core has no token for wordstation. Give Core this connection’s token with the button.",
+      "missingScopes": "Grimoire Core’s token for {url} lacks: {missing}. Answers to its tasks are not arriving. In Grimoire settings, press “Give Core this connection’s token”; waiting answers are then delivered.",
       "unsupported": "This Grimoire Core is too old to follow this address. Update it and restart it.",
       "notConfigured": "Grimoire Core was started without a wordstation, so its questions cannot reach this server. Set wordstationUrl in ops.json, add a token file, and restart Core.",
       "notLocal": "Grimoire Core can only send to a wordstation on this computer (http://127.0.0.1:port), not to {url}.",
@@ -1915,7 +1921,12 @@
       "confirmStop": "Stop Grimoire Core? Every agent it is running will be stopped.",
       "logEmpty": "The log is empty.",
       "incompatibleNotice": "Grimoire Core runs another version than this plugin expects. Restart it from the settings.",
-      "startFailedNotice": "Grimoire Core did not start: {reason}"
+      "startFailedNotice": "Grimoire Core did not start: {reason}",
+      "problem": {
+        "coreOutdated": "Core is older than this plugin: collaboration between tasks is not available. Build Core again (cargo build --release) and restart it.",
+        "toolServerOutdated": "Core's tool server is older than Core: agents are missing task tools. Run npm run build:core-tools.",
+        "toolServerMissing": "Core has no tool server, so agents have no task tools. Run npm run build:core-tools and restart Core."
+      }
     }
   },
   "plugin": {

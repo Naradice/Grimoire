@@ -1,3 +1,4 @@
+import type { CoreManagedClient } from '@/app/execution/core/coreManagedThread';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
 import type {
   CancellationReason,
@@ -46,6 +47,8 @@ export interface CoreTurn {
    * longer has. Left out when there is nothing to put in front.
    */
   readonly replayPrompt?: string;
+  /** Core began this run itself: it is watched, never started. */
+  readonly observeRunId?: string;
 }
 
 /** What a provider says when the session it was asked to resume is gone. */
@@ -55,7 +58,10 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>
   // Only the meters ask for it, so a stand-in client need not answer.
-  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>;
+  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
+  // Managed tasks, which a stand-in without them simply does not have.
+  & Partial<CoreManagedClient>
+  & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered' | 'cancelTask'>>;
 
 /** Core runs this plugin instance started and has not seen end. */
 export interface CoreRunLedger {
@@ -297,7 +303,7 @@ class CoreRun implements ExecutionRun {
     this.onFinish();
   }
 
-  async cancel(_reason?: CancellationReason): Promise<void> {
+  async cancel(reason?: CancellationReason): Promise<void> {
     if (this.finished || this.cancelRequested) return;
     // Reloading the plugin or quitting Obsidian must not stop the agent.
     if (this.options.detaching?.()) {
@@ -308,7 +314,7 @@ class CoreRun implements ExecutionRun {
     if (!this.coreRunId) return;
     const client = await this.options.client();
     try {
-      await client.cancelRun(this.coreRunId);
+      await client.cancelRun(this.coreRunId, (reason?.code ?? 'user') === 'user');
     } catch (error) {
       // A run that already ended refuses cancellation; the next poll reports how.
       if (!(error instanceof CoreHttpError && error.status === 409)) throw error;
@@ -322,6 +328,10 @@ class CoreRun implements ExecutionRun {
       client = await this.options.client();
       const turn = await this.options.resolveTurn(this.request.requestRef);
       this.compacting = turn.compact === true;
+      if (turn.observeRunId) {
+        await this.follow(client, turn.observeRunId);
+        return;
+      }
       const threadId = this.session.threadId;
       // Fails when the thread exists already; a thread that is really missing fails the start.
       await client.createThread({ threadId }).catch(() => undefined);
@@ -371,6 +381,10 @@ class CoreRun implements ExecutionRun {
       }
       return;
     }
+    await this.follow(client, coreRunId);
+  }
+
+  private async follow(client: CoreBackendClient, coreRunId: string): Promise<void> {
     this.coreRunId = coreRunId;
     this.options.ledger?.started(this.session.threadId, coreRunId);
     this.emit({ kind: 'run-started' });

@@ -1,6 +1,7 @@
 import { getOpenProjects } from '../../../core/context/projectScope';
 import { getThreadRoleName } from '../../../core/context/threadRole';
 import { normalizeWorkingFolder } from '../../../core/context/workingFolder';
+import { coreThreadId } from '../../../core/next/CoreExecutionBackend';
 import {
   checkThreadSpawn,
   checkThreadSpawnBudget,
@@ -8,13 +9,16 @@ import {
   parseThreadSpawnPolicy,
   type ThreadSpawnArgs,
   type ThreadSpawnOutcome,
+  type ThreadSpawnRefusal,
 } from '../../../core/threads/threadSpawn';
 import { describeUsageWindow, findExhaustedWindow } from '../../../core/threads/threadUsage';
 import type GrimoirePlugin from '../../../main';
+import { bindTabToConversation } from '../tabs/bindTabToConversation';
 import { resolveBlankTabModel } from '../tabs/tabSettings';
 import type { TabData } from '../tabs/types';
 import { describeProviderUsage, readProviderUsage } from './childUsage';
 import { resolveChildModel } from './resolveChildModel';
+import { startCoreChildTurn } from './startCoreChild';
 
 /**
  * Starts a thread below the one that asked, as its role allows.
@@ -42,6 +46,10 @@ const startedSinceHuman = new Map<string, number>();
 /** A person wrote to this conversation, so what it has started so far no longer counts. */
 export function resetSpawnBudget(conversationId: string | null | undefined): void {
   if (conversationId) startedSinceHuman.delete(conversationId);
+}
+
+function coreThreadIdOf(conversationId: string): string {
+  return coreThreadId({ kind: 'conversation', ownerId: conversationId });
 }
 
 function startingKey(parentConversationId: string, role: string): string {
@@ -215,7 +223,23 @@ async function openChildThread(
     return { ok: false, reason: 'unavailable', message: 'The chat that asked is no longer open.' };
   }
 
-  const child = await manager.createTab(null, undefined, {
+  // Where Core runs managed tasks, it runs the child too; the tab only shows it.
+  const core = await plugin.coreThreadMode?.(parent.providerId, providerId);
+  const title = args.title?.trim() || getThreadRoleName({ notePath: rolePath });
+  const role = { notePath: rolePath, parent: { conversationId: parentConversationId } };
+  let conversationId: string | null = null;
+  if (core?.enabled) {
+    const conversation = await plugin.createConversation({
+      providerId,
+      projectId,
+      ...(choice?.draftModel ? { model: choice.draftModel } : {}),
+      ...(choice?.reasoning ? { reasoning: choice.reasoning } : {}),
+    });
+    conversationId = conversation.id;
+    await plugin.updateConversation(conversationId, { role, title });
+  }
+
+  const child = await manager.createTab(conversationId, undefined, {
     activate: false,
     // A thread that was asked for is not refused for lack of room, which
     // would leave the parent with a limit only the person can see.
@@ -227,18 +251,45 @@ async function openChildThread(
         ...(choice.reasoning ? { reasoning: choice.reasoning } : {}),
       }
       : {}),
-    role: { notePath: rolePath, parent: { conversationId: parentConversationId } },
+    role,
     ...(args.title?.trim() ? { titleOverride: args.title.trim() } : {}),
   });
   if (!child) {
+    if (conversationId) await plugin.deleteConversation(conversationId);
     return { ok: false, reason: 'unavailable', message: 'The new thread could not be opened.' };
   }
+  if (conversationId) {
+    const bound = await bindTabToConversation(child, conversationId);
+    const started = bound.ok
+      ? await startCoreChildTurn(plugin, child, {
+        parentConversationId,
+        conversationId,
+        providerId,
+        rolePath,
+        title,
+        message,
+        model: choice?.draftModel ?? resolveBlankTabModel(plugin, providerId),
+        reasoning: choice?.reasoning,
+      }).catch(() => ({ ok: false as const, reason: 'unavailable', message: 'Core could not be reached.' }))
+      : { ok: false as const, reason: 'unavailable', message: 'The new thread could not be loaded.' };
+    if (!started.ok) {
+      await manager.closeTab(child.id, true);
+      await plugin.deleteConversation(conversationId);
+      return { ok: false, reason: started.reason as ThreadSpawnRefusal, message: started.message };
+    }
+    return { ok: true, threadId: conversationId, title };
+  }
+  // Core counts its own starts against the role's budget; this counts the plugin's.
   spend();
   void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
   const threadId = await waitForConversation(child, 3000) ?? child.id;
-  return {
-    ok: true,
-    threadId,
-    title: args.title?.trim() || getThreadRoleName({ notePath: rolePath }),
-  };
+  if (core?.shadow) {
+    plugin.reportShadow?.(parent.providerId, {
+      event: 'started',
+      operationId: threadId,
+      parentThreadId: coreThreadIdOf(parentConversationId),
+      childThreadId: coreThreadIdOf(threadId),
+    });
+  }
+  return { ok: true, threadId, title };
 }

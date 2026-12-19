@@ -109,7 +109,7 @@ async function decide(toolName, toolInput) {
   // Every other tool runs unasked here; questions above still reach the person.
   if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
   // Grimoire's own tools only talk to the person and the plugin, which asks for itself.
-  if (toolName.startsWith('mcp__grimoire__')) return { behavior: 'allow', updatedInput: toolInput };
+  if (/^mcp__grimoire(_tasks)?__/.test(toolName)) return { behavior: 'allow', updatedInput: toolInput };
   if (permissionMode !== 'read_only' && permissionMode !== 'plan') {
     const decision = await askCore({ type: 'can_use_tool', toolName, input: toolInput });
     if (decision.allow) return { behavior: 'allow', updatedInput: toolInput };

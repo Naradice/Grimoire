@@ -15,6 +15,7 @@ export function renderCoreSettings(app: App, container: HTMLElement, core: CoreP
     const details = [
       t(`settings.core.state.${status.state}`),
       status.version ? `v${status.version}` : '',
+      ...(status.problems ?? []).map(problem => t(`settings.core.problem.${problem}`)),
       status.workDir ?? '',
       status.error ?? '',
     ].filter(Boolean).join(' · ');

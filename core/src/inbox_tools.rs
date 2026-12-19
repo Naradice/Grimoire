@@ -87,6 +87,11 @@ impl Script {
     }
 }
 
+/// What Core's wordstation token must allow: registering and withdrawing items, and reading
+/// answers to tasks and reporting them delivered.
+const CORE_SCOPES: [&str; 5] =
+    ["items:register", "items:read", "items:write", "deliveries:read", "deliveries:ack"];
+
 /// How the last conversation with wordstation went, so a person can be told
 /// why items wait instead of finding them still waiting.
 #[derive(Clone, Copy)]
@@ -100,6 +105,8 @@ pub(crate) struct InboxTools {
     server: Mutex<Option<Server>>,
     last: Mutex<Option<Attempt>>,
     script: Option<Script>,
+    /// What the tool server on disk offered when last asked, by when it was last written.
+    offers: Mutex<Option<(std::time::SystemTime, ToolServer)>>,
     /// Held while the server is spoken to, so a retry and a withdrawal of the
     /// same item cannot cross.
     sending: Mutex<()>,
@@ -114,7 +121,67 @@ enum Sent {
     Refused(String, String),
 }
 
+/// Whether the tool server Core hands to its runs offers every task tool this Core has.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolServer {
+    /// `ok`, `outdated`, or `none` where Core was given no tool server.
+    pub state: &'static str,
+    pub missing: Vec<&'static str>,
+}
+
+/// The names `script` says it offers. A tool server from before it could say answers nothing.
+fn offered_by(node: &str, script: &str) -> Vec<String> {
+    let mut command = std::process::Command::new(node);
+    command
+        .args([script, "--capabilities"])
+        .env_remove("GRIMOIRE_CORE_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = command.spawn() else { return Vec::new() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // A short line: it cannot fill the pipe before the process ends.
+    let Ok(output) = child.wait_with_output() else { return Vec::new() };
+    serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .and_then(|said| serde_json::from_value(said["tools"].clone()).ok())
+        .unwrap_or_default()
+}
+
 impl InboxTools {
+    /// Asked again when the file changes: a deploy replaces it under a running Core.
+    pub(crate) fn tool_server(&self) -> ToolServer {
+        let Some(script) = &self.script else { return ToolServer { state: "none", missing: Vec::new() } };
+        let written = std::fs::metadata(&script.script)
+            .and_then(|found| found.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let mut kept = self.offers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, found)) = kept.as_ref()
+            && *at == written
+        {
+            return found.clone();
+        }
+        let offered = offered_by(&script.node, &script.script);
+        let missing: Vec<&'static str> =
+            TASK_TOOLS.into_iter().filter(|tool| !offered.iter().any(|name| name == tool)).collect();
+        let found = ToolServer { state: if missing.is_empty() { "ok" } else { "outdated" }, missing };
+        *kept = Some((written, found.clone()));
+        found
+    }
+
     pub(crate) fn from_env() -> Result<Self, &'static str> {
         const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port>) \
             and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
@@ -132,11 +199,9 @@ impl InboxTools {
             }
             _ => return Err(INVALID),
         };
+        // The script alone serves the task tools, which need no inbox.
         let script = Script::from_env()?;
-        if script.is_some() && server.is_none() {
-            return Err("The grimoire tool script needs a wordstation to register with.");
-        }
-        Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, sending: Mutex::default() })
+        Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, offers: Mutex::default(), sending: Mutex::default() })
     }
 
     pub(crate) fn configured(&self) -> bool {
@@ -182,7 +247,14 @@ impl InboxTools {
         let Some(script) = &self.script else {
             return Ok(None);
         };
-        Ok(runs.tool_key(thread)?.map(|key| script.server(key)))
+        let Some(key) = runs.tool_key(thread)? else { return Ok(None) };
+        let mut server = script.server(key);
+        // A thread whose context holds only the task tools keeps whatever `grimoire` server the
+        // surface sent for itself, so Core's goes under its own name beside it.
+        if runs.only_task_tools(thread)? {
+            server.name = TASK_SERVER.to_owned();
+        }
+        Ok(Some(server))
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -254,6 +326,29 @@ impl InboxTools {
 }
 
 impl Server {
+    /// Whether the token may do everything Core does with it, asked of the server now. Without
+    /// this a token that registers questions but may not read answers fails without a word.
+    fn access(&self) -> Value {
+        let Ok(token) = self.token() else {
+            return json!({ "state": "token-missing" });
+        };
+        match self.request("GET", &token, "/api/v1/me", "grimoire-core-access", "") {
+            Ok((200, body)) => {
+                let held = body["scopes"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let missing: Vec<&str> = CORE_SCOPES.into_iter()
+                    .filter(|scope| !held.iter().any(|one| one.as_str() == Some(*scope)))
+                    .collect();
+                if missing.is_empty() {
+                    json!({ "state": "ok" })
+                } else {
+                    json!({ "state": "missing-scopes", "missing": missing })
+                }
+            }
+            Ok((401 | 403, _)) => json!({ "state": "unauthorized" }),
+            _ => json!({ "state": "unreachable" }),
+        }
+    }
+
     fn token(&self) -> io::Result<String> {
         let token = std::fs::read_to_string(&self.token_file)?;
         let token = token.trim();
@@ -264,14 +359,17 @@ impl Server {
     }
 
     fn post(&self, token: &str, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
-        let body = body.to_string();
+        self.request("POST", token, path, idempotency_key, &body.to_string())
+    }
+
+    fn request(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
         let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         // HTTP/1.0: the answer is never chunked and ends with the connection.
         write!(
             stream,
-            "POST {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+            "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
              Idempotency-Key: {idempotency_key}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
             self.address,
@@ -368,6 +466,9 @@ fn item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     Ok(Item { id: row.get(0)?, server_id: row.get(1)?, request: row.get(2)?, state: row.get(3)? })
 }
 
+/// A thread key stops working this long after the thread was last described or woken.
+pub(crate) const KEY_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
 const ITEM: &str = "SELECT id, server_id, request, state FROM grimoire_tool_items";
 
 impl Runs {
@@ -387,6 +488,11 @@ impl Runs {
         )
     }
 
+    /// Forgets the thread's key, so that the next description mints another.
+    pub(crate) fn revoke_tool_key(&self, thread: &str) -> rusqlite::Result<bool> {
+        Ok(self.db().execute("DELETE FROM grimoire_tool_threads WHERE thread_id = ?1", [thread])? > 0)
+    }
+
     /// The key of a thread that may use any tool.
     fn tool_key(&self, thread: &str) -> rusqlite::Result<Option<String>> {
         self.db().query_row(
@@ -399,8 +505,9 @@ impl Runs {
 
     fn tool_thread(&self, key: &str) -> rusqlite::Result<Option<(String, String, i64)>> {
         self.db().query_row(
-            "SELECT thread_id, context, registered_at FROM grimoire_tool_threads WHERE key = ?1",
-            [key],
+            "SELECT thread_id, context, registered_at FROM grimoire_tool_threads
+             WHERE key = ?1 AND registered_at > ?2",
+            params![key, now() - KEY_LIFETIME_MS],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()
     }
@@ -467,12 +574,22 @@ impl Runs {
         ).map(drop)
     }
 
-    fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
+    fn only_task_tools(&self, thread: &str) -> rusqlite::Result<bool> {
+        let context: Option<String> = self
+            .db()
+            .query_row("SELECT context FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |row| row.get(0))
+            .optional()?;
+        Ok(context
+            .and_then(|text| serde_json::from_str::<Context>(&text).ok())
+            .is_some_and(|context| !context.tools.is_empty() && context.tools.iter().all(|tool| TASK_TOOLS.contains(&tool.as_str()))))
+    }
+
+    pub(crate) fn setting(&self, name: &str) -> rusqlite::Result<Option<String>> {
         self.db().query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [name], |row| row.get(0))
             .optional()
     }
 
-    fn keep_setting(&self, name: &str, value: &str) -> rusqlite::Result<()> {
+    pub(crate) fn keep_setting(&self, name: &str, value: &str) -> rusqlite::Result<()> {
         self.db().execute(
             "INSERT INTO grimoire_tool_settings (name, value) VALUES (?1, ?2)
              ON CONFLICT (name) DO UPDATE SET value = ?2",
@@ -553,6 +670,11 @@ fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Contex
     Ok((thread, serde_json::from_str(&context).map_err(internal)?, since))
 }
 
+/// The thread a key stands for, for routes that need nothing else about it.
+pub(crate) fn thread_of_key(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    keyed_thread(state, headers).map(|(thread, _, _)| thread)
+}
+
 /// The thread and project a key stands for. A thread with no project has none to own services.
 ///
 /// The third value says whom to tell about the thread's services: the conversation that
@@ -568,6 +690,62 @@ pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(Strin
         "vaultName": context.vault_name,
     });
     Ok((thread, origin.project_id.clone(), notify))
+}
+
+pub(crate) const TASK_SERVER: &str = "grimoire_tasks";
+
+/// Whether an MCP server is one of Grimoire's own, whose tools run without asking.
+pub(crate) fn is_grimoire_server(name: &str) -> bool {
+    name == "grimoire" || name == TASK_SERVER
+}
+
+pub(crate) const TASK_TOOLS: [&str; 8] = [
+    "delegate_task", "delegate_tasks", "seal_group", "report_task", "get_task", "list_tasks", "message_task",
+    "cancel_task",
+];
+
+fn add_task_tools(tools: &mut Vec<String>) {
+    for tool in TASK_TOOLS {
+        if !tools.iter().any(|t| t == tool) {
+            tools.push(tool.to_owned());
+        }
+    }
+}
+
+/// Gives a thread that serves an agent the task tools, keeping whatever a surface described.
+pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rusqlite::Result<()> {
+    runs.db().execute(
+        "DELETE FROM grimoire_tool_threads WHERE thread_id = ?1 AND registered_at <= ?2",
+        params![thread, now() - KEY_LIFETIME_MS],
+    )?;
+    runs.db().execute(
+        "UPDATE grimoire_tool_threads SET registered_at = ?3 WHERE thread_id = ?1 AND registered_at <= ?2",
+        params![thread, now() - KEY_LIFETIME_MS + 24 * 60 * 60 * 1000, now()],
+    )?;
+    let existing: Option<String> = runs
+        .db()
+        .query_row("SELECT context FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |row| row.get(0))
+        .optional()?;
+    let context = match existing.and_then(|text| serde_json::from_str::<Context>(&text).ok()) {
+        Some(mut context) => {
+            let before = context.tools.len();
+            add_task_tools(&mut context.tools);
+            if context.tools.len() == before {
+                return Ok(());
+            }
+            serde_json::to_string(&context).map_err(|_| rusqlite::Error::InvalidQuery)?
+        }
+        None => json!({
+            "tools": TASK_TOOLS,
+            "origin": { "conversationId": thread, "providerId": "core", "threadTitle": title },
+            "openItems": [],
+            "openInVault": 0,
+        })
+        .to_string(),
+    };
+    let key = random_hex(32).map_err(rusqlite_io)?;
+    runs.put_tool_context(thread, &context, &key)?;
+    Ok(())
 }
 
 /// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for
@@ -595,6 +773,51 @@ pub(crate) fn register_notice(
         Sent::Refused(..) => state.runs.forget_item(&id)?,
     }
     Ok(true)
+}
+
+/// The inbox server as the waits for a person ask of it.
+pub(crate) struct CoreInbox<'a>(pub(crate) &'a AppState);
+
+impl crate::a2a::human::HumanInbox for CoreInbox<'_> {
+    fn item(&self, server_id: &str) -> crate::a2a::human::ItemState {
+        use crate::a2a::human::ItemState;
+        let Some(body) = core_get(self.0, &format!("/api/v1/items/{server_id}")) else {
+            return ItemState::Unreachable;
+        };
+        match body["item"]["status"].as_str() {
+            Some("answered") => ItemState::Answered,
+            Some("open") => ItemState::Open,
+            Some(_) => ItemState::Gone,
+            None => ItemState::Unreachable,
+        }
+    }
+
+    fn withdraw(&self, server_id: &str) -> crate::a2a::human::Withdrawal {
+        use crate::a2a::human::Withdrawal;
+        let _sending = self.0.inbox_tools.lock();
+        match self.0.inbox_tools.withdraw(server_id) {
+            Sent::Done(_) => Withdrawal::Done,
+            Sent::Refused(..) => Withdrawal::Refused,
+            Sent::Later => Withdrawal::Later,
+        }
+    }
+}
+
+/// A read of the inbox with Core's own token; `None` when it cannot be had now.
+pub(crate) fn core_get(state: &AppState, path: &str) -> Option<Value> {
+    let server = state.inbox_tools.current()?;
+    let token = server.token().ok()?;
+    match server.request("GET", &token, path, "grimoire-core-read", "") {
+        Ok((200..=299, body)) => Some(body),
+        _ => None,
+    }
+}
+
+pub(crate) fn core_post(state: &AppState, path: &str, idempotency_key: &str, body: &Value) -> Option<Value> {
+    match state.inbox_tools.post(path, idempotency_key, body) {
+        Sent::Done(body) => Some(body),
+        _ => None,
+    }
 }
 
 /// The routes the plugin calls, behind Core's token.
@@ -652,6 +875,7 @@ async fn wordstation_status(State(state): State<Arc<AppState>>) -> Result<Json<V
             "url": state.inbox_tools.current().map(|server| format!("http://{}", server.address)),
             "waiting": { "queued": queued, "withdrawals": withdrawals, "since": since },
             "lastAttempt": last.map(|attempt| json!({ "outcome": attempt.outcome, "at": attempt.at })),
+            "access": state.inbox_tools.current().map(|server| server.access()),
         })))
     }).await
 }
@@ -696,6 +920,10 @@ async fn describe_thread(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     blocking(move || {
+        let mut context = context;
+        if state.runs.thread_agent(&thread).map_err(internal)?.is_some() {
+            add_task_tools(&mut context.tools);
+        }
         let context = serde_json::to_string(&context).map_err(internal)?;
         let key = random_hex(32).map_err(internal)?;
         let key = state.runs.put_tool_context(&thread, &context, &key).map_err(internal)?;
@@ -790,10 +1018,22 @@ async fn ask(
             return Ok(Json(json!({ "status": status, "id": known.server_id.unwrap_or(known.id) })));
         }
         let id = random_hex(16).map_err(internal)?;
-        state.runs.queue_item(
-            &id, &thread, Some(&input.operation_id), Some(&source_key),
-            Some(&request.to_string()), None, "queued",
-        ).map_err(internal)?;
+        let asked = now();
+        let agent = state.runs.thread_agent(&thread).map_err(internal)?;
+        let times = crate::a2a_service::human_wait_times(&state.runs).map_err(internal)?;
+        // The question and the task's wait for it are kept together, before anything is sent.
+        state.runs.with_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO grimoire_tool_items
+                 (id, thread_id, operation_id, source_key, request, state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
+                params![id, thread, input.operation_id, source_key, request.to_string(), asked],
+            )?;
+            if let Some(agent) = &agent {
+                crate::a2a::human::open(tx, agent, &thread, &id, times, asked)?;
+            }
+            Ok::<_, rusqlite::Error>(((), Vec::new()))
+        }).map_err(internal)?;
         Ok(Json(match state.inbox_tools.register(&id, &request) {
             Sent::Done(body) => {
                 let server_id = body["item"]["id"].as_str().filter(|id| safe_id(id))

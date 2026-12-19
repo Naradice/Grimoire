@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 
+import { CORE_TASKS_CAPABILITY } from '@/core/next/CoreHttpClient';
+
 /** The Core HTTP API this plugin speaks. Core reports its own at `/version`. */
 export const CORE_API_VERSION = 1;
 
@@ -27,8 +29,20 @@ export type CoreState =
   /** Something holds the address without accepting this vault's token. */
   | 'unreachable';
 
+/** A part of the install that is older than the rest, so that something is missing without an error. */
+export type CoreProblem = 'coreOutdated' | 'toolServerOutdated' | 'toolServerMissing';
+
+function problemsOf(reported: { capabilities?: unknown; toolServer?: unknown }): CoreProblem[] {
+  if (!Array.isArray(reported.capabilities) || !reported.capabilities.includes(CORE_TASKS_CAPABILITY)) {
+    return ['coreOutdated'];
+  }
+  const tools = (reported.toolServer as { state?: unknown } | undefined)?.state;
+  return tools === 'outdated' ? ['toolServerOutdated'] : tools === 'none' ? ['toolServerMissing'] : [];
+}
+
 export interface CoreStatus {
   readonly state: CoreState;
+  readonly problems?: readonly CoreProblem[];
   readonly version?: string;
   readonly workDir?: string;
   readonly error?: string;
@@ -195,13 +209,15 @@ export class CoreProcess {
     // A Core from before `/version` answers 404 to an accepted token.
     if (response.status === 404) return { state: 'incompatible', ...workDir };
     if (response.status !== 200) return { state: 'unreachable' };
-    let reported: { apiVersion?: unknown; version?: unknown };
+    let reported: { apiVersion?: unknown; version?: unknown; capabilities?: unknown; toolServer?: unknown };
     try {
       reported = JSON.parse(response.body) as typeof reported;
     } catch {
       return { state: 'unreachable' };
     }
+    const problems = reported.apiVersion === CORE_API_VERSION ? problemsOf(reported) : [];
     return {
+      ...(problems.length ? { problems } : {}),
       state: reported.apiVersion === CORE_API_VERSION ? 'running' : 'incompatible',
       ...(typeof reported.version === 'string' ? { version: reported.version } : {}),
       ...workDir,

@@ -250,8 +250,13 @@
         "replayed": "以前のセッションを再開できなかったため、直近のメッセージを送り直して新しいセッションで続けます。"
       },
       "coreTasks": {
+        "needsApproval": "「{title}」が承認を待っています。クリックすると開きます。",
+        "ran": "Grimoire Core がこのスレッドでターンを実行しました。",
         "running": "バックグラウンドタスク実行中: {count}件",
         "stop": "停止",
+        "waiting": "受信箱であなたの回答を待っています。",
+        "waitingInboxDown": "回答を待っていますが、受信箱サーバーに接続できません。",
+        "cancelTask": "タスクを中止",
         "stopFailed": "タスクを停止できませんでした。応答が終わってからもう一度試してください。",
         "settingsChanged": "バックグラウンドタスクが以前のモデル・権限・MCP設定で実行中です。停止するか設定を戻してから、もう一度送信してください。"
       },
@@ -1227,6 +1232,7 @@
       "unreachable": "Grimoire Core の未送信: {count} 件。Core が {url} に接続できません。wordstation が動いているか確認してください。Core は再送を続けます。",
       "unauthorized": "Grimoire Core の未送信: {count} 件。{url} のサーバーが Core のトークンを受け付けません。ボタンで、この接続のトークンを Core に渡してください。",
       "tokenMissing": "Grimoire Core の未送信: {count} 件。Core には wordstation のトークンがありません。ボタンで、この接続のトークンを Core に渡してください。",
+      "missingScopes": "{url} 用の Grimoire Core のトークンに次の権限がありません: {missing}。Core のタスクへの回答が届いていません。Grimoire の設定で「この接続のトークンを Core に渡す」を押すと、待っている回答が配信されます。",
       "unsupported": "この Grimoire Core は古く、このアドレスに追従できません。更新して再起動してください。",
       "notConfigured": "Grimoire Core は wordstation なしで起動したため、質問をこのサーバーに送れません。ops.json に wordstationUrl を設定し、トークンファイルを置いて Core を再起動してください。",
       "notLocal": "Grimoire Core はこのコンピューター上の wordstation（http://127.0.0.1:ポート）にしか送れません。{url} には送れません。",
@@ -1915,7 +1921,12 @@
       "confirmStop": "Grimoire Coreを停止しますか？実行中のエージェントもすべて停止します。",
       "logEmpty": "ログはありません。",
       "incompatibleNotice": "Grimoire Coreのバージョンがプラグインと合いません。設定画面から再起動してください。",
-      "startFailedNotice": "Grimoire Coreを起動できませんでした: {reason}"
+      "startFailedNotice": "Grimoire Coreを起動できませんでした: {reason}",
+      "problem": {
+        "coreOutdated": "Core がこのプラグインより古いため、タスク間の連携は使えません。Core を再ビルド（cargo build --release）して再起動してください。",
+        "toolServerOutdated": "Core のツールサーバーが Core より古いため、エージェントにタスク用ツールが足りません。npm run build:core-tools を実行してください。",
+        "toolServerMissing": "Core にツールサーバーがないため、エージェントはタスク用ツールを使えません。npm run build:core-tools を実行して Core を再起動してください。"
+      }
     }
   },
   "plugin": {

@@ -38,6 +38,9 @@ function coreEnv(config, root, inherited, token) {
   if (config.wordstationUrl) {
     result.GRIMOIRE_CORE_WORDSTATION_URL = config.wordstationUrl;
     result.GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE = path.join(root, 'wordstation.token');
+  }
+  // The tool server carries the task tools too, so it does not depend on an inbox server.
+  {
     const tools = path.join(__dirname, '..', 'dist', 'core-tools', 'grimoire-tools.cjs');
     if (fs.existsSync(tools)) {
       result.GRIMOIRE_CORE_TOOLS_NODE = fs.realpathSync.native(process.execPath);

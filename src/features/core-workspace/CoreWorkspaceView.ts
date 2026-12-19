@@ -249,7 +249,7 @@ export class CoreWorkspaceView extends ItemView {
       return !!previous?.sessionId && terminalStatuses.has(previous.status)
         && providers.some(item => item.id === previous.providerId && item.capabilities.supportsResume);
     });
-    button('Cancel run', async () => { await session.cancelRun(selectedRun); }, () => {
+    button('Cancel run', async () => { await session.cancelRun(selectedRun, true); }, () => {
       const current = currentRun();
       return !!current && !terminalStatuses.has(current.status);
     });

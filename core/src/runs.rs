@@ -164,6 +164,10 @@ impl Runs {
         crate::services::initialize(&transaction)?;
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
+        crate::a2a::store::initialize(&transaction)?;
+        crate::thread_execution::initialize(&transaction)?;
+        crate::a2a_handoff::initialize(&transaction)?;
+        crate::a2a_spawn::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
@@ -251,6 +255,19 @@ impl Runs {
             json!({ "status": status }),
         )?;
         self.commit_with_event(transaction, event)
+    }
+
+    /// One transaction of the A2A module: runs `change`, then commits with the client-feed
+    /// events it returns, or rolls back if it fails. The connection lock is held throughout.
+    pub(crate) fn with_transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<(T, Vec<DurableEvent>), E>,
+    ) -> Result<T, E> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (value, feed) = change(&transaction)?;
+        self.commit_with_events(transaction, feed)?;
+        Ok(value)
     }
 
     pub(crate) fn commit_with_event(
@@ -579,6 +596,19 @@ impl Runs {
         input: &ResolveRunInput<'_>,
         settings: &str,
     ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
+        self.create_provider_run_admitted(providers, operation_id, input, settings, &|_| Ok(None))
+    }
+
+    /// As `create_resolved_provider_run`, but `admit` decides inside the same transaction whether a
+    /// new run may exist at all; a replay of an operation that already has a run is not asked.
+    pub(crate) fn create_provider_run_admitted(
+        &self,
+        providers: &ProviderRegistry,
+        operation_id: &str,
+        input: &ResolveRunInput<'_>,
+        settings: &str,
+        admit: &dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<Option<&'static str>>,
+    ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let thread_exists: bool = transaction.query_row(
@@ -612,6 +642,22 @@ impl Runs {
             ));
         }
 
+        if let Some(reason) = admit(&transaction)? {
+            return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+        }
+        // One turn per thread at a time, however it was asked for: by the plugin, by a wake, or by a
+        // provider's own background turn that is still running.
+        let busy: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running'))",
+            [input.thread_id],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return Err(profiles::ProfileError::Conflict(
+                "session_busy",
+                "The thread is running a turn.".to_owned(),
+            ));
+        }
         let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
@@ -959,6 +1005,43 @@ impl Runs {
         )?;
         self.commit_with_event(transaction, event)?;
         Ok(true)
+    }
+
+    pub(crate) fn thread_agent(&self, thread: &str) -> rusqlite::Result<Option<String>> {
+        Ok(self
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT agent_id FROM threads WHERE id = ?1", [thread], |row| row.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn bind_thread_agent(&self, thread: &str, agent: &str) -> Result<(), crate::a2a::manager::A2aError> {
+        use crate::a2a::manager::A2aError;
+        self.with_transaction(|tx| {
+            let project: String = tx
+                .query_row("SELECT project_id FROM agents WHERE id = ?1 AND status != 'archived'", [agent], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| A2aError::Invalid("unknown_or_archived_agent"))?;
+            let changed = tx.execute(
+                "UPDATE threads SET agent_id = ?2, project_id = COALESCE(project_id, ?3)
+                  WHERE id = ?1 AND (agent_id IS NULL OR agent_id = ?2)",
+                rusqlite::params![thread, agent, project],
+            )?;
+            if changed == 0 {
+                return Err(A2aError::Invalid("thread_unknown_or_taken"));
+            }
+            Ok::<_, A2aError>(((), Vec::new()))
+        })
+    }
+
+    pub(crate) fn is_run_cancelled(&self, run_id: &str) -> rusqlite::Result<bool> {
+        self.connection.lock().unwrap().query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND status = 'cancelled')",
+            [run_id],
+            |row| row.get(0),
+        )
     }
 
     pub(crate) fn cancel_run(&self, run_id: &str) -> workflow::Result<RunState> {

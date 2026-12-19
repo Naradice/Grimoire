@@ -117,6 +117,43 @@ export function parseThreadSpawnPolicy(note: string): ThreadSpawnPolicy | null {
   };
 }
 
+/**
+ * How a role works with others under managed tasks, from the same frontmatter:
+ *
+ *     handoff_to: Development/Process/Role QA.md   # a finished task goes on to this role
+ *     handoff_brief: Test what was built.
+ *     group_sync: any                              # all (default), any or manual
+ *     wake_debounce_ms: 5000                       # completions this close together wake once
+ */
+export interface RoleCollaboration {
+  readonly handoffTo?: string;
+  readonly handoffBrief?: string;
+  readonly groupSync?: 'all' | 'any' | 'manual';
+  readonly wakeDebounceMs?: number;
+}
+
+export function parseRoleCollaboration(note: string): RoleCollaboration {
+  const block = frontmatterOf(note);
+  if (block === null) return {};
+  let data: unknown;
+  try {
+    data = parseYaml(block);
+  } catch {
+    return {};
+  }
+  if (typeof data !== 'object' || data === null) return {};
+  const { handoff_to: to, handoff_brief: brief, group_sync: sync, wake_debounce_ms: wait } =
+    data as Record<string, unknown>;
+  return {
+    ...(typeof to === 'string' && to.trim() ? { handoffTo: normalizeRolePath(to) } : {}),
+    ...(typeof brief === 'string' && brief.trim() ? { handoffBrief: brief.trim() } : {}),
+    ...(sync === 'all' || sync === 'any' || sync === 'manual' ? { groupSync: sync } : {}),
+    ...(typeof wait === 'number' && Number.isFinite(wait) && wait >= 0 && wait <= 60_000
+      ? { wakeDebounceMs: Math.floor(wait) }
+      : {}),
+  };
+}
+
 /** Whether the thread has started as many as it may since a person last wrote to it. */
 export function checkThreadSpawnBudget(
   policy: ThreadSpawnPolicy | null,

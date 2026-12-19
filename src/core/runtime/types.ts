@@ -73,6 +73,11 @@ export interface ChatTurnRequest {
   threadRoleContext?: ThreadRoleTurnContext;
   enabledMcpServers?: Set<string>;
   orchestratorMode?: boolean;
+  /**
+   * A run Grimoire Core began on this thread, which the turn draws as it goes. Nothing is
+   * sent to a provider: `text` is what Core asked it.
+   */
+  observedRunId?: string;
 }
 
 export interface PreparedChatTurn {

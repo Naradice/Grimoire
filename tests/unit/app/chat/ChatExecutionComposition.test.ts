@@ -845,6 +845,46 @@ describe('chat execution composition', () => {
       app.composition.dispose();
     });
 
+    it('asks the first surface to attach about a request raised while none was there', async () => {
+      // A turn Core runs can stop to ask while the chat panel is closed. The
+      // request is published once, so a tab opened for it would draw no card.
+      const app = await createComposition();
+      await openInteraction(app);
+      await flush(app.registry);
+
+      const presented: string[] = [];
+      app.composition.coordinator.attachInteractionPresenter(
+        CONVERSATION_ID,
+        () => ({
+          present: async (request: InteractionRequest) => {
+            presented.push(request.presentationRef);
+            return 'allow';
+          },
+        }),
+      );
+      await flush(app.registry);
+
+      expect(presented).toEqual(['approval-write']);
+      expect(app.backend.resolutions.map(entry => entry.responseId)).toEqual(['allow']);
+      app.composition.dispose();
+    });
+
+    it('asks again once a newly attached surface can present', async () => {
+      // A tab attaches before it has built the runtime that draws the card.
+      const app = await createComposition();
+      await openInteraction(app);
+      await flush(app.registry);
+
+      let live: { present: () => Promise<string> } | null = null;
+      app.composition.coordinator.attachInteractionPresenter(CONVERSATION_ID, () => live);
+      live = { present: async () => 'allow' };
+      await new Promise(resolve => window.setTimeout(resolve, 500));
+      await flush(app.registry);
+
+      expect(app.backend.resolutions.map(entry => entry.responseId)).toEqual(['allow']);
+      app.composition.dispose();
+    });
+
     it('leaves it open when the presenter is released', async () => {
       // A tab that closed answers nothing. Resolving it with an invented
       // answer would be the UI deciding on the user's behalf, which is the one

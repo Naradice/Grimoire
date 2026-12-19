@@ -1,0 +1,992 @@
+//! Phase 2: the A2A module joined to the running Core.
+//!
+//! * `CoreRuntime` is the real `AgentRuntime`: a wake is a provider run on the agent's thread, with
+//!   the dispatch id as the run's operation id, so asking twice starts once.
+//! * `InboxSink` is the real `EscalationSink`: the existing inbox.
+//! * `run_worker` is the one scheduler worker. It settles finished runs, then makes a `tick`.
+//!
+//! No database transaction is held while a provider runs or the inbox is spoken to.
+
+use crate::a2a::dispatch::{self, AgentRuntime, DispatchRequest, Inspection, StartOutcome};
+use crate::a2a::decider::PolicyDecider;
+use crate::a2a::endpoint::now_ms;
+use crate::a2a::escalation::{EscalationItem, EscalationSink, SinkError};
+use crate::a2a::chains;
+use crate::a2a::manager::{self, ApplyStatus, Ctx, RecoveryLimits};
+use crate::a2a::model::TaskState;
+use crate::a2a::{resolver, scheduler};
+use crate::events::DurableEvent;
+use crate::profiles::{ProfileError, ResolveRunInput};
+use crate::provider::ProviderRunRequest;
+use crate::{AppState, a2a_inbox, a2a_spawn, inbox_tools, provider_http, thread_execution};
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+const SUMMARY_CHARS: usize = 600;
+/// Marks a dispatch that waits on a person, which is not an attempt that failed.
+pub(crate) const BLOCKED: &str = "blocked: ";
+const ASKED_CHARS: usize = 160;
+/// How much of a report its requester is given in the wake itself, as the plugin's own notice gives.
+const RESULT_CHARS: usize = 4_000;
+const ARTIFACTS_NAMED: usize = 10;
+
+fn clip(text: &str, max: usize) -> String {
+    let mut clipped: String = text.chars().take(max).collect();
+    if clipped.len() < text.len() {
+        clipped.push('…');
+    }
+    clipped
+}
+
+fn text_of(message: &crate::a2a::model::Message) -> String {
+    message.parts.iter().filter_map(|part| serde_json::to_value(part).ok()?["text"].as_str().map(str::to_owned)).collect::<Vec<_>>().join("\n")
+}
+
+/// The compact context a woken agent gets: state, what was said, what is asked of it, and references.
+/// Never the child's transcript. A requester gets the report itself, so that it need not read the
+/// task again, and is told when something was left out.
+/// `whole_brief` for a session that has not read the task: a first message is given as it was written.
+/// The other work this wake is about: a group that finished, notices merged into one, or what a task
+/// that starts now was waiting for.
+fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String) -> rusqlite::Result<()> {
+    let mut others: Vec<String> = tx
+        .prepare(
+            "SELECT m.task_id FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
+              WHERE g.owner_agent = ?2 AND g.state = 'satisfied'
+                AND g.group_id = (SELECT group_id FROM task_group_members WHERE task_id = ?1)
+              ORDER BY m.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for event in request.reasons.iter().filter_map(|r| r["event"].as_str()) {
+        let task: Option<String> = tx
+            .query_row("SELECT task_id FROM task_events WHERE event_id = ?1", [event], |r| r.get(0))
+            .optional()?;
+        others.extend(task);
+    }
+    let needed: Vec<String> = tx
+        .prepare(
+            "SELECT d.depends_on FROM task_dependencies d JOIN tasks t ON t.task_id = d.task_id
+              WHERE d.task_id = ?1 AND t.assignee_agent = ?2 ORDER BY d.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    others.extend(needed);
+    let cancelled_with_it: Vec<String> = tx
+        .prepare(
+            "WITH RECURSIVE below(id) AS (
+                SELECT task_id FROM task_dependencies WHERE depends_on = ?1
+                UNION SELECT d.task_id FROM task_dependencies d JOIN below ON d.depends_on = below.id)
+             SELECT t.task_id FROM below JOIN tasks t ON t.task_id = below.id
+              WHERE t.requester_agent = ?2 AND t.failure_reason = 'dependency' ORDER BY t.rowid",
+        )?
+        .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    others.extend(cancelled_with_it);
+    let mut said = std::collections::BTreeSet::from([chains::head(tx, &request.task_id)?]);
+    for id in others {
+        // Work that was handed on is told once, by how all of it ended and what its last stage said.
+        let head = chains::head(tx, &id)?;
+        if !said.insert(head.clone()) {
+            continue;
+        }
+        let ended = chains::outcome(tx, &head)?;
+        let id = ended.as_ref().map_or(id, |found| found.tail.clone());
+        let (state, result): (String, Option<String>) = tx.query_row(
+            "SELECT state, json_extract(status_message_json, '$.parts[0].text') FROM tasks WHERE task_id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (state, why) = match ended {
+            Some(found) if found.state.as_str() != state => (found.state.as_str().to_owned(), found.reason),
+            _ => (state, None),
+        };
+        let why = why.map(|why| format!("{why}. ")).unwrap_or_default();
+        out.push_str(&format!("Also task {id}: {state}. {why}{}\n", clip(&result.unwrap_or_default(), 600)));
+    }
+    Ok(())
+}
+
+pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
+    let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let brief: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(payload_json, '$.message') FROM task_events
+              WHERE task_id = ?1 AND kind IN ('task_created', 'message') AND json_extract(payload_json, '$.message') IS NOT NULL
+              ORDER BY rowid LIMIT 1",
+            [&request.task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let brief = brief
+        .and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok())
+        .map(|m| text_of(&m));
+    let latest = task.status_message.as_ref().map(text_of);
+    let artifacts: Vec<(String, Option<String>)> = tx
+        .prepare("SELECT artifact_id, name FROM task_artifacts WHERE task_id = ?1 ORDER BY artifact_id")?
+        .query_map([&request.task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let failure: Option<String> =
+        tx.query_row("SELECT failure_reason FROM tasks WHERE task_id = ?1", [&request.task_id], |r| r.get(0))?;
+    let is_assignee = task.assignee_agent.as_deref() == Some(request.agent_id.as_str());
+    let why: Vec<&str> = request.reasons.iter().filter_map(|r| r["purpose"].as_str()).collect();
+    let mut out = format!(
+        "[Grimoire task {}] You were woken: {}.\nState: {}.\n",
+        request.task_id,
+        if why.is_empty() { "work".to_owned() } else { why.join(", ") },
+        task.state.as_str(),
+    );
+    // The requester is reminded of what it asked, in short; the assignee needs the whole brief.
+    if let Some(brief) = brief.filter(|b| !b.is_empty()) {
+        if is_assignee {
+            out.push_str(&format!("Task: {}\n", clip(&brief, if whole_brief { 16_000 } else { SUMMARY_CHARS })));
+        } else {
+            out.push_str(&format!("You asked: {}\n", clip(&brief, ASKED_CHARS)));
+        }
+    }
+    // Whether anything the requester might want is not in this message.
+    let mut omitted = false;
+    let mut said_part = |label: &str, text: &str, out: &mut String| {
+        let (max, total) = (if is_assignee { SUMMARY_CHARS } else { RESULT_CHARS }, text.chars().count());
+        if total > max {
+            omitted = true;
+            out.push_str(&format!("{label} (first {max} of {total} characters): {}\n", clip(text, max)));
+        } else {
+            out.push_str(&format!("{label}: {text}\n"));
+        }
+    };
+    let latest = latest.filter(|l| !l.is_empty());
+    let reports = !is_assignee && task.state.is_terminal();
+    match &latest {
+        Some(latest) => said_part(if reports { "Result" } else { "Latest" }, latest, &mut out),
+        None if reports => out.push_str("Result: nothing was written.\n"),
+        None => {}
+    }
+    if let Some(failure) = failure.filter(|_| reports) {
+        out.push_str(&format!("Failure: {failure}.\n"));
+    }
+    if let Some(found) = chains::outcome(tx, &request.task_id)?.filter(|_| reports) {
+        if let Some(why) = found.reason.filter(|why| found.tail == request.task_id && why.starts_with("routing:")) {
+            out.push_str(&format!("This stage succeeded, but the work was not handed on. {why}.\n"));
+        }
+    }
+    also_ended(tx, request, &mut out)?;
+    // What somebody else said that caused this wake: without it an answer would arrive unseen.
+    for reason in &request.reasons {
+        let Some(event) = reason["event"].as_str() else { continue };
+        let said: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(payload_json, '$.message') FROM task_events
+                  WHERE event_id = ?1 AND task_id = ?2 AND kind = 'message' AND source != ?3",
+                [event, request.task_id.as_str(), request.agent_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(message) = said.and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok()) {
+            said_part("Message", &text_of(&message), &mut out);
+        }
+    }
+    if !artifacts.is_empty() {
+        let named: Vec<String> = artifacts
+            .iter()
+            .take(ARTIFACTS_NAMED)
+            .map(|(id, name)| match name {
+                Some(name) => format!("{id} ({name})"),
+                None => id.clone(),
+            })
+            .collect();
+        let more = artifacts.len() - named.len();
+        out.push_str(&format!("Artifacts (contents not included): {}", named.join(", ")));
+        if more > 0 {
+            out.push_str(&format!(", and {more} more"));
+        }
+        out.push('\n');
+    }
+    if is_assignee {
+        out.push_str("Required: do the task. Report progress and the result with report_task.");
+        return Ok(out);
+    }
+    let next = match task.state {
+        TaskState::InputRequired => "answer with message_task, or ask the person with ask_human",
+        _ => "decide the next step",
+    };
+    let more = if omitted || !artifacts.is_empty() {
+        "Call get_task only if you need what was left out."
+    } else {
+        "What the task reported is above in full; get_task is not needed for it."
+    };
+    out.push_str(&format!("Required: {next}. {more}"));
+    Ok(out)
+}
+
+/// The thread a wake runs on: the one asked for if it is the agent's, else the agent's own, which is
+/// made the first time it is needed.
+fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Result<String, String> {
+    let bound = |thread: &str| -> rusqlite::Result<bool> {
+        state.runs.with_transaction(|tx| {
+            let found: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND agent_id = ?2)",
+                [thread, request.agent_id.as_str()],
+                |r| r.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+        })
+    };
+    if let Some(thread) = &request.thread_id
+        && bound(thread).map_err(|e| e.to_string())?
+    {
+        return Ok(thread.clone());
+    }
+    let talked_in: Option<String> = state
+        .runs
+        .with_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT t.id FROM threads t JOIN runs r ON r.thread_id = t.id
+                      WHERE t.agent_id = ?1 ORDER BY r.rowid DESC LIMIT 1",
+                    [request.agent_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(thread) = talked_in {
+        return Ok(thread);
+    }
+    let own = format!("a2a-{}", request.agent_id);
+    if !bound(&own).map_err(|e| e.to_string())? {
+        state
+            .runs
+            .create_thread_with_options(Some(&own), None, None, None, Some(project), Some(&request.agent_id))
+            .map_err(|_| "could not make the agent's thread".to_owned())?;
+    }
+    Ok(own)
+}
+
+/// The settings a wake of `thread` runs with: its own where it has had a turn or was started with
+/// some; else its role's; else where and on what provider the delegating thread runs, without that
+/// thread's model, memory or profile, which are its own and not the role's.
+fn recall_for(
+    state: &AppState, thread: &str, agent: &str, task: &str,
+) -> rusqlite::Result<Option<Result<thread_execution::Execution, &'static str>>> {
+    if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
+        return Ok(Some(found));
+    }
+    let (role, requester): (Option<String>, Option<String>) = state.runs.with_transaction(|tx| {
+        let role: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
+        let requester: Option<Option<String>> = tx
+            .query_row("SELECT requester_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0))
+            .optional()?;
+        Ok::<_, rusqlite::Error>(((role.flatten(), requester.flatten()), Vec::<DurableEvent>::new()))
+    })?;
+    if let Some(role) = role
+        && let Some(found) = state.launch_secrets.recall(&state.runs, &a2a_spawn::role_execution_key(&role))?
+    {
+        return Ok(Some(found));
+    }
+    let Some(requester) = requester.filter(|requester| requester != thread) else { return Ok(None) };
+    Ok(state.launch_secrets.recall(&state.runs, &requester)?.map(|found| {
+        found.map(|kept| thread_execution::Execution {
+            model: None,
+            reasoning: None,
+            auto_compact_tokens: None,
+            profile_id: None,
+            memory_refs: Vec::new(),
+            ..kept
+        })
+    }))
+}
+
+fn instructions_key(role: &str) -> String {
+    format!("role_instructions:{role}")
+}
+
+pub(crate) fn set_role_instructions(runs: &crate::runs::Runs, role: &str, text: &str) -> rusqlite::Result<()> {
+    runs.keep_setting(&instructions_key(role), text)
+}
+
+fn role_instructions(runs: &crate::runs::Runs, agent: &str) -> rusqlite::Result<Option<String>> {
+    let role: Option<String> = runs.with_transaction(|tx| {
+        let found: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
+        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+    })?;
+    match role {
+        Some(role) => Ok(runs.setting(&instructions_key(&role))?.filter(|text| !text.is_empty())),
+        None => Ok(None),
+    }
+}
+
+pub(crate) struct CoreRuntime {
+    pub(crate) state: Arc<AppState>,
+}
+
+impl CoreRuntime {
+    /// The run of a dispatch, if one was ever created: `(run id, status)`.
+    fn run_of(&self, dispatch_id: &str) -> rusqlite::Result<Option<(String, String)>> {
+        self.state.runs.with_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT r.id, r.status FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
+                      WHERE o.operation_id = ?1 AND o.action = 'start_run'",
+                    [dispatch_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+        })
+    }
+}
+
+impl AgentRuntime for CoreRuntime {
+    fn start(&self, request: &DispatchRequest) -> StartOutcome {
+        let state = &self.state;
+        let resolved = state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((resolver::resolve_agent(tx, &request.agent_id)?, Vec::<DurableEvent>::new()))
+        });
+        let agent = match resolved {
+            Ok(Some(agent)) => agent,
+            Ok(None) => return StartOutcome::Rejected("the agent is not registered".to_owned()),
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let thread = match thread_for(state, request, &agent.project_id) {
+            Ok(thread) => thread,
+            Err(error) => return StartOutcome::Unavailable(error),
+        };
+        // The agent gets its task tools through the thread's own key.
+        if let Err(error) = inbox_tools::describe_a2a_thread(&state.runs, &thread, &agent.name) {
+            return StartOutcome::Unavailable(error.to_string());
+        }
+        // The thread's own settings, when somebody has run it; else the agent's defaults.
+        // A thread Core made for delegated work takes the delegating thread's settings, as a child
+        // thread the plugin starts takes its parent's.
+        let blocked = |reason: &str| {
+            let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, Some(reason));
+            StartOutcome::Unavailable(format!("{BLOCKED}{reason}"))
+        };
+        let kept = match recall_for(state, &thread, &request.agent_id, &request.task_id) {
+            Ok(Some(Ok(kept))) => Some(kept),
+            Ok(Some(Err(reason))) => return blocked(reason),
+            Ok(None) => None,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let mut mcp_servers = kept.as_ref().map(|k| k.mcp_servers.clone()).unwrap_or_default();
+        match state.inbox_tools.server_for(&state.runs, &thread) {
+            Ok(Some(grimoire)) => {
+                mcp_servers.retain(|server| server.name != grimoire.name);
+                mcp_servers.push(grimoire);
+            }
+            Ok(None) => {}
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        }
+        let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
+            Some(input) => {
+                let folder = crate::database_path::resolve_provider_root()
+                    .and_then(|root| crate::project_launch::resolve(input, &root));
+                match folder {
+                    Some(folder) => Some(folder),
+                    None => return blocked("the thread's working folder is not available"),
+                }
+            }
+            None => None,
+        };
+        let provider_id = kept.as_ref().map(|k| k.provider_id.clone()).or_else(|| request.provider_id.clone());
+        let permission_mode = kept.as_ref().map(|k| k.permission_mode.clone());
+        let mode = match &permission_mode {
+            Some(mode) => Ok(Some(mode.clone())),
+            None => state.runs.with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((wake_mode(tx, &request.agent_id)?, Vec::new()))
+            }),
+        };
+        match (mode, managed(&state.runs)) {
+            (Ok(mode), Ok(settings)) if mode.as_deref() == Some("full_access") && !settings.allow_full_access => {
+                return StartOutcome::Rejected(
+                    "full_access wakes are not allowed: nothing would stand between the agent and Core's own credential".to_owned(),
+                );
+            }
+            (Ok(_), Ok(_)) => {}
+            (Err(error), _) | (_, Err(error)) => return StartOutcome::Unavailable(error.to_string()),
+        }
+        let session = state.runs.with_transaction(|tx| {
+            let session = match provider_id.as_deref() {
+                Some(provider) => thread_execution::last_session(tx, &thread, provider)?,
+                None => None,
+            };
+            Ok::<_, rusqlite::Error>(((session, thread_execution::had_session(tx, &thread)?), Vec::new()))
+        });
+        let (session, had_session) = match session {
+            Ok(found) => found,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let resumes = provider_id
+            .as_deref()
+            .and_then(|id| state.providers.get_adapter(id))
+            .is_some_and(|adapter| adapter.capabilities().supports_resume);
+        let resume_session_id = session.filter(|_| resumes);
+        let session_mode = match (&resume_session_id, had_session) {
+            (Some(_), _) => "resumed",
+            (None, false) => "new",
+            // The thread had a conversation this turn cannot continue: said, never silent.
+            (None, true) => "replaced",
+        };
+        let context = match state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((wake_context(tx, request, session_mode != "resumed")?, Vec::new()))
+        }) {
+            Ok(context) => context,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let display = match a2a_spawn::spawned_display(&state.runs, &request.task_id) {
+            Ok(Some(first)) if session_mode == "new" => first,
+            _ => context.clone(),
+        };
+        let prompt = context;
+        // A session that remembers nothing is told the role; a resumed one already was.
+        let prompt = match (session_mode, role_instructions(&state.runs, &request.agent_id)) {
+            ("resumed", _) | (_, Ok(None)) => prompt,
+            (_, Ok(Some(instructions))) => format!("Your role:\n{instructions}\n\n{prompt}"),
+            (_, Err(error)) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        // What Core has of the conversation is given back, so a lost session does not lose it.
+        let prompt = if session_mode == "replaced" {
+            match a2a_spawn::recent_exchanges(&state.runs, &thread) {
+                Ok(Some(earlier)) => format!(
+                    "This is a new session. The recent conversation of this thread was:\n\n{earlier}\n\n---\n\n{prompt}"
+                ),
+                Ok(None) => format!("{prompt}\nThis is a new session: your earlier conversation on this thread is not available."),
+                Err(error) => return StartOutcome::Unavailable(error.to_string()),
+            }
+        } else {
+            prompt
+        };
+        let model = kept.as_ref().and_then(|k| k.model.clone());
+        let reasoning = kept.as_ref().and_then(|k| k.reasoning.clone());
+        let auto_compact_tokens = kept.as_ref().and_then(|k| k.auto_compact_tokens);
+        let settings = provider_http::launch_fingerprint(
+            model.as_deref(), reasoning.as_deref(), auto_compact_tokens, &mcp_servers, project.as_ref(),
+        );
+        let memory_refs = kept.as_ref().map(|k| k.memory_refs.clone()).unwrap_or_default();
+        let input = ResolveRunInput {
+            thread_id: &thread,
+            project_id: Some(&agent.project_id),
+            agent_id: Some(&request.agent_id),
+            memory_refs: &memory_refs,
+            provider_id: provider_id.as_deref(),
+            role_id: None,
+            profile_id: kept.as_ref().and_then(|k| k.profile_id.as_deref()),
+            permission_mode: permission_mode.as_deref(),
+            resume_session_id: resume_session_id.as_deref(),
+            spawn_source: Some("a2a"),
+        };
+        let admit = |tx: &Transaction<'_>| dispatch::admission(tx, &request.dispatch_id, &thread);
+        match state.runs.create_provider_run_admitted(&state.providers, &request.dispatch_id, &input, &settings, &admit) {
+            Ok((false, existing, _)) => StartOutcome::Started { runtime_ref: existing.run.id },
+            Ok((true, created, Some(resolved))) => {
+                let run_id = created.run.id.clone();
+                // What a surface needs to show this turn: which thread, which run, and which session.
+                let _ = state.runs.with_transaction(|tx| {
+                    let event = crate::events::append(
+                        tx,
+                        "a2a_wake",
+                        &thread,
+                        &run_id,
+                        json!({ "taskId": request.task_id, "dispatchId": request.dispatch_id, "sessionMode": session_mode }),
+                    )?;
+                    Ok::<_, rusqlite::Error>(((), vec![event]))
+                });
+                let assignee = state.runs.with_transaction(|tx| {
+                    let found: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND assignee_agent = ?2)",
+                        [&request.task_id, &request.agent_id],
+                        |r| r.get(0),
+                    )?;
+                    Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+                });
+                let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, None);
+                let _ = a2a_spawn::record_run(&state.runs, &run_id, &display, assignee.unwrap_or(false));
+                let _ = a2a_spawn::keep_said(&state.runs, &run_id, &thread, &display);
+                provider_http::launch_run(
+                    state,
+                    resolved.adapter,
+                    resolved.provider_id,
+                    ProviderRunRequest {
+                        run_id: run_id.clone(),
+                        thread_id: thread,
+                        prompt,
+                        resume_session_id,
+                        permission_mode: resolved.permission_mode,
+                        mcp_servers,
+                        model,
+                        reasoning,
+                        auto_compact_tokens,
+                        project,
+                        images: Vec::new(),
+                    },
+                );
+                StartOutcome::Started { runtime_ref: run_id }
+            }
+            Ok((true, _, None)) => StartOutcome::Indeterminate("a run was created without an execution".to_owned()),
+            // Refused before anything existed: safe to try again, and the dispatch's own state decides.
+            Err(ProfileError::Conflict(code, message)) => StartOutcome::Unavailable(format!("{code}: {message}")),
+            Err(ProfileError::Database) => StartOutcome::Unavailable("the run could not be recorded".to_owned()),
+            Err(_) => StartOutcome::Rejected("the agent cannot be run with its current settings".to_owned()),
+        }
+    }
+
+    /// The operation record and the run are written in one transaction, before any process starts, so
+    /// having no record is proof that nothing was started: the only case `NotFound` is answered.
+    fn inspect(&self, dispatch_id: &str) -> Inspection {
+        match self.run_of(dispatch_id) {
+            Ok(None) => Inspection::NotFound,
+            Ok(Some((run, status))) => match status.as_str() {
+                "queued" | "running" => Inspection::Running { runtime_ref: run },
+                "completed" => Inspection::Finished { runtime_ref: run, ok: true },
+                _ => Inspection::Finished { runtime_ref: run, ok: false },
+            },
+            Err(_) => Inspection::Unknown,
+        }
+    }
+
+    fn cancel(&self, dispatch_id: &str) {
+        if let Ok(Some((run, status))) = self.run_of(dispatch_id)
+            && (status == "queued" || status == "running")
+        {
+            let _ = provider_http::stop_run(&self.state, &run);
+        }
+    }
+}
+
+pub(crate) struct InboxSink {
+    pub(crate) state: Arc<AppState>,
+}
+
+impl EscalationSink for InboxSink {
+    /// Idempotent by the escalation id: `register_notice` keeps one item per thread and operation.
+    fn deliver(&self, item: &EscalationItem) -> Result<(), SinkError> {
+        let (thread, said) = self
+            .state
+            .runs
+            .with_transaction(|tx| {
+                let (thread, said): (Option<String>, Option<String>) = tx
+                    .query_row(
+                        "SELECT COALESCE(requester_thread, serving_thread),
+                                json_extract(status_message_json, '$.parts[0].text')
+                           FROM tasks WHERE task_id = ?1",
+                        [&item.task_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                Ok::<_, rusqlite::Error>(((thread.unwrap_or_else(|| "a2a".to_owned()), said), Vec::<DurableEvent>::new()))
+            })
+            .map_err(|e| SinkError::Transient(e.to_string()))?;
+        let key = format!("grimoire:{thread}:a2a-{}", item.escalation_id);
+        let target = json!({ "conversationId": thread });
+        // What the agent said is what the person decides on; the reason code alone asks nothing.
+        let mut question = format!("Task {} needs you: {}.", item.task_id, item.reason);
+        if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
+            question.push_str("\n\n");
+            question.push_str(&clip(&said, 1500));
+        }
+        let request = json!({
+            "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
+            // Core takes the answer itself and gives it to the task.
+            "deliverTo": {
+                "mode": "adapter", "adapter": a2a_inbox::ADAPTER,
+                "target": { "taskId": item.task_id, "conversationId": thread },
+                "idempotencyGuarantee": "guaranteed"
+            },
+            "dangerLevel": "normal",
+            "type": "task",
+            "title": clip(&format!("Task needs a person: {}", item.reason), 200),
+            "question": question,
+            "detail": clip(&item.detail.to_string(), 2000),
+        });
+        match inbox_tools::register_notice(&self.state, &thread, &item.escalation_id, &key, &request) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SinkError::Transient("no inbox is configured".to_owned())),
+            Err(error) => Err(SinkError::Transient(error.to_string())),
+        }
+    }
+}
+
+struct Settled {
+    dispatch_id: String,
+    task_id: String,
+    agent_id: String,
+    run_status: String,
+}
+
+/// What a run's progress means for its task, in one transaction:
+/// * the assignee's run exists, so the task is `WORKING` (if the agent has not said otherwise);
+/// * the run ended, so the dispatch is complete, and a task still `WORKING` with nothing it is
+///   waiting for is handled by `turn_ended` (resume, then fail, within the recovery limits). A task
+///   whose assignee has open delegated tasks is waiting for them, not stalled.
+pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits) -> rusqlite::Result<usize> {
+    runs.with_transaction(|tx| {
+        let rows: Vec<Settled> = tx
+            .prepare(
+                "SELECT d.dispatch_id, d.task_id, d.agent_id, r.status
+                   FROM wake_dispatches d
+                   JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                   JOIN runs r ON r.id = o.subject_id
+                  WHERE d.settled_ms IS NULL AND d.status IN ('attempted', 'started', 'completed')",
+            )?
+            .query_map([], |r| {
+                Ok(Settled { dispatch_id: r.get(0)?, task_id: r.get(1)?, agent_id: r.get(2)?, run_status: r.get(3)? })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ctx = Ctx::new(now, &PolicyDecider);
+        let mut settled = 0;
+        for row in rows {
+            let finished = !matches!(row.run_status.as_str(), "queued" | "running");
+            let task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let assignee = task.assignee_agent.as_deref() == Some(row.agent_id.as_str());
+            let assignee = assignee && task.mechanism == manager::Mechanism::Managed;
+            if assignee && task.state == TaskState::Submitted {
+                // Refused (for example, the thread already works on another task) is not an error.
+                let _ = manager::apply_status(
+                    tx,
+                    &mut ctx,
+                    ApplyStatus {
+                        task_id: &row.task_id,
+                        to: TaskState::Working,
+                        message: None,
+                        source: "scheduler",
+                        event_id: Some(format!("run-started:{}", row.dispatch_id)),
+                        failure_reason: None,
+                    },
+                );
+            }
+            if !finished {
+                continue;
+            }
+            dispatch::record_completion(tx, now, &row.dispatch_id, row.run_status == "completed")?;
+            tx.execute("UPDATE wake_dispatches SET settled_ms = ?2 WHERE dispatch_id = ?1", rusqlite::params![row.dispatch_id, now])?;
+            settled += 1;
+            if assignee {
+                assignee_turn_ended(tx, &mut ctx, &task, &row.dispatch_id, &row.run_status, limits)?;
+            } else if let Some(parent) = task.parent_task_id.as_deref() {
+                // A turn that heard about a delegated piece was also a turn of the work it is part of:
+                // left unfinished with nothing to wait for, that work is resumed like any other.
+                let parent = manager::read_task(tx, parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if parent.assignee_agent.as_deref() == Some(row.agent_id.as_str()) {
+                    assignee_turn_ended(tx, &mut ctx, &parent, &row.dispatch_id, &row.run_status, limits)?;
+                }
+            }
+        }
+        settle_answered(tx, &mut ctx, limits)?;
+        Ok::<_, rusqlite::Error>((settled, ctx.feed))
+    })
+}
+
+/// What the task last said, so that a change Core makes does not wipe it.
+fn task_message(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Option<crate::a2a::model::Message>> {
+    let kept: Option<String> =
+        tx.query_row("SELECT status_message_json FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))?;
+    Ok(kept.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// Whether the turn of `operation` put a question in the person's inbox that is still there.
+fn asked_in_turn(tx: &Transaction<'_>, operation: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_operations o
+            JOIN runs r ON r.id = o.subject_id JOIN run_snapshots s ON s.run_id = r.id
+            JOIN grimoire_tool_items i ON i.thread_id = r.thread_id
+          WHERE o.operation_id = ?1 AND o.action = 'start_run'
+            AND i.state IN ('queued', 'sent') AND i.created_at >= s.created_at_ms)",
+        [operation],
+        |r| r.get(0),
+    )
+}
+
+/// The assignee's turn on a task is over. A turn that asked the person something is waiting for the
+/// answer, whether or not the agent said so: the answer's turn takes the task up again
+/// (`resume_answered`). Where it has delegated work still open it is waiting for that.
+fn assignee_turn_ended(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &manager::TaskRow, operation: &str, run_status: &str,
+    limits: &RecoveryLimits,
+) -> rusqlite::Result<()> {
+    if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed
+        && run_status == "completed"
+        && (asked_in_turn(tx, operation)? || crate::a2a::human::has_open(tx, &task.task_id)?)
+    {
+        let _ = manager::apply_status(
+            tx,
+            ctx,
+            ApplyStatus {
+                task_id: &task.task_id,
+                to: TaskState::InputRequired,
+                message: task_message(tx, &task.task_id)?,
+                source: "scheduler",
+                event_id: Some(format!("asked:{}:{operation}", task.task_id)),
+                failure_reason: None,
+            },
+        );
+        return Ok(());
+    }
+    let waiting: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE requester_agent = ?1 AND root_task_id = ?2 AND task_id != ?3
+            AND state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        rusqlite::params![task.assignee_agent, task.root_task_id, task.task_id],
+        |r| r.get(0),
+    )?;
+    // Or a piece is done and its next stage is still to be made.
+    let waiting = waiting
+        || tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM scheduler_actions a JOIN tasks t ON t.task_id = a.task_id
+              WHERE a.kind = 'CreateRoutedTask' AND a.status IN ('pending', 'executing')
+                AND t.requester_agent = ?1 AND t.root_task_id = ?2 AND t.task_id != ?3)",
+            rusqlite::params![task.assignee_agent, task.root_task_id, task.task_id],
+            |r| r.get(0),
+        )?;
+    if !waiting && !a2a_spawn::finish_spawned(tx, ctx, &task.task_id, operation, run_status)? {
+        manager::turn_ended(tx, ctx, &task.task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    }
+    Ok(())
+}
+
+/// The inbox items a prompt delivers the person's answer to, in the words the plugin delivers them
+/// (`src/core/inbox/delivery.ts`). A question the person asks back is not an answer.
+fn answered_items(prompt: &str) -> Vec<&str> {
+    const MARKER: &str = "[Grimoire inbox ";
+    let batch = prompt.starts_with("[Grimoire inbox] User's answers to your questions (");
+    if !batch && !prompt.starts_with(MARKER) {
+        return Vec::new();
+    }
+    prompt
+        .split(MARKER)
+        .skip(1)
+        .filter_map(|rest| {
+            let (id, after) = rest.split_once(']')?;
+            (!id.is_empty() && (batch || after.starts_with(" User's "))).then_some(id)
+        })
+        .collect()
+}
+
+/// A turn that brings the person's answer to a question the thread asked is the end of that wait:
+/// the thread's task that was waiting for input is working again, before the agent says anything.
+/// Only a question asked since the turn that put the task into waiting began counts.
+pub(crate) fn resume_answered(
+    runs: &crate::runs::Runs, thread: &str, run_id: &str, operation: &str, prompt: &str, now: i64,
+) -> rusqlite::Result<()> {
+    let items = answered_items(prompt);
+    if items.is_empty() {
+        return Ok(());
+    }
+    runs.with_transaction(|tx| {
+        let kept: bool = tx.query_row(
+            "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('grimoire_tool_items', 'run_snapshots')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            return Ok((( ), Vec::new()));
+        }
+        let mut asked: Option<i64> = None;
+        for item in items {
+            let at: Option<i64> = tx.query_row(
+                "SELECT MAX(created_at) FROM grimoire_tool_items WHERE thread_id = ?1 AND (server_id = ?2 OR id = ?2)",
+                [thread, item],
+                |r| r.get(0),
+            )?;
+            asked = asked.max(at);
+            crate::a2a::human::answered(tx, thread, item, now)?;
+        }
+        let Some(asked) = asked else { return Ok(((), Vec::new())) };
+        let waiting: Vec<String> = tx
+            .prepare(
+                "SELECT task_id FROM tasks t WHERE mechanism = 'managed' AND state = 'TASK_STATE_INPUT_REQUIRED'
+                    AND (serving_thread = ?1 OR (serving_thread IS NULL AND EXISTS (
+                          SELECT 1 FROM wake_dispatches d
+                            JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                            JOIN runs w ON w.id = o.subject_id
+                           WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent AND w.thread_id = ?1)))
+                    AND ?2 >= COALESCE((SELECT MAX(s.created_at_ms) FROM runs r JOIN run_snapshots s ON s.run_id = r.id
+                                          WHERE r.thread_id = ?1 AND r.id != ?3 AND s.created_at_ms <= t.state_changed_ms), 0)",
+            )?
+            .query_map(rusqlite::params![thread, asked, run_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ctx = Ctx::new(now, &PolicyDecider);
+        for task_id in waiting {
+            // Held, or the thread already works on another task: it stays waiting, as it was.
+            let applied = manager::apply_status(
+                tx,
+                &mut ctx,
+                ApplyStatus {
+                    task_id: &task_id,
+                    to: TaskState::Working,
+                    message: None,
+                    source: "scheduler",
+                    event_id: Some(format!("answered:{task_id}:{run_id}")),
+                    failure_reason: None,
+                },
+            );
+            if matches!(applied, Ok(manager::StatusOutcome::Applied(_))) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO a2a_resumed (run_id, task_id, operation_id) VALUES (?1, ?2, ?3)",
+                    [run_id, task_id.as_str(), operation],
+                )?;
+            }
+        }
+        Ok::<_, rusqlite::Error>(((), ctx.feed))
+    })
+}
+
+/// A turn that brought an answer ends as a woken turn does, so a task is not left working with
+/// nobody on it.
+fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLimits) -> rusqlite::Result<()> {
+    let ended: Vec<(String, String, String, String)> = tx
+        .prepare(
+            "SELECT a.run_id, a.task_id, a.operation_id, r.status FROM a2a_resumed a JOIN runs r ON r.id = a.run_id
+              WHERE r.status NOT IN ('queued', 'running')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (run_id, task_id, operation, status) in ended {
+        tx.execute("DELETE FROM a2a_resumed WHERE run_id = ?1 AND task_id = ?2", [&run_id, &task_id])?;
+        let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if task.state == TaskState::Working {
+            assignee_turn_ended(tx, ctx, &task, &operation, &status, limits)?;
+        }
+    }
+    Ok(())
+}
+
+/// One pass of the worker.
+pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
+    let limits = RecoveryLimits::default();
+    let runtime = CoreRuntime { state: state.clone() };
+    let sink = InboxSink { state: state.clone() };
+    let services = scheduler::Services { runtime: &runtime, sink: &sink, decider: &PolicyDecider };
+    settle(&state.runs, now_ms(), &limits)?;
+    crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
+    crate::a2a::groups::tick(&state.runs, now_ms())?;
+    state.runs.with_transaction(|tx| {
+        let mut ctx = manager::Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
+        manager::enforce_deadlines(tx, &mut ctx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok::<_, rusqlite::Error>(((), ctx.feed))
+    })?;
+    scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
+    Ok(())
+}
+
+/// Whether there is anything a pass could do; an idle Core does no writes and no work.
+fn has_work(state: &AppState) -> rusqlite::Result<bool> {
+    state.runs.with_transaction(|tx| {
+        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)? {
+            return Ok((true, Vec::new()));
+        }
+        let found: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM scheduler_actions WHERE status IN ('pending', 'claimed'))
+                 OR EXISTS (SELECT 1 FROM wake_dispatches WHERE status IN ('created', 'attempted', 'started') OR (status = 'completed' AND settled_ms IS NULL))
+                 OR EXISTS (SELECT 1 FROM escalations WHERE status IN ('queued', 'delivering'))
+                 OR EXISTS (SELECT 1 FROM task_waits WHERE status = 'active')
+                 OR EXISTS (SELECT 1 FROM a2a_resumed)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+    })
+}
+
+pub(crate) fn human_wait_times(runs: &crate::runs::Runs) -> rusqlite::Result<crate::a2a::human::Times> {
+    Ok(runs.setting(crate::a2a::human::SETTING)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+const SETTINGS: &str = "a2a_managed";
+const PAUSED: &str = "a2a_paused";
+
+/// An explicit pause: nothing new is started until a person resumes. Turning managed tasks off is
+/// not this: it changes what new work uses, and tasks already managed carry on.
+pub(crate) fn paused(runs: &crate::runs::Runs) -> rusqlite::Result<bool> {
+    Ok(runs.setting(PAUSED)?.is_some_and(|value| value == "1"))
+}
+
+pub(crate) fn set_paused(runs: &crate::runs::Runs, value: bool) -> rusqlite::Result<()> {
+    runs.keep_setting(PAUSED, if value { "1" } else { "0" })
+}
+
+/// Whether Core may run agents on its own. Off until a person turns it on: see the trust boundary in
+/// `docs/a2a/13-credential-boundary.md`.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Managed {
+    pub enabled: bool,
+    /// Also wake threads whose permission mode asks a person for nothing.
+    #[serde(default)]
+    pub allow_full_access: bool,
+    /// Record what managed tasks would have decided, while the plugin's own path does the work.
+    #[serde(default)]
+    pub shadow: bool,
+}
+
+pub(crate) fn managed(runs: &crate::runs::Runs) -> rusqlite::Result<Managed> {
+    Ok(runs.setting(SETTINGS)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+pub(crate) fn set_managed(runs: &crate::runs::Runs, value: Managed) -> rusqlite::Result<()> {
+    runs.keep_setting(SETTINGS, &serde_json::to_string(&value).map_err(|_| rusqlite::Error::InvalidQuery)?)
+}
+
+/// The permission mode a wake would have: the thread's own, else its agent's profile.
+fn wake_mode(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT p.permission_mode FROM agents a
+           LEFT JOIN roles r ON r.id = a.role_id
+           JOIN profiles p ON p.id = COALESCE(a.profile_id, r.default_profile_id)
+          WHERE a.id = ?1",
+        [agent],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+const INBOX_EVERY: Duration = Duration::from_secs(5);
+
+/// The single scheduler worker. It wakes on Core's durable events (with a short pause, so a burst
+/// makes one pass) and on a slow timer for deadlines and retries.
+pub(crate) async fn run_worker(state: Arc<AppState>) {
+    let mut stopping = state.shutdown.subscribe();
+    let mut events = state.runs.subscribe();
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut asked_inbox = std::time::Instant::now();
+    loop {
+        tokio::select! {
+            biased;
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return,
+            _ = events.recv() => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                while events.try_recv().is_ok() {}
+            }
+            _ = interval.tick() => {}
+        }
+        let worker_state = state.clone();
+        let ask_inbox = asked_inbox.elapsed() >= INBOX_EVERY;
+        if ask_inbox {
+            asked_inbox = std::time::Instant::now();
+        }
+        let done = tokio::task::spawn_blocking(move || {
+            if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
+                a2a_inbox::pull(&worker_state);
+            }
+            if has_work(&worker_state)? {
+                if paused(&worker_state.runs)? {
+                    settle(&worker_state.runs, inbox_tools::now(), &RecoveryLimits::default())?;
+                } else {
+                    pass(&worker_state)?;
+                }
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await;
+        if !matches!(done, Ok(Ok(()))) {
+            eprintln!("Could not run the task scheduler. Retrying.");
+        }
+    }
+}

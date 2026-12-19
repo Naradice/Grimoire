@@ -45,7 +45,7 @@ import { getVaultPath } from '../../../utils/path';
 import { BrowserSelectionController } from '../controllers/BrowserSelectionController';
 import { CanvasSelectionController } from '../controllers/CanvasSelectionController';
 import { ConversationController } from '../controllers/ConversationController';
-import { InputController } from '../controllers/InputController';
+import { InputController, isObservedTurn } from '../controllers/InputController';
 import { NavigationController } from '../controllers/NavigationController';
 import { SelectionController } from '../controllers/SelectionController';
 import { StreamController } from '../controllers/StreamController';
@@ -1875,7 +1875,7 @@ export function deactivateTab(tab: TabData): void {
  * Cleans up a tab and releases all resources.
  * Made async to ensure proper cleanup ordering.
  */
-export async function destroyTab(tab: TabData): Promise<void> {
+export async function destroyTab(tab: TabData, options: { keepTurn?: boolean } = {}): Promise<void> {
   tab.lifecycleState = 'closing';
 
   // First, and before anything cancels: this ends the *view* of the work. What
@@ -1887,9 +1887,13 @@ export async function destroyTab(tab: TabData): Promise<void> {
   // Invalidate any in-flight stream so sendMessage finally-blocks skip
   // DOM/save work against a torn-down tab (mirrors createNew({ force })).
   if (tab.state.isStreaming) {
+    // A turn that only watches a run Core began has nothing to cancel: closing the chat stops
+    // the watching, and the run is stopped by its Stop button or by Core. `keepTurn` is for a chat
+    // that serves a Core task: the turn is the task's work, so closing the chat only stops the view.
+    const watching = isObservedTurn(tab.state.messages);
     tab.state.cancelRequested = true;
     tab.state.bumpStreamGeneration();
-    tab.controllers.inputController?.cancelStreaming();
+    if (!watching && !options.keepTurn) tab.controllers.inputController?.cancelStreaming();
   }
   tab.controllers.streamController?.resetStreamingState();
   tab.state.isStreaming = false;

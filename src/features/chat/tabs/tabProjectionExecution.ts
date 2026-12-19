@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian';
 
 import { ChatTabExecution } from '../../../app/chat/ChatTabExecution';
-import type { CoreWorkingRun } from '../../../app/execution/core/CoreChatExecution';
+import type { CoreObservedRun, CoreWorkingRun } from '../../../app/execution/core/CoreChatExecution';
 import { resolveProjectScope } from '../../../core/context/projectScope';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import type { ExecutionChatRuntimeAdapter } from '../../../core/runtime/execution/ExecutionChatRuntimeAdapter';
@@ -10,6 +10,8 @@ import type { ChatMessage } from '../../../core/types';
 import type { ProviderId } from '../../../core/types/provider';
 import { t } from '../../../i18n/i18n';
 import type GrimoirePlugin from '../../../main';
+import type { ChatExecutionCoordinator } from '../application/ChatExecutionCoordinator';
+import { observedMessageId } from '../controllers/InputController';
 import { isChatContent } from '../rendering/chatContentChunks';
 import { createTurnStatus } from '../rendering/turnStatus';
 import { buildAssistantResponseMetadata } from '../utils/assistantResponseMetadata';
@@ -88,6 +90,13 @@ export function createTabProjectionExecution(
       showTasks: (count, stop) => showCoreTasks(tab, count, stop),
       showWorking: run => showCoreWorking(tab, providerId, run),
       callbacks: () => adapterOf(tab)?.interactionCallbacks() ?? {},
+      observeRun: run => observeCoreRun(tab, run, composition.coordinator, conversationId),
+      deliverNotice: async text => {
+        const input = tab.controllers.inputController;
+        if (!input || tab.state.isStreaming) return false;
+        await input.sendMessage({ content: text });
+        return true;
+      },
     }) ?? null,
     composition,
     providerId: tab.providerId,
@@ -169,6 +178,63 @@ export function createTabProjectionExecution(
   });
 }
 
+/**
+ * Draws a run Core began on this tab's thread, and keeps looking until the chat holds it once and
+ * whole. The run is Core's: a turn made here only watches it, so showing a thread again never
+ * starts it again. `true` once there is nothing left to do.
+ */
+export function observeCoreRun(
+  tab: TabData,
+  run: CoreObservedRun,
+  coordinator: ChatExecutionCoordinator,
+  conversationId: string,
+): boolean {
+  const id = observedMessageId(run.runId);
+  if (run.ownsCompletion) (tab.coreOwnedTurns ??= new Set()).add(id);
+  const watched = tab.coreWatchedTurns ??= new Set();
+  if (tab.state.isStreaming || tab.state.isSwitchingConversation || tab.state.isCreatingConversation) return false;
+  const messages = tab.state.messages;
+  const at = messages.findIndex(message => message.id === id);
+  if (!watched.has(id)) {
+    // A chat closed part way kept only what it had seen: drawn again from the start.
+    if (run.running && at >= 0) {
+      const after = messages[at + 1]?.role === 'assistant' ? [messages[at + 1].id] : [];
+      void coordinator.dropMessages(conversationId, [id, ...after]).catch(() => undefined);
+      return false;
+    }
+    const input = tab.controllers.inputController;
+    if (at < 0) {
+      if (!input) return false;
+      watched.add(id);
+      const asked = run.display || t('chat.ui.coreTasks.ran');
+      void input.sendMessage({
+        content: asked,
+        skipBuiltInCommandDetection: true,
+        turnRequestOverride: { text: asked, observedRunId: run.runId },
+      }).catch(() => undefined);
+      return false;
+    }
+  }
+  if (run.running) return false;
+  // A run that failed or was stopped keeps what was seen of it.
+  const whole = run.output?.split('\u001e').pop()?.trim().slice(-80);
+  if (!whole || !run.output || at < 0) return true;
+  const answer = messages[at + 1]?.role === 'assistant' ? messages[at + 1] : undefined;
+  const complete = answer?.content.includes(whole) === true;
+  // A watcher left behind by a closed chat saves the same answer again, with no question.
+  const strays = messages.filter((message, index) => message.role === 'assistant' && message !== answer
+    && messages[index - 1]?.role !== 'user' && message.content.includes(whole)).map(message => message.id);
+  if (complete && !strays.length) return true;
+  void coordinator.dropMessages(conversationId, complete || !answer ? strays : [...strays, answer.id])
+    .then(() => complete ? true : coordinator.saveBackgroundAnswer(conversationId, {
+      messageId: `assistant-core-${run.runId}`,
+      text: run.output!.split('\n\n\u001e\n\n').join('\n\n'),
+      occurredAt: Date.now(),
+    }))
+    .catch(() => undefined);
+  return false;
+}
+
 /** The line above the composer that says background tasks are running. */
 function showCoreTasks(tab: TabData, count: number, stop: () => Promise<void>): void {
   const host = tab.dom.inputContainerEl;
@@ -192,9 +258,15 @@ function showCoreTasks(tab: TabData, count: number, stop: () => Promise<void>): 
  * when Obsidian closed, or one that reports a finished task. It stands where a
  * live turn's status does, at the end of the chat column.
  */
-function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingRun | null): void {
+function showCoreWorking(tab: TabData, providerId: ProviderId, asked: CoreWorkingRun | null): void {
+  const run = asked?.watched && tab.state.isStreaming ? null : asked;
   const host = tab.dom.messagesEl;
-  const existing = host.querySelector<HTMLElement>('.grimoire-core-working');
+  const kind = run?.waiting ? (run.waiting.inboxDown ? 'inbox-down' : 'waiting') : 'working';
+  let existing = host.querySelector<HTMLElement>('.grimoire-core-working');
+  if (existing && run && existing.getAttribute('data-kind') !== kind) {
+    existing.remove();
+    existing = null;
+  }
   if (existing) {
     // A redraw or a saved answer lands after it; the status stays last.
     if (run && existing !== host.lastElementChild) host.appendChild(existing);
@@ -204,7 +276,15 @@ function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingR
   if (!run) return;
   const status = createTurnStatus(host, providerId);
   status.el.addClass('grimoire-core-working');
-  const button = status.el.createEl('button', { text: t('chat.ui.coreTasks.stop') });
+  status.el.setAttribute('data-kind', kind);
+  if (run.waiting) {
+    status.el.querySelector('span')?.setText(t(run.waiting.inboxDown
+      ? 'chat.ui.coreTasks.waitingInboxDown'
+      : 'chat.ui.coreTasks.waiting'));
+  }
+  const button = status.el.createEl('button', {
+    text: t(run.waiting ? 'chat.ui.coreTasks.cancelTask' : 'chat.ui.coreTasks.stop'),
+  });
   button.addEventListener('click', () => {
     button.disabled = true;
     run.stop().catch(() => {
@@ -212,6 +292,8 @@ function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingR
       new Notice(t('chat.ui.coreTasks.stopFailed'));
     });
   });
+  // A wait is measured in days, and its reminders are Core's: no clock to run here.
+  if (run.waiting) return;
   status.setElapsed(run.startedAtMs);
   const timers = status.el.ownerDocument.defaultView ?? window;
   const tick = timers.setInterval(() => {
