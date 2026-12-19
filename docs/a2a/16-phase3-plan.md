@@ -1,6 +1,8 @@
 # 16. Phase 3 plan: Scheduler and Collaboration Policy
 
-Status: **proposed, not started.** To be reviewed before substantial implementation.
+Status: **approved with conditions** by the plan review of `0a951dfa`; the conditions are in the milestones and section 4.
+M0 to M6 are built in order without a separate approval between them, unless a significant architecture, security or
+lifecycle decision is needed or an exit criterion cannot be met. Final Phase 3 review follows M6.
 
 Branch `feat/a2a-phase3`, from the approved Phase 2 head (`6fbb1b54`: the reviewed `c6b43373` plus the closure
 record). `next` had no commit that this head lacks when the branch was made. The design is
@@ -30,33 +32,49 @@ Read from the code at the branch point.
 The review's sequence, with one proposed addition: **milestone 0** comes first because the unbounded delegation
 chain is open today and groups and routing would widen it.
 
-Each milestone ends with its exit criteria met, the full local gate run, the branch pushed and a short report.
+Each milestone ends with its exit criteria met, the local regression gate run, the implementation and tests pushed, and
+a short report of results, deviations and remaining risks.
 
 ### M0. Delegation lineage (small)
 
-Core derives the parent of a new task from the task the calling thread is working on, and does not rely on the agent
-naming it.
+Core derives the lineage of a new task from the caller's execution context. What the agent names is not authoritative.
 
-Exit: a delegation chain that omits `parentTaskId` is stopped at the depth limit; an `A -> B -> A` cycle is stopped;
-a thread working on no task still starts a root task.
+Exit:
+
+1. Omitting `parentTaskId`, or giving a misleading one, does not bypass a delegation limit.
+2. `start_thread` and `delegate_task` enforce the same constraints.
+3. Root identity and depth survive restart.
+4. A caller whose task is ambiguous is refused; it never silently starts a new root.
+5. Concurrent delegations cannot exceed a limit.
+6. Recursive delegation cycles are refused. Messages in both directions between two agents stay allowed.
+7. A thread working on no task still starts a root task.
+
+Full root-budget accounting is M5.
 
 ### M1. Durable waits, deadlines, recovery, escalation
 
 * A question asked with `ask_human` on a task thread registers one wait per inbox item, in the transaction that
   keeps the item. Several open questions are several waits.
-* Each answer delivered satisfies its own wait and resumes the task as today. A turn that ends with a question still
-  open returns the task to `INPUT_REQUIRED`.
+* Each answer delivered satisfies its own wait and may resume the task; the other questions stay registered. A turn
+  that ends with a question still open returns the task to `INPUT_REQUIRED`.
+* An answer that arrives during a turn is kept and delivered without a second turn on the thread; answers are merged
+  into one resumed turn where practical.
+* A local transaction does not cover the inbox server. Registration, reminder, escalation, answer and withdrawal go
+  through durable outbox actions, idempotent and reconciled after a crash.
+* While the inbox server cannot be read no task is failed, and a prolonged outage is shown as an infrastructure
+  problem; it is never a silent endless wait.
 * A human wait goes: reminder, repeated a bounded number of times, then escalation, then `FAILED` with
-  `grimoire.reason = "unanswered"`. `human_wait: no_expiry` keeps reminding and never fails.
+  `grimoire.reason = "unanswered"`. `human_wait: no_expiry` only turns off the failure: reminders stay bounded and
+  escalation still happens. A reminder and a deadline check need no model call.
 * Before any expiry action Core asks the inbox server for the item's state. An item answered but not yet delivered
   (Obsidian closed) is not reminded about, escalated or failed; if the server cannot be read, the action waits.
-* Cancelling a task cancels its waits and withdraws its open items. A person can cancel a waiting task from the
-  plugin.
-* Stop on a turn that works on a task means the same for started and delegated tasks: **cancel** (proposed; today a
-  delegated task can be woken again after a Stop).
+* Cancelling a task cancels its waits, withdraws its open items and prevents further automatic wakes. A person can
+  cancel a waiting task from the plugin.
+* An explicit Stop on a turn that works on a task **cancels** it, started or delegated. Closing a tab or a chat,
+  restarting the plugin or losing a UI observer is not a Stop.
 * A chat reopened during such a turn shows it running and offers Stop.
 
-Proposed defaults, in Core configuration, a role may only shorten them: first reminder after 24 h, then every 24 h,
+Defaults (approved), in Core configuration; a role may only shorten them: first reminder after 24 h, then every 24 h,
 at most 3; escalate after the third; fail at 7 days.
 
 Exit (deterministic, with an injected clock and a fake inbox server):
@@ -73,12 +91,17 @@ Exit (deterministic, with an injected clock and a fake inbox server):
 ### M2. Task groups and dependencies
 
 Groups with sealing (doc 06 section 5), a batch form on the delegating tools that seals at creation, `task_dependencies`
-with cycle rejection, and release or cancellation of held tasks.
+with cycle rejection, and release or cancellation of held tasks. How a failure propagates to dependants and group
+members is stated explicitly.
 
 Exit: **T7**; a dependency cycle is refused; a failed dependency cancels its dependants once; membership and holds
 survive restart.
 
 ### M3. Synchronization: immediate, any, all, manual
+
+`any` does not cancel the remaining tasks. Completion synchronization is separate from exceptional notification:
+failures and actionable input or authorization requests are never hidden by it, and an agent with nothing to do is not
+woken unless a policy asks for that.
 
 Exit: with `all`, N members give one requester wake; with `any`, one wake at the first; `manual` none; priority events
 (failure, input, authorization) wake once per member and event; wakes within the debounce merge; each holds across a
@@ -86,7 +109,8 @@ restart. Every earlier Phase 2 scenario behaves as before under `immediate`.
 
 ### M4. Routing and notification
 
-A role as routing target, inheritance of workflow owner and root, notification targets of doc 06 section 6.
+A role as routing target, resolved by Core; inheritance of workflow owner, root identity, authorization and lineage;
+notification targets of doc 06 section 6. Routing cycles and duplicate routed tasks are prevented.
 
 Exit: **T9** (a four-stage chain wakes the owner once; a failing stage reaches the escalation target); a routed task
 is created at most once; a forbidden target is dropped and escalated, and `person` is never blocked.
@@ -94,7 +118,8 @@ is created at most once; a forbidden target is dropped and escalated, and `perso
 ### M5. Execution budgets and bounded retries
 
 `max_parallel_tasks`, `max_retries`, `task_deadline_ms`, `max_wait_ms`, role `max` for `delegate_task`, and a root
-budget that counts tasks created as well as recoveries.
+budget that counts tasks created as well as recoveries. Enforcement is atomic under concurrent creation; retries and
+routing never reset a root budget; no policy field is accepted that is not enforced.
 
 Exit: **T8** extended to each field; each limit is accepted at publication only once enforced; a limit tightened
 mid-task applies at the next action; every retry and every delegation loop ends in a recorded refusal or an
@@ -119,14 +144,18 @@ messaging; no progress report wakes anyone; no scheduler branch names a style.
 7. Trusted-local boundary unchanged and documented; no new surface for untrusted callers.
 8. A report stating what was built, checked and left open. A paid evaluation only if separately authorized.
 
-## 4. Decisions wanted from the review
+## 4. Decided by the plan review
 
-| | Proposal |
+| | Decision |
 |---|---|
-| Add M0 before the waits | Yes: it closes an open hole and is small |
-| Human-wait times and final failure | 24 h reminders, at most 3, escalate, fail at 7 days; `no_expiry` opts out of failing |
-| Stop on a delegated task | Cancel, as for a started task |
-| Several open questions | Each answer resumes; the task waits again if a question is still open |
+| M0 before the waits | Approved |
+| Human waits | Reminder after 24 h, then every 24 h, at most three, then escalation; `FAILED` (`unanswered`) at 7 days; configurable |
+| `no_expiry` | No automatic failure; reminders stay bounded and escalation happens |
+| Explicit Stop on a delegated task | Cancels it, as for a started task |
+| Several open questions | One durable wait each; each answer may resume; no concurrent turns |
+| M6 | No scheduler code specific to a collaboration style |
+
+Not authorized: paid execution, production merge, external A2A transport, Phase 4.
 
 ## 5. Not in Phase 3
 
