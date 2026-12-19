@@ -1,7 +1,10 @@
 # 17. Integrating the A2A foundation into `next`
 
-Status: **prepared, not carried out.** Merging into `next`, deploying, and anything on the everyday Core or vault
-need the user's approval. `main` is not part of this.
+Status: **merged into `next`, not deployed.** With the user's approval, sections 2 and 6's full gate were carried
+out on 2026-12-19: merge `94257a14`, way back `next/before-a2a-2026-12-19`. The gate passed on the merged tree: plugin
+unit 11255 (8 skipped), integration 239 (231 skipped), typecheck, lint, release build, Core unit 170 (1 ignored),
+`a2a.rs` 39, contract 99 (`--test-threads=4`). Nothing is pushed. Deploying, and anything on the everyday Core or
+vault, still needs approval. `main` is not part of this.
 
 ## 1. What is integrated
 
