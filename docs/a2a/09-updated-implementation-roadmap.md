@@ -112,11 +112,13 @@ What of this is built, and what is not, is in `12-phase2-report.md`.
 
 | Milestone (intermediate review) | State |
 |---|---|
-| 2B Runtime integration | Done; real providers not yet exercised |
+| 2B Runtime integration | Done; exercised with a real provider (report sections 10 and 11) |
 | 2C Plugin integration | Done: `start_thread` and `send_to_thread` run by Core, drawn live in the child's chat |
 | 2D Human interaction | Done, run against a real wordstation in Obsidian, with token recovery (report section 7; document 14) |
 | 2E Migration | Done: off, pause, hand-back, shadow, notices for closed chats |
-| 2F Integration evaluation | Done in Obsidian with a synthetic provider; no real-provider run or token measurement |
+| 2F Integration evaluation | Done in Obsidian with a synthetic provider and with `claude-haiku-5-5` |
+
+**Phase 2 is approved and closed** (report section 12, with the limits carried forward). Phase 3 is authorized.
 
 ## Phase 0 Exit Criteria status
 

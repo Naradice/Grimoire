@@ -1,6 +1,7 @@
 # 12. Phase 2: what was built, checked and left open
 
-Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. Sections 1 to 9 describe the
+Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. **Approved: Phase 2 is complete** (section 12).
+Nothing is merged. Sections 1 to 9 describe the
 build as first accepted (code `c81a64e1`); section 10 is the real-provider evaluation, and section 11 the efficiency
 iteration that followed its review.
 
@@ -123,7 +124,8 @@ keeps no credential in the repository; they are made in the evaluation folder. T
 shadow and hand-off scenarios were run before the scripts were moved there and were not rerun from their new
 place; `first-run`, `task-permission` and its check were.
 
-Known limitations as first accepted (the real provider has been exercised since: section 10):
+Known limitations as first accepted (the real provider was exercised afterwards: sections 10 and 11; what remains
+at closure is in section 12):
 
 * The credential boundary (13): trusted local use only.
 * Core keeps the last 12 prompts and answers of agent-bound threads in its database (`thread_said`).
@@ -437,3 +439,45 @@ tokens; about 0.073 USD at list prices. With the earlier nine runs: 239 requests
   as before.
 * With several questions open, the first answer delivered resumes the task.
 * Stopping the turn that carries an answer now cancels a started thread's task, as stopping its first turn does.
+
+## 12. Closure
+
+The final review approved Phase 2 on 2026-12-19 (reviewed head `c6b43373`, evaluated code `9a7e4d04`) and
+authorized Phase 3 planning and development. It authorized no merge into the production branch, no external A2A
+transport, no Phase 4 work and no further paid run.
+
+**Final evaluation** (section 11). Every task succeeded and nothing was notified or executed twice.
+
+| | Against legacy |
+|---|---|
+| S, small task | parent wakes 2 to 1, parent tokens -20.6 %, all tokens about level |
+| P, progress-heavy | parent wakes 17 to 2, parent tokens -78 %, all tokens -18 %, cost -14 %, same time, far less parent context growth |
+
+This is an engineering validation, not a statistically conclusive benchmark: one small task three times a side, and
+one run a side of a workload built to notify often, which says nothing about a task that completes in one
+uninterrupted turn. Cumulative tokens (what a run consumed) and context size (the largest single request) are
+different measures and are reported apart.
+
+**Trusted-local credential boundary** (13). The documented same-user credential exposure is accepted as a limit of
+the current trusted-local execution model, not as a security guarantee. Task operations must not be exposed to
+untrusted or external callers before authentication and authorization are built for them.
+
+**Paid use in Phase 2:** 239 provider requests, about 0.134 USD at API list prices, `claude-haiku-5-5` only. Whether
+the account is billed per token or by plan was not inspected.
+
+**Carried into Phase 3**
+
+High priority: **an unanswered human-input request has no effective deadline and no automatic escalation.** Neither
+production wait expiry nor human-input escalation is implemented. To address: durable registration of waits,
+deadlines and expiry, reminders and escalation, several questions open at once, cancelling a waiting task, and
+recovery without duplicates across Core restarts.
+
+Also tracked: reopening a chat during a turn that carries an answer; the same, documented Stop behaviour for started
+and delegated tasks; the remaining cost of progress reporting (not blocking).
+
+Found while planning Phase 3, read from the code and not run: the delegation depth limit is checked only when a
+delegating agent names the task it is working on (`parentTaskId`). One that leaves it out starts a new root, so
+neither the depth limit nor the root budget bounds a chain of delegations.
+
+The other open items are in [15](15-phase2-known-issues.md). The evaluation scripts
+([`scripts/eval/a2a`](../../scripts/eval/a2a/README.md)) and the results above are kept as they are.

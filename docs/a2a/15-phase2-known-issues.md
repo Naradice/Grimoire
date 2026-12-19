@@ -1,5 +1,6 @@
 # 15. Phase 2 known issues
 
+Phase 2 is closed (report section 12). The unanswered-question and delegation-depth rows are Phase 3 work.
 Accepted as non-blocking by the Phase 2 final acceptance review (code `c81a64e1`, head `2acce793`). Each is tracked
 here until it is fixed or closed.
 
@@ -29,3 +30,5 @@ Costs found in Stage B, after the efficiency iteration (report section 11):
 | No button cancels a waiting task | Answer or dismiss the item, or ask the requester to `cancel_task` | A task view with cancel |
 | A chat closed and reopened mid-turn | The turn goes on; the reopened chat does not show it as running or offer Stop | Attach a reopened chat to the running turn |
 | Only an inbox answer resumes | A typed reply or `send_to_thread` leaves the task waiting until the agent reports `WORKING` | Decide what else ends a wait |
+| Delegation depth can be evaded | The limit is checked only when `parentTaskId` is given; read from the code, not run | Phase 3, step 1 of the budgets milestone |
+| Stop differs by task kind | A stopped turn cancels a started task; a delegated task goes to stalled recovery (read from the code) | Phase 3 Stop semantics |
