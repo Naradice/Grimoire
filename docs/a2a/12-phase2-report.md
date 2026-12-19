@@ -132,37 +132,55 @@ Known limitations:
 * The token notice is checked at start and every five minutes, so it can take that long to appear.
 * Contract tests can leave `--synthetic-acp-provider` processes running on Windows; two had to be stopped by hand.
 
-## 10. Real-provider evaluation (not run; needs explicit authorization)
+## 10. Real-provider evaluation
 
-The final acceptance review accepted the implementation and the synthetic-provider results, and approved this plan
-technically. Paid execution still needs the user's explicit authorization. The known issues it accepted are in
-[15](15-phase2-known-issues.md). Nothing is merged and Phase 3 is not begun until the evaluation has been reviewed.
+Authorized by the user. `claude-haiku-5-5` only (every session file names no other model), in the isolated vault,
+Core and Claude configuration, through Claude Code 2.1.339. **Stage A found a defect, so Stage B was not run.**
 
-Conditions: the isolated environment only; `claude-haiku-5-5` only; runs one at a time, with the provider's usage
-recorded after each; stop on a significant defect in Stage A, or when what remains of the budget does not cover the
-next run; no extra retries or model comparisons without approval. Under a subscription login, plan usage is
-reported separately from the estimated API-equivalent cost.
+### Stage A results
 
-Claude through the Claude Code worker, in the isolated vault and Core, `claude-haiku-5-5` only. No Sonnet run
-without a separate approval.
-
-| Stage | Runs | What |
+| | Run 1: continuity, streaming, task tools | Run 2: approvals and a question |
 |---|---|---|
-| A. Behaviour | 2 | Session continuity after a wake; live stream in a Core-created child; task tools; one completion wake; an inbox question answered; an approval prompt on a Core-started turn, approved once and rejected once. Stop here on a significant defect |
-| B. Comparison | 3 old + 3 managed | One manager, two developers, the same two-file job with ten progress notes each, same settings |
+| Scenario | `real-continuity` | `real-approvals` |
+| Task success | Yes: right sum, parent repeated its code word | Yes: approved command ran, refused one did not, answer used |
+| Time | 20 s | 25 s |
+| Parent turns woken | 1 (completion) | 3: input required, completion, **and a duplicate from the plugin** |
+| Parent tokens: requests / input / cache write / cache read / output | 6 / 12 / 11,131 / 160,764 / 729 | 8 / 16 / 10,000 / 228,339 / 1,323 |
+| All agents, same columns | 10 / 20 / 20,217 / 266,571 / 2,351 | 16 / 32 / 20,345 / 451,805 / 3,053 |
+| Cost at API list prices | 0.0064 USD | 0.0086 USD |
 
-Recorded per run: requester wakes; requester input, output, cached and uncached tokens; tokens of all agents; job
-success; time; duplicate notices or runs. An engineering comparison, not a statistical benchmark.
+The cost is computed from the provider's reported tokens. Whether the account is billed per token or by plan was
+not inspected.
 
-**Price, checked on the Claude API pricing page on 2026-12-19:** `claude-haiku-5-5` costs 0.10 USD per million
-input tokens, 0.125 to write the 5-minute cache, 0.01 to read it and 0.50 output, for prompts up to 100,000 tokens
-(five times that above). The estimate, from assumed rather than measured sizes (about 40 model requests a run,
-30k-token prompts mostly read from cache, 500 output tokens), is under 1 USD for all eight runs. Budget: 3 USD.
+Seen working: the parent's provider session resumed (it recalled a token the child never had); the child's chat
+drew the run as it grew; the deferred Grimoire tools were found and used; on a Core-started turn a permission card
+appeared for each command, one allowed and one denied; an `ask_human` answer reached the child once.
 
-**The budget is an operational target, not an enforced limit or a guarantee.** Core passes the worker no spending limit. It would be followed by running one
-run at a time, adding up the provider's reported usage after each, and stopping when the next run could pass 3 USD.
-A workspace spend limit set by the account holder would be the firm guard.
+Seen, not changed:
 
-**Still needed before running:** authorization; a way for the isolated Core's worker to sign in, which the person
-provides (under a subscription login the cost is plan usage, not dollars); and a check that the installed Claude
-Code serves this model.
+* The permission cards were in the child's tab, which was not in front, and no notice was raised. The scenario
+  clicked them in the hidden tab; a person would have to open it.
+* The child both asked the person and reported `INPUT_REQUIRED`, so its requester was woken although nothing was
+  asked of it.
+* After completing the task the child reported twice more. One completion notice resulted.
+
+### The defect
+
+A thread started by `start_thread` finished its task in a turn **the plugin** ran (the one carrying the inbox
+answer). At the end of that turn the plugin asked Core whether the thread served a task; the task had just ended,
+so Core said no, and the plugin told the parent the child had finished, after Core had already woken it. One
+redundant parent turn; no work ran twice and nothing was lost.
+
+Fixed: the plugin now names when the turn was asked (`/a2a/threads/{id}/managed?endedSince=`), and a task that
+ended since then still counts as Core's to report. Covered by a Core end-to-end assertion and a plugin test.
+**Not verified in Obsidian**: the fake worker does not reproduce this path, and a real rerun is a further paid run,
+which needs approval.
+
+Checks after the fix: Core unit 132 passed, 1 ignored; `tests/a2a.rs` 18 passed; contract 99 passed
+(`--test-threads=4`); plugin unit 11241 passed, 8 skipped; integration 239 passed, 231 skipped; typecheck, lint
+and release build clean.
+
+### Left to run, with approval
+
+Run 2 again with the fix, then Stage B (3 old + 3 managed). Budget used so far: about 0.015 of 3 USD, an
+operational target and not an enforced limit.

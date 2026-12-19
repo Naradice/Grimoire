@@ -706,13 +706,16 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
-  /** Whether this conversation's thread serves a Core task, whose requester Core wakes itself. */
-  async isCoreTaskThread(conversationId: string): Promise<boolean> {
+  /**
+   * Whether this conversation's thread serves a Core task, whose requester Core wakes itself. A task that
+   * ended since `turnAskedAt` ended in that turn, and counts.
+   */
+  async isCoreTaskThread(conversationId: string, turnAskedAt?: number): Promise<boolean> {
     if (!this.readCoreConnection) return false;
     try {
       const client = new CoreHttpClient(await this.readCoreConnection());
       const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
-      return (await client.getThreadManaged(threadId)).managed;
+      return (await client.getThreadManaged(threadId, turnAskedAt)).managed;
     } catch {
       // Not knowing, the person's existing notification stays.
       return false;

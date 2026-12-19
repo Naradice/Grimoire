@@ -4,6 +4,9 @@ import {
   notifyParentOfFinishedChild,
 } from '@/features/chat/roles/notifyParentThread';
 
+jest.mock('@/app/execution/core/coreManagedThread', () => ({
+  isRegisteredManagedThread: (id: string) => id.startsWith('conv-managed'),
+}));
 jest.mock('@/features/chat/tabs/Tab', () => ({
   getTabTitle: (tab: { title?: string }) => tab.title ?? '',
 }));
@@ -81,6 +84,25 @@ describe('telling a parent its children finished', () => {
     expect(sendMessage).toHaveBeenCalledWith({
       content: expect.stringContaining('"T-001 Developer"'),
     });
+  });
+
+  it('leaves it to Core when the child ended its task in the turn the plugin ran', async () => {
+    const { plugin, sendMessage, child } = setup();
+    // Core's answer: a task that ended since the turn was asked still counts; one that ended earlier does not.
+    const isCoreTaskThread = jest.fn(async (_id: string, turnAskedAt?: number) => turnAskedAt === 1000);
+    const worker = (askedAt: number) => ({
+      ...child('Developer'),
+      conversationId: 'conv-managed-1',
+      state: { messages: [{ id: 'u1', role: 'user', content: 'answer', timestamp: askedAt }] },
+    });
+
+    notifyParentOfFinishedChild({ ...plugin, isCoreTaskThread } as never, worker(1000) as never);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    notifyParentOfFinishedChild({ ...plugin, isCoreTaskThread } as never, worker(2000) as never);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it('says a child failed and why, not that it finished', () => {

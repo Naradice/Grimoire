@@ -615,6 +615,12 @@ fn a_started_thread_is_run_by_core_and_its_last_words_wake_the_parent_once() {
     assert!(run["display"].as_str().unwrap().contains("END-OF-BRIEF"), "{run}");
     let woken = operator(&core, "GET", &format!("/threads/{pm_thread}/background"), Value::Null);
     assert_eq!(woken["runs"][0]["ownsCompletion"], false);
+    // A turn the plugin ran may be the one that ended the task: it counts for that turn, and no later one.
+    let serving: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks", [], |r| r.get(0)));
+    let serves = |query: &str| http(core.address, "GET", &format!("/a2a/threads/{serving}/managed{query}"), TOKEN, None).1["managed"].clone();
+    assert_eq!(serves(""), false);
+    assert_eq!(serves("?endedSince=1"), true);
+    assert_eq!(serves(&format!("?endedSince={}", i64::MAX - 1)), false);
 }
 
 #[test]

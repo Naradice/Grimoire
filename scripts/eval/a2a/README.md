@@ -68,3 +68,7 @@ This costs money or plan usage, and needs authorization for each evaluation.
    `CLAUDE_CONFIG_DIR` set to the same folder. `real-worker.mjs` holds every Core turn to `claude-haiku-5-5`.
 4. After each run, `node usage.cjs <ISO start time>` adds up what the provider reported, with API list prices.
 
+With a real provider, `real-continuity` should wake the parent once and have it repeat its code word, and
+`real-approvals` shows two permission cards (it allows the first and denies the second), answers the inbox
+question, and should end with no `[Grimoire]` notice after Core's completion wake.
+

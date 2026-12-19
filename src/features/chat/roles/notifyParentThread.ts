@@ -310,7 +310,7 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   if (asked && child.coreOwnedTurns?.has(asked.id)) return;
   // A thread that serves a Core task is Core's to report: it wakes the requester itself.
   if (childId && isRegisteredManagedThread(childId) && plugin.isCoreTaskThread) {
-    void plugin.isCoreTaskThread(childId).then(managed => {
+    void plugin.isCoreTaskThread(childId, asked?.timestamp).then(managed => {
       if (!managed) gatherFinished(plugin, child, parentConversationId, title);
     });
     return;

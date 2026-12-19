@@ -981,8 +981,10 @@ export class CoreHttpClient {
     await this.requestJson('PUT', `/a2a/threads/${encodeURIComponent(threadId)}/agent`, { agentId });
   }
 
-  async getThreadManaged(threadId: string): Promise<{ managed: boolean }> {
-    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed`);
+  /** `endedSince` also counts a task that ended since then: Core has told its requester. */
+  async getThreadManaged(threadId: string, endedSince?: number): Promise<{ managed: boolean }> {
+    const query = endedSince === undefined ? '' : `?endedSince=${endedSince}`;
+    return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed${query}`);
   }
 
   /** Notices left for a thread by a task Core handed back to the plugin. */

@@ -13,7 +13,7 @@ use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::policy::{self, PublishError};
 use crate::events::DurableEvent;
 use crate::{AppState, a2a_handoff, a2a_service, a2a_spawn, inbox_tools, thread_execution};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -248,15 +248,25 @@ async fn publish_policy(State(state): State<Arc<AppState>>, Path(role): Path<Str
 
 /// Whether a thread serves a managed task that has not ended: a surface that announces children
 /// itself must not announce these (one notification path, not two).
-async fn managed(State(state): State<Arc<AppState>>, Path(thread): Path<String>) -> Result<Json<Value>, Response> {
+/// `?endedSince=<ms>` names when the turn being judged was asked: a task that ended after that ended in it,
+/// and Core has told the requester.
+async fn managed(
+    State(state): State<Arc<AppState>>,
+    Path(thread): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Value>, Response> {
+    let ended_since = query
+        .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("endedSince=")?.parse::<i64>().ok()))
+        .unwrap_or(i64::MAX);
     blocking(move || {
         state.runs.with_transaction(|tx| {
             let ids: Vec<String> = tx
                 .prepare(
                     "SELECT task_id FROM tasks WHERE serving_thread = ?1 AND mechanism = 'managed'
-                        AND state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+                        AND (state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')
+                             OR state_changed_ms >= ?2)",
                 )?
-                .query_map([&thread], |r| r.get(0))?
+                .query_map(rusqlite::params![thread, ended_since], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok::<_, A2aError>((Json(json!({ "managed": !ids.is_empty(), "taskIds": ids })), Vec::new()))
         })
