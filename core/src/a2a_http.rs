@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const MAX_TEXT: usize = 16_000;
+/// A role note is a document a person keeps adding to, not a message: a refused one costs its thread
+/// every task tool.
+const MAX_ROLE_NOTE: usize = 256 * 1024;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -742,7 +745,7 @@ async fn write_instructions(
     Path(id): Path<String>,
     Json(body): Json<Instructions>,
 ) -> Result<Json<Value>, Response> {
-    if body.text.len() > MAX_TEXT || body.text.contains(&state.token) {
+    if body.text.len() > MAX_ROLE_NOTE || body.text.contains(&state.token) {
         return Err(refuse(A2aError::Invalid("instructions")));
     }
     blocking(move || {

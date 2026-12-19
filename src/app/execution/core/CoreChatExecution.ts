@@ -616,7 +616,7 @@ export class CoreChatExecution {
           permissionMode: turn.permissionMode,
           ...(project ? { project } : {}),
         },
-      });
+      }, error => plugin.recordDebugLog({ error, event: 'a2a.registerFailed', level: 'warn', scope: 'core' }));
     } catch (error) {
       plugin.recordDebugLog({ error, event: 'a2a.registerFailed', level: 'warn', scope: 'core' });
       return null;

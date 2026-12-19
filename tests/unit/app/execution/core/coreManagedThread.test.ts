@@ -94,6 +94,19 @@ describe('registerManagedThread', () => {
     expect(client.publishRoleExecution).toHaveBeenCalledWith(expect.stringMatching(/^role-/), delegateExecution);
   });
 
+  it('tells the thread when Core refuses the registration, instead of leaving it without tools unsaid', async () => {
+    const client = fakeClient(true);
+    client.publishRoleInstructions.mockRejectedValueOnce(new Error('invalid instructions'));
+    const onFailure = jest.fn();
+
+    const note = await registerManagedThread(client, vault, { ...thread, conversationId: 'conv-4' }, onFailure);
+
+    expect(note).toContain('invalid instructions');
+    expect(note).toContain('Tell the person');
+    expect(onFailure).toHaveBeenCalled();
+    expect(isRegisteredManagedThread('conv-4')).toBe(false);
+  });
+
   it('registers a shadowed thread without telling it to delegate through Core', async () => {
     const client = fakeClient(false, true);
 
