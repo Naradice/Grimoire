@@ -18,6 +18,11 @@ Status: revision 2 (review of `53cddc64`).
 8. Policy ownership is decided now (ADR-008); Core validates and enforces.
 9. First remote binding HTTP+JSON/SSE; gRPC not planned. `main` is the protected branch (the plan says `master`).
 
+## Where this stands
+
+Phases 1, 2 and 3 are complete and approved (Phase 3: [16](16-phase3-plan.md) section 8). Next is integrating them into
+`next` and using them ([17](17-integration-plan.md)), which needs the user's approval. Phase 4 is not authorized.
+
 ## Phases
 
 | Phase | Scope | Exit criteria beyond the plan's |

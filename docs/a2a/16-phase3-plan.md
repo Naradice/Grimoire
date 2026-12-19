@@ -1,6 +1,7 @@
 # 16. Phase 3 plan: Scheduler and Collaboration Policy
 
-Status: **approved with conditions** by the plan review of `0a951dfa`; the conditions are in the milestones and section 4.
+Status: **complete and approved** by the final review of `d0e180eb` (section 8). The plan was approved with conditions
+by the review of `0a951dfa`; the conditions are in the milestones and section 4.
 M0 to M6 are built in order without a separate approval between them, unless a significant architecture, security or
 lifecycle decision is needed or an exit criterion cannot be met. Final Phase 3 review follows M6.
 
@@ -399,3 +400,34 @@ evaluation of the new collaboration policies.
 
 Not checked: anything of Phase 3 with a real provider or model; a role note with the new keys edited by a person; an
 actually older Core, plugin or tool server installed against the new ones (each is stood in for by a test).
+
+## 8. Closure
+
+**Final approval:** reviewed head `d0e180eb`, decision APPROVED, Phase 3 complete. No further correction cycle.
+
+**Accepted:** P3-01 and P3-02 (chain outcomes apart from stage states; a failed hand-over resolves groups and reaches
+dependencies; a dependency waits for the whole chain), P3-03 (operator's ceiling on a task tree), P3-04
+(compatibility diagnostics and coordinated deployment), P3-05 (waiting checked against an isolated real wordstation),
+and the five collaboration styles on one scheduler.
+
+**Final test results** are in section 7, item 6. The styles were run with a fake worker: they are not validated with a
+real model, and not statistically.
+
+**Non-blocking follow-up items:**
+
+* In the failed-hand-over group case the requester is woken twice, with overlapping content.
+* A delegated task's thread cannot ask the person directly.
+* Authorization and other escalation types have no deadline of their own.
+* No deadline is processed while scheduling is paused.
+* A long inbox outage is hard to see.
+* Mixed-version deployment had not been tested at the review. It was then tried on an isolated copy
+  ([17](17-integration-plan.md) section 6); the everyday deployment itself is untested.
+* The collaboration policies have not been evaluated with a real model.
+* `deliverInboxAnswer.test.ts` failed once, intermittently, and the parallel contract suite is unstable. Neither is
+  proven unrelated to this work.
+
+**Trusted-local credential boundary:** unchanged and accepted as a limitation, not a security guarantee
+([13](13-credential-boundary.md)). This is not for untrusted or external agents.
+
+**Deployment:** Core, plugin and tool server from one commit, together. Integration into `next` is prepared in
+[17](17-integration-plan.md) and awaits the user's approval. Phase 4 is not authorized.
