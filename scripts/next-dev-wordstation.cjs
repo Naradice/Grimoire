@@ -48,7 +48,10 @@ function setUp(root, cli) {
   const pluginToken = createToken('adp_grimoire_plugin', 'Grimoire plugin', [
     'items:register', 'items:read', 'items:write', 'items:sync', 'deliveries:read', 'deliveries:ack',
   ]);
-  const coreToken = createToken('adp_grimoire_core', 'Grimoire Core', ['items:register', 'items:write']);
+  // Core also takes a task's answer back itself, so it reads items and deliveries.
+  const coreToken = createToken('adp_grimoire_core', 'Grimoire Core', [
+    'items:register', 'items:read', 'items:write', 'deliveries:read', 'deliveries:ack',
+  ]);
   // Written last: its presence means the setup finished.
   fs.writeFileSync(paths.coreToken, coreToken, { mode: 0o600 });
   return { pairingCode: initialPairingCode, pluginToken };

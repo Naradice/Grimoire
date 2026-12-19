@@ -5,8 +5,8 @@ reviewed at `6a621aaf`.
 
 **Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
 tab draws the run live. The requester is woken once when it ends, in its own provider session. This was run inside
-a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker. **Still open: the test against a
-real wordstation** (section 7) and anything with a real provider (section 9).
+a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker. Answers from a real wordstation now resume
+both a chat and a task (section 7). **Still open:** anything with a real provider (section 9).
 
 ## 1. `start_thread` in Core
 
@@ -70,11 +70,33 @@ Stand-in tests passed while these were wrong:
 3. A reopened chat kept a half answer, or showed it twice.
 4. The plugin's tool list was quoted back to the requester inside its own request.
 
-## 7. Not done: real wordstation
+## 7. Real wordstation
 
-No automated test starts a real wordstation, and the project's setup script
-(`scripts/next-dev-wordstation.cjs`) issues and prints access tokens and says to run it by hand. It was not run by
-the agent. Inbox answers resuming a task are still shown only against a stand-in server.
+Checked in the isolated Obsidian with the real Core and a throwaway wordstation that the person set up and paired by
+hand. The provider was the fake one.
+
+| Path | Result |
+|---|---|
+| `ask_human` from a Core-run chat, answered in the plugin | Delivered once; the chat's session resumed with the answer |
+| A delegated task in `AUTH_REQUIRED`, answered in the plugin | Failed first (below). Then: assignee resumed once, task completed, requester told once |
+
+Defects found and fixed:
+
+1. The setup script gave Core a token that could only register and write items. Core also takes a task's answer
+   back, so the answer stayed `pending`, the task stayed waiting, and nothing said why. The script now grants
+   `items:read`, `deliveries:read` and `deliveries:ack`. The working run used the plugin's token, handed to Core
+   with `giveCoreWordstationToken`; a token issued by the changed script was not tried against a real server.
+2. The item for the person said only `Task … needs you: auth_required.` It now carries the agent's own words.
+
+Open:
+
+- A Core token made before this change is still too narrow. Core does not report a refused read, and Settings shows
+  an `unauthorized` state only while registrations are waiting, so the answer is lost from view. Re-run the setup,
+  or give Core a token with the scopes above.
+- Once, just after pairing, the inbox showed `Authentication required` until it was reloaded. The cause was not
+  found.
+- Once, when the plugin was reloaded after a Core restart, a notice said `Execution startup failed: Destination
+  file already exists!`. A second reload worked. The cause was not found.
 
 ## 8. Tests
 

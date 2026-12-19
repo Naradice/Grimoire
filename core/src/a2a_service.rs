@@ -453,23 +453,31 @@ pub(crate) struct InboxSink {
 impl EscalationSink for InboxSink {
     /// Idempotent by the escalation id: `register_notice` keeps one item per thread and operation.
     fn deliver(&self, item: &EscalationItem) -> Result<(), SinkError> {
-        let thread = self
+        let (thread, said) = self
             .state
             .runs
             .with_transaction(|tx| {
-                let thread: Option<String> = tx
+                let (thread, said): (Option<String>, Option<String>) = tx
                     .query_row(
-                        "SELECT COALESCE(requester_thread, serving_thread) FROM tasks WHERE task_id = ?1",
+                        "SELECT COALESCE(requester_thread, serving_thread),
+                                json_extract(status_message_json, '$.parts[0].text')
+                           FROM tasks WHERE task_id = ?1",
                         [&item.task_id],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?
-                    .flatten();
-                Ok::<_, rusqlite::Error>((thread.unwrap_or_else(|| "a2a".to_owned()), Vec::<DurableEvent>::new()))
+                    .unwrap_or_default();
+                Ok::<_, rusqlite::Error>(((thread.unwrap_or_else(|| "a2a".to_owned()), said), Vec::<DurableEvent>::new()))
             })
             .map_err(|e| SinkError::Transient(e.to_string()))?;
         let key = format!("grimoire:{thread}:a2a-{}", item.escalation_id);
         let target = json!({ "conversationId": thread });
+        // What the agent said is what the person decides on; the reason code alone asks nothing.
+        let mut question = format!("Task {} needs you: {}.", item.task_id, item.reason);
+        if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
+            question.push_str("\n\n");
+            question.push_str(&clip(&said, 1500));
+        }
         let request = json!({
             "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
             // Core takes the answer itself and gives it to the task.
@@ -481,7 +489,7 @@ impl EscalationSink for InboxSink {
             "dangerLevel": "normal",
             "type": "task",
             "title": clip(&format!("Task needs a person: {}", item.reason), 200),
-            "question": format!("Task {} needs you: {}.", item.task_id, item.reason),
+            "question": question,
             "detail": clip(&item.detail.to_string(), 2000),
         });
         match inbox_tools::register_notice(&self.state, &thread, &item.escalation_id, &key, &request) {

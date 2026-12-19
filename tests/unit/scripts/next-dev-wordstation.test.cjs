@@ -14,9 +14,14 @@ test('gives Core the server only once it is set up, without printing Core\u2019s
   assert.deepEqual(testWordstationEnv(manifest, 'node'), {});
 
   let issued = 0;
-  const shown = setUp(root, (args) => (args[0] === 'init'
-    ? { initialPairingCode: 'pair' }
-    : { token: `value-${issued += 1}` }));
+  const scopes = [];
+  const shown = setUp(root, (args) => {
+    if (args[0] === 'init') return { initialPairingCode: 'pair' };
+    scopes.push(args[args.indexOf('--scopes') + 1].split(','));
+    return { token: `value-${issued += 1}` };
+  });
+  // Core takes a task's answer back itself; without these it never arrives.
+  for (const scope of ['items:read', 'deliveries:read', 'deliveries:ack']) assert.ok(scopes[1].includes(scope), scope);
 
   assert.deepEqual(shown, { pairingCode: 'pair', pluginToken: 'value-1' });
   const env = testWordstationEnv(manifest, 'node');

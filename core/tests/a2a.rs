@@ -372,6 +372,8 @@ fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_reaches_the_i
     let items = posted.lock().unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
     assert!(items[0].contains(&task), "{}", items[0]);
+    // The person reads what the agent said, not only the reason code.
+    assert!(items[0].contains("task_failed.\\n\\nno\""), "{}", items[0]);
 }
 
 /// A turn as the plugin starts it.
