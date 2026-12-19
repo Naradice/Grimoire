@@ -318,7 +318,19 @@ fn inbox_answering(answer_for: Answer) -> (SocketAddr, Arc<Mutex<Vec<String>>>) 
             if head.starts_with("POST /api/v1/items ") {
                 seen.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
             }
-            let answer = if head.starts_with("GET /api/v1/deliveries/pending?adapter=grimoire-core&") {
+            // A token made before answers came back to Core: it may register and write, no more.
+            let narrow = head.contains("Bearer narrow-token");
+            if narrow && head.starts_with("GET /api/v1/deliveries/") {
+                let _ = write!(reader.get_mut(), "HTTP/1.0 403 Forbidden\r\nContent-Length: 2\r\n\r\n{{}}");
+                continue;
+            }
+            let answer = if head.starts_with("GET /api/v1/me ") {
+                let mut scopes = vec!["items:register", "items:write"];
+                if !narrow {
+                    scopes.extend(["items:read", "deliveries:read", "deliveries:ack"]);
+                }
+                json!({ "scopes": scopes }).to_string()
+            } else if head.starts_with("GET /api/v1/deliveries/pending?adapter=grimoire-core&") {
                 let waiting: Vec<Value> = answer_for.lock().unwrap().iter()
                     .map(|task| json!({ "id": "dlv_1", "itemId": "itm_1", "answerId": "ans_1", "attemptCount": 0, "target": { "taskId": task } }))
                     .collect();
@@ -469,7 +481,15 @@ fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
             [&task],
         )
     });
+    let access = |core: &Core| operator(core, "GET", "/inbox-tools/wordstation", Value::Null)["access"].clone();
+    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "narrow-token" }));
     *waiting.lock().unwrap() = Some(task.clone());
+    // A token that may not read answers is said to be so, and the answer waits rather than being lost.
+    assert_eq!(access(&core), json!({ "state": "missing-scopes", "missing": ["items:read", "deliveries:read", "deliveries:ack"] }));
+    std::thread::sleep(QUIET);
+    assert!(waiting.lock().unwrap().is_some(), "nothing may take the answer yet");
+    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "full-token" }));
+    assert_eq!(access(&core), json!({ "state": "ok" }));
     wait_for("the answer to be delivered", || posted.lock().unwrap().iter().any(|p| p.contains("\"delivered\"")));
     wait_for("the resumed turn to be shown the answer", || {
         fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND output_text LIKE '%Message: green, the person says%'") >= 1

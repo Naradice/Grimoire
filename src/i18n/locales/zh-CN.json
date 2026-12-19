@@ -1879,6 +1879,7 @@
       "unreachable": "Grimoire Core 未送达：{count} 条。Core 无法连接 {url}。请检查 wordstation 是否在运行；Core 会继续重试。",
       "unauthorized": "Grimoire Core 未送达：{count} 条。{url} 处的服务器不接受 Core 的令牌。请用按钮把此连接的令牌交给 Core。",
       "tokenMissing": "Grimoire Core 未送达：{count} 条。Core 没有 wordstation 的令牌。请用按钮把此连接的令牌交给 Core。",
+      "missingScopes": "Grimoire Core 用于 {url} 的令牌缺少权限：{missing}。对其任务的回答无法送达。请在 Grimoire 设置中按“把此连接的令牌交给 Core”，等待中的回答随后会送达。",
       "unsupported": "此 Grimoire Core 版本过旧，无法跟随该地址。请更新并重启。",
       "notConfigured": "Grimoire Core 启动时没有配置 wordstation，因此其问题无法到达此服务器。请在 ops.json 中设置 wordstationUrl，添加令牌文件，然后重启 Core。",
       "notLocal": "Grimoire Core 只能发送到本机的 wordstation（http://127.0.0.1:端口），无法发送到 {url}。",

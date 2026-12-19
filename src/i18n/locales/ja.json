@@ -1228,6 +1228,7 @@
       "unreachable": "Grimoire Core の未送信: {count} 件。Core が {url} に接続できません。wordstation が動いているか確認してください。Core は再送を続けます。",
       "unauthorized": "Grimoire Core の未送信: {count} 件。{url} のサーバーが Core のトークンを受け付けません。ボタンで、この接続のトークンを Core に渡してください。",
       "tokenMissing": "Grimoire Core の未送信: {count} 件。Core には wordstation のトークンがありません。ボタンで、この接続のトークンを Core に渡してください。",
+      "missingScopes": "{url} 用の Grimoire Core のトークンに次の権限がありません: {missing}。Core のタスクへの回答が届いていません。Grimoire の設定で「この接続のトークンを Core に渡す」を押すと、待っている回答が配信されます。",
       "unsupported": "この Grimoire Core は古く、このアドレスに追従できません。更新して再起動してください。",
       "notConfigured": "Grimoire Core は wordstation なしで起動したため、質問をこのサーバーに送れません。ops.json に wordstationUrl を設定し、トークンファイルを置いて Core を再起動してください。",
       "notLocal": "Grimoire Core はこのコンピューター上の wordstation（http://127.0.0.1:ポート）にしか送れません。{url} には送れません。",

@@ -1879,6 +1879,7 @@
       "unreachable": "Non remis par Grimoire Core : {count}. Core ne peut pas joindre {url}. Vérifiez que wordstation fonctionne ; Core continue d’essayer.",
       "unauthorized": "Non remis par Grimoire Core : {count}. Le serveur à {url} n’accepte pas le jeton de Core. Donnez à Core le jeton de cette connexion avec le bouton.",
       "tokenMissing": "Non remis par Grimoire Core : {count}. Core n’a pas de jeton pour wordstation. Donnez à Core le jeton de cette connexion avec le bouton.",
+      "missingScopes": "Le jeton de Grimoire Core pour {url} n’a pas : {missing}. Les réponses à ses tâches n’arrivent pas. Dans les réglages de Grimoire, appuyez sur « Donner à Core le jeton de cette connexion » ; les réponses en attente seront alors remises.",
       "unsupported": "Ce Grimoire Core est trop ancien pour suivre cette adresse. Mettez-le à jour et redémarrez-le.",
       "notConfigured": "Grimoire Core a démarré sans wordstation, ses questions ne peuvent donc pas atteindre ce serveur. Définissez wordstationUrl dans ops.json, ajoutez un fichier de jeton et redémarrez Core.",
       "notLocal": "Grimoire Core ne peut envoyer qu’à un wordstation de cet ordinateur (http://127.0.0.1:port), pas à {url}.",

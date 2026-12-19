@@ -76,6 +76,7 @@ import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
 import { CoreHttpClient,type CoreShadowEvent } from './core/next/CoreHttpClient';
 import {
+  assessWordstationRelay,
   giveWordstationRelayToken,
   readWordstationRelay,
   syncWordstationRelay,
@@ -184,6 +185,8 @@ export interface BackgroundWork {
 
 /** How often Core is asked for notices that may belong to a closed chat. */
 const CORE_NOTICE_POLL_MS = 15_000;
+/** How often Core's wordstation token is checked for answers it could not take. */
+const CORE_ACCESS_CHECK_MS = 5 * 60_000;
 
 const NO_BACKGROUND_WORK: BackgroundWork = { count: 0, answering: false };
 
@@ -778,9 +781,27 @@ export default class GrimoirePlugin extends Plugin {
    * Opens, without showing it, a chat that Core has a notice for and no tab holds, so that the
    * notice reaches it; and says once when a task waits for a person.
    */
+  /** Says once, per cause, that Core's wordstation token cannot bring answers back. */
+  private async checkCoreWordstationAccess(): Promise<void> {
+    if (this.settings.inboxBackend !== 'wordstation' || Date.now() < this.nextAccessCheck) return;
+    const reading = await this.readCoreWordstation();
+    if (!reading) return;
+    this.nextAccessCheck = Date.now() + CORE_ACCESS_CHECK_MS;
+    const { key, params } = assessWordstationRelay(reading, this.wordstationBaseUrl());
+    const told = key === 'missingScopes' || key === 'unauthorized' || key === 'tokenMissing' ? key : null;
+    if (told && told !== this.toldAccess) {
+      new Notice(t(`settings.wordstationRelay.${told}`, params), 0);
+    }
+    this.toldAccess = told;
+  }
+
+  private nextAccessCheck = 0;
+  private toldAccess: string | null = null;
+
   private async lookForCoreNotices(): Promise<void> {
     if (!this.readCoreConnection) return;
     try {
+      await this.checkCoreWordstationAccess();
       const client = new CoreHttpClient(await this.readCoreConnection());
       for (const threadId of (await client.getThreadsWithNotices()).threadIds) {
         const conversation = this.getConversationList()
@@ -2123,6 +2144,7 @@ export default class GrimoirePlugin extends Plugin {
     const adapter = this.storage.getAdapter();
     const durableStorage = new VaultDurableStorage(adapter);
     const useWordstation = this.settings.inboxBackend === 'wordstation';
+    const hadCredential = useWordstation && !!this.getWordstationToken();
     const store: InboxBackend = useWordstation
       ? new WordstationInboxStore(durableStorage, {
         baseUrl: this.settings.wordstationUrl || DEFAULT_WORDSTATION_URL,
@@ -2136,8 +2158,26 @@ export default class GrimoirePlugin extends Plugin {
       return;
     }
     this.inbox = store;
+    let refused = false;
     store.onChange(() => {
-      if (this.inbox === store) this.refreshInboxViews();
+      if (this.inbox !== store) return;
+      // Seen once just after pairing and not reproduced: keep what tells the causes apart.
+      const status = store.connectionStatus?.();
+      if (status?.errorCode === 'UNAUTHORIZED' && !refused) {
+        this.recordDebugLog({
+          data: {
+            credentialAtStart: hadCredential,
+            credentialNow: !!this.getWordstationToken(),
+            paired: !!this.isWordstationPaired?.(),
+            reload: generation,
+          },
+          event: 'inbox.unauthorized',
+          level: 'warn',
+          scope: 'plugin',
+        });
+      }
+      refused = status?.errorCode === 'UNAUTHORIZED';
+      this.refreshInboxViews();
     });
     store.onRegistered(item => {
       if (this.inbox !== store) return;

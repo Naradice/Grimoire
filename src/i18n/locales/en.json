@@ -1228,6 +1228,7 @@
       "unreachable": "Unsent from Grimoire Core: {count}. Core cannot reach {url}. Check that wordstation is running; Core keeps trying.",
       "unauthorized": "Unsent from Grimoire Core: {count}. The server at {url} does not accept Core’s token. Give Core this connection’s token with the button.",
       "tokenMissing": "Unsent from Grimoire Core: {count}. Core has no token for wordstation. Give Core this connection’s token with the button.",
+      "missingScopes": "Grimoire Core’s token for {url} lacks: {missing}. Answers to its tasks are not arriving. In Grimoire settings, press “Give Core this connection’s token”; waiting answers are then delivered.",
       "unsupported": "This Grimoire Core is too old to follow this address. Update it and restart it.",
       "notConfigured": "Grimoire Core was started without a wordstation, so its questions cannot reach this server. Set wordstationUrl in ops.json, add a token file, and restart Core.",
       "notLocal": "Grimoire Core can only send to a wordstation on this computer (http://127.0.0.1:port), not to {url}.",

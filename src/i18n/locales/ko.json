@@ -1879,6 +1879,7 @@
       "unreachable": "Grimoire Core에서 전달되지 않은 항목: {count}개. Core가 {url}에 연결할 수 없습니다. wordstation이 실행 중인지 확인하세요. Core는 계속 재시도합니다.",
       "unauthorized": "Grimoire Core에서 전달되지 않은 항목: {count}개. {url}의 서버가 Core의 토큰을 받아들이지 않습니다. 버튼으로 이 연결의 토큰을 Core에 전달하세요.",
       "tokenMissing": "Grimoire Core에서 전달되지 않은 항목: {count}개. Core에 wordstation용 토큰이 없습니다. 버튼으로 이 연결의 토큰을 Core에 전달하세요.",
+      "missingScopes": "{url}에 대한 Grimoire Core 토큰에 다음 권한이 없습니다: {missing}. Core 작업에 대한 답변이 도착하지 않습니다. Grimoire 설정에서 “이 연결의 토큰을 Core에 전달”을 누르면 대기 중인 답변이 전달됩니다.",
       "unsupported": "이 Grimoire Core는 너무 오래되어 이 주소를 따라갈 수 없습니다. 업데이트한 뒤 다시 시작하세요.",
       "notConfigured": "Grimoire Core가 wordstation 없이 시작되어 질문이 이 서버에 도달할 수 없습니다. ops.json에 wordstationUrl을 설정하고 토큰 파일을 추가한 뒤 Core를 다시 시작하세요.",
       "notLocal": "Grimoire Core는 이 컴퓨터의 wordstation(http://127.0.0.1:포트)으로만 보낼 수 있으며 {url}로는 보낼 수 없습니다.",

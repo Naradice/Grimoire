@@ -1,0 +1,55 @@
+# A2A evaluation in a real Obsidian
+
+Runs the built plugin in an isolated Obsidian against its own Core and a fake Claude worker that calls no model. It
+has found defects the automated suites passed over. Windows only as written (paths to Obsidian and Core).
+
+Nothing here touches a real vault, the everyday Core or a paid provider. No credential is kept in the repository:
+they are made under the evaluation folder at run time.
+
+## Set up
+
+The evaluation folder is `%TEMP%\grimoire-a2a-eval`, or `GRIMOIRE_EVAL_HOME`.
+
+1. Build: `npm run build:release`, and `cargo build` in `core/`.
+2. `node scripts/eval/a2a/prepare.cjs` makes the vault and Obsidian profile and copies the plugin and Core into them.
+3. For the inbox scenarios, in your own terminal (it prints a pairing code): `node scripts/eval/a2a/wordstation.cjs`.
+   It expects wordstation beside this repository's parent folder, built; otherwise set `WORDSTATION_REPO`.
+4. Start Core: `node scripts/eval/a2a/start-core.cjs` (port 49399).
+5. Start Obsidian on the evaluation profile:
+
+   ```
+   Obsidian.exe --user-data-dir=<evaluation folder>\userData --remote-debugging-port=9333
+   ```
+
+6. From `scripts/eval/a2a/`: `node cdp.mjs file lib.js`, then `node cdp.mjs file scenarios/first-run.js`. Run
+   `lib.js` again after the plugin or window reloads.
+7. For the inbox, open `http://127.0.0.1:3843`, pair, issue a Grimoire connection code, and enter it in the
+   evaluation vault's Grimoire settings.
+
+## Scenarios
+
+`node cdp.mjs file scenarios/<name>.js` prints what the tabs show. `node summarize.cjs` prints the turns and tool
+calls the fake worker saw, which is where wake counts and resumed sessions are read.
+
+| Scenario | What should be seen |
+|---|---|
+| `spawn` | Two children stream; ten progress reports wake the parent zero times; completion wakes it once, resumed |
+| `close-and-reopen`, then `.check`, `.parent` | Closing tabs cancels nothing; one question and one whole answer |
+| `reopen-running-and-finished` | A running child is drawn live, a finished one once |
+| `plugin-reload` | No new run, one wake |
+| `core-restart` (restart Core after it returns), then `.check` | Task failed `core_restarted_before_completion`, parent told once |
+| `send-to-thread` | The child's session resumed, one wake |
+| `shadow` | One notice recorded against one wake |
+| `handoff` | One notice to a parent whose tab was closed, no second one |
+| `ask-human` | The answer arrives once in the same session |
+| `task-permission`, then `.check` | The question carries the agent's words; answered, the task completes, the requester is told once |
+
+The role `PM` allows two working children and six starts before a person writes again; a scenario that exceeds
+that shows the refusal.
+
+## Core's wordstation permissions
+
+`node wordstation.cjs use-narrow` gives the running Core a token with the old scopes; `use-full` puts the set-up
+one back, and `new-core-token` issues a new one as the recovery step does. With the narrow one, `task-permission`
+should leave the answer `pending`, and Grimoire should say which scopes are missing. After recovery the answer
+should be delivered exactly once.

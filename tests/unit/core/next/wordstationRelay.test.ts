@@ -43,6 +43,15 @@ describe('assessWordstationRelay', () => {
       .toEqual({ ok: true, key: 'inSync', params: { url: pluginUrl } });
   });
 
+  it.each([
+    [{ state: 'missing-scopes', missing: ['items:read', 'deliveries:ack'] }, 'missingScopes'],
+    [{ state: 'unauthorized' }, 'unauthorized'],
+    [{ state: 'token-missing' }, 'tokenMissing'],
+  ])('reports a token that cannot do its work (%p) with nothing waiting', (access, key) => {
+    const reading = assessWordstationRelay({ kind: 'status', status: status({ access }) }, pluginUrl);
+    expect(reading).toMatchObject({ ok: false, key });
+  });
+
   it('says so when Core points somewhere else than the setting', () => {
     expect(assessWordstationRelay({ kind: 'status', status: status({ url: 'http://127.0.0.1:3840' }) }, pluginUrl))
       .toEqual({ ok: false, key: 'mismatch', params: { url: pluginUrl, coreUrl: 'http://127.0.0.1:3840' } });

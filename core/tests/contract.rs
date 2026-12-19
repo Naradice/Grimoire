@@ -5026,6 +5026,12 @@ impl Wordstation {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let route = head.lines().next().unwrap().to_owned();
+                // Core asks what its token may do when its status is read; that is not an item.
+                if route.starts_with("GET /api/v1/me ") {
+                    let me = json!({ "scopes": ["items:register", "items:read", "items:write", "deliveries:read", "deliveries:ack"] }).to_string();
+                    write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{me}", me.len()).unwrap();
+                    continue;
+                }
                 let answer = json!({ "item": { "id": format!("itm_{}", index + 1) }, "deduplicated": false })
                     .to_string();
                 seen.lock().unwrap().push((route, head, serde_json::from_slice(&body).unwrap()));

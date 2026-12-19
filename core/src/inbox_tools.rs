@@ -87,6 +87,11 @@ impl Script {
     }
 }
 
+/// What Core's wordstation token must allow: registering and withdrawing items, and reading
+/// answers to tasks and reporting them delivered.
+const CORE_SCOPES: [&str; 5] =
+    ["items:register", "items:read", "items:write", "deliveries:read", "deliveries:ack"];
+
 /// How the last conversation with wordstation went, so a person can be told
 /// why items wait instead of finding them still waiting.
 #[derive(Clone, Copy)]
@@ -259,6 +264,29 @@ impl InboxTools {
 }
 
 impl Server {
+    /// Whether the token may do everything Core does with it, asked of the server now. Without
+    /// this a token that registers questions but may not read answers fails without a word.
+    fn access(&self) -> Value {
+        let Ok(token) = self.token() else {
+            return json!({ "state": "token-missing" });
+        };
+        match self.request("GET", &token, "/api/v1/me", "grimoire-core-access", "") {
+            Ok((200, body)) => {
+                let held = body["scopes"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let missing: Vec<&str> = CORE_SCOPES.into_iter()
+                    .filter(|scope| !held.iter().any(|one| one.as_str() == Some(*scope)))
+                    .collect();
+                if missing.is_empty() {
+                    json!({ "state": "ok" })
+                } else {
+                    json!({ "state": "missing-scopes", "missing": missing })
+                }
+            }
+            Ok((401 | 403, _)) => json!({ "state": "unauthorized" }),
+            _ => json!({ "state": "unreachable" }),
+        }
+    }
+
     fn token(&self) -> io::Result<String> {
         let token = std::fs::read_to_string(&self.token_file)?;
         let token = token.trim();
@@ -755,6 +783,7 @@ async fn wordstation_status(State(state): State<Arc<AppState>>) -> Result<Json<V
             "url": state.inbox_tools.current().map(|server| format!("http://{}", server.address)),
             "waiting": { "queued": queued, "withdrawals": withdrawals, "since": since },
             "lastAttempt": last.map(|attempt| json!({ "outcome": attempt.outcome, "at": attempt.at })),
+            "access": state.inbox_tools.current().map(|server| server.access()),
         })))
     }).await
 }

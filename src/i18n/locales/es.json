@@ -1879,6 +1879,7 @@
       "unreachable": "Sin entregar desde Grimoire Core: {count}. Core no puede conectar con {url}. Comprueba que wordstation esté en marcha; Core sigue intentándolo.",
       "unauthorized": "Sin entregar desde Grimoire Core: {count}. El servidor en {url} no acepta el token de Core. Dale a Core el token de esta conexión con el botón.",
       "tokenMissing": "Sin entregar desde Grimoire Core: {count}. Core no tiene token para wordstation. Dale a Core el token de esta conexión con el botón.",
+      "missingScopes": "Al token de Grimoire Core para {url} le falta: {missing}. Las respuestas a sus tareas no llegan. En los ajustes de Grimoire, pulse «Dar a Core el token de esta conexión»; las respuestas pendientes se entregarán.",
       "unsupported": "Este Grimoire Core es demasiado antiguo para seguir esta dirección. Actualízalo y reinícialo.",
       "notConfigured": "Grimoire Core se inició sin wordstation, así que sus preguntas no pueden llegar a este servidor. Define wordstationUrl en ops.json, añade un archivo de token y reinicia Core.",
       "notLocal": "Grimoire Core solo puede enviar a un wordstation de este equipo (http://127.0.0.1:puerto), no a {url}.",

@@ -1879,6 +1879,7 @@
       "unreachable": "Не доставлено из Grimoire Core: {count}. Core не может подключиться к {url}. Проверьте, что wordstation запущен; Core продолжает попытки.",
       "unauthorized": "Не доставлено из Grimoire Core: {count}. Сервер {url} не принимает токен Core. Передайте Core токен этого подключения кнопкой.",
       "tokenMissing": "Не доставлено из Grimoire Core: {count}. У Core нет токена для wordstation. Передайте Core токен этого подключения кнопкой.",
+      "missingScopes": "У токена Grimoire Core для {url} нет прав: {missing}. Ответы на его задачи не доходят. В настройках Grimoire нажмите «Передать Core токен этого подключения» — ожидающие ответы будут доставлены.",
       "unsupported": "Этот Grimoire Core слишком старый, чтобы следовать этому адресу. Обновите и перезапустите его.",
       "notConfigured": "Grimoire Core запущен без wordstation, поэтому его вопросы не попадут на этот сервер. Укажите wordstationUrl в ops.json, добавьте файл токена и перезапустите Core.",
       "notLocal": "Grimoire Core может отправлять только на wordstation на этом компьютере (http://127.0.0.1:порт), но не на {url}.",

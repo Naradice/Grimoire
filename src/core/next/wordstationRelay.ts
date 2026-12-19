@@ -12,6 +12,8 @@ export interface CoreWordstationRelayStatus {
   readonly url: string | null;
   readonly waiting: { readonly queued: number; readonly withdrawals: number; readonly since: number | null };
   readonly lastAttempt: { readonly outcome: string; readonly at: number } | null;
+  /** What Core's token may do, asked of the server. Absent from a Core older than this check. */
+  readonly access?: { readonly state: string; readonly missing?: readonly string[] } | null;
 }
 
 export interface WordstationRelayClient {
@@ -32,7 +34,7 @@ export type WordstationRelayReading =
   | { readonly kind: 'not-local' };
 
 export type WordstationRelayKey =
-  | 'inSync' | 'mismatch' | 'unreachable' | 'unauthorized' | 'tokenMissing'
+  | 'inSync' | 'mismatch' | 'unreachable' | 'unauthorized' | 'tokenMissing' | 'missingScopes'
   | 'unsupported' | 'notConfigured' | 'notLocal';
 
 export interface WordstationRelayAssessment {
@@ -131,6 +133,12 @@ export function assessWordstationRelay(
     return { ok: false, key: 'mismatch', params: { url: address, coreUrl: status.url ?? '' } };
   }
   const count = status.waiting.queued + status.waiting.withdrawals;
+  // Said with nothing waiting to be sent: what a narrow or refused token loses is the answers.
+  if (status.access?.state === 'missing-scopes') {
+    return { ok: false, key: 'missingScopes', params: { url: address, missing: (status.access.missing ?? []).join(', ') } };
+  }
+  const refused = status.access?.state === 'unauthorized' || status.access?.state === 'token-missing';
+  if (refused) return { ok: false, key: FAILURES[status.access.state], params: { url: address, count } };
   const failure = count > 0 && status.lastAttempt ? FAILURES[status.lastAttempt.outcome] : undefined;
   if (failure) return { ok: false, key: failure, params: { url: address, count } };
   return { ok: true, key: 'inSync', params: { url: address } };
