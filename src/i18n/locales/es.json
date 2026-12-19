@@ -250,6 +250,11 @@
         "replayed": "No se pudo reanudar la sesión anterior, así que este chat continúa en una nueva a la que se reenvían los mensajes recientes."
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "No se pudo iniciar una tarea delegada ({id}).",
+          "taskFailed": "Falló una tarea delegada ({id}).",
+          "other": "Una tarea delegada requiere atención: {reason} ({id})."
+        },
         "needsApproval": "«{title}» necesita tu aprobación. Haz clic para abrirlo.",
         "ran": "Grimoire Core ejecutó un turno en este hilo.",
         "running": "Tareas en segundo plano en curso: {count}",
@@ -1876,21 +1881,24 @@
       "failed": "No se pudo conectar: {message}",
       "wrongCode": "Ese no es un código de conexión de Grimoire. Usa el que se genera para Grimoire en la interfaz web de wordstation."
     },
-    "managedTasks": {
-      "heading": "Gestión de tareas",
-      "enabled": {
-        "name": "Ejecutar tareas delegadas",
-        "desc": "Grimoire Core ejecuta el trabajo que delega un rol, cada tarea en su propia pestaña. Las tareas en curso continúan al desactivarlo.",
-        "confirm": "Core ejecutará agentes de rol sin que inicies cada turno. Un agente que puede ejecutar comandos puede acceder a Core con tu autoridad. ¿Activar la gestión de tareas?"
+    "delegation": {
+      "heading": "Delegación",
+      "mode": {
+        "name": "Cómo se ejecuta el trabajo delegado",
+        "desc": "Hilos: el complemento ejecuta cada hilo en su propia pestaña. Tareas gestionadas: Grimoire Core ejecuta y sigue el trabajo, también en pestañas, y puede reintentarlo y traspasarlo por sí mismo.",
+        "threads": "Hilos",
+        "managed": "Tareas gestionadas",
+        "confirm": "Core ejecutará agentes de rol sin que inicies cada turno. Un agente que puede ejecutar comandos puede acceder a Core con tu autoridad. ¿Usar tareas gestionadas?"
       },
-      "fullAccess": {
-        "name": "Permitir tareas sin aprobaciones",
-        "desc": "Permite delegar a los chats en modo Auto. Sus tareas ejecutan comandos y editan archivos sin preguntarte.",
-        "confirm": "Los agentes delegados ejecutarán comandos y editarán archivos sin preguntar, incluidos los que Core inicie mientras no miras. Nada los separa de las credenciales de Core. ¿Permitirlo?"
+      "withoutApprovals": {
+        "name": "Permitir delegar sin aprobaciones",
+        "threadsDesc": "Permite que los chats en modo Auto inicien hilos y les escriban. Esos hilos ejecutan comandos y editan archivos sin preguntarte.",
+        "managedDesc": "Permite delegar a los chats en modo Auto. Sus tareas ejecutan comandos y editan archivos sin preguntarte.",
+        "confirm": "Los agentes delegados ejecutarán comandos y editarán archivos sin preguntar, incluso cuando no estés mirando. ¿Permitirlo?"
       },
-      "turnOn": "Activar",
-      "failed": "Core no cambió la gestión de tareas: {error}",
-      "unavailable": "Grimoire Core no responde, por lo que no se pueden leer estos ajustes."
+      "confirm": "Confirmar",
+      "failed": "Core no cambió el ajuste: {error}",
+      "unavailable": "Grimoire Core no responde, por lo que no se puede leer ni cambiar la forma de ejecución."
     },
     "wordstationRelay": {
       "name": "Grimoire Core y este servidor",

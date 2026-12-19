@@ -2,6 +2,8 @@ import { getOpenProjects } from '../../../core/context/projectScope';
 import { getThreadRoleName } from '../../../core/context/threadRole';
 import { normalizeWorkingFolder } from '../../../core/context/workingFolder';
 import { coreThreadId } from '../../../core/next/CoreExecutionBackend';
+import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
+import type { ProviderId } from '../../../core/providers/types';
 import {
   checkThreadSpawn,
   checkThreadSpawnBudget,
@@ -153,6 +155,27 @@ export async function admitChildTurn(
   };
 }
 
+/**
+ * A thread the plugin runs takes its provider's permission mode. Where that mode asks nothing and
+ * the person has not allowed it for threads, none is started or messaged. Managed tasks have their
+ * own answer, which Core gives.
+ */
+export function threadWithoutApprovalsRefusal(
+  plugin: GrimoirePlugin,
+  providerId: ProviderId,
+): { readonly ok: false; readonly reason: 'not-allowed'; readonly message: string } | null {
+  if (plugin.settings.threadsAllowWithoutApprovals !== false) return null;
+  const { permissionMode } = ProviderSettingsCoordinator.getProviderSettingsSnapshot(plugin.settings, providerId);
+  return permissionMode === 'full_access'
+    ? {
+      ok: false,
+      reason: 'not-allowed',
+      message: 'Nothing was sent: threads may not be run without approvals here. Tell the person: they can '
+        + "switch this chat to Safe, or allow it in Grimoire's settings (Advanced).",
+    }
+    : null;
+}
+
 async function openChildThread(
   plugin: GrimoirePlugin,
   parent: TabData,
@@ -225,6 +248,8 @@ async function openChildThread(
 
   // Where Core runs managed tasks, it runs the child too; the tab only shows it.
   const core = await plugin.coreThreadMode?.(parent.providerId, providerId);
+  const refused = core?.enabled ? null : threadWithoutApprovalsRefusal(plugin, providerId);
+  if (refused) return refused;
   const title = args.title?.trim() || getThreadRoleName({ notePath: rolePath });
   const role = { notePath: rolePath, parent: { conversationId: parentConversationId } };
   let conversationId: string | null = null;

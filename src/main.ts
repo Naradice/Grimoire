@@ -790,6 +790,8 @@ export default class GrimoirePlugin extends Plugin {
     new Notice(`${compared} thread(s) compared, ${differing} with a different number of notices.`, 0);
   }
 
+  private readonly toldAlerts = new Set<string>();
+
   /** Tasks Core has already said wait for a person. */
   private readonly toldBlocked = new Set<string>();
 
@@ -819,7 +821,14 @@ export default class GrimoirePlugin extends Plugin {
     try {
       await this.checkCoreWordstationAccess();
       const client = new CoreHttpClient(await this.readCoreConnection());
-      const { threadIds, approvals, taskThreads } = await client.getThreadsWithNotices();
+      const { threadIds, approvals, taskThreads, alerts } = await client.getThreadsWithNotices();
+      for (const alert of alerts ?? []) {
+        if (this.toldAlerts.has(alert.id)) continue;
+        this.toldAlerts.add(alert.id);
+        const key = alert.reason === 'dispatch_rejected' ? 'dispatchRejected'
+          : alert.reason === 'task_failed' ? 'taskFailed' : 'other';
+        new Notice(t(`chat.ui.coreTasks.alert.${key}`, { id: alert.taskId.slice(0, 17), reason: alert.reason }), 0);
+      }
       await this.coreTaskTabs.update(taskThreads ?? []);
       for (const threadId of threadIds) {
         const conversation = this.conversationOfCoreThread(threadId);

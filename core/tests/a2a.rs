@@ -374,7 +374,7 @@ fn inbox_answering(answer_for: Answer) -> (SocketAddr, Arc<Mutex<Vec<String>>>) 
 }
 
 #[test]
-fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_reaches_the_inbox_once() {
+fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_is_no_inbox_item() {
     let fixture = Fixture::new("inbox");
     let (address, posted) = inbox();
     let core = fixture.start_with_inbox(Some(address));
@@ -397,13 +397,27 @@ fn a_task_waiting_for_input_is_resumed_by_the_answer_and_a_failure_reaches_the_i
     assert_eq!(tool(&core, &dev_key, "report", fail).0, 200);
     let failed = json!({ "operationId": "gave-up", "taskId": task, "state": "TASK_STATE_FAILED", "text": "no" });
     assert_eq!(tool(&core, &dev_key, "report", failed).0, 200);
-    wait_for("the person to be told", || !posted.lock().unwrap().is_empty());
+    // The surface tells the person: nobody is asked anything, so the inbox holds nothing.
+    let alerts = || operator(&core, "GET", "/a2a/notices", Value::Null)["alerts"].clone();
+    wait_for("the failure to be listed", || alerts().as_array().is_some_and(|a| a.len() == 1));
+    assert_eq!((&alerts()[0]["taskId"], &alerts()[0]["reason"]), (&json!(task), &json!("task_failed")));
     std::thread::sleep(QUIET);
-    let items = posted.lock().unwrap();
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert!(items[0].contains(&task), "{}", items[0]);
-    // The person reads what the agent said, not only the reason code.
-    assert!(items[0].contains("task_failed.\\n\\nno\""), "{}", items[0]);
+    assert!(posted.lock().unwrap().is_empty(), "{:?}", posted.lock().unwrap());
+}
+
+#[test]
+fn an_agent_that_needs_the_persons_authorization_asks_in_the_inbox() {
+    let fixture = Fixture::new("inbox-auth");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    world(&core);
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &format!("sign in {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let ask = json!({ "operationId": "auth", "taskId": task, "state": "TASK_STATE_AUTH_REQUIRED", "text": "May I use the staging account?" });
+    assert_eq!(tool(&core, &fixture.key_of(&fixture.serving("dev-a")), "report", ask).0, 200);
+    wait_for("the person to be asked", || !posted.lock().unwrap().is_empty());
+    assert!(posted.lock().unwrap()[0].contains("May I use the staging account?"));
+    assert_eq!(operator(&core, "GET", "/a2a/notices", Value::Null)["alerts"], json!([]));
 }
 
 /// A turn as the plugin starts it.

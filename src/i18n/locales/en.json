@@ -250,6 +250,11 @@
         "replayed": "The earlier session could not be resumed, so this chat continues in a new one, with the recent messages repeated to it."
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "A delegated task could not be started ({id}).",
+          "taskFailed": "A delegated task failed ({id}).",
+          "other": "A delegated task needs attention: {reason} ({id})."
+        },
         "needsApproval": "“{title}” needs your approval. Click to open it.",
         "ran": "Grimoire Core ran a turn on this thread.",
         "running": "Background tasks running: {count}",
@@ -1225,21 +1230,24 @@
       "failed": "Could not connect: {message}",
       "wrongCode": "That is not a Grimoire connection code. Use “Grimoire connection code” in the wordstation web UI."
     },
-    "managedTasks": {
-      "heading": "Managed tasks",
-      "enabled": {
-        "name": "Run delegated tasks",
-        "desc": "Grimoire Core runs the work a role delegates, each task in its own tab. Tasks already running carry on when this is turned off.",
-        "confirm": "Core will run role agents without you starting each turn. An agent that can run commands can reach Core with your authority. Turn managed tasks on?"
+    "delegation": {
+      "heading": "Delegation",
+      "mode": {
+        "name": "How delegated work runs",
+        "desc": "Threads: the plugin runs each thread in its own tab. Managed tasks: Grimoire Core runs and tracks the work, also in tabs, and can retry it and hand it on without you.",
+        "threads": "Threads",
+        "managed": "Managed tasks",
+        "confirm": "Core will run role agents without you starting each turn. An agent that can run commands can reach Core with your authority. Use managed tasks?"
       },
-      "fullAccess": {
-        "name": "Allow tasks without approvals",
-        "desc": "Let chats set to Auto delegate. Their tasks run commands and edit files without asking you.",
-        "confirm": "Delegated agents will run commands and edit files without asking, including ones Core starts while you are not watching. Nothing stands between them and Core's own credential. Allow this?"
+      "withoutApprovals": {
+        "name": "Allow delegation without approvals",
+        "threadsDesc": "Let chats set to Auto start and message threads. Those threads run commands and edit files without asking you.",
+        "managedDesc": "Let chats set to Auto delegate. Their tasks run commands and edit files without asking you.",
+        "confirm": "Delegated agents will run commands and edit files without asking, including while you are not watching. Allow this?"
       },
-      "turnOn": "Turn on",
-      "failed": "Core did not change managed tasks: {error}",
-      "unavailable": "Grimoire Core is not answering, so these settings cannot be read."
+      "confirm": "Confirm",
+      "failed": "Core did not change the setting: {error}",
+      "unavailable": "Grimoire Core is not answering, so how delegated work runs cannot be read or changed."
     },
     "wordstationRelay": {
       "name": "Grimoire Core and this server",

@@ -57,6 +57,7 @@ export const DEFAULT_GRIMOIRE_SETTINGS: GrimoireSettings = {
   requireCommandOrControlEnterToSend: false,
   advancedSectionsOpen: {},
   usageIndicatorsEnabled: true,
+  threadsAllowWithoutApprovals: true,
   debugLoggingEnabled: false,
   runAbsoluteTimeoutMinutes: DEFAULT_RUN_ABSOLUTE_TIMEOUT_MINUTES,
   runInactivityTimeoutMinutes: DEFAULT_RUN_INACTIVITY_TIMEOUT_MINUTES,

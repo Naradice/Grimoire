@@ -250,6 +250,11 @@
         "replayed": "Die frühere Sitzung ließ sich nicht fortsetzen. Der Chat läuft in einer neuen weiter, der die letzten Nachrichten erneut übergeben werden."
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "Eine delegierte Aufgabe konnte nicht gestartet werden ({id}).",
+          "taskFailed": "Eine delegierte Aufgabe ist fehlgeschlagen ({id}).",
+          "other": "Eine delegierte Aufgabe braucht Aufmerksamkeit: {reason} ({id})."
+        },
         "needsApproval": "„{title}“ wartet auf deine Freigabe. Zum Öffnen klicken.",
         "ran": "Grimoire Core hat in diesem Thread eine Runde ausgeführt.",
         "running": "Laufende Hintergrundaufgaben: {count}",
@@ -1876,21 +1881,24 @@
       "failed": "Verbindung fehlgeschlagen: {message}",
       "wrongCode": "Das ist kein Grimoire-Verbindungscode. Verwende den Grimoire-Verbindungscode aus der Weboberfläche von wordstation."
     },
-    "managedTasks": {
-      "heading": "Aufgabenverwaltung",
-      "enabled": {
-        "name": "Delegierte Aufgaben ausführen",
-        "desc": "Grimoire Core führt die von einer Rolle delegierte Arbeit aus, jede Aufgabe in einem eigenen Tab. Laufende Aufgaben werden nach dem Ausschalten fortgesetzt.",
-        "confirm": "Core führt Rollen-Agenten aus, ohne dass Sie jeden Durchlauf starten. Ein Agent, der Befehle ausführen kann, erreicht Core mit Ihren Rechten. Aufgabenverwaltung einschalten?"
+    "delegation": {
+      "heading": "Delegierung",
+      "mode": {
+        "name": "Ausführung delegierter Arbeit",
+        "desc": "Threads: Das Plugin führt jeden Thread in einem eigenen Tab aus. Verwaltete Aufgaben: Grimoire Core führt die Arbeit aus und verfolgt sie, ebenfalls in Tabs, und kann sie selbst wiederholen und weitergeben.",
+        "threads": "Eigene Threads",
+        "managed": "Verwaltete Aufgaben",
+        "confirm": "Core führt Rollen-Agenten aus, ohne dass Sie jeden Durchlauf starten. Ein Agent, der Befehle ausführen kann, erreicht Core mit Ihren Rechten. Verwaltete Aufgaben verwenden?"
       },
-      "fullAccess": {
-        "name": "Aufgaben ohne Genehmigungen erlauben",
-        "desc": "Chats im Modus „Auto“ dürfen delegieren. Ihre Aufgaben führen Befehle aus und bearbeiten Dateien, ohne nachzufragen.",
-        "confirm": "Delegierte Agenten führen Befehle aus und bearbeiten Dateien, ohne nachzufragen, auch solche, die Core startet, während Sie nicht zusehen. Nichts schützt die Zugangsdaten von Core vor ihnen. Erlauben?"
+      "withoutApprovals": {
+        "name": "Delegierung ohne Genehmigungen erlauben",
+        "threadsDesc": "Chats im Modus „Auto“ dürfen Threads starten und ihnen schreiben. Diese führen Befehle aus und bearbeiten Dateien, ohne nachzufragen.",
+        "managedDesc": "Chats im Modus „Auto“ dürfen delegieren. Ihre Aufgaben führen Befehle aus und bearbeiten Dateien, ohne nachzufragen.",
+        "confirm": "Delegierte Agenten führen Befehle aus und bearbeiten Dateien, ohne nachzufragen, auch während Sie nicht zusehen. Erlauben?"
       },
-      "turnOn": "Einschalten",
-      "failed": "Core hat die Aufgabenverwaltung nicht geändert: {error}",
-      "unavailable": "Grimoire Core antwortet nicht, daher können diese Einstellungen nicht gelesen werden."
+      "confirm": "Bestätigen",
+      "failed": "Core hat die Einstellung nicht geändert: {error}",
+      "unavailable": "Grimoire Core antwortet nicht, daher kann die Ausführungsart weder gelesen noch geändert werden."
     },
     "wordstationRelay": {
       "name": "Grimoire Core und dieser Server",
