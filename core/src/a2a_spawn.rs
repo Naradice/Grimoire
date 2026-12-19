@@ -37,6 +37,12 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             display TEXT NOT NULL,
             owns_completion INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS a2a_resumed (
+            run_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            PRIMARY KEY (run_id, task_id)
+         );
          CREATE TABLE IF NOT EXISTS thread_said (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             run_id TEXT UNIQUE NOT NULL,

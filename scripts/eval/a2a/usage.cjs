@@ -28,7 +28,9 @@ for (const name of files) {
   }
   if (!replies.size) continue;
   const sum = { file: path.basename(String(name), '.jsonl').slice(0, 8), models: new Set(), requests: 0,
-    input: 0, cacheWrite: 0, cacheRead: 0, output: 0, usd: 0, from: '', to: '', first };
+    input: 0, cacheWrite: 0, cacheRead: 0, output: 0, usd: 0, from: '', to: '', first,
+    // The prompt of one request (not a total): how large the context was, and how it grew.
+    context: { first: 0, last: 0, max: 0 } };
   for (const [id, { usage, model, at }] of replies) {
     seen.add(id);
     const counts = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens,
@@ -36,6 +38,10 @@ for (const name of files) {
     const tier = counts[0] + counts[1] + counts[2] > 100_000 ? 5 : 1;
     sum.models.add(model);
     sum.requests += 1;
+    const prompt = counts[0] + counts[1] + counts[2];
+    sum.context.first ||= prompt;
+    sum.context.last = prompt;
+    sum.context.max = Math.max(sum.context.max, prompt);
     ['input', 'cacheWrite', 'cacheRead', 'output'].forEach((key, index) => { sum[key] += counts[index]; });
     sum.usd += counts.reduce((cost, value, index) => cost + value * RATES[index] * tier / 1e6, 0);
     sum.from ||= at;

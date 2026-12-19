@@ -27,6 +27,9 @@ const SUMMARY_CHARS: usize = 600;
 /// Marks a dispatch that waits on a person, which is not an attempt that failed.
 pub(crate) const BLOCKED: &str = "blocked: ";
 const ASKED_CHARS: usize = 160;
+/// How much of a report its requester is given in the wake itself, as the plugin's own notice gives.
+const RESULT_CHARS: usize = 4_000;
+const ARTIFACTS_NAMED: usize = 10;
 
 fn clip(text: &str, max: usize) -> String {
     let mut clipped: String = text.chars().take(max).collect();
@@ -40,8 +43,9 @@ fn text_of(message: &crate::a2a::model::Message) -> String {
     message.parts.iter().filter_map(|part| serde_json::to_value(part).ok()?["text"].as_str().map(str::to_owned)).collect::<Vec<_>>().join("\n")
 }
 
-/// The compact context a woken agent gets: state, a summary, what is asked of it, and references.
-/// Never the child's transcript; the agent reads more with `get_task` if it needs to.
+/// The compact context a woken agent gets: state, what was said, what is asked of it, and references.
+/// Never the child's transcript. A requester gets the report itself, so that it need not read the
+/// task again, and is told when something was left out.
 /// `whole_brief` for a session that has not read the task: a first message is given as it was written.
 pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
     let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -58,10 +62,12 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
         .and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok())
         .map(|m| text_of(&m));
     let latest = task.status_message.as_ref().map(text_of);
-    let artifacts: Vec<String> = tx
-        .prepare("SELECT artifact_id FROM task_artifacts WHERE task_id = ?1 ORDER BY artifact_id LIMIT 10")?
-        .query_map([&request.task_id], |r| r.get(0))?
+    let artifacts: Vec<(String, Option<String>)> = tx
+        .prepare("SELECT artifact_id, name FROM task_artifacts WHERE task_id = ?1 ORDER BY artifact_id")?
+        .query_map([&request.task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let failure: Option<String> =
+        tx.query_row("SELECT failure_reason FROM tasks WHERE task_id = ?1", [&request.task_id], |r| r.get(0))?;
     let is_assignee = task.assignee_agent.as_deref() == Some(request.agent_id.as_str());
     let why: Vec<&str> = request.reasons.iter().filter_map(|r| r["purpose"].as_str()).collect();
     let mut out = format!(
@@ -78,8 +84,26 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             out.push_str(&format!("You asked: {}\n", clip(&brief, ASKED_CHARS)));
         }
     }
-    if let Some(latest) = latest.filter(|l| !l.is_empty()) {
-        out.push_str(&format!("Latest: {}\n", clip(&latest, SUMMARY_CHARS)));
+    // Whether anything the requester might want is not in this message.
+    let mut omitted = false;
+    let mut said_part = |label: &str, text: &str, out: &mut String| {
+        let (max, total) = (if is_assignee { SUMMARY_CHARS } else { RESULT_CHARS }, text.chars().count());
+        if total > max {
+            omitted = true;
+            out.push_str(&format!("{label} (first {max} of {total} characters): {}\n", clip(text, max)));
+        } else {
+            out.push_str(&format!("{label}: {text}\n"));
+        }
+    };
+    let latest = latest.filter(|l| !l.is_empty());
+    let reports = !is_assignee && task.state.is_terminal();
+    match &latest {
+        Some(latest) => said_part(if reports { "Result" } else { "Latest" }, latest, &mut out),
+        None if reports => out.push_str("Result: nothing was written.\n"),
+        None => {}
+    }
+    if let Some(failure) = failure.filter(|_| reports) {
+        out.push_str(&format!("Failure: {failure}.\n"));
     }
     // What somebody else said that caused this wake: without it an answer would arrive unseen.
     for reason in &request.reasons {
@@ -94,17 +118,39 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             .optional()?
             .flatten();
         if let Some(message) = said.and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok()) {
-            out.push_str(&format!("Message: {}\n", clip(&text_of(&message), SUMMARY_CHARS)));
+            said_part("Message", &text_of(&message), &mut out);
         }
     }
     if !artifacts.is_empty() {
-        out.push_str(&format!("Artifacts: {}\n", artifacts.join(", ")));
+        let named: Vec<String> = artifacts
+            .iter()
+            .take(ARTIFACTS_NAMED)
+            .map(|(id, name)| match name {
+                Some(name) => format!("{id} ({name})"),
+                None => id.clone(),
+            })
+            .collect();
+        let more = artifacts.len() - named.len();
+        out.push_str(&format!("Artifacts (contents not included): {}", named.join(", ")));
+        if more > 0 {
+            out.push_str(&format!(", and {more} more"));
+        }
+        out.push('\n');
     }
-    out.push_str(if is_assignee {
-        "Required: do the task. Report progress and the result with report_task."
+    if is_assignee {
+        out.push_str("Required: do the task. Report progress and the result with report_task.");
+        return Ok(out);
+    }
+    let next = match task.state {
+        TaskState::InputRequired => "answer with message_task, or ask the person with ask_human",
+        _ => "decide the next step",
+    };
+    let more = if omitted || !artifacts.is_empty() {
+        "Call get_task only if you need what was left out."
     } else {
-        "Required: read what you need with get_task, then decide the next step."
-    });
+        "What the task reported is above in full; get_task is not needed for it."
+    };
+    out.push_str(&format!("Required: {next}. {more}"));
     Ok(out)
 }
 
@@ -554,23 +600,175 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
             dispatch::record_completion(tx, now, &row.dispatch_id, row.run_status == "completed")?;
             tx.execute("UPDATE wake_dispatches SET settled_ms = ?2 WHERE dispatch_id = ?1", rusqlite::params![row.dispatch_id, now])?;
             settled += 1;
-            if !assignee {
-                continue;
-            }
-            let waiting: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks WHERE requester_agent = ?1 AND root_task_id = ?2 AND task_id != ?3
-                    AND state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
-                rusqlite::params![row.agent_id, task.root_task_id, row.task_id],
-                |r| r.get(0),
-            )?;
-            if !waiting
-                && !a2a_spawn::finish_spawned(tx, &mut ctx, &row.task_id, &row.dispatch_id, &row.run_status)?
-            {
-                manager::turn_ended(tx, &mut ctx, &row.task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if assignee {
+                assignee_turn_ended(tx, &mut ctx, &task, &row.dispatch_id, &row.run_status, limits)?;
             }
         }
+        settle_answered(tx, &mut ctx, limits)?;
         Ok::<_, rusqlite::Error>((settled, ctx.feed))
     })
+}
+
+/// What the task last said, so that a change Core makes does not wipe it.
+fn task_message(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Option<crate::a2a::model::Message>> {
+    let kept: Option<String> =
+        tx.query_row("SELECT status_message_json FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))?;
+    Ok(kept.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// Whether the turn of `operation` put a question in the person's inbox that is still there.
+fn asked_in_turn(tx: &Transaction<'_>, operation: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workflow_operations o
+            JOIN runs r ON r.id = o.subject_id JOIN run_snapshots s ON s.run_id = r.id
+            JOIN grimoire_tool_items i ON i.thread_id = r.thread_id
+          WHERE o.operation_id = ?1 AND o.action = 'start_run'
+            AND i.state IN ('queued', 'sent') AND i.created_at >= s.created_at_ms)",
+        [operation],
+        |r| r.get(0),
+    )
+}
+
+/// The assignee's turn on a task is over. A turn that asked the person something is waiting for the
+/// answer, whether or not the agent said so: the answer's turn takes the task up again
+/// (`resume_answered`). Where it has delegated work still open it is waiting for that.
+fn assignee_turn_ended(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &manager::TaskRow, operation: &str, run_status: &str,
+    limits: &RecoveryLimits,
+) -> rusqlite::Result<()> {
+    if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed
+        && run_status == "completed" && asked_in_turn(tx, operation)?
+    {
+        let _ = manager::apply_status(
+            tx,
+            ctx,
+            ApplyStatus {
+                task_id: &task.task_id,
+                to: TaskState::InputRequired,
+                message: task_message(tx, &task.task_id)?,
+                source: "scheduler",
+                event_id: Some(format!("asked:{}:{operation}", task.task_id)),
+                failure_reason: None,
+            },
+        );
+        return Ok(());
+    }
+    let waiting: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE requester_agent = ?1 AND root_task_id = ?2 AND task_id != ?3
+            AND state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        rusqlite::params![task.assignee_agent, task.root_task_id, task.task_id],
+        |r| r.get(0),
+    )?;
+    if !waiting && !a2a_spawn::finish_spawned(tx, ctx, &task.task_id, operation, run_status)? {
+        manager::turn_ended(tx, ctx, &task.task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    }
+    Ok(())
+}
+
+/// The inbox items a prompt delivers the person's answer to, in the words the plugin delivers them
+/// (`src/core/inbox/delivery.ts`). A question the person asks back is not an answer.
+fn answered_items(prompt: &str) -> Vec<&str> {
+    const MARKER: &str = "[Grimoire inbox ";
+    let batch = prompt.starts_with("[Grimoire inbox] User's answers to your questions (");
+    if !batch && !prompt.starts_with(MARKER) {
+        return Vec::new();
+    }
+    prompt
+        .split(MARKER)
+        .skip(1)
+        .filter_map(|rest| {
+            let (id, after) = rest.split_once(']')?;
+            (!id.is_empty() && (batch || after.starts_with(" User's "))).then_some(id)
+        })
+        .collect()
+}
+
+/// A turn that brings the person's answer to a question the thread asked is the end of that wait:
+/// the thread's task that was waiting for input is working again, before the agent says anything.
+/// Only a question asked since the turn that put the task into waiting began counts.
+pub(crate) fn resume_answered(
+    runs: &crate::runs::Runs, thread: &str, run_id: &str, operation: &str, prompt: &str, now: i64,
+) -> rusqlite::Result<()> {
+    let items = answered_items(prompt);
+    if items.is_empty() {
+        return Ok(());
+    }
+    runs.with_transaction(|tx| {
+        let kept: bool = tx.query_row(
+            "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('grimoire_tool_items', 'run_snapshots')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            return Ok((( ), Vec::new()));
+        }
+        let mut asked: Option<i64> = None;
+        for item in items {
+            let at: Option<i64> = tx.query_row(
+                "SELECT MAX(created_at) FROM grimoire_tool_items WHERE thread_id = ?1 AND (server_id = ?2 OR id = ?2)",
+                [thread, item],
+                |r| r.get(0),
+            )?;
+            asked = asked.max(at);
+        }
+        let Some(asked) = asked else { return Ok(((), Vec::new())) };
+        let waiting: Vec<String> = tx
+            .prepare(
+                "SELECT task_id FROM tasks t WHERE mechanism = 'managed' AND state = 'TASK_STATE_INPUT_REQUIRED'
+                    AND (serving_thread = ?1 OR (serving_thread IS NULL AND EXISTS (
+                          SELECT 1 FROM wake_dispatches d
+                            JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                            JOIN runs w ON w.id = o.subject_id
+                           WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent AND w.thread_id = ?1)))
+                    AND ?2 >= COALESCE((SELECT MAX(s.created_at_ms) FROM runs r JOIN run_snapshots s ON s.run_id = r.id
+                                          WHERE r.thread_id = ?1 AND r.id != ?3 AND s.created_at_ms <= t.state_changed_ms), 0)",
+            )?
+            .query_map(rusqlite::params![thread, asked, run_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ctx = Ctx::new(now, &PolicyDecider);
+        for task_id in waiting {
+            // Held, or the thread already works on another task: it stays waiting, as it was.
+            let applied = manager::apply_status(
+                tx,
+                &mut ctx,
+                ApplyStatus {
+                    task_id: &task_id,
+                    to: TaskState::Working,
+                    message: None,
+                    source: "scheduler",
+                    event_id: Some(format!("answered:{task_id}:{run_id}")),
+                    failure_reason: None,
+                },
+            );
+            if matches!(applied, Ok(manager::StatusOutcome::Applied(_))) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO a2a_resumed (run_id, task_id, operation_id) VALUES (?1, ?2, ?3)",
+                    [run_id, task_id.as_str(), operation],
+                )?;
+            }
+        }
+        Ok::<_, rusqlite::Error>(((), ctx.feed))
+    })
+}
+
+/// A turn that brought an answer ends as a woken turn does, so a task is not left working with
+/// nobody on it.
+fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLimits) -> rusqlite::Result<()> {
+    let ended: Vec<(String, String, String, String)> = tx
+        .prepare(
+            "SELECT a.run_id, a.task_id, a.operation_id, r.status FROM a2a_resumed a JOIN runs r ON r.id = a.run_id
+              WHERE r.status NOT IN ('queued', 'running')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (run_id, task_id, operation, status) in ended {
+        tx.execute("DELETE FROM a2a_resumed WHERE run_id = ?1 AND task_id = ?2", [&run_id, &task_id])?;
+        let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if task.state == TaskState::Working {
+            assignee_turn_ended(tx, ctx, &task, &operation, &status, limits)?;
+        }
+    }
+    Ok(())
 }
 
 /// One pass of the worker.
@@ -591,7 +789,8 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
             "SELECT EXISTS (SELECT 1 FROM scheduler_actions WHERE status IN ('pending', 'claimed'))
                  OR EXISTS (SELECT 1 FROM wake_dispatches WHERE status IN ('created', 'attempted', 'started') OR (status = 'completed' AND settled_ms IS NULL))
                  OR EXISTS (SELECT 1 FROM escalations WHERE status IN ('queued', 'delivering'))
-                 OR EXISTS (SELECT 1 FROM task_waits WHERE status = 'active')",
+                 OR EXISTS (SELECT 1 FROM task_waits WHERE status = 'active')
+                 OR EXISTS (SELECT 1 FROM a2a_resumed)",
             [],
             |r| r.get(0),
         )?;

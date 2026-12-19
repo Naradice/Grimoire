@@ -29,9 +29,10 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'report_task',
     description: 'Report the state of a task assigned to you. Finish every task with TASK_STATE_COMPLETED or TASK_STATE_FAILED. '
-      + 'When a person must answer, call ask_human first and then report TASK_STATE_INPUT_REQUIRED; '
-      + 'put a question for whoever gave you the task in message_task. '
-      + 'A task waiting for input goes back to TASK_STATE_WORKING before it can complete.',
+      + 'When a person must answer, call ask_human and end your turn: the task waits for the answer by itself. '
+      + 'Put a question for whoever gave you the task in message_task. '
+      + 'A task you are woken for is already working, so report TASK_STATE_WORKING only to share progress. '
+      + 'It is working again when the answer reaches you: report the result then.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -47,7 +48,8 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
   {
     name: 'get_task',
-    description: 'Read a task you are part of: its state, recent messages and artifacts.',
+    description: 'Read a task you are part of: its state, recent messages and artifacts. '
+      + 'A wake already carries the report, so read the task only for what it says was left out.',
     inputSchema: { type: 'object', properties: { taskId: TASK_ID }, required: ['taskId'] },
   },
   {

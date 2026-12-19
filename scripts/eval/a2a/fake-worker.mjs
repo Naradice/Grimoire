@@ -83,11 +83,34 @@ async function turn(frame) {
   const childWork = frame.prompt.includes('You asked:') ? null : marker(frame, /\[\[work (\w+)\]\]/);
   const sendOrder = marker(frame, /\[\[send ([^\]]+)\]\]/);
   const askOrder = marker(frame, /\[\[ask ([^\]]+)\]\]/);
-  if (frame.prompt.includes('[Grimoire inbox') && existsSync(asking(frame.threadId))) {
+  const checkpoints = `${asking(frame.threadId)}-steps`;
+  const stepping = frame.prompt.startsWith('[Grimoire inbox') && existsSync(checkpoints);
+  if (stepping || childWork?.[1] === 'steps') {
+    // Ten steps, a turn each, with a question to the person between them.
+    const has = name => hands.list().some(server => server.tools.includes(name));
+    const kept = stepping ? JSON.parse(readFileSync(checkpoints, 'utf8')) : { step: 0, taskId: null };
+    if (!stepping && has('list_tasks')) {
+      const listed = await hands.call('list_tasks', {});
+      kept.taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0] ?? null;
+    }
+    kept.step += 1;
+    writeFileSync(checkpoints, JSON.stringify(kept));
+    const report = (state, text) => kept.taskId && has('report_task')
+      ? hands.call('report_task', { taskId: kept.taskId, state, text }) : null;
+    await report('TASK_STATE_WORKING', `step ${kept.step} done`);
+    if (kept.step < 10) {
+      await hands.call('ask_human', { question: `Step ${kept.step} of ${frame.threadId} done. Continue?`,
+        options: [{ id: 'go', label: 'Continue' }, { id: 'stop', label: 'Stop' }] });
+      say(`Step ${kept.step} done.`);
+    } else {
+      await report('TASK_STATE_COMPLETED', 'DONE after ten steps');
+      say('DONE after ten steps.');
+    }
+  } else if (frame.prompt.includes('[Grimoire inbox') && existsSync(asking(frame.threadId))) {
     // The answer to the question below: the task ends in this turn, which the plugin runs.
     const listed = await hands.call('list_tasks', {});
     const taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0] ?? readFileSync(asking(frame.threadId), 'utf8');
-    await hands.call('report_task', { taskId, state: 'TASK_STATE_WORKING', text: 'the answer arrived' });
+    // No report of being at work again: Core does that when the answer's turn begins.
     await hands.call('report_task', { taskId, state: 'TASK_STATE_COMPLETED', text: 'done with the answer' });
     say('Finished with your answer.');
   } else if (childWork?.[1].startsWith('colour')) {

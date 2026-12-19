@@ -18,10 +18,11 @@ Limits of the corrections made after the Stage A review (report section 10):
 | A person and the requester at once | A child that has asked a person in this run does not wake its requester with `INPUT_REQUIRED`; it must use `message_task` for that | Phase 3 notification policy |
 | Approval notice delay | The plugin looks every 15 s, so the notice can come that late | Push from Core |
 
-Costs found in Stage B (report section 10), not yet changed:
+Costs found in Stage B, after the efficiency iteration (report section 11):
 
 | Issue | What is known | To close |
 |---|---|---|
-| The parent reads a report it was already given | The completion wake says to read with `get_task`; two extra parent requests in most runs | Reword the wake to read more only when the text given is not enough |
-| `INPUT_REQUIRED` cannot go straight to `COMPLETED` | The child is refused once per question and retries through `WORKING` | Allow the transition, or move the task to `WORKING` when the answer reaches the child |
-
+| Token effect not measured | The wake, resume and tool answers are changed and checked with tests and the fake worker only | The proposed paid runs |
+| Tool search for Grimoire tools | One request per agent, both modes; a parent's first `start_thread` fails once for the same reason | The provider's tool loading; not changed |
+| An unanswered question holds the task | A started thread's task waits for any question it asked the person, so its requester is not told | Phase 3 notification policy |
+| Only an inbox answer resumes | A typed reply or `send_to_thread` leaves the task waiting until the agent reports `WORKING` | Decide what else ends a wait |

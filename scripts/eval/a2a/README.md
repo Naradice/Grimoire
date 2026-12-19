@@ -45,6 +45,7 @@ calls the fake worker saw, which is where wake counts and resumed sessions are r
 | `shadow` | One notice recorded against one wake |
 | `handoff` | One notice to a parent whose tab was closed, no second one |
 | `ask-human` | The answer arrives once in the same session |
+| `real-stage-p` | Two children, ten turns each with a checkpoint question; `window.evalRun={tag:'FM1',fake:true}` for the fake worker. Parent woken twice with managed tasks on, about ten times off |
 | `task-permission`, then `.check` | The question carries the agent's words; answered, the task completes, the requester is told once |
 
 The role `PM` allows two working children and six starts before a person writes again; a scenario that exceeds
@@ -66,7 +67,8 @@ This costs money or plan usage, and needs authorization for each evaluation.
 2. In the evaluation vault, choose Haiku and turn automatic titles and "load user settings" off.
 3. Start Core with `GRIMOIRE_EVAL_REAL_CLAUDE` naming the Claude Code executable, and Obsidian with
    `CLAUDE_CONFIG_DIR` set to the same folder. `real-worker.mjs` holds every Core turn to `claude-haiku-5-5`.
-4. After each run, `node usage.cjs <ISO start time>` adds up what the provider reported, with API list prices.
+4. After each run, `node usage.cjs <ISO start time>` adds up what the provider reported, with API list prices, and
+   gives each session's prompt size (first, last, largest request).
 
 With a real provider, `real-continuity` should wake the parent once and have it repeat its code word, and
 `real-approvals` shows two permission cards (it allows the first and denies the second), answers the inbox

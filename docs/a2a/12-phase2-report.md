@@ -1,13 +1,15 @@
 # 12. Phase 2: what was built, checked and left open
 
-Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the report
-reviewed at `6e9343f9`. The code under test is `c81a64e1`; the commit after it changes only documents and the
-evaluation scripts (the preparation step and its instructions).
+Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. Sections 1 to 9 describe the
+build as first accepted (code `c81a64e1`); section 10 is the real-provider evaluation, and section 11 the efficiency
+iteration that followed its review.
 
 **Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
-tab draws the run live. The requester is woken once when it ends, in its own provider session. This was run inside
-a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker, and the inbox paths against a real
-wordstation. **Still open:** anything with a real provider (sections 9 and 10), which waits for authorization.
+tab draws the run live. The requester is woken once when it ends, in its own provider session. Real-provider
+compatibility, the duplicate-notice fix, the handling of questions for a person, approval notices, session
+continuity and task success were accepted at `45a79b65`. **Token use was not**: parent wakes halved, parent tokens
+did not fall and total tokens rose by 39 %. Section 11 changes that code; its effect on tokens has **not been measured
+with a real provider**, which waits for authorization.
 
 ## 1. `start_thread` in Core
 
@@ -120,9 +122,8 @@ keeps no credential in the repository; they are made in the evaluation folder. T
 shadow and hand-off scenarios were run before the scripts were moved there and were not rerun from their new
 place; `first-run`, `task-permission` and its check were.
 
-Known limitations:
+Known limitations as first accepted (the real provider has been exercised since: section 10):
 
-* Nothing has run with a real provider: resume, tool-server start-up and session ids there are unproven.
 * The credential boundary (13): trusted local use only.
 * Core keeps the last 12 prompts and answers of agent-bound threads in its database (`thread_said`).
 * A chat that is closed when its thread is woken is drawn when it is next opened.
@@ -244,3 +245,90 @@ raises none).
 104 requests; 208 input, 180,611 cache write, 2,834,840 cache read and 20,714 output tokens; about **0.061 USD at
 list prices**, over nine runs. Whether the account is billed per token or by plan was not inspected. The 3 USD figure
 is an operational target and not an enforced limit.
+
+## 11. Efficiency iteration (after the final evaluation review)
+
+No paid run was made. Nothing in the communication foundation changed.
+
+### Where the overhead was
+
+Read from the session files of the Stage B runs and the Stage A rerun.
+
+| Overhead | Seen | Cost each time | Change |
+|---|---|---|---|
+| Parent reads a report it already has (tool search, then `get_task`) | 3 of 4 managed runs | 2 parent requests, about 29,000 tokens each, mostly cache read | The wake carries the report |
+| `COMPLETED` refused from `INPUT_REQUIRED`, retried through `WORKING` | 4 of 4 | 2 child requests (1 where both calls came in one reply) | Core resumes the task |
+| Report of `WORKING` on a task already working, `INPUT_REQUIRED` in a reply of its own | 1 of 4 | 1 child request each | Tool description; neither report is needed now |
+| `report_task` and `message_task` answered with the whole task, the agent's own words included | every call | about 900 characters, then re-read in every later request | Answer is task id and state |
+| Grimoire tools loaded on first use (tool search) | every child, both modes; the parent's first `start_thread` also fails once | 1 request | Not changed: the provider's tool loading, the same in legacy |
+| Task tool definitions, assignee wake | loaded once, a few hundred characters | small | Unchanged but for two descriptions |
+
+### What changed
+
+* **Completion wake.** It gives the task id, state, the result up to 4,000 characters (the plugin's own notice gives
+  the same), the failure reason, the names of artifacts, and what is required. Where anything was cut or not included
+  it says so and names `get_task`; otherwise it says `get_task` is not needed. `get_task` is unchanged.
+* **Resume.** `ask_human` answers reach a thread as an ordinary new turn, which Core did not connect to the task.
+  Core now moves a task from `INPUT_REQUIRED` to `WORKING` when a turn starts on its thread whose prompt delivers an
+  answer to an inbox item of that thread, asked since the task began to wait. No new transition is allowed. A question
+  the person asks back, another thread's item, a typed message, a canceled task and a repeated delivery change nothing.
+  When that turn ends without a report it is treated as a woken turn is, so the task is not left working.
+* **A turn that asked the person waits.** A started thread that asked and ended its turn without reporting was marked
+  `COMPLETED` with its question as the result. Core now records it as `INPUT_REQUIRED`.
+* **Delegated tasks.** A task made with `delegate_task` names no serving thread, so the earlier rule that a question
+  for a person does not wake the requester never applied to it. It does now.
+
+### Checks
+
+| Suite | Result |
+|---|---|
+| Core unit tests | 132 passed, 1 ignored |
+| `tests/a2a.rs` | 24 passed (5 new: wake content, resume with duplicate delivery and completion, a started thread ending unreported, asking again, a canceled task) |
+| Contract suite, `--test-threads=4` | 99 passed (default parallelism not run) |
+| Plugin unit / integration | 11245 passed, 8 skipped / 239 passed, 231 skipped |
+| Typecheck, lint, release build | Clean |
+
+In real Obsidian with the fake worker (no model is called):
+
+| Scenario | Seen |
+|---|---|
+| `approval-and-question` | The answer resumed the task with no report from the agent; one approval notice; parent woken once |
+| `real-stage-p`, managed | 20 checkpoints answered, 10 progress reports stored per task with no wake, no refused transition, parent woken 2 times (once per child) |
+| `real-stage-p`, legacy | 20 checkpoints answered, parent woken 10 times (notices of the two children merged) |
+
+The fake worker shows that the paths work. It says nothing about tokens or about what a model does with the new text.
+
+### Scenarios for the reevaluation
+
+* **S, small task:** `real-stage-b`, unchanged. The three legacy runs of section 10 are reused as the baseline if the
+  CLI version (2.1.339), model and setup are the same; the legacy path did not change.
+* **P, progress-heavy:** `real-stage-p`. Two children, ten steps each, the same words in both modes. Legacy tells a
+  parent only when a child's turn ends, so each step ends its turn with a checkpoint question, answered after 10 s.
+  This is a workload with many intermediate notifications, the case managed tasks are meant for; a child that reports
+  progress inside one long turn wakes a legacy parent once, and would show no saving. No group synchronization.
+
+`usage.cjs` reports input, cache write, cache read and output per session, with the prompt size of the first, last and
+largest request (context growth, apart from the cumulative totals).
+
+### Proposed paid runs (not authorized, not run)
+
+| Runs | Count | Estimated cost, each |
+|---|---|---|
+| S, managed | 3 | 0.005 to 0.007 USD |
+| P, legacy | 1 | 0.03 to 0.06 USD |
+| P, managed | 1 | 0.03 to 0.06 USD |
+
+Five runs, about **0.08 to 0.15 USD** at list prices; 0.5 USD as an operational target, not an enforced limit. The
+P estimate rests on about 60 to 80 requests at Stage B's cost per request and is the less certain one. `claude-haiku-5-5`
+only, one at a time, stop on a significant defect, record usage after each, no extra retries or comparisons. One run a
+side of P gives no measure of spread.
+
+### Limitations
+
+* A started thread that asks the person anything, even something it does not need to wait for, now leaves its task
+  waiting until the question is answered. A legacy parent would have been told when the turn ended. An unanswered
+  question means the requester is not told.
+* A typed reply in the child's chat, or `send_to_thread`, does not resume the task; the agent reports `WORKING` first,
+  as before.
+* With several questions open, the first answer delivered resumes the task.
+* Stopping the turn that carries an answer now cancels a started thread's task, as stopping its first turn does.

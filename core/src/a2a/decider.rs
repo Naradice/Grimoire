@@ -11,7 +11,7 @@ use super::manager::{Decider, EventRow, TaskRow};
 use super::outbox::{ActionKind, ActionPurpose, NewAction};
 use super::policy::Resolved;
 use super::resolver::policy_for_task;
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 
 /// Failure reasons that mean the agent never reported anything: nobody told the requester, so a
@@ -64,7 +64,6 @@ fn setting<'a>(policy: &'a Resolved, key: &str, default: &'a str) -> &'a str {
 
 /// Whether the thread serving the task has put a question in the person's inbox since its latest turn began.
 fn asked_a_person(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<bool> {
-    let Some(thread) = task.serving_thread.as_deref() else { return Ok(false) };
     // A database that never had the inbox tools has no questions.
     let kept: bool = tx.query_row(
         "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('grimoire_tool_items', 'run_snapshots')",
@@ -74,6 +73,21 @@ fn asked_a_person(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<bool
     if !kept {
         return Ok(false);
     }
+    // A task made by delegation names no serving thread: it is the one its assignee was last woken on.
+    let thread: Option<String> = match &task.serving_thread {
+        Some(thread) => Some(thread.clone()),
+        None => tx
+            .query_row(
+                "SELECT r.thread_id FROM wake_dispatches d
+                   JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                   JOIN runs r ON r.id = o.subject_id
+                  WHERE d.task_id = ?1 AND d.agent_id = ?2 ORDER BY r.rowid DESC LIMIT 1",
+                rusqlite::params![task.task_id, task.assignee_agent],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
+    let Some(thread) = thread else { return Ok(false) };
     tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM grimoire_tool_items
           WHERE thread_id = ?1 AND state IN ('queued', 'sent')

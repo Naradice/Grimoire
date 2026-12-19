@@ -399,9 +399,15 @@ async fn tool_report(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
                 failure_reason: None,
             },
         )?;
-        Ok(json!({ "task": task }))
+        Ok(acknowledged(json!({ "task": task })))
     })
     .await
+}
+
+/// What a change answers an agent with: that it holds, and the state now. The rest is what the agent
+/// itself just said, which it would pay to read again in every later request.
+fn acknowledged(answer: Value) -> Value {
+    json!({ "task": { "id": answer["task"]["id"], "status": { "state": answer["task"]["status"]["state"] } } })
 }
 
 #[derive(Deserialize)]
@@ -433,6 +439,7 @@ struct TaskMessage {
 async fn tool_message(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<TaskMessage>) -> Result<Json<Value>, Response> {
     as_agent(state, headers, move |state, caller, _| {
         send_to(state, &caller, req.task_id, &Said { text: req.text, message_id: req.operation_id, intent: req.intent })
+            .map(acknowledged)
     })
     .await
 }

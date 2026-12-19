@@ -373,6 +373,16 @@ async fn start_run(
         None => Ok(()),
     })
     .await;
+    // Before the agent can say anything: the person's answer ends the wait it was asked for.
+    let resume_state = state.clone();
+    let (run, thread, operation, prompt) = (run_id.clone(), thread_id.clone(), req.operation_id.clone(), req.prompt.clone());
+    let resumed = tokio::task::spawn_blocking(move || {
+        crate::a2a_service::resume_answered(&resume_state.runs, &thread, &run, &operation, &prompt, crate::a2a::endpoint::now_ms())
+    })
+    .await;
+    if !matches!(resumed, Ok(Ok(()))) {
+        eprintln!("Could not resume the task this answer is for; it stays waiting for input.");
+    }
     let provider_request = ProviderRunRequest {
         run_id,
         thread_id,
