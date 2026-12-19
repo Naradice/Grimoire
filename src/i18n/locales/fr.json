@@ -250,6 +250,11 @@
         "replayed": "La session précédente n’a pas pu être reprise : ce chat continue dans une nouvelle session, à laquelle les derniers messages sont renvoyés."
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "Une tâche déléguée n’a pas pu démarrer ({id}).",
+          "taskFailed": "Une tâche déléguée a échoué ({id}).",
+          "other": "Une tâche déléguée demande votre attention : {reason} ({id})."
+        },
         "needsApproval": "« {title} » attend votre approbation. Cliquez pour l’ouvrir.",
         "ran": "Grimoire Core a exécuté un tour dans ce fil.",
         "running": "Tâches en arrière-plan en cours : {count}",
@@ -1876,21 +1881,24 @@
       "failed": "Échec de la connexion : {message}",
       "wrongCode": "Ce n'est pas un code de connexion Grimoire. Utilisez celui prévu pour Grimoire dans l'interface web de wordstation."
     },
-    "managedTasks": {
-      "heading": "Gestion des tâches",
-      "enabled": {
-        "name": "Exécuter les tâches déléguées",
-        "desc": "Grimoire Core exécute le travail délégué par un rôle, chaque tâche dans son propre onglet. Les tâches en cours continuent après la désactivation.",
-        "confirm": "Core exécutera des agents de rôle sans que vous lanciez chaque tour. Un agent capable d’exécuter des commandes peut accéder à Core avec vos droits. Activer la gestion des tâches ?"
+    "delegation": {
+      "heading": "Délégation",
+      "mode": {
+        "name": "Exécution du travail délégué",
+        "desc": "Fils : le module exécute chaque fil dans son propre onglet. Tâches gérées : Grimoire Core exécute et suit le travail, aussi dans des onglets, et peut le relancer et le transmettre de lui-même.",
+        "threads": "Fils",
+        "managed": "Tâches gérées",
+        "confirm": "Core exécutera des agents de rôle sans que vous lanciez chaque tour. Un agent capable d’exécuter des commandes peut accéder à Core avec vos droits. Utiliser les tâches gérées ?"
       },
-      "fullAccess": {
-        "name": "Autoriser les tâches sans approbation",
-        "desc": "Permet aux conversations en mode Auto de déléguer. Leurs tâches exécutent des commandes et modifient des fichiers sans vous demander.",
-        "confirm": "Les agents délégués exécuteront des commandes et modifieront des fichiers sans demander, y compris ceux que Core lance pendant que vous ne regardez pas. Rien ne les sépare des identifiants de Core. Autoriser ?"
+      "withoutApprovals": {
+        "name": "Autoriser la délégation sans approbation",
+        "threadsDesc": "Permet aux conversations en mode Auto de démarrer des fils et de leur écrire. Ces fils exécutent des commandes et modifient des fichiers sans vous demander.",
+        "managedDesc": "Permet aux conversations en mode Auto de déléguer. Leurs tâches exécutent des commandes et modifient des fichiers sans vous demander.",
+        "confirm": "Les agents délégués exécuteront des commandes et modifieront des fichiers sans demander, même quand vous ne regardez pas. Autoriser ?"
       },
-      "turnOn": "Activer",
-      "failed": "Core n’a pas modifié la gestion des tâches : {error}",
-      "unavailable": "Grimoire Core ne répond pas, ces réglages ne peuvent donc pas être lus."
+      "confirm": "Confirmer",
+      "failed": "Core n’a pas modifié le réglage : {error}",
+      "unavailable": "Grimoire Core ne répond pas, le mode d’exécution ne peut donc être ni lu ni modifié."
     },
     "wordstationRelay": {
       "name": "Grimoire Core et ce serveur",

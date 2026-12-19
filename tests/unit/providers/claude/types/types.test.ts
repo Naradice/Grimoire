@@ -73,6 +73,7 @@ describe('types.ts', () => {
   describe('GrimoireSettings type', () => {
     it('should be assignable with valid settings', () => {
       const settings: GrimoireSettings = {
+        threadsAllowWithoutApprovals: true,
         userName: '',
         model: 'haiku',
         enableAutoTitleGeneration: true,
@@ -143,6 +144,7 @@ describe('types.ts', () => {
 
     it('should accept custom model strings', () => {
       const settings: GrimoireSettings = {
+        threadsAllowWithoutApprovals: true,
         userName: '',
         model: 'anthropic/custom-model-v1',
         enableAutoTitleGeneration: true,
@@ -212,6 +214,7 @@ describe('types.ts', () => {
 
     it('should accept optional lastClaudeModel and lastCustomModel', () => {
       const settings: GrimoireSettings = {
+        threadsAllowWithoutApprovals: true,
         userName: '',
         model: 'sonnet',
         enableAutoTitleGeneration: true,

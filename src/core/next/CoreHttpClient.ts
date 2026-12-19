@@ -978,6 +978,8 @@ export class CoreHttpClient {
     approvals?: { threadId: string; questionId: string }[];
     /** Threads Core made for delegated tasks that have a run to show; an older Core names none. */
     taskThreads?: CoreTaskThread[];
+    /** What Core has to tell the person itself, such as a task it could not start. */
+    alerts?: { id: string; taskId: string; reason: string }[];
   }> {
     return this.requestJson('GET', '/a2a/notices');
   }

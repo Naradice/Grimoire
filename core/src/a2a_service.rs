@@ -585,6 +585,9 @@ impl AgentRuntime for CoreRuntime {
     }
 }
 
+/// Why a task escalates when it is its agent that needs the person.
+pub(crate) const ASKS_A_PERSON: [&str; 2] = ["auth_required", "input_required"];
+
 pub(crate) struct InboxSink {
     pub(crate) state: Arc<AppState>,
 }
@@ -592,6 +595,11 @@ pub(crate) struct InboxSink {
 impl EscalationSink for InboxSink {
     /// Idempotent by the escalation id: `register_notice` keeps one item per thread and operation.
     fn deliver(&self, item: &EscalationItem) -> Result<(), SinkError> {
+        // The inbox is where an agent asks a person for something. What Core itself has to say, such as
+        // a start that was refused or a task that failed, is shown by the surface instead.
+        if !ASKS_A_PERSON.contains(&item.reason.as_str()) {
+            return Ok(());
+        }
         let (thread, said) = self
             .state
             .runs

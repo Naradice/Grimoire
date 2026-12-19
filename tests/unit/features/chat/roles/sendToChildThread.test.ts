@@ -52,6 +52,7 @@ function setup(children = [childTab('dev', 'T-001')]) {
     isWorkingInBackground: () => false,
   };
   const plugin = {
+    settings: { threadsAllowWithoutApprovals: true },
     app: {
       vault: {
         getFileByPath: (path: string) => ({ path }),

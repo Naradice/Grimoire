@@ -242,6 +242,8 @@ export interface GrimoireSettings {
   requireCommandOrControlEnterToSend: boolean;
   advancedSectionsOpen: AdvancedSectionsOpen;
   usageIndicatorsEnabled: boolean;
+  /** Whether a chat without approvals may start and message threads the plugin runs. */
+  threadsAllowWithoutApprovals: boolean;
   debugLoggingEnabled: boolean;
   /**
    * How long one turn may run before it is stopped, however alive it stays.

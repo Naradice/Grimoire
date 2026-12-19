@@ -146,4 +146,8 @@ Deployed to the everyday version, then changed from what real use showed:
 * A delegation from a chat without approvals was accepted and never started. It is now refused where it is asked for.
 * Tasks of one role shared one thread, so they queued behind each other and had no tab. Each task now has its own
   thread (`chat-conversation-conv-a2a-…`), and the plugin opens a tab for it (`GET /a2a/notices`, `taskThreads`).
-* Managed tasks, and tasks without approvals (off by default), are switched in Settings, Advanced.
+* Settings, Advanced chooses how delegated work runs, threads or managed tasks, and each mode has its own answer to
+  delegation without approvals: threads allow it unless turned off, as they did before; managed tasks refuse it until
+  allowed. Before this, turning managed tasks on also took `start_thread` away from chats without approvals.
+* The inbox receives only what an agent asks a person (`auth_required`, `input_required`). Every other escalation,
+  including a role's `on_failed: person`, is listed in `GET /a2a/notices` as `alerts` and shown as a notice.

@@ -250,6 +250,11 @@
         "replayed": "无法恢复之前的会话，因此此聊天将在新会话中继续，并重新发送最近的消息。"
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "无法启动委派的任务（{id}）。",
+          "taskFailed": "委派的任务失败了（{id}）。",
+          "other": "委派的任务需要处理：{reason}（{id}）"
+        },
         "needsApproval": "“{title}”需要你的批准。点击打开。",
         "ran": "Grimoire Core 在此线程上运行了一轮。",
         "running": "正在运行的后台任务：{count}",
@@ -1876,21 +1881,24 @@
       "failed": "连接失败：{message}",
       "wrongCode": "这不是 Grimoire 连接码。请在 wordstation 网页界面中生成 Grimoire 连接码。"
     },
-    "managedTasks": {
-      "heading": "任务管理",
-      "enabled": {
-        "name": "运行委派的任务",
-        "desc": "由 Grimoire Core 运行角色委派的工作，每个任务使用单独的标签页。关闭后，已在运行的任务会继续。",
-        "confirm": "Core 将在无需你发起每一轮的情况下运行角色代理。能执行命令的代理可以用你的权限访问 Core。要开启任务管理吗？"
+    "delegation": {
+      "heading": "委派",
+      "mode": {
+        "name": "委派工作的运行方式",
+        "desc": "线程：由插件在各自的标签页中运行。任务管理：由 Grimoire Core 运行并跟踪工作，同样显示在标签页中，并可自行重试和交接。",
+        "threads": "线程",
+        "managed": "任务管理",
+        "confirm": "Core 将在无需你发起每一轮的情况下运行角色代理。能执行命令的代理可以用你的权限访问 Core。要使用任务管理吗？"
       },
-      "fullAccess": {
-        "name": "允许无需批准的任务",
-        "desc": "允许权限模式为“自动”的聊天进行委派。这些任务会在不询问你的情况下执行命令和编辑文件。",
-        "confirm": "被委派的代理将在不询问的情况下执行命令和编辑文件，包括你未查看时由 Core 启动的代理。它们与 Core 自身凭据之间没有任何防护。要允许吗？"
+      "withoutApprovals": {
+        "name": "允许无需批准的委派",
+        "threadsDesc": "允许权限模式为“自动”的聊天启动线程并向其发送消息。这些线程会在不询问你的情况下执行命令和编辑文件。",
+        "managedDesc": "允许权限模式为“自动”的聊天进行委派。这些任务会在不询问你的情况下执行命令和编辑文件。",
+        "confirm": "被委派的代理将在不询问的情况下执行命令和编辑文件，包括你未查看时。要允许吗？"
       },
-      "turnOn": "开启",
-      "failed": "Core 未能更改任务管理设置：{error}",
-      "unavailable": "Grimoire Core 没有响应，无法读取这些设置。"
+      "confirm": "确认",
+      "failed": "Core 未能更改设置：{error}",
+      "unavailable": "Grimoire Core 没有响应，无法读取或更改运行方式。"
     },
     "wordstationRelay": {
       "name": "Grimoire Core 与此服务器",

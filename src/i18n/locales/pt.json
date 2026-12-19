@@ -250,6 +250,11 @@
         "replayed": "Não foi possível retomar a sessão anterior, então este chat continua em uma nova, com as mensagens recentes reenviadas a ela."
       },
       "coreTasks": {
+        "alert": {
+          "dispatchRejected": "Não foi possível iniciar uma tarefa delegada ({id}).",
+          "taskFailed": "Uma tarefa delegada falhou ({id}).",
+          "other": "Uma tarefa delegada precisa de atenção: {reason} ({id})."
+        },
         "needsApproval": "“{title}” precisa da sua aprovação. Clique para abrir.",
         "ran": "O Grimoire Core executou um turno nesta conversa.",
         "running": "Tarefas em segundo plano em execução: {count}",
@@ -1876,21 +1881,24 @@
       "failed": "Não foi possível conectar: {message}",
       "wrongCode": "Esse não é um código de conexão do Grimoire. Use o código do Grimoire na interface web do wordstation."
     },
-    "managedTasks": {
-      "heading": "Gerenciamento de tarefas",
-      "enabled": {
-        "name": "Executar tarefas delegadas",
-        "desc": "O Grimoire Core executa o trabalho delegado por um papel, cada tarefa em sua própria aba. Tarefas em andamento continuam após desativar.",
-        "confirm": "O Core executará agentes de papel sem que você inicie cada turno. Um agente que executa comandos pode acessar o Core com a sua autoridade. Ativar o gerenciamento de tarefas?"
+    "delegation": {
+      "heading": "Delegação",
+      "mode": {
+        "name": "Como o trabalho delegado é executado",
+        "desc": "Threads: o plugin executa cada thread em sua própria aba. Tarefas gerenciadas: o Grimoire Core executa e acompanha o trabalho, também em abas, e pode repeti-lo e repassá-lo sozinho.",
+        "threads": "Threads do plugin",
+        "managed": "Tarefas gerenciadas",
+        "confirm": "O Core executará agentes de papel sem que você inicie cada turno. Um agente que executa comandos pode acessar o Core com a sua autoridade. Usar tarefas gerenciadas?"
       },
-      "fullAccess": {
-        "name": "Permitir tarefas sem aprovações",
-        "desc": "Permite que conversas no modo Auto deleguem. As tarefas delas executam comandos e editam arquivos sem perguntar.",
-        "confirm": "Agentes delegados executarão comandos e editarão arquivos sem perguntar, inclusive os que o Core iniciar enquanto você não está olhando. Nada os separa das credenciais do Core. Permitir?"
+      "withoutApprovals": {
+        "name": "Permitir delegação sem aprovações",
+        "threadsDesc": "Permite que conversas no modo Auto iniciem threads e enviem mensagens a elas. Essas threads executam comandos e editam arquivos sem perguntar.",
+        "managedDesc": "Permite que conversas no modo Auto deleguem. As tarefas delas executam comandos e editam arquivos sem perguntar.",
+        "confirm": "Agentes delegados executarão comandos e editarão arquivos sem perguntar, inclusive quando você não estiver olhando. Permitir?"
       },
-      "turnOn": "Ativar",
-      "failed": "O Core não alterou o gerenciamento de tarefas: {error}",
-      "unavailable": "O Grimoire Core não está respondendo, então essas configurações não podem ser lidas."
+      "confirm": "Confirmar",
+      "failed": "O Core não alterou a configuração: {error}",
+      "unavailable": "O Grimoire Core não está respondendo, então não é possível ler nem alterar o modo de execução."
     },
     "wordstationRelay": {
       "name": "Grimoire Core e este servidor",

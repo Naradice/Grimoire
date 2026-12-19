@@ -62,8 +62,8 @@ import { buildNavMappingText, parseNavMappings } from './keyboardNavigation';
 import { renderProjectWorkspaceSettings } from './ProjectWorkspaceSettings';
 import { renderAdvancedSection } from './ui/AdvancedSection';
 import { renderCoreSettings } from './ui/CoreSettingsSection';
+import { renderDelegationSettings } from './ui/DelegationSettings';
 import { renderEnvironmentSettingsSection } from './ui/EnvironmentSettingsSection';
-import { renderManagedTaskSettings } from './ui/ManagedTaskSettings';
 
 type SettingsTabId = 'general' | 'providers' | 'workspace' | 'about';
 type WorkspaceSection = 'skills' | 'agents' | 'mcp' | 'environment' | 'commands';
@@ -2579,9 +2579,14 @@ export class GrimoireSettingTab extends PluginSettingTab {
     addHotkeySettingRow(hotkeyGrid, this.app, 'grimoire:new-tab', 'settings.newTabHotkey');
     addHotkeySettingRow(hotkeyGrid, this.app, 'grimoire:close-current-tab', 'settings.closeTabHotkey');
 
-    if (this.plugin.hasCore?.()) {
-      renderManagedTaskSettings(this.app, advancedContainer, () => this.plugin.connectCore());
-    }
+    renderDelegationSettings(this.app, advancedContainer, {
+      threadsAllowed: () => this.plugin.settings.threadsAllowWithoutApprovals !== false,
+      allowThreads: async value => {
+        this.plugin.settings.threadsAllowWithoutApprovals = value;
+        await this.plugin.saveSettings();
+      },
+      ...(this.plugin.hasCore?.() ? { connectCore: () => this.plugin.connectCore() } : {}),
+    });
 
     // --- Diagnostics (advanced) ---
 

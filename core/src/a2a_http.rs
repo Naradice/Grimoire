@@ -890,7 +890,25 @@ async fn all_notices(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
         "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())?,
         "approvals": waiting_approvals(&state)?,
         "taskThreads": task_threads(&state, inbox_tools::now())?,
+        "alerts": alerts(&state, inbox_tools::now())?,
     })))).await
+}
+
+/// What Core has to tell the person itself, of the last hour: escalations no agent asked for.
+fn alerts(state: &AppState, now: i64) -> Result<Vec<Value>, A2aError> {
+    let asks = a2a_service::ASKS_A_PERSON;
+    Ok(state.runs.with_transaction(|tx| {
+        let found = tx
+            .prepare(
+                "SELECT escalation_id, task_id, reason FROM escalations
+                  WHERE status = 'delivered' AND finished_ms >= ?1 AND reason NOT IN (?2, ?3)",
+            )?
+            .query_map(rusqlite::params![now - 60 * 60 * 1000, asks[0], asks[1]], |row| {
+                Ok(json!({ "id": row.get::<_, String>(0)?, "taskId": row.get::<_, String>(1)?, "reason": row.get::<_, String>(2)? }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+    })?)
 }
 
 /// How long a finished run is still listed, so that one shorter than a surface's look is shown too.

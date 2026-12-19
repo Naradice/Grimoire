@@ -6,7 +6,7 @@ import { getTabTitle } from '../tabs/Tab';
 import type { TabData } from '../tabs/types';
 import { conversationOf, findChildThread } from './findChildThread';
 import { GRIMOIRE_NOTICE_PREFIX } from './grimoireNotice';
-import { admitChildTurn } from './spawnChildThread';
+import { admitChildTurn, threadWithoutApprovalsRefusal } from './spawnChildThread';
 import { startCoreChildTurn } from './startCoreChild';
 
 /**
@@ -87,6 +87,8 @@ export async function sendToChildThread(
       if (isWorking()) return working;
       const followUp = `${GRIMOIRE_NOTICE_PREFIX}A follow-up from the thread that started you (an agent, not the person):\n\n${message}`;
       const core = await plugin.coreThreadMode?.(parent.providerId, tab.providerId);
+      const refused = core?.enabled ? null : threadWithoutApprovalsRefusal(plugin, tab.providerId);
+      if (refused) return refused;
       if (core?.enabled) {
         const conversation = plugin.getConversationSync(childConversationId);
         const started = await startCoreChildTurn(plugin, tab, {
