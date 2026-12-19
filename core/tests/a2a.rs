@@ -1367,6 +1367,14 @@ fn only_the_operator_sets_the_ceiling_of_a_tree() {
     assert_eq!(operator(&style.core, "GET", "/a2a/settings/root-budget", Value::Null)["ceiling"], 500);
 }
 
+#[test]
+fn a_long_role_note_is_taken() {
+    let style = Style::new("longrole", &[]);
+    // A real manager's note was 16,646 bytes: longer than what a message may be.
+    let text = "役割".repeat(20_000);
+    operator(&style.core, "PUT", "/a2a/roles/role-long/instructions", json!({ "text": text }));
+}
+
 // ---- Phase 3 review, P3-04: an older part of the install is found out ---------------------------
 
 /// Where Node is, for the tests that stand in for the tool server.

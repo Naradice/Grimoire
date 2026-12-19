@@ -61,9 +61,29 @@ export async function registerManagedThread(
   client: CoreManagedClient,
   vault: Vault,
   thread: ManagedRoleThread,
+  onFailure?: (error: unknown) => void,
 ): Promise<string | null> {
   const settings = await client.getA2aSettings();
   if (!settings.enabled && !settings.shadow) return null;
+  try {
+    return await publish(client, vault, thread, settings);
+  } catch (error) {
+    onFailure?.(error);
+    // Said to the thread: without this it only finds its task tools missing, and nobody learns why.
+    const reason = error instanceof Error ? error.message : String(error);
+    return settings.enabled
+      ? '\n\nManaged tasks are on, but Grimoire Core did not register this thread '
+        + `(${reason}), so it has no delegate_task or other task tools. Tell the person this, with the reason.`
+      : null;
+  }
+}
+
+async function publish(
+  client: CoreManagedClient,
+  vault: Vault,
+  thread: ManagedRoleThread,
+  settings: { readonly enabled: boolean; readonly shadow: boolean },
+): Promise<string | null> {
   const read = async (path: string): Promise<string | null> => {
     const file = vault.getFileByPath(path);
     return file ? vault.cachedRead(file) : null;
