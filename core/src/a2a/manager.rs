@@ -345,12 +345,8 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
             .query_row("SELECT requester_agent FROM tasks WHERE task_id = ?1", [&root], |r| r.get(0))
             .optional()?
             .flatten();
-        let mut budget = None;
-        for agent in [new.requester_agent.as_deref(), owner.as_deref()] {
-            let limit = super::resolver::recovery_limits_for(tx, agent)?.root_budget;
-            budget = [budget, limit].into_iter().flatten().min();
-        }
-        if budget.is_some_and(|budget| tree_used(tx, &root).map_or(true, |used| used + 1 > budget)) {
+        let budget = root_budget(tx, &[new.requester_agent.as_deref(), owner.as_deref()])?;
+        if tree_used(tx, &root)? + 1 > budget {
             return Err(A2aError::Invalid("root_budget"));
         }
     }
@@ -685,7 +681,14 @@ pub(crate) fn cancel_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str
     let row = read_task(tx, task_id)?;
     match row.state {
         TaskState::Canceled => Ok(row),
-        state if state.is_terminal() => Err(A2aError::NotCancelable),
+        // A stage that is done, of work that is not: what is cancelled is the rest of it.
+        state if state.is_terminal() => {
+            if super::chains::outcome(tx, task_id)?.is_some() {
+                return Err(A2aError::NotCancelable);
+            }
+            super::chains::cancel(tx, ctx, task_id, source, None, "cancel")?;
+            read_task(tx, task_id)
+        }
         _ => {
             apply_status(
                 tx,
@@ -799,7 +802,8 @@ pub(crate) struct RecoveryLimits {
 
 impl Default for RecoveryLimits {
     fn default() -> Self {
-        Self { max_consecutive: 2, max_total: 6, root_budget: Some(20), backoff_ms: vec![30_000, 300_000] }
+        // `root_budget` here only tightens: the ceiling and the roles' limits are read with the tree.
+        Self { max_consecutive: 2, max_total: 6, root_budget: None, backoff_ms: vec![30_000, 300_000] }
     }
 }
 
@@ -818,14 +822,20 @@ pub(crate) fn charge_recovery(
     task: &TaskRow,
     limits: &RecoveryLimits,
 ) -> Result<Option<&'static str>> {
+    let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;
+    let owner: Option<String> = tx
+        .query_row("SELECT requester_agent FROM tasks WHERE task_id = ?1", [&task.root_task_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let parties = [owner.as_deref(), task.requester_agent.as_deref(), task.assignee_agent.as_deref()];
+    let mut budget = root_budget(tx, &parties)?;
+    budget = limits.root_budget.map_or(budget, |limit| budget.min(limit));
     let reason = if task.deadline_at_ms.is_some_and(|deadline| ctx.now >= deadline) {
         Some("deadline")
-    } else if task.recovery_total + 1 > limits.max_total {
+    } else if task.recovery_total + 1 > limits.max_total.min(role.max_total) {
         Some("recovery_budget")
-    } else if let Some(budget) = limits.root_budget {
-        (tree_used(tx, &task.root_task_id)? + 1 > budget).then_some("root_budget")
     } else {
-        None
+        (tree_used(tx, &task.root_task_id)? + 1 > budget).then_some("root_budget")
     };
     if let Some(reason) = reason {
         fail_for(tx, ctx, task, reason)?;
@@ -833,6 +843,17 @@ pub(crate) fn charge_recovery(
     }
     tx.execute("UPDATE tasks SET recovery_total = recovery_total + 1 WHERE task_id = ?1", [&task.task_id])?;
     Ok(None)
+}
+
+/// The budget of a tree these agents take part in: the operator's ceiling, lowered by any of their roles.
+fn root_budget(tx: &Transaction<'_>, agents: &[Option<&str>]) -> rusqlite::Result<i64> {
+    let mut budget = super::resolver::root_budget_ceiling(tx)?;
+    for agent in agents.iter().flatten() {
+        if let Some(limit) = super::resolver::recovery_limits_for(tx, Some(agent))?.root_budget {
+            budget = budget.min(limit);
+        }
+    }
+    Ok(budget)
 }
 
 /// Tasks made below a root and recoveries spent anywhere in its tree.
@@ -912,7 +933,8 @@ pub(crate) fn turn_ended(
     if waits::has_active(tx, task_id)? {
         return Ok(Recovery::NotNeeded);
     }
-    if task.stall_consecutive + 1 > limits.max_consecutive {
+    let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;
+    if task.stall_consecutive + 1 > limits.max_consecutive.min(role.max_consecutive) {
         fail_for(tx, ctx, &task, "stalled")?;
         return Ok(Recovery::Failed("stalled"));
     }
@@ -997,6 +1019,10 @@ pub(crate) fn get_task(
 }
 
 fn to_task(tx: &Transaction<'_>, row: &TaskRow, history_length: Option<i64>, include_artifacts: bool) -> rusqlite::Result<Task> {
+    // Only where the work goes, or should have gone, beyond this task.
+    let chain = super::chains::outcome(tx, &row.task_id)?
+        .filter(|found| found.tail != row.task_id || found.reason.as_deref().is_some_and(|why| why.starts_with("routing:")))
+        .map(|found| json!({ "state": found.state.as_str(), "lastTaskId": found.tail, "reason": found.reason }));
     Ok(Task {
         id: row.task_id.clone(),
         context_id: row.context_id.clone(),
@@ -1020,6 +1046,7 @@ fn to_task(tx: &Transaction<'_>, row: &TaskRow, history_length: Option<i64>, inc
             "grimoire.workflowId": row.workflow_id,
             "grimoire.failureReason": row.failure_reason,
             "grimoire.held": row.hold_reason,
+            "grimoire.chain": chain,
         }),
     })
 }

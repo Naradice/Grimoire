@@ -60,6 +60,8 @@ pub(crate) fn tick(runs: &Runs, services: &Services<'_>, now: i64, limits: &Reco
                 other += 1;
             }
         }
+        // Also what recovery or a fence ended above, and what a stopped process left.
+        super::chains::settle_failed_into(tx, now, &mut feed)?;
         Ok::<_, rusqlite::Error>(((done, other), feed))
     })?;
     report.actions_done = done;

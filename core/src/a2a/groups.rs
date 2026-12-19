@@ -9,8 +9,9 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 
+use super::chains;
 use super::ids::stable_id;
-use super::manager::{self, A2aError, ApplyStatus, Ctx, EventRow, TaskRow};
+use super::manager::{self, A2aError, Ctx, EventRow, TaskRow};
 use super::model::TaskState;
 use super::outbox::{self, ActionKind, ActionPurpose, NewAction};
 use crate::events::DurableEvent;
@@ -64,7 +65,14 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             depends_on TEXT NOT NULL,
             PRIMARY KEY (task_id, depends_on)
         );
-        CREATE INDEX IF NOT EXISTS task_dependents ON task_dependencies (depends_on);",
+        CREATE INDEX IF NOT EXISTS task_dependents ON task_dependencies (depends_on);
+        CREATE TABLE IF NOT EXISTS task_chains (
+            head_task_id TEXT PRIMARY KEY NOT NULL,
+            tail_task_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            reason TEXT,
+            decided_ms INTEGER NOT NULL
+        );",
     )
 }
 
@@ -113,11 +121,13 @@ pub(crate) fn add(tx: &Transaction<'_>, group: &str, task: &str) -> rusqlite::Re
 
 /// Whether the word that `task` completed waits for its group, or for its owner to look.
 pub(crate) fn holds_completion(tx: &Transaction<'_>, task: &TaskRow, role_default: Option<&str>) -> rusqlite::Result<bool> {
+    // The group's member is the work the stage belongs to.
+    let head = chains::head(tx, &task.task_id)?;
     let group: Option<(String, String)> = tx
         .query_row(
             "SELECT g.sync, g.state FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
               WHERE m.task_id = ?1",
-            [&task.task_id],
+            [&head],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -133,14 +143,24 @@ pub(crate) fn holds_completion(tx: &Transaction<'_>, task: &TaskRow, role_defaul
     // The last piece of a task still being worked on is told all the same: nothing else would
     // bring its assignee back to finish it.
     let Some(parent) = task.parent_task_id.as_deref() else { return Ok(true) };
-    let last: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')
-            AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent_task_id = ?1 AND task_id != ?2 AND state NOT IN
-                ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
-        [parent, &task.task_id],
+    let working: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')",
+        [parent],
         |r| r.get(0),
     )?;
-    Ok(!last)
+    if !working {
+        return Ok(true);
+    }
+    let others: Vec<String> = tx
+        .prepare("SELECT task_id FROM tasks WHERE parent_task_id = ?1 AND routed_from_task_id IS NULL")?
+        .query_map([parent], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for other in others {
+        if other != head && chains::outcome(tx, &other)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Makes a sealed group's one wake when what it waits for has happened.
@@ -151,17 +171,20 @@ fn evaluate(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, group: &str, cause: &str) -
         })
         .optional()?;
     let Some((owner, sync)) = found else { return Ok(()) };
-    let (open, completed): (i64, Option<String>) = tx.query_row(
-        // A stage whose successor is still to be made has not ended the work.
-        "SELECT COUNT(*) FILTER (WHERE t.going OR t.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED',
-                    'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')),
-                MAX(CASE WHEN t.state = 'TASK_STATE_COMPLETED' AND NOT t.going THEN t.task_id END)
-           FROM (SELECT t.task_id, t.state, EXISTS (SELECT 1 FROM scheduler_actions a WHERE a.task_id = t.task_id
-                          AND a.kind = 'CreateRoutedTask' AND a.status IN ('pending', 'executing')) AS going
-                   FROM task_group_members m JOIN tasks t ON t.task_id = m.task_id WHERE m.group_id = ?1) t",
-        [group],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let members: Vec<String> = tx
+        .prepare("SELECT task_id FROM task_group_members WHERE group_id = ?1 ORDER BY rowid")?
+        .query_map([group], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // A member is the whole chain that began with it.
+    let mut open = 0;
+    let mut completed = None;
+    for member in members {
+        match chains::outcome(tx, &member)? {
+            None => open += 1,
+            Some(found) if found.state == TaskState::Completed => completed = Some(found.tail),
+            Some(_) => {}
+        }
+    }
     let met = match Sync::parse(&sync) {
         Some(Sync::All) => open == 0,
         Some(Sync::Any) => completed.is_some() || open == 0,
@@ -206,21 +229,23 @@ pub(crate) fn depend(
         if found.requester_agent.as_deref() != Some(requester) {
             return Err(A2aError::Denied);
         }
-        if found.state.is_terminal() && found.state != TaskState::Completed {
-            return Err(A2aError::Invalid("dependency_ended"));
+        match chains::outcome(tx, &found.task_id)? {
+            Some(ended) if ended.state != TaskState::Completed => return Err(A2aError::Invalid("dependency_ended")),
+            Some(_) => {}
+            None => held = true,
         }
-        held |= found.state != TaskState::Completed;
         tx.execute("INSERT OR IGNORE INTO task_dependencies (task_id, depends_on) VALUES (?1, ?2)", [task, other])?;
     }
     Ok(held)
 }
 
-/// Whether `task` is an ancestor of `of`, or `of` itself: waiting on it from below would never end.
+/// Whether `task`'s work contains `of`, or is it: waiting on it from below would never end.
 pub(crate) fn above(tx: &Transaction<'_>, task: &str, of: Option<&str>) -> Result<bool, A2aError> {
+    let task = chains::head(tx, task)?;
     let mut next = of.map(str::to_owned);
     for _ in 0..32 {
         let Some(id) = next else { break };
-        if id == task {
+        if chains::head(tx, &id)? == task {
             return Ok(true);
         }
         next = manager::read_task(tx, &id)?.parent_task_id;
@@ -233,69 +258,56 @@ pub(crate) fn on_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &EventRow
     if event.kind != "status_update" {
         return Ok(());
     }
-    let task = manager::read_task(tx, &event.task_id)?;
-    if !task.state.is_terminal() {
+    if !manager::read_task(tx, &event.task_id)?.state.is_terminal() {
         return Ok(());
     }
-    let dependents: Vec<String> = tx
-        .prepare("SELECT task_id FROM task_dependencies WHERE depends_on = ?1 ORDER BY task_id")?
-        .query_map([&task.task_id], |r| r.get(0))?
+    chains::on_stage_end(tx, ctx, &event.task_id, &event.event_id)
+}
+
+/// Releases `dependent` where everything it waits for has completed.
+pub(crate) fn release_if_ready(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, dependent: &str, cause: &str,
+) -> Result<(), A2aError> {
+    let needed: Vec<String> = tx
+        .prepare("SELECT depends_on FROM task_dependencies WHERE task_id = ?1")?
+        .query_map([dependent], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for dependent in dependents {
-        if task.state != TaskState::Completed {
-            cancel(tx, ctx, &dependent, "dependency", &event.event_id)?;
-            continue;
-        }
-        let waiting: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks t ON t.task_id = d.depends_on
-              WHERE d.task_id = ?1 AND t.state != 'TASK_STATE_COMPLETED')",
-            [&dependent],
-            |r| r.get(0),
-        )?;
-        if !waiting {
-            let mut release = NewAction::new(ActionKind::StartHeldTask, ActionPurpose::Dependency, &dependent);
-            release.trigger_event_id = event.event_id.clone();
-            outbox::enqueue(tx, ctx.now, &release)?;
+    for other in needed {
+        if chains::outcome(tx, &other)?.is_none_or(|found| found.state != TaskState::Completed) {
+            return Ok(());
         }
     }
+    let mut release = NewAction::new(ActionKind::StartHeldTask, ActionPurpose::Dependency, dependent);
+    release.trigger_event_id = cause.to_owned();
+    // An action is identified by its cause and target: one end may release several tasks.
+    release.target = json!({ "task": dependent });
+    outbox::enqueue(tx, ctx.now, &release)?;
+    Ok(())
+}
+
+/// A member's chain ended: the group fails fast if it asks to, and may now be met.
+pub(crate) fn chain_ended(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, found: &chains::Outcome, cause: &str,
+) -> Result<(), A2aError> {
     let group: Option<(String, bool)> = tx
         .query_row(
             "SELECT g.group_id, g.fail_fast FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
               WHERE m.task_id = ?1",
-            [&task.task_id],
+            [&found.head],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let Some((group, fail_fast)) = group else { return Ok(()) };
-    if fail_fast && matches!(task.state, TaskState::Failed | TaskState::Rejected) {
+    if fail_fast && matches!(found.state, TaskState::Failed | TaskState::Rejected) {
         let others: Vec<String> = tx
             .prepare("SELECT task_id FROM task_group_members WHERE group_id = ?1 AND task_id != ?2 ORDER BY task_id")?
-            .query_map([&group, &task.task_id], |r| r.get(0))?
+            .query_map([&group, &found.head], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for other in others {
-            cancel(tx, ctx, &other, "group", &event.event_id)?;
+            chains::cancel(tx, ctx, &other, "group", Some("group"), cause)?;
         }
     }
-    evaluate(tx, ctx, &group, &event.event_id)
-}
-
-fn cancel(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, why: &'static str, cause: &str) -> Result<(), A2aError> {
-    if manager::read_task(tx, task)?.state.is_terminal() {
-        return Ok(());
-    }
-    manager::apply_status(
-        tx,
-        ctx,
-        ApplyStatus {
-            task_id: task,
-            to: TaskState::Canceled,
-            message: None,
-            source: why,
-            event_id: Some(stable_id("evt", &[task, why, cause])),
-            failure_reason: Some(why),
-        },
-    )
-    .map(drop)
+    evaluate(tx, ctx, &group, cause)
 }
 
 pub(crate) fn has_work(tx: &Transaction<'_>) -> rusqlite::Result<bool> {

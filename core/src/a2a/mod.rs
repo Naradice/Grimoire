@@ -9,6 +9,7 @@
 //! through the `dispatch::AgentRuntime` and `escalation::EscalationSink` boundaries.
 
 pub(crate) mod authz;
+pub(crate) mod chains;
 pub(crate) mod decider;
 pub(crate) mod dispatch;
 pub(crate) mod endpoint;
@@ -30,6 +31,8 @@ pub(crate) mod waits;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_chains;
 #[cfg(test)]
 mod tests_groups;
 #[cfg(test)]

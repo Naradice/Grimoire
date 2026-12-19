@@ -50,6 +50,8 @@ calls the fake worker saw, which is where wake counts and resumed sessions are r
 | `waiting-and-stop` | A waiting task offers Cancel and closes its question; a chat opened again offers Stop |
 | `task-permission`, then `.check` | The question carries the agent's words; answered, the task completes, the requester is told once |
 | `styles` | Hierarchical, waterfall, agile, peer to peer and mixed, set up by role notes: the manager is woken once in each. The worker plays `play.json` |
+| `human-wait`, restart Core, then `.check` | Needs the wordstation of step 3 and the vault connected to it. Two reminders per question, one escalation; the unanswered task fails and its question is withdrawn, an answer before expiry is delivered once, a cancelled task's question is withdrawn |
+| `styles` with `window.evalStyles = ['broken']` | A next stage that cannot be made, inside a group: the manager hears of the failure and of the group, once each |
 
 The role `PM` allows two working children and six starts before a person writes again; a scenario that exceeds
 that shows the refusal.

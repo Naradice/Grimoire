@@ -193,6 +193,29 @@ pub(crate) fn can_message(
     }))
 }
 
+/// What a tree may use (tasks made and recoveries spent) where the operator has set nothing.
+pub(crate) const DEFAULT_ROOT_BUDGET: i64 = 20;
+/// The largest ceiling an operator can set: a tree is always finite.
+pub(crate) const MAX_ROOT_BUDGET: i64 = 10_000;
+pub(crate) const ROOT_BUDGET_SETTING: &str = "a2a_root_budget_ceiling";
+
+/// The operator's ceiling on every tree. Only Core's own API writes it, never a role or an agent.
+pub(crate) fn root_budget_ceiling(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
+    // A database that never had the settings table has nothing set.
+    let kept: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'grimoire_tool_settings')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !kept {
+        return Ok(DEFAULT_ROOT_BUDGET);
+    }
+    let set: Option<String> = tx
+        .query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [ROOT_BUDGET_SETTING], |r| r.get(0))
+        .optional()?;
+    Ok(set.and_then(|value| value.parse().ok()).map_or(DEFAULT_ROOT_BUDGET, |n: i64| n.clamp(1, MAX_ROOT_BUDGET)))
+}
+
 /// The recovery limits that bind a task's assignee: the defaults, lowered (never raised) by the
 /// role's `max_stall_resumes`, `max_recovery_total` and `root_budget`. These three are the only
 /// `execution` limits a role may state in this build (`policy::unsupported`).
@@ -209,7 +232,8 @@ pub(crate) fn recovery_limits_for(
         limits.max_total = limits.max_total.min(n);
     }
     if let Some(n) = policy.limit("root_budget") {
-        limits.root_budget = Some(limits.root_budget.map_or(n, |current| current.min(n)));
+        // The role's own, to be held under the operator's ceiling.
+        limits.root_budget = Some(n);
     }
     Ok(limits)
 }

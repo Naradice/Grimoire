@@ -55,6 +55,10 @@ impl Fixture {
     }
 
     fn start_with_inbox(&self, inbox: Option<SocketAddr>) -> Core {
+        self.start_with(inbox, None)
+    }
+
+    fn start_with(&self, inbox: Option<SocketAddr>, tool_server: Option<(&PathBuf, &PathBuf)>) -> Core {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -74,6 +78,15 @@ impl Fixture {
             command
                 .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{inbox}"))
                 .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", token);
+        }
+        for name in ["GRIMOIRE_CORE_TOOLS_NODE", "GRIMOIRE_CORE_TOOLS_SCRIPT", "GRIMOIRE_CORE_TOOLS_CONNECTION_FILE"] {
+            command.env_remove(name);
+        }
+        if let Some((node, script)) = tool_server {
+            command
+                .env("GRIMOIRE_CORE_TOOLS_NODE", node)
+                .env("GRIMOIRE_CORE_TOOLS_SCRIPT", script)
+                .env("GRIMOIRE_CORE_TOOLS_CONNECTION_FILE", self.root.join("core-connection.json"));
         }
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
@@ -1339,4 +1352,63 @@ fn a_task_left_open_after_its_pieces_ended_is_told_and_then_resumed() {
     style.turns("dev-a", 2);
     // That turn ended without the developer finishing its own task.
     wait_for("the task to be resumed", || resumes(&root) == 1);
+}
+
+#[test]
+fn only_the_operator_sets_the_ceiling_of_a_tree() {
+    let style = Style::new("ceiling", &[]);
+    let pm = thread(&style.core, "pm-a");
+    let body = json!({ "ceiling": 500 });
+    let key = style.fixture.key_of(&pm);
+    let (status, _) = http(style.core.address, "PUT", "/a2a/settings/root-budget", &key, Some(body.clone()));
+    assert_eq!(status, 401, "an agent's key does not open it");
+    assert_eq!(operator(&style.core, "GET", "/a2a/settings/root-budget", Value::Null)["ceiling"], 20);
+    operator(&style.core, "PUT", "/a2a/settings/root-budget", body);
+    assert_eq!(operator(&style.core, "GET", "/a2a/settings/root-budget", Value::Null)["ceiling"], 500);
+}
+
+// ---- Phase 3 review, P3-04: an older part of the install is found out ---------------------------
+
+/// Where Node is, for the tests that stand in for the tool server.
+fn node() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|path| path.is_file())
+}
+
+#[test]
+fn core_says_whether_its_tool_server_offers_every_task_tool() {
+    let Some(node) = node() else { return };
+    let fixture = Fixture::new("toolserver");
+    let script = fixture.root.join("tools.cjs");
+    // As the tool server from before it could say what it offers: it exits without a word.
+    fs::write(&script, "process.exit(2);").unwrap();
+    let core = fixture.start_with(None, Some((&node, &script)));
+    let said = operator(&core, "GET", "/version", Value::Null);
+    assert_eq!(said["capabilities"], json!(["tasks.v3"]));
+    assert_eq!(said["toolServer"]["state"], "outdated");
+    assert!(said["toolServer"]["missing"].as_array().unwrap().contains(&json!("delegate_tasks")), "{said}");
+
+    // Replaced under the running Core, as a deploy does.
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(&script, "process.stdout.write(JSON.stringify({ tools: ['delegate_task', 'delegate_tasks', \
+        'seal_group', 'report_task', 'get_task', 'list_tasks', 'message_task', 'cancel_task'] }));").unwrap();
+    assert_eq!(operator(&core, "GET", "/version", Value::Null)["toolServer"], json!({ "state": "ok", "missing": [] }));
+
+    let bare = Fixture::new("notoolserver");
+    let core = bare.start();
+    assert_eq!(operator(&core, "GET", "/version", Value::Null)["toolServer"]["state"], "none");
+}
+
+#[test]
+fn an_older_plugin_is_said_in_the_answer_to_a_delegation() {
+    let style = Style::new("oldplugin", &[]);
+    let pm = thread(&style.core, "pm-a");
+    let give = |text: &str| style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": text }));
+    assert!(give("one").get("warning").is_none(), "nothing has published a note");
+    // A note published without saying who publishes is an older plugin's.
+    operator(&style.core, "PUT", "/a2a/roles/pm/policy", json!({
+        "document": { "delegation": { "allowed_roles": ["developer"] } }, "sourceHash": "h2", "sourcePath": "Roles/PM.md",
+    }));
+    let warned = give("two");
+    assert!(warned["warning"].as_str().is_some_and(|text| text.contains("older than Core")), "{warned}");
 }

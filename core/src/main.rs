@@ -80,12 +80,17 @@ struct AppState {
 
 /// Raised when a change to the HTTP API would break the plugin that speaks it.
 const API_VERSION: u32 = 1;
+/// Collaboration between agents' tasks: groups, dependencies, routing and budgets (Phase 3).
+const CAPABILITIES: &[&str] = &["tasks.v3"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Version {
     api_version: u32,
     version: &'static str,
+    /// What this Core can do beyond what `api_version` promises; a plugin looks for what it needs.
+    capabilities: &'static [&'static str],
+    tool_server: inbox_tools::ToolServer,
 }
 
 #[derive(Serialize)]
@@ -215,8 +220,17 @@ async fn serve() -> Result<(), &'static str> {
         )
         .route(
             "/version",
-            get(|| async {
-                Json(Version { api_version: API_VERSION, version: env!("CARGO_PKG_VERSION") })
+            get(|State(state): State<Arc<AppState>>| async move {
+                let tool_server = tokio::task::spawn_blocking(move || state.inbox_tools.tool_server()).await;
+                tool_server.map(|tool_server| {
+                    Json(Version {
+                        api_version: API_VERSION,
+                        version: env!("CARGO_PKG_VERSION"),
+                        capabilities: CAPABILITIES,
+                        tool_server,
+                    })
+                })
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
             }),
         )
         .route("/fixtures/thread-run", post(create_thread_run))

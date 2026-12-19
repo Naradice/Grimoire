@@ -1921,7 +1921,12 @@
       "confirmStop": "¿Detener Grimoire Core? Se detendrán todos los agentes que esté ejecutando.",
       "logEmpty": "El registro está vacío.",
       "incompatibleNotice": "Grimoire Core ejecuta una versión distinta de la que espera este plugin. Reinícialo desde los ajustes.",
-      "startFailedNotice": "Grimoire Core no se inició: {reason}"
+      "startFailedNotice": "Grimoire Core no se inició: {reason}",
+      "problem": {
+        "coreOutdated": "Core es más antiguo que este plugin: la colaboración entre tareas no está disponible. Vuelve a compilar Core (cargo build --release) y reinícialo.",
+        "toolServerOutdated": "El servidor de herramientas de Core es más antiguo que Core: a los agentes les faltan herramientas de tareas. Ejecuta npm run build:core-tools.",
+        "toolServerMissing": "Core no tiene servidor de herramientas, así que los agentes no tienen herramientas de tareas. Ejecuta npm run build:core-tools y reinicia Core."
+      }
     }
   },
   "plugin": {

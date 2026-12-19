@@ -78,6 +78,20 @@
       ],
       tasks: 3,
     },
+    // The developer's role hands on to itself, which would repeat a stage: no next stage can be made.
+    broken: {
+      roles: dir => ({
+        PM: note(spawns(dir, 'Developer', 'Designer'), 'You manage.'),
+        Developer: note(`handoff_to: ${dir}/Developer.md`, 'You build.'),
+        Designer: note('', 'You draw.'),
+      }),
+      rules: [
+        { has: ['[[start]]'], calls: [group('release', ['Developer', '[[build]]'], ['Designer', '[[draw]]'])] },
+        { has: ['[[build]]'], lacks: ['You asked:'], calls: done('BUILT') },
+        { has: ['[[draw]]'], lacks: ['You asked:'], calls: done('DRAWN') },
+      ],
+      tasks: 2,
+    },
   };
 
   const turns = () => fs.readFileSync(path.join(home, 'turns.ndjson'), 'utf8').split('\n').filter(Boolean)
@@ -106,6 +120,7 @@
     const made = turns().filter(t => t.at >= since);
     out[name] = {
       managerWakes: wakes().length,
+      ...(name === 'broken' ? { told: wakes().map(t => t.prompt.replace(/\s+/g, ' ')) } : {}),
       wakeSays: wakes()[0]?.prompt.match(/(BUILT|REVIEWED|TESTED|ONE|TWO|SHIPPED|DRAWN)/g),
       refused: made.filter(t => t.event === 'tool' && t.isError).map(t => `${t.name}: ${t.content.slice(0, 160)}`),
       calls: made.filter(t => t.event === 'tool').map(t => t.name).join(' '),

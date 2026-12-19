@@ -49,6 +49,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/notices/{id}/delivered", post(notice_delivered))
         .route("/a2a/settings", get(read_settings).put(write_settings))
         .route("/a2a/settings/human-wait", axum::routing::put(write_human_wait))
+        .route("/a2a/settings/root-budget", get(read_root_budget).put(write_root_budget))
         .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
 }
@@ -234,8 +235,27 @@ struct Publish {
     source_path: Option<String>,
 }
 
-async fn publish_policy(State(state): State<Arc<AppState>>, Path(role): Path<String>, Json(req): Json<Publish>) -> Response {
+/// Sent by a plugin that publishes everything a role note can say about working with others.
+const CLIENT_HEADER: &str = "x-grimoire-client";
+const CLIENT_CURRENT: &str = "tasks.v3";
+const OLD_PLUGIN: &str = "a2a_old_plugin";
+const OLD_PLUGIN_WARNING: &str = "The Grimoire plugin in Obsidian is older than Core: handoff_to, group_sync and \
+    wake_debounce_ms in role notes are not applied, and delegated roles cannot delegate further. Tell the person \
+    to update the plugin to the same build as Core.";
+
+async fn publish_policy(
+    State(state): State<Arc<AppState>>, Path(role): Path<String>, headers: HeaderMap, Json(req): Json<Publish>,
+) -> Response {
+    // Only a note's publication says anything about the plugin.
+    let old = req.source_path.as_ref().map(|_| {
+        headers.get(CLIENT_HEADER).and_then(|value| value.to_str().ok()) != Some(CLIENT_CURRENT)
+    });
     let done = tokio::task::spawn_blocking(move || {
+        if let Some(old) = old
+            && state.runs.keep_setting(OLD_PLUGIN, if old { "1" } else { "0" }).is_err()
+        {
+            eprintln!("could not record which plugin publishes role policies");
+        }
         state.runs.with_transaction(|tx| {
             let result = policy::publish(tx, &role, &req.document, &req.source_hash, req.source_path.as_deref(), crate::a2a::endpoint::now_ms());
             Ok::<_, rusqlite::Error>((result, Vec::<DurableEvent>::new()))
@@ -463,6 +483,14 @@ fn instruction(state: &AppState, message_id: String, text: String) -> Result<Mes
     message_of(state, &Said { text, message_id, intent: Some("instruction".to_owned()) })
 }
 
+/// The one diagnostic an outdated plugin can still be given: its agent reads it.
+fn warned(state: &AppState, mut answer: Value) -> Result<Value, A2aError> {
+    if state.runs.setting(OLD_PLUGIN)?.as_deref() == Some("1") {
+        answer["warning"] = json!(OLD_PLUGIN_WARNING);
+    }
+    Ok(answer)
+}
+
 async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<Delegate>) -> Result<Json<Value>, Response> {
     as_agent(state, headers, move |state, caller, thread| {
         let Caller::Agent(agent) = &caller else { return Err(A2aError::Denied) };
@@ -475,7 +503,7 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
         };
         let group = grouped(req.group_id, req.sync, req.fail_fast)?;
         Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false)? {
-            Ok(tasks) => json!({ "task": tasks[0] }),
+            Ok(tasks) => warned(state, json!({ "task": tasks[0] }))?,
             Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
         })
     })
@@ -511,9 +539,9 @@ async fn tool_delegate_many(State(state): State<Arc<AppState>>, headers: HeaderM
         let group = grouped(Some(req.group_id), req.sync, req.fail_fast)?;
         Ok(match delegate(state, &caller, agent, thread, wanted, group, true)? {
             // What was made, without the briefs the caller has just written.
-            Ok(tasks) => json!({ "tasks": tasks.iter()
+            Ok(tasks) => warned(state, json!({ "tasks": tasks.iter()
                 .map(|task| json!({ "id": task["id"], "status": { "state": task["status"]["state"] } }))
-                .collect::<Vec<_>>() }),
+                .collect::<Vec<_>>() }))?,
             Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
         })
     })
@@ -661,6 +689,38 @@ async fn write_human_wait(
         }
         let text = serde_json::to_string(&value).map_err(|_| A2aError::Invalid("human_wait"))?;
         state.runs.keep_setting(crate::a2a::human::SETTING, &text)?;
+        Ok(Json(json!(value)))
+    })
+    .await
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct RootBudget {
+    ceiling: i64,
+}
+
+async fn read_root_budget(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        let ceiling = state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((crate::a2a::resolver::root_budget_ceiling(tx)?, Vec::new()))
+        })?;
+        Ok(Json(json!({ "ceiling": ceiling })))
+    })
+    .await
+}
+
+/// The operator's ceiling on what one tree of tasks may use. Behind Core's token, like every settings
+/// route: a thread's key, which is all an agent is given, does not open it.
+async fn write_root_budget(
+    State(state): State<Arc<AppState>>,
+    Json(value): Json<RootBudget>,
+) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        if !(1..=crate::a2a::resolver::MAX_ROOT_BUDGET).contains(&value.ceiling) {
+            return Err(A2aError::Invalid("root_budget"));
+        }
+        state.runs.keep_setting(crate::a2a::resolver::ROOT_BUDGET_SETTING, &value.ceiling.to_string())?;
         Ok(Json(json!(value)))
     })
     .await

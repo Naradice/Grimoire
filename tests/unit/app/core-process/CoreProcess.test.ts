@@ -18,7 +18,12 @@ fs.appendFileSync(path.join(FAKE_DIR, 'starts'), process.pid + '\\n');
 const server = http.createServer((request, response) => {
   if (request.headers.authorization !== 'Bearer ${TOKEN}') { response.writeHead(401).end(); return; }
   if (request.url === '/version') {
-    response.end(JSON.stringify({ apiVersion: Number(FAKE_API), version: '9.9.9' }));
+    const older = fs.existsSync(path.join(__dirname, 'older.json'))
+      ? JSON.parse(fs.readFileSync(path.join(__dirname, 'older.json'), 'utf8')) : {};
+    response.end(JSON.stringify({
+      apiVersion: Number(FAKE_API), version: '9.9.9',
+      capabilities: ['tasks.v3'], toolServer: { state: 'ok' }, ...older,
+    }));
   } else if (request.url === '/admin/shutdown') {
     response.end('{}', () => process.exit(0));
   } else {
@@ -91,6 +96,21 @@ describe('CoreProcess', () => {
     await expect(core.start()).resolves.toMatchObject({ state: 'incompatible' });
     await expect(core.start()).resolves.toMatchObject({ state: 'incompatible' });
     expect(starts()).toBe(1);
+  });
+
+  it.each([
+    [{ capabilities: null }, ['coreOutdated']],
+    [{ toolServer: { state: 'outdated' } }, ['toolServerOutdated']],
+    [{ toolServer: { state: 'none' } }, ['toolServerMissing']],
+    [{}, undefined],
+  ] as const)('says which part of the install is older: %j', async (reported, problems) => {
+    // Where the stand-in Core was started from, which is where it looks.
+    fs.writeFileSync(path.join(directory, 'scripts', 'older.json'), JSON.stringify(reported));
+
+    const status = await configure().start();
+
+    expect(status.state).toBe('running');
+    expect(status.problems).toEqual(problems);
   });
 
   it('says why Core did not start and keeps it in the log', async () => {

@@ -1921,7 +1921,12 @@
       "confirmStop": "Остановить Grimoire Core? Все запущенные в нём агенты будут остановлены.",
       "logEmpty": "Журнал пуст.",
       "incompatibleNotice": "Версия Grimoire Core не совпадает с ожидаемой плагином. Перезапустите его в настройках.",
-      "startFailedNotice": "Grimoire Core не запустился: {reason}"
+      "startFailedNotice": "Grimoire Core не запустился: {reason}",
+      "problem": {
+        "coreOutdated": "Core старее этого плагина: совместная работа над задачами недоступна. Пересоберите Core (cargo build --release) и перезапустите его.",
+        "toolServerOutdated": "Сервер инструментов Core старее самого Core: агентам не хватает инструментов задач. Выполните npm run build:core-tools.",
+        "toolServerMissing": "У Core нет сервера инструментов, поэтому у агентов нет инструментов задач. Выполните npm run build:core-tools и перезапустите Core."
+      }
     }
   },
   "plugin": {

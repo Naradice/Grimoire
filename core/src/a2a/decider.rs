@@ -44,7 +44,7 @@ fn escalate(task: &TaskRow, reason: &str, detail: Value) -> NewAction {
 }
 
 /// What a `notification.*` value asks for.
-fn notify(task: &TaskRow, value: &str, purpose: ActionPurpose, reason: &str) -> Vec<NewAction> {
+pub(super) fn notify(task: &TaskRow, value: &str, purpose: ActionPurpose, reason: &str) -> Vec<NewAction> {
     match value {
         "none" => Vec::new(),
         named if named.starts_with("notify:agent:") => vec![wake(task, purpose, &named["notify:agent:".len()..])],

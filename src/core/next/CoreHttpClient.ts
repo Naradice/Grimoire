@@ -214,6 +214,9 @@ export interface CoreMcpRemoteServer {
   headers?: Record<string, string>;
 }
 
+/** Core's and the plugin's name for the collaboration features of managed tasks. */
+export const CORE_TASKS_CAPABILITY = 'tasks.v3';
+
 export interface CoreInboxQuestion {
   externalId: string;
   threadId: string;
@@ -976,7 +979,10 @@ export class CoreHttpClient {
     roleId: string,
     policy: { document: unknown; sourceHash: string; sourcePath?: string },
   ): Promise<void> {
-    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/policy`, policy);
+    // Says that this plugin publishes everything a role note can state, so that Core can tell an older one.
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/policy`, policy, {
+      'x-grimoire-client': CORE_TASKS_CAPABILITY,
+    });
   }
 
   async publishRoleInstructions(roleId: string, text: string): Promise<void> {
@@ -1369,9 +1375,10 @@ export class CoreHttpClient {
     method: 'GET' | 'POST' | 'PUT',
     route: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const headers = this.createAuthHeaders(
-      body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body !== undefined ? { 'Content-Type': 'application/json', ...extraHeaders } : extraHeaders,
     );
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(this.timeoutMs)

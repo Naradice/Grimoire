@@ -11,6 +11,7 @@ use crate::a2a::dispatch::{self, AgentRuntime, DispatchRequest, Inspection, Star
 use crate::a2a::decider::PolicyDecider;
 use crate::a2a::endpoint::now_ms;
 use crate::a2a::escalation::{EscalationItem, EscalationSink, SinkError};
+use crate::a2a::chains;
 use crate::a2a::manager::{self, ApplyStatus, Ctx, RecoveryLimits};
 use crate::a2a::model::TaskState;
 use crate::a2a::{resolver, scheduler};
@@ -84,17 +85,26 @@ fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String)
         .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     others.extend(cancelled_with_it);
-    let mut said = std::collections::BTreeSet::from([request.task_id.clone()]);
+    let mut said = std::collections::BTreeSet::from([chains::head(tx, &request.task_id)?]);
     for id in others {
-        if !said.insert(id.clone()) {
+        // Work that was handed on is told once, by how all of it ended and what its last stage said.
+        let head = chains::head(tx, &id)?;
+        if !said.insert(head.clone()) {
             continue;
         }
+        let ended = chains::outcome(tx, &head)?;
+        let id = ended.as_ref().map_or(id, |found| found.tail.clone());
         let (state, result): (String, Option<String>) = tx.query_row(
             "SELECT state, json_extract(status_message_json, '$.parts[0].text') FROM tasks WHERE task_id = ?1",
             [&id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        out.push_str(&format!("Also task {id}: {state}. {}\n", clip(&result.unwrap_or_default(), 600)));
+        let (state, why) = match ended {
+            Some(found) if found.state.as_str() != state => (found.state.as_str().to_owned(), found.reason),
+            _ => (state, None),
+        };
+        let why = why.map(|why| format!("{why}. ")).unwrap_or_default();
+        out.push_str(&format!("Also task {id}: {state}. {why}{}\n", clip(&result.unwrap_or_default(), 600)));
     }
     Ok(())
 }
@@ -156,6 +166,11 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
     }
     if let Some(failure) = failure.filter(|_| reports) {
         out.push_str(&format!("Failure: {failure}.\n"));
+    }
+    if let Some(found) = chains::outcome(tx, &request.task_id)?.filter(|_| reports) {
+        if let Some(why) = found.reason.filter(|why| found.tail == request.task_id && why.starts_with("routing:")) {
+            out.push_str(&format!("This stage succeeded, but the work was not handed on. {why}.\n"));
+        }
     }
     also_ended(tx, request, &mut out)?;
     // What somebody else said that caused this wake: without it an answer would arrive unseen.
@@ -720,6 +735,15 @@ fn assignee_turn_ended(
         rusqlite::params![task.assignee_agent, task.root_task_id, task.task_id],
         |r| r.get(0),
     )?;
+    // Or a piece is done and its next stage is still to be made.
+    let waiting = waiting
+        || tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM scheduler_actions a JOIN tasks t ON t.task_id = a.task_id
+              WHERE a.kind = 'CreateRoutedTask' AND a.status IN ('pending', 'executing')
+                AND t.requester_agent = ?1 AND t.root_task_id = ?2 AND t.task_id != ?3)",
+            rusqlite::params![task.assignee_agent, task.root_task_id, task.task_id],
+            |r| r.get(0),
+        )?;
     if !waiting && !a2a_spawn::finish_spawned(tx, ctx, &task.task_id, operation, run_status)? {
         manager::turn_ended(tx, ctx, &task.task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
     }

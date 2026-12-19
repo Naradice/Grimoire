@@ -903,6 +903,10 @@ export default class GrimoirePlugin extends Plugin {
       error: error instanceof Error ? error.message : String(error),
     }));
     if (status?.state === 'running') void this.syncCoreWordstation();
+    // A Core with no tool server at all may be meant; an older part never is.
+    for (const problem of status && 'problems' in status ? status.problems ?? [] : []) {
+      if (problem !== 'toolServerMissing') new Notice(t(`settings.core.problem.${problem}`), 0);
+    }
     if (!status || status.state === 'running') return;
     this.recordDebugLog({
       data: { state: status.state },

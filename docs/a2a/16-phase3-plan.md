@@ -284,9 +284,8 @@ Deviations: document 06's `previous_assignee` and `root_requester` targets are n
 last result as text, not `referenceTaskIds`, because it may not read the earlier task; no agent tool registers a
 process wait, so `max_wait_ms` binds only the registration point.
 
-Remaining risks: after a routing rule fails, a group that contains the chain is never satisfied (the person is told);
-a dependency on a routed task is released by its first stage; `root_budget`'s default now also bounds how many tasks a
-tree may hold, which a large plan would have to raise; a role can only lower it, so 20 is the ceiling.
+The three risks recorded here (a group never satisfied after a failed routing rule, a dependency released by a
+first stage, 20 as a fixed ceiling) were raised by the final review and are corrected below.
 
 ### M6: done
 
@@ -312,6 +311,64 @@ budgets; before, it could not.
 Defects found and fixed here: a task whose delegated pieces had all ended could stay `WORKING` for ever; an answer to
 a question woke nobody unless the asker was waiting for input (`message_task` has the intent `answer`).
 
+### Corrections after the final review (P3-01 to P3-05)
+
+**P3-01, routing chains.** A stage's state says how the stage ended; the chain's outcome says how the work ended
+(`a2a/chains.rs`, table `task_chains`). A next stage that cannot be made (forbidden target, no live agent, a cycle, an
+exhausted budget, exhausted retries) records the chain as `FAILED` with a `routing:` reason. The finished stage stays
+`COMPLETED`. The requester gets one failure notice saying the work was not handed on, the person gets the escalation,
+the group counts the member as ended and fails fast if it asks to, and dependents are cancelled. The record is made in
+one transaction from what is stored, so a restart repeats nothing. `get_task` shows a chain that goes beyond its task
+in `grimoire.chain`. A group's member stays the first stage; before, membership moved to each new stage.
+
+**P3-02, dependencies.** A dependency waits for the outcome of the whole chain that starts at the task it names. It is
+released only when the last stage completes with nothing more to hand on. A chain that fails at any stage, cannot be
+handed on, or is cancelled, cancels its dependents; a new task that names it is refused with `dependency_ended`.
+Cancelling a finished stage of unfinished work cancels the open stage, or stops the next one from being made.
+
+**P3-03, budget ceiling.** `PUT /a2a/settings/root-budget {"ceiling": n}` with Core's token sets the ceiling of every
+tree, 1 to 10000; 20 where nothing is set. A thread's key does not open it. Roles only lower it. Creation and recovery
+are counted against it inside the transaction that adds one. There is no setting for it in Obsidian.
+
+**P3-04, compatibility.** `/version` now carries `capabilities` (`tasks.v3`) and `toolServer` (`ok`, `outdated` with
+the missing tools, or `none`), which Core learns by asking the tool server on disk (`--capabilities`).
+
+| Older part | How it is found | What is said |
+|---|---|---|
+| Core | the plugin finds no `tasks.v3` | notice at start and in the Core settings row |
+| Tool server | Core asks it | the same, naming `npm run build:core-tools` |
+| Plugin | a role note is published without the client header | a `warning` in the answer to `delegate_task` and `delegate_tasks`, for the agent to relay |
+
+**Deploying.** The three parts are built from one commit and replaced together:
+
+1. `cargo build --release` in `core/`.
+2. `npm run deploy` (builds the plugin and the tool server, and copies the plugin into the vault).
+3. Stop Core, put the new binary in place, start Core; reload the plugin in Obsidian.
+4. Check that Settings, Grimoire Core shows Running with no warning after it.
+
+**P3-05, real wordstation.** `scenarios/human-wait.js` and `.check.js` in the isolated evaluation vault, against the
+test wordstation with a fake worker and shortened times (40 s reminders, 180 s expiry), Core restarted in between.
+Three questions were asked. The one left to expire got two reminders, the other two got one before they were
+answered or cancelled. One escalation was sent, for the unanswered one; it failed `unanswered` and its question and reminders were withdrawn; an answer before expiry was delivered once and
+the task completed; a cancelled task's question was withdrawn; nothing was sent twice. The escalation item stays in the
+inbox after the task has ended.
+
+**Found while correcting.** Two tasks waiting on the same one were released only one: both release actions had the
+same identity. A role's `max_stall_resumes` and `max_recovery_total` were accepted but not applied to running tasks.
+Both are fixed and tested.
+
+**Scope of waiting, as it stands.**
+
+* Only a thread the plugin started (`start_thread`) has `ask_human`. A delegated task's thread does not; it reports
+  `INPUT_REQUIRED` to its requester.
+* An escalation for authorization, a failure or a failed action has no deadline of its own. The task's deadline
+  (`task_deadline_ms`, none unless a role sets it) and cancellation by the operator still apply.
+* While managed tasks are paused, Core starts nothing: no reminder, escalation or expiry, no group seal deadline and
+  no task deadline runs. Cancelling works. They run again on resume.
+* While the inbox server cannot be reached, a question's reminders and expiry do not advance, because a task fails
+  only after its question is withdrawn. The outage is shown on the waiting task's chat and nowhere else; a task
+  deadline and cancellation still apply.
+
 ## 7. Phase 3 report
 
 Exit criteria of section 3:
@@ -323,11 +380,22 @@ Exit criteria of section 3:
    for another reason has no deadline of its own.
 5. Restart neither loses nor repeats: covered by restarts in the deterministic tests. Not every step was interrupted
    inside its transaction.
-6. Local gate: Core unit 161 passed (1 ignored), `a2a.rs` 36, contract 99 (`--test-threads=4`; the default-parallel
-   suite is not claimed), plugin unit 11251, integration 239, typecheck, lint, release build.
+6. Local gate after the corrections: Core unit 170 passed (1 ignored), `a2a.rs` 39, contract 99
+   (`--test-threads=4`; the default-parallel suite is not claimed), plugin unit 11255 passed (8 skipped),
+   integration 239 passed (231 skipped), typecheck, lint, release build. The first unit run had one failure, in
+   `deliverInboxAnswer.test.ts` (T-109), which these changes do not touch; that file then passed three times alone
+   and the whole unit suite passed on the next run, so it is taken to depend on timing
 7. Trusted-local boundary unchanged: the new routes are behind a thread's key, the new settings behind Core's token.
 8. No paid run, no merge, no external transport, no Phase 4.
 
-Not checked: any of Phase 3 with a real provider or model; the new reminders and tools against a real wordstation; a
-role note with the new keys edited by a person. Deploying this needs the Core binary, the plugin **and** the tool
-server (`npm run build:core-tools`): an old tool server offers none of the new tools and says nothing.
+In real Obsidian after the corrections: the five styles (one manager wake each), a next stage that cannot be made
+inside a group, and the waiting check above. In the broken case the manager is woken twice, once for the failed
+hand-over and once for the group, and each wake carries both members' outcomes.
+
+Accepted deviations (final review): `all` resolves when every member has ended; routing suppresses the requester's
+wake between stages; stages add no delegation depth; delegation cycles are judged by role; synchronization states and
+priority events are fixed; further notification targets are deferred; no more token optimization; no real-model
+evaluation of the new collaboration policies.
+
+Not checked: anything of Phase 3 with a real provider or model; a role note with the new keys edited by a person; an
+actually older Core, plugin or tool server installed against the new ones (each is stood in for by a test).

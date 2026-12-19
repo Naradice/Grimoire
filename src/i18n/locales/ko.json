@@ -1921,7 +1921,12 @@
       "confirmStop": "Grimoire Core를 중지할까요? 실행 중인 모든 에이전트가 중지됩니다.",
       "logEmpty": "로그가 비어 있습니다.",
       "incompatibleNotice": "Grimoire Core의 버전이 이 플러그인과 맞지 않습니다. 설정에서 다시 시작하세요.",
-      "startFailedNotice": "Grimoire Core를 시작하지 못했습니다: {reason}"
+      "startFailedNotice": "Grimoire Core를 시작하지 못했습니다: {reason}",
+      "problem": {
+        "coreOutdated": "Core가 이 플러그인보다 오래되어 작업 간 협업을 사용할 수 없습니다. Core를 다시 빌드(cargo build --release)하고 다시 시작하세요.",
+        "toolServerOutdated": "Core의 도구 서버가 Core보다 오래되어 에이전트에 작업 도구가 부족합니다. npm run build:core-tools를 실행하세요.",
+        "toolServerMissing": "Core에 도구 서버가 없어 에이전트에 작업 도구가 없습니다. npm run build:core-tools를 실행하고 Core를 다시 시작하세요."
+      }
     }
   },
   "plugin": {

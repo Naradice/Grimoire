@@ -1921,7 +1921,12 @@
       "confirmStop": "Grimoire Coreを停止しますか？実行中のエージェントもすべて停止します。",
       "logEmpty": "ログはありません。",
       "incompatibleNotice": "Grimoire Coreのバージョンがプラグインと合いません。設定画面から再起動してください。",
-      "startFailedNotice": "Grimoire Coreを起動できませんでした: {reason}"
+      "startFailedNotice": "Grimoire Coreを起動できませんでした: {reason}",
+      "problem": {
+        "coreOutdated": "Core がこのプラグインより古いため、タスク間の連携は使えません。Core を再ビルド（cargo build --release）して再起動してください。",
+        "toolServerOutdated": "Core のツールサーバーが Core より古いため、エージェントにタスク用ツールが足りません。npm run build:core-tools を実行してください。",
+        "toolServerMissing": "Core にツールサーバーがないため、エージェントはタスク用ツールを使えません。npm run build:core-tools を実行して Core を再起動してください。"
+      }
     }
   },
   "plugin": {

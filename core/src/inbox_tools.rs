@@ -105,6 +105,8 @@ pub(crate) struct InboxTools {
     server: Mutex<Option<Server>>,
     last: Mutex<Option<Attempt>>,
     script: Option<Script>,
+    /// What the tool server on disk offered when last asked, by when it was last written.
+    offers: Mutex<Option<(std::time::SystemTime, ToolServer)>>,
     /// Held while the server is spoken to, so a retry and a withdrawal of the
     /// same item cannot cross.
     sending: Mutex<()>,
@@ -119,7 +121,67 @@ enum Sent {
     Refused(String, String),
 }
 
+/// Whether the tool server Core hands to its runs offers every task tool this Core has.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolServer {
+    /// `ok`, `outdated`, or `none` where Core was given no tool server.
+    pub state: &'static str,
+    pub missing: Vec<&'static str>,
+}
+
+/// The names `script` says it offers. A tool server from before it could say answers nothing.
+fn offered_by(node: &str, script: &str) -> Vec<String> {
+    let mut command = std::process::Command::new(node);
+    command
+        .args([script, "--capabilities"])
+        .env_remove("GRIMOIRE_CORE_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = command.spawn() else { return Vec::new() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // A short line: it cannot fill the pipe before the process ends.
+    let Ok(output) = child.wait_with_output() else { return Vec::new() };
+    serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .and_then(|said| serde_json::from_value(said["tools"].clone()).ok())
+        .unwrap_or_default()
+}
+
 impl InboxTools {
+    /// Asked again when the file changes: a deploy replaces it under a running Core.
+    pub(crate) fn tool_server(&self) -> ToolServer {
+        let Some(script) = &self.script else { return ToolServer { state: "none", missing: Vec::new() } };
+        let written = std::fs::metadata(&script.script)
+            .and_then(|found| found.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let mut kept = self.offers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, found)) = kept.as_ref()
+            && *at == written
+        {
+            return found.clone();
+        }
+        let offered = offered_by(&script.node, &script.script);
+        let missing: Vec<&'static str> =
+            TASK_TOOLS.into_iter().filter(|tool| !offered.iter().any(|name| name == tool)).collect();
+        let found = ToolServer { state: if missing.is_empty() { "ok" } else { "outdated" }, missing };
+        *kept = Some((written, found.clone()));
+        found
+    }
+
     pub(crate) fn from_env() -> Result<Self, &'static str> {
         const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port>) \
             and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
@@ -139,7 +201,7 @@ impl InboxTools {
         };
         // The script alone serves the task tools, which need no inbox.
         let script = Script::from_env()?;
-        Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, sending: Mutex::default() })
+        Ok(Self { server: Mutex::new(server), last: Mutex::default(), script, offers: Mutex::default(), sending: Mutex::default() })
     }
 
     pub(crate) fn configured(&self) -> bool {

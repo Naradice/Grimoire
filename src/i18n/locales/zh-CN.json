@@ -1921,7 +1921,12 @@
       "confirmStop": "要停止 Grimoire Core 吗？其中运行的所有代理都会停止。",
       "logEmpty": "日志为空。",
       "incompatibleNotice": "Grimoire Core 的版本与插件不符。请在设置中重启。",
-      "startFailedNotice": "Grimoire Core 启动失败：{reason}"
+      "startFailedNotice": "Grimoire Core 启动失败：{reason}",
+      "problem": {
+        "coreOutdated": "Core 版本早于此插件：任务间协作不可用。请重新构建 Core（cargo build --release）并重启。",
+        "toolServerOutdated": "Core 的工具服务器版本早于 Core：代理缺少任务工具。请运行 npm run build:core-tools。",
+        "toolServerMissing": "Core 没有工具服务器，代理无法使用任务工具。请运行 npm run build:core-tools 并重启 Core。"
+      }
     }
   },
   "plugin": {

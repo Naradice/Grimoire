@@ -107,7 +107,14 @@ async function turn(frame) {
   log({ event: 'tools', threadId: frame.threadId, listed: hands.list() });
   const played = playbook(frame);
   if (played) {
-    for (const [name, args] of played) await hands.call(name, args);
+    for (let [name, args] of played) {
+      // A thread started by the plugin is not told its task's id in its prompt, so `{own}` is looked up.
+      if (args.taskId === '{own}') {
+        const listed = await hands.call('list_tasks', {});
+        args = { ...args, taskId: listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0] };
+      }
+      await hands.call(name, args);
+    }
     say('Played.');
     hands.end();
     send({ type: 'turn_complete', sessionId: frame.resumeSessionId ?? session, liveTasks: [] });

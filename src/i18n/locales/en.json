@@ -1921,7 +1921,12 @@
       "confirmStop": "Stop Grimoire Core? Every agent it is running will be stopped.",
       "logEmpty": "The log is empty.",
       "incompatibleNotice": "Grimoire Core runs another version than this plugin expects. Restart it from the settings.",
-      "startFailedNotice": "Grimoire Core did not start: {reason}"
+      "startFailedNotice": "Grimoire Core did not start: {reason}",
+      "problem": {
+        "coreOutdated": "Core is older than this plugin: collaboration between tasks is not available. Build Core again (cargo build --release) and restart it.",
+        "toolServerOutdated": "Core's tool server is older than Core: agents are missing task tools. Run npm run build:core-tools.",
+        "toolServerMissing": "Core has no tool server, so agents have no task tools. Run npm run build:core-tools and restart Core."
+      }
     }
   },
   "plugin": {

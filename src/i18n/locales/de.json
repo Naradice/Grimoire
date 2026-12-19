@@ -1921,7 +1921,12 @@
       "confirmStop": "Grimoire Core stoppen? Alle darin laufenden Agenten werden gestoppt.",
       "logEmpty": "Das Protokoll ist leer.",
       "incompatibleNotice": "Grimoire Core läuft in einer anderen Version, als dieses Plugin erwartet. Starte ihn in den Einstellungen neu.",
-      "startFailedNotice": "Grimoire Core wurde nicht gestartet: {reason}"
+      "startFailedNotice": "Grimoire Core wurde nicht gestartet: {reason}",
+      "problem": {
+        "coreOutdated": "Core ist älter als dieses Plugin: Die Zusammenarbeit zwischen Aufgaben ist nicht verfügbar. Core neu bauen (cargo build --release) und neu starten.",
+        "toolServerOutdated": "Der Tool-Server von Core ist älter als Core: Den Agenten fehlen Aufgaben-Tools. npm run build:core-tools ausführen.",
+        "toolServerMissing": "Core hat keinen Tool-Server, daher haben Agenten keine Aufgaben-Tools. npm run build:core-tools ausführen und Core neu starten."
+      }
     }
   },
   "plugin": {

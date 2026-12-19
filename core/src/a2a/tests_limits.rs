@@ -271,3 +271,117 @@ fn a_role_lowers_how_often_a_start_is_tried_and_how_long_a_wait_may_be() {
     assert!(wait(T0 + 1_001).is_err());
     assert!(wait(T0 + 1_000).is_ok());
 }
+
+fn set_ceiling(runs: &Runs, n: i64) {
+    runs.keep_setting(super::resolver::ROOT_BUDGET_SETTING, &n.to_string()).unwrap();
+}
+
+/// How many more tasks the tree below `r` takes.
+fn fill(runs: &Runs, prefix: &str) -> usize {
+    (0..100).take_while(|n| create(runs, &format!("{prefix}{n}"), "developer-a", "qa-a", Some("r")).is_ok()).count()
+}
+
+#[test]
+fn the_ceiling_is_the_operators_and_a_role_only_lowers_it() {
+    let db = Db::new("p303-ceiling");
+    let runs = world(&db);
+    // A role asking for more than the ceiling gets the ceiling.
+    publish(&runs, "pm", json!({ "execution": { "root_budget": 1000 } }), "p1");
+    create(&runs, "r", "pm-a", "developer-a", None).unwrap();
+    assert_eq!(fill(&runs, "a"), 20, "the default");
+    set_ceiling(&runs, 30);
+    assert_eq!(fill(&runs, "b"), 10, "raised by the operator, counting what is there");
+    publish(&runs, "pm", json!({ "execution": { "root_budget": 3 } }), "p2");
+    set_ceiling(&runs, 40);
+    assert_eq!(fill(&runs, "c"), 0, "the role is lower");
+    let runs = db.open();
+    publish(&runs, "pm", json!({}), "p3");
+    assert_eq!(fill(&runs, "d"), 10, "the setting survives a restart");
+    // Out of range is held in range, however it got there.
+    set_ceiling(&runs, 1_000_000);
+    let read = runs
+        .with_transaction(|tx| Ok::<_, rusqlite::Error>((super::resolver::root_budget_ceiling(tx)?, Vec::new())))
+        .unwrap();
+    assert_eq!(read, super::resolver::MAX_ROOT_BUDGET);
+}
+
+#[test]
+fn creating_at_once_never_passes_the_ceiling() {
+    let db = Db::new("p303-concurrent");
+    let runs = world(&db);
+    set_ceiling(&runs, 25);
+    create(&runs, "r", "pm-a", "developer-a", None).unwrap();
+    let made: usize = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|worker| {
+                let db = &db;
+                scope.spawn(move || fill(&db.open(), &format!("w{worker}-")))
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
+    assert_eq!(made, 25);
+}
+
+#[test]
+fn recovery_spends_from_the_same_tree_and_holds_a_roles_lower_limits() {
+    let db = Db::new("p303-recovery");
+    let runs = world(&db);
+    set_ceiling(&runs, 3);
+    create(&runs, "r", "pm-a", "developer-a", None).unwrap();
+    create(&runs, "c", "developer-a", "qa-a", Some("r")).unwrap();
+    let stall = |runs: &Runs, id: &str| {
+        runs.with_transaction(|tx| {
+            let mut ctx = Ctx::new(T0, &PolicyDecider);
+            let done = manager::turn_ended(tx, &mut ctx, id, &manager::RecoveryLimits::default())?;
+            Ok::<_, A2aError>((done, ctx.feed))
+        })
+        .unwrap()
+    };
+    let working = |runs: &Runs, id: &str| {
+        runs.with_transaction(|tx| {
+            let mut ctx = Ctx::new(T0, &PolicyDecider);
+            manager::apply_status(tx, &mut ctx, ApplyStatus {
+                task_id: id, to: TaskState::Working, message: None, source: "x", event_id: None, failure_reason: None,
+            })?;
+            Ok::<_, A2aError>(((), ctx.feed))
+        })
+        .unwrap();
+    };
+    working(&runs, "c");
+    working(&runs, "r");
+    // One task below the root and two recoveries are the whole of three.
+    assert_eq!(stall(&runs, "c"), manager::Recovery::Resumed);
+    assert_eq!(stall(&runs, "r"), manager::Recovery::Resumed);
+    assert_eq!(stall(&runs, "c"), manager::Recovery::Failed("root_budget"));
+    assert!(matches!(create(&runs, "d", "developer-a", "qa-a", Some("r")), Err(A2aError::Invalid("root_budget"))));
+
+    let db = Db::new("p303-role");
+    let runs = world(&db);
+    publish(&runs, "developer", json!({ "execution": { "max_stall_resumes": 0 } }), "v1");
+    create(&runs, "r", "pm-a", "developer-a", None).unwrap();
+    working(&runs, "r");
+    assert_eq!(stall(&runs, "r"), manager::Recovery::Failed("stalled"));
+}
+
+#[test]
+fn a_task_waiting_for_authorization_has_its_deadline_and_can_be_cancelled() {
+    let db = Db::new("p3-auth-end");
+    let runs = world(&db);
+    publish(&runs, "developer", json!({ "execution": { "task_deadline_ms": 5_000 } }), "v1");
+    create(&runs, "a", "pm-a", "developer-a", None).unwrap();
+    create(&runs, "b", "pm-a", "developer-a", None).unwrap();
+    end(&runs, "a", TaskState::AuthRequired);
+    end(&runs, "b", TaskState::AuthRequired);
+    runs.with_transaction(|tx| {
+        let mut ctx = Ctx::new(T0, &PolicyDecider);
+        manager::cancel_task(tx, &mut ctx, "b", "person")?;
+        let mut ctx_late = Ctx::new(T0 + 6_000, &PolicyDecider);
+        manager::enforce_deadlines(tx, &mut ctx_late)?;
+        ctx.feed.append(&mut ctx_late.feed);
+        Ok::<_, A2aError>(((), ctx.feed))
+    })
+    .unwrap();
+    assert_eq!(row(&runs, "a").state, TaskState::Failed);
+    assert_eq!(row(&runs, "b").state, TaskState::Canceled);
+}

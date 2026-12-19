@@ -160,6 +160,17 @@ fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut 
     if let Some(id) = existing {
         return Ok(Applied { result_ref: Some(id) });
     }
+    // The chain was ended while this stage was still to be made.
+    let ended: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_chains WHERE head_task_id = ?1)",
+            [super::chains::head(tx, &action.task_id).map_err(db)?],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if ended {
+        return Ok(Applied { result_ref: None });
+    }
     let source = manager::read_task(tx, &action.task_id).map_err(|e| ExecError::Retry(format!("{e:?}")))?;
     // The next stage is delegation by the finishing stage's role. A constraint imposed since the rule
     // was written still applies (R3-03): the target must be a registered, live agent, and its role
@@ -215,12 +226,6 @@ fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut 
         manager::A2aError::Invalid(why) => ExecError::Permanent(why.to_owned()),
         other => ExecError::Retry(format!("{other:?}")),
     })?;
-    // The group waits for the workflow, so its membership follows the work.
-    tx.execute(
-        "UPDATE task_group_members SET task_id = ?2 WHERE task_id = ?1",
-        params![source.task_id, created.task_id],
-    )
-    .map_err(db)?;
     feed.extend(ctx.feed);
     Ok(Applied { result_ref: Some(created.task_id) })
 }

@@ -509,6 +509,7 @@ pub(crate) fn execute_claimed(
                 }
                 ExecError::Retry(message) | ExecError::Permanent(message) => {
                     fail_and_escalate(tx, now, &current, &message)?;
+                    super::chains::settle_failed_into(tx, now, feed)?;
                     Ok(Finish::Failed)
                 }
                 ExecError::Unknown(message) => {
