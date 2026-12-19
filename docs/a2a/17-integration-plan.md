@@ -136,3 +136,14 @@ The results for `d0e180eb` are in [the Phase 3 report](16-phase3-plan.md#7-phase
 | Other devices receive the plugin without Core | say so before opening the vault there |
 | The everyday launcher now gives Core the tool server without a wordstation too | intended; it carries the task tools |
 | `deliverInboxAnswer.test.ts` failed once, and the parallel contract suite is unstable | rerun and report; neither is shown to be unrelated to this work |
+
+## After the integration (2026-12-19)
+
+Deployed to the everyday version, then changed from what real use showed:
+
+* A role note over 16,000 bytes was refused, so its thread silently had no task tools. The limit is now 256 KiB and a
+  failed registration is said to the thread.
+* A delegation from a chat without approvals was accepted and never started. It is now refused where it is asked for.
+* Tasks of one role shared one thread, so they queued behind each other and had no tab. Each task now has its own
+  thread (`chat-conversation-conv-a2a-…`), and the plugin opens a tab for it (`GET /a2a/notices`, `taskThreads`).
+* Managed tasks, and tasks without approvals (off by default), are switched in Settings, Advanced.

@@ -12,6 +12,8 @@ User-facing changes by release.
 
 ### Added
 
+- With Grimoire Core managed tasks, each delegated task runs in its own tab, so it can be watched and stopped, and tasks given to one role no longer wait for each other. Settings, Advanced now turns managed tasks on and off and, separately and off by default, lets chats set to Auto delegate.
+
 - Plan mode works in Claude chats run by Grimoire Core as it does in a local chat: Claude drafts a plan without changing anything, the chat shows it for approval, and approving carries on in the mode the chat returns to, while writing words back sends the plan to Claude to revise. Core keeps the plan whole and relays it as a question, so it can be answered while Obsidian is closed to the Core workspace. Codex and Antigravity chats still treat plan mode as read-only, with no approval step.
 - Chats run by Grimoire Core now show tool calls (name, input, result), thinking and todo lists, drawn as in a local chat, with subagent work nested under its agent. Claude and Codex report them; Antigravity still shows only its words. Core keeps them on the run as an ordered list, so a long run loses none between the plugin's polls, and each is cut to a few thousand characters so a run's record stays small.
 - Claude chats run by Grimoire Core now use the remote (HTTP and SSE) MCP servers you manage, with their headers, as a local chat does, instead of only the ones that start a local command. Core accepts only `http` and `https` addresses with well-formed headers, keeps no address or header in its records, and offers Codex only the HTTP servers (Codex has no SSE transport). Codex still reads its MCP servers from its own configuration.

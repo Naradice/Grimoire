@@ -222,8 +222,13 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
     Ok(out)
 }
 
-/// The thread a wake runs on: the one asked for if it is the agent's, else the agent's own, which is
-/// made the first time it is needed.
+/// The threads Core makes for delegated tasks, one each. A surface keeps a chat of the same name, so
+/// what runs in one can be watched and stopped: `chat-` is how the plugin names a chat's thread.
+pub(crate) const TASK_THREAD: &str = "chat-conversation-conv-a2a";
+
+/// The thread a wake runs on: the one asked for if it is the agent's; for the agent a task was given
+/// to, the task's own, so tasks of one role neither queue behind each other nor share a memory; else
+/// the one the agent last talked in, or its own. A thread is made the first time it is needed.
 fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Result<String, String> {
     let bound = |thread: &str| -> rusqlite::Result<bool> {
         state.runs.with_transaction(|tx| {
@@ -239,6 +244,21 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
         && bound(thread).map_err(|e| e.to_string())?
     {
         return Ok(thread.clone());
+    }
+    let assigned: bool = state
+        .runs
+        .with_transaction(|tx| {
+            let found: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND assignee_agent = ?2)",
+                [&request.task_id, &request.agent_id],
+                |r| r.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+        })
+        .map_err(|e| e.to_string())?;
+    if assigned {
+        let own = crate::a2a::ids::stable_id(TASK_THREAD, &[&request.task_id]);
+        return made(state, &own, project, &request.agent_id, &bound);
     }
     let talked_in: Option<String> = state
         .runs
@@ -257,14 +277,19 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
     if let Some(thread) = talked_in {
         return Ok(thread);
     }
-    let own = format!("a2a-{}", request.agent_id);
-    if !bound(&own).map_err(|e| e.to_string())? {
+    made(state, &format!("a2a-{}", request.agent_id), project, &request.agent_id, &bound)
+}
+
+fn made(
+    state: &AppState, thread: &str, project: &str, agent: &str, bound: &dyn Fn(&str) -> rusqlite::Result<bool>,
+) -> Result<String, String> {
+    if !bound(thread).map_err(|e| e.to_string())? {
         state
             .runs
-            .create_thread_with_options(Some(&own), None, None, None, Some(project), Some(&request.agent_id))
+            .create_thread_with_options(Some(thread), None, None, None, Some(project), Some(agent))
             .map_err(|_| "could not make the agent's thread".to_owned())?;
     }
-    Ok(own)
+    Ok(thread.to_owned())
 }
 
 /// The settings a wake of `thread` runs with: its own where it has had a turn or was started with

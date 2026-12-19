@@ -406,14 +406,42 @@ fn grouped(name: Option<String>, sync: Option<String>, fail_fast: bool) -> Resul
     }
 }
 
+/// Whether a task given to `assignee` would run without approvals: with its role's settings, else
+/// with those of the thread asking.
+fn runs_without_approvals(state: &AppState, assignee: &str, thread: &str) -> Result<bool, A2aError> {
+    let role: Option<String> = state.runs.with_transaction(|tx| {
+        let found: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [assignee], |r| r.get(0)).optional()?;
+        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+    })?;
+    let mut kept = match role {
+        Some(role) => state.launch_secrets.recall(&state.runs, &a2a_spawn::role_execution_key(&role))?,
+        None => None,
+    };
+    if kept.is_none() {
+        kept = state.launch_secrets.recall(&state.runs, thread)?;
+    }
+    Ok(matches!(kept, Some(Ok(found)) if found.permission_mode == "full_access"))
+}
+
 /// Makes the delegated tasks in one transaction: limits are checked and the tasks made together, so
 /// delegations asked at once cannot pass a limit, and a list is made whole or not at all.
 fn delegate(
     state: &AppState, caller: &Caller, agent: &str, thread: &str, wanted: Vec<Wanted>, group: Option<Grouped>,
     seal: bool,
 ) -> Result<Result<Vec<Value>, a2a_spawn::Refusal>, A2aError> {
-    if !a2a_service::managed(&state.runs)?.enabled {
+    let settings = a2a_service::managed(&state.runs)?;
+    if !settings.enabled {
         return Err(A2aError::Invalid("managed_tasks_are_off"));
+    }
+    if !settings.allow_full_access {
+        for one in &wanted {
+            if runs_without_approvals(state, &one.assignee, thread)? {
+                let refused = a2a_spawn::full_access_refusal();
+                a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+                return Ok(Err(refused));
+            }
+        }
     }
     let mut limited = None;
     let made = state.runs.with_transaction(|tx| {
@@ -861,7 +889,51 @@ async fn all_notices(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
     blocking(move || Ok(Json(json!({
         "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())?,
         "approvals": waiting_approvals(&state)?,
+        "taskThreads": task_threads(&state, inbox_tools::now())?,
     })))).await
+}
+
+/// How long a finished run is still listed, so that one shorter than a surface's look is shown too.
+const SHOWN_FOR_MS: i64 = 10 * 60 * 1000;
+
+/// The threads Core made for delegated tasks that have a run to show: a surface opens a chat for each.
+fn task_threads(state: &AppState, now: i64) -> Result<Vec<Value>, A2aError> {
+    Ok(state.runs.with_transaction(|tx| {
+        let found = tx
+            .prepare(
+                "SELECT r.thread_id, r.id, r.provider_id, a.name, o.knowledge_ref_path, k.requester_thread,
+                        (SELECT json_extract(e.payload_json, '$.message.parts[0].text') FROM task_events e
+                          WHERE e.task_id = k.task_id AND e.kind IN ('task_created', 'message')
+                            AND json_extract(e.payload_json, '$.message') IS NOT NULL
+                          ORDER BY e.rowid LIMIT 1)
+                   FROM runs r JOIN run_snapshots s ON s.run_id = r.id JOIN threads t ON t.id = r.thread_id
+                   JOIN agents a ON a.id = t.agent_id LEFT JOIN roles o ON o.id = a.role_id
+                   JOIN wake_dispatches d ON d.dispatch_id = (
+                        SELECT w.operation_id FROM workflow_operations w
+                         WHERE w.subject_id = r.id AND w.action = 'start_run')
+                   JOIN tasks k ON k.task_id = d.task_id
+                  WHERE r.thread_id LIKE ?1
+                    AND r.rowid = (SELECT MAX(rowid) FROM runs WHERE thread_id = r.thread_id)
+                    AND (r.status IN ('queued', 'running') OR s.created_at_ms >= ?2)",
+            )?
+            .query_map(
+                rusqlite::params![format!("{}-%", a2a_service::TASK_THREAD), now - SHOWN_FOR_MS],
+                |row| {
+                    Ok(json!({
+                        "threadId": row.get::<_, String>(0)?,
+                        "runId": row.get::<_, String>(1)?,
+                        "providerId": row.get::<_, Option<String>>(2)?,
+                        "name": row.get::<_, String>(3)?,
+                        "rolePath": row.get::<_, Option<String>>(4)?,
+                        "parentThreadId": row.get::<_, Option<String>>(5)?,
+                        "brief": row.get::<_, Option<String>>(6)?
+                            .map(|text| text.chars().take(80).collect::<String>()),
+                    }))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+    })?)
 }
 
 /// What runs Core itself began are waiting for a person to allow. Nobody may be looking at their chats.

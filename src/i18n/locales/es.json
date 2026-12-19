@@ -1876,6 +1876,22 @@
       "failed": "No se pudo conectar: {message}",
       "wrongCode": "Ese no es un código de conexión de Grimoire. Usa el que se genera para Grimoire en la interfaz web de wordstation."
     },
+    "managedTasks": {
+      "heading": "Gestión de tareas",
+      "enabled": {
+        "name": "Ejecutar tareas delegadas",
+        "desc": "Grimoire Core ejecuta el trabajo que delega un rol, cada tarea en su propia pestaña. Las tareas en curso continúan al desactivarlo.",
+        "confirm": "Core ejecutará agentes de rol sin que inicies cada turno. Un agente que puede ejecutar comandos puede acceder a Core con tu autoridad. ¿Activar la gestión de tareas?"
+      },
+      "fullAccess": {
+        "name": "Permitir tareas sin aprobaciones",
+        "desc": "Permite delegar a los chats en modo Auto. Sus tareas ejecutan comandos y editan archivos sin preguntarte.",
+        "confirm": "Los agentes delegados ejecutarán comandos y editarán archivos sin preguntar, incluidos los que Core inicie mientras no miras. Nada los separa de las credenciales de Core. ¿Permitirlo?"
+      },
+      "turnOn": "Activar",
+      "failed": "Core no cambió la gestión de tareas: {error}",
+      "unavailable": "Grimoire Core no responde, por lo que no se pueden leer estos ajustes."
+    },
     "wordstationRelay": {
       "name": "Grimoire Core y este servidor",
       "inSync": "Grimoire Core también envía sus preguntas a {url}.",

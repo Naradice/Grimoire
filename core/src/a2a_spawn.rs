@@ -87,6 +87,15 @@ fn refusal(code: &'static str, message: impl Into<String>) -> Refusal {
     Refusal { code, message: message.into() }
 }
 
+/// Said when work is asked for, not only when it would start: a task nothing can run is not made.
+pub(crate) fn full_access_refusal() -> Refusal {
+    refusal(
+        "not-allowed",
+        "Core does not run managed work without approvals here. Tell the person: they can switch this \
+         chat to Safe, or allow it in Grimoire's settings (Advanced).",
+    )
+}
+
 fn budget_key(agent: &str) -> String {
     format!("a2a_spawned_since_human:{agent}")
 }
@@ -291,7 +300,7 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         return Ok(Err(refused));
     }
     if request.execution.permission_mode == "full_access" && !settings.allow_full_access {
-        return Ok(Err(refusal("not-allowed", "Managed threads may not run with full access here.")));
+        return Ok(Err(full_access_refusal()));
     }
     let Some(execution) = request.execution.execution(state) else {
         return unavailable("Core cannot run a thread with these settings.");

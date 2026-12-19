@@ -1876,6 +1876,22 @@
       "failed": "Verbindung fehlgeschlagen: {message}",
       "wrongCode": "Das ist kein Grimoire-Verbindungscode. Verwende den Grimoire-Verbindungscode aus der Weboberfläche von wordstation."
     },
+    "managedTasks": {
+      "heading": "Aufgabenverwaltung",
+      "enabled": {
+        "name": "Delegierte Aufgaben ausführen",
+        "desc": "Grimoire Core führt die von einer Rolle delegierte Arbeit aus, jede Aufgabe in einem eigenen Tab. Laufende Aufgaben werden nach dem Ausschalten fortgesetzt.",
+        "confirm": "Core führt Rollen-Agenten aus, ohne dass Sie jeden Durchlauf starten. Ein Agent, der Befehle ausführen kann, erreicht Core mit Ihren Rechten. Aufgabenverwaltung einschalten?"
+      },
+      "fullAccess": {
+        "name": "Aufgaben ohne Genehmigungen erlauben",
+        "desc": "Chats im Modus „Auto“ dürfen delegieren. Ihre Aufgaben führen Befehle aus und bearbeiten Dateien, ohne nachzufragen.",
+        "confirm": "Delegierte Agenten führen Befehle aus und bearbeiten Dateien, ohne nachzufragen, auch solche, die Core startet, während Sie nicht zusehen. Nichts schützt die Zugangsdaten von Core vor ihnen. Erlauben?"
+      },
+      "turnOn": "Einschalten",
+      "failed": "Core hat die Aufgabenverwaltung nicht geändert: {error}",
+      "unavailable": "Grimoire Core antwortet nicht, daher können diese Einstellungen nicht gelesen werden."
+    },
     "wordstationRelay": {
       "name": "Grimoire Core und dieser Server",
       "inSync": "Grimoire Core sendet seine Fragen ebenfalls an {url}.",
