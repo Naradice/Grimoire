@@ -118,7 +118,8 @@ What of this is built, and what is not, is in `12-phase2-report.md`.
 | 2E Migration | Done: off, pause, hand-back, shadow, notices for closed chats |
 | 2F Integration evaluation | Done in Obsidian with a synthetic provider and with `claude-haiku-5-5` |
 
-**Phase 2 is approved and closed** (report section 12, with the limits carried forward). Phase 3 is authorized.
+**Phase 2 is approved and closed** (report section 12, with the limits carried forward). Phase 3 is authorized; its plan and exit criteria are
+in [16](16-phase3-plan.md).
 
 ## Phase 0 Exit Criteria status
 
