@@ -24,7 +24,7 @@ Read from the code at the branch point.
 | Groups, dependencies | `hold_reason` and the start-held action | No group or dependency tables |
 | Synchronization | `immediate` | `any`, `all`, `manual`, debounce (refused at publication) |
 | Routing, notification | `notification.*` per event; one-step `routing.on_complete` to an agent id | A role as target, inheritance for chains, failure handling over a chain |
-| Budgets | `spawn_budget`, `max_usage`, role `max` for `start_thread`, stall and recovery limits, `root_budget` over recoveries | `max_parallel_tasks`, `max_retries`, `task_deadline_ms`, `max_wait_ms`, `max_children` (refused at publication); role `max` for `delegate_task` |
+| Budgets | `spawn_budget`, `max_usage`, role `max` for `start_thread`, stall and recovery limits, `root_budget` over recoveries | `max_parallel_tasks`, `max_retries`, `task_deadline_ms`, `max_wait_ms`, `max_children` (refused at publication) |
 | Delegation depth | Core's limit of 2, checked when `parentTaskId` is given | Not checked otherwise, so a chain of delegations is unbounded. `max_delegation_depth` cannot be published |
 
 ## 2. Order of work
@@ -117,7 +117,7 @@ is created at most once; a forbidden target is dropped and escalated, and `perso
 
 ### M5. Execution budgets and bounded retries
 
-`max_parallel_tasks`, `max_retries`, `task_deadline_ms`, `max_wait_ms`, role `max` for `delegate_task`, and a root
+`max_parallel_tasks`, `max_retries`, `task_deadline_ms`, `max_wait_ms`, and a root
 budget that counts tasks created as well as recoveries. Enforcement is atomic under concurrent creation; retries and
 routing never reset a root budget; no policy field is accepted that is not enforced.
 
@@ -161,3 +161,29 @@ Not authorized: paid execution, production merge, external A2A transport, Phase 
 
 External A2A transport, agent cards and authentication for outside callers (Phase 4 and 5); further token tuning of
 progress reports (tracked, not blocking); paid runs.
+
+## 6. Progress
+
+### M0: done
+
+Core now says where a delegation stands (`a2a/lineage.rs`): under the task the calling run is about (the wake that
+started it, or the answer that resumed it), else under the one task the thread is serving, else it is a root. A
+woken requester's new delegation stands beside the one it was woken about. What the agent names is checked and only
+counts where Core's records say nothing. `tasks.parent_task_id` keeps the chain. `start_thread` and `delegate_task`
+go through the same check, and the role limits are now checked and counted inside the transaction that creates the
+task.
+
+Exit criteria met, each by a test: omitted and misleading parent, both tools, restart, ambiguous caller refused,
+eight concurrent delegations against a limit of one, cycle refused with messages still allowed, root for a thread on
+no task. Gate at this milestone: Core unit 135 passed (1 ignored), `a2a.rs` 27, contract 99 (`--test-threads=4`).
+
+Deviations:
+
+* **A cycle is judged by role as well as by agent.** `start_thread` makes a new agent each time, so only the role can
+  show a loop. A role therefore cannot delegate to its own role, or back to any role above it, even within the depth
+  limit; doc 06 section 3 had allowed bounded self-reference.
+* The design's "role `max` is not held for `delegate_task`" was wrong: it was already held. Now also atomic.
+
+Remaining risks: a thread serving two or more tasks can delegate only from a run Core started for one of them; tasks
+made before this change have no recorded parent; a routed stage counts one level deeper than its source, which M4
+must revisit so that a long chain can still delegate.

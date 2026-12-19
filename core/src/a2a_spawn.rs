@@ -92,8 +92,11 @@ fn budget_key(agent: &str) -> String {
 }
 
 /// How many threads this agent has started since a person last wrote to it.
-fn started_since_human(runs: &Runs, agent: &str) -> rusqlite::Result<i64> {
-    Ok(runs.setting(&budget_key(agent))?.and_then(|n| n.parse().ok()).unwrap_or(0))
+fn started_since_human(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<i64> {
+    let kept: Option<String> = tx
+        .query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [budget_key(agent)], |r| r.get(0))
+        .optional()?;
+    Ok(kept.and_then(|n| n.parse().ok()).unwrap_or(0))
 }
 
 /// The limits a role note puts on its thread, checked for one more task for `role`.
@@ -102,49 +105,69 @@ fn started_since_human(runs: &Runs, agent: &str) -> rusqlite::Result<i64> {
 /// keeps the provider's own words and leaves reading them to the plugin. A role that caps usage is
 /// therefore served only where the plugin asks, and is refused otherwise rather than ignored.
 pub(crate) fn admit(runs: &Runs, agent: &str, role: &str, usage_checked: bool) -> rusqlite::Result<Result<(), Refusal>> {
-    let started = started_since_human(runs, agent)?;
-    exec(runs, |tx| {
-        let policy = resolver::policy_for(tx, Some(agent))?;
-        if !policy.may_delegate_to(role) {
-            return Ok(Err(refusal("not-allowed", "This thread's role does not allow that role.")));
-        }
-        if let Some(max) = policy.delegation_max(role) {
-            let working: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id = t.assignee_agent
-                  WHERE t.requester_agent = ?1 AND a.role_id = ?2
-                    AND t.state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')",
-                [agent, role],
-                |r| r.get(0),
-            )?;
-            if working >= max {
-                return Ok(Err(refusal(
-                    "limit",
-                    format!("{working} thread(s) with this role are already working (at most {max}). Start it after one finishes."),
-                )));
-            }
-        }
-        if let Some(budget) = policy.limit("spawn_budget")
-            && budget > 0
-            && started >= budget
-        {
-            return Ok(Err(refusal(
-                "budget",
-                format!("{started} thread(s) have been started since the person last wrote to this thread (at most {budget}). Stop starting threads and tell the person where things stand."),
-            )));
-        }
-        if !usage_checked && policy.limit("max_usage").is_some_and(|max| max > 0) {
-            return Ok(Err(refusal(
-                "usage",
-                "This role caps plan usage, which only Grimoire can read. Use start_thread while Obsidian is open.",
-            )));
-        }
-        Ok(Ok(()))
-    })
+    exec(runs, |tx| admit_in(tx, agent, role, usage_checked))
 }
 
-pub(crate) fn count_start(runs: &Runs, agent: &str) -> rusqlite::Result<()> {
-    let next = started_since_human(runs, agent)? + 1;
-    runs.keep_setting(&budget_key(agent), &next.to_string())
+/// The same, inside the transaction that creates the task, so delegations asked at once cannot pass it together.
+pub(crate) fn admit_in(
+    tx: &Transaction<'_>, agent: &str, role: &str, usage_checked: bool,
+) -> rusqlite::Result<Result<(), Refusal>> {
+    let policy = resolver::policy_for(tx, Some(agent))?;
+    if !policy.may_delegate_to(role) {
+        return Ok(Err(refusal("not-allowed", "This thread's role does not allow that role.")));
+    }
+    if let Some(max) = policy.delegation_max(role) {
+        let working: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id = t.assignee_agent
+              WHERE t.requester_agent = ?1 AND a.role_id = ?2
+                AND t.state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')",
+            [agent, role],
+            |r| r.get(0),
+        )?;
+        if working >= max {
+            return Ok(Err(refusal(
+                "limit",
+                format!("{working} thread(s) with this role are already working (at most {max}). Start it after one finishes."),
+            )));
+        }
+    }
+    if let Some(budget) = policy.limit("spawn_budget")
+        && budget > 0
+        && started_since_human(tx, agent)? >= budget
+    {
+        let started = started_since_human(tx, agent)?;
+        return Ok(Err(refusal(
+            "budget",
+            format!("{started} thread(s) have been started since the person last wrote to this thread (at most {budget}). Stop starting threads and tell the person where things stand."),
+        )));
+    }
+    if !usage_checked && policy.limit("max_usage").is_some_and(|max| max > 0) {
+        return Ok(Err(refusal(
+            "usage",
+            "This role caps plan usage, which only Grimoire can read. Use start_thread while Obsidian is open.",
+        )));
+    }
+    Ok(Ok(()))
+}
+
+pub(crate) fn count_start(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<()> {
+    let next = started_since_human(tx, agent)? + 1;
+    tx.execute(
+        "INSERT INTO grimoire_tool_settings (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET value = ?2",
+        params![budget_key(agent), next.to_string()],
+    )
+    .map(drop)
+}
+
+/// What an agent is told where the tree it works in does not let it delegate.
+pub(crate) fn lineage_refusal(error: &manager::A2aError) -> Option<Refusal> {
+    let manager::A2aError::Invalid(why) = error else { return None };
+    Some(match *why {
+        "delegation_depth" => refusal("limit", "Delegation is already as deep as it may go. Do this yourself, or report back."),
+        "delegation_cycle" => refusal("not-allowed", "That agent or role is already further up this delegation. Send it a message instead."),
+        "ambiguous_task" => refusal("unavailable", "Core cannot tell which of your tasks this is part of. Delegate from a turn about one task."),
+        _ => return None,
+    })
 }
 
 /// A person wrote to the thread: what it has started so far no longer counts.
@@ -295,7 +318,12 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         reference_task_ids: Vec::new(),
     };
     let caller = Caller::agent(parent.clone());
+    let mut limited = None;
     let made = runs.with_transaction(|tx| {
+        if let Err(refused) = admit_in(tx, &parent, &request.child_role_id, true)? {
+            limited = Some(refused);
+            return Err(manager::A2aError::Denied);
+        }
         let mut new = NewTask::new(Mechanism::Managed);
         new.requester_agent = Some(parent.clone());
         new.requester_thread = Some(request.parent_thread_id.clone());
@@ -310,12 +338,14 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
             "INSERT OR IGNORE INTO a2a_spawned (task_id, display) VALUES (?1, ?2)",
             params![task_id, request.display.as_deref().map(|d| clip(d, 16_000))],
         )?;
+        count_start(tx, &parent)?;
         Ok::<_, manager::A2aError>(((), ctx.feed))
     });
-    if made.is_err() {
-        return Ok(Err(refusal("unavailable", "Core did not accept the task.")));
+    if let Err(error) = made {
+        return Ok(Err(limited
+            .or_else(|| lineage_refusal(&error))
+            .unwrap_or_else(|| refusal("unavailable", "Core did not accept the task."))));
     }
-    count_start(runs, &parent)?;
     Ok(Ok(answer(&child)))
 }
 

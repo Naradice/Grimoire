@@ -958,3 +958,63 @@ fn an_answer_does_not_restart_a_canceled_task() {
     assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_resumed"), 0);
 }
+
+#[test]
+fn a_delegation_stands_under_the_task_its_run_is_about_whatever_the_agent_says() {
+    let fixture = Fixture::new("lineage");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/roles/developer/policy", json!({ "document": { "delegation": { "allowed_roles": ["pm", "qa"] } }, "sourceHash": "dev-1" }));
+    let brief = format!("build {} [slow-cancel]", "carefully ".repeat(20));
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &brief);
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let dev_key = fixture.key_of("a2a-dev-a");
+
+    let (_, child) = tool(&core, &dev_key, "delegate", json!({ "operationId": "c1", "assigneeAgent": "qa-a", "text": "check it [slow-cancel]" }));
+    let child = child["task"]["id"].as_str().unwrap_or_else(|| panic!("{child}")).to_owned();
+    let lineage = |id: &str| fixture.sql(|db| db.query_row(
+        "SELECT root_task_id, depth, parent_task_id FROM tasks WHERE task_id = ?1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
+    ));
+    assert_eq!(lineage(&child), (task.clone(), 1, Some(task.clone())));
+
+    let (_, back) = tool(&core, &dev_key, "delegate", json!({ "operationId": "c2", "assigneeAgent": "pm-a", "text": "you do it" }));
+    assert_eq!(back["refused"], "not-allowed", "{back}");
+    // A thread the developer starts is held to the same rule, by role.
+    let started = |role: &str, operation: &str| operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": operation, "parentThreadId": "a2a-dev-a", "childThreadId": format!("chat-{operation}"),
+        "childRoleId": role, "childName": role, "text": "[slow-cancel] help",
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "read_only" }
+    }));
+    assert_eq!(started("pm", "s1")["refused"], "not-allowed");
+    let helper = started("qa", "s2")["taskId"].as_str().unwrap().to_owned();
+    assert_eq!(lineage(&helper), (task.clone(), 1, Some(task.clone())));
+
+    // Reporting the task finished does not turn what this run delegates next into a new tree.
+    let (status, answer) = tool(&core, &dev_key, "report", json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "done" }));
+    assert_eq!(status, 200, "{answer}");
+    let (_, after) = tool(&core, &dev_key, "delegate", json!({ "operationId": "c3", "assigneeAgent": "qa-a", "text": "and this [slow-cancel]" }));
+    let after = after["task"]["id"].as_str().unwrap_or_else(|| panic!("{after}")).to_owned();
+    assert_eq!(lineage(&after).1, 1);
+}
+
+#[test]
+fn delegations_asked_at_once_do_not_pass_a_limit_together() {
+    let fixture = Fixture::new("at-once");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    let pm_key = fixture.key_of(&pm_thread);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let asked: Vec<_> = (0..8)
+            .map(|n| {
+                let (core, key) = (&core, &pm_key);
+                scope.spawn(move || tool(core, key, "delegate", json!({ "operationId": format!("x{n}"), "assigneeAgent": "dev-a", "text": "[slow-cancel] go" })).1)
+            })
+            .collect();
+        asked.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let made = answers.iter().filter(|a| a["task"]["id"].is_string()).count();
+    let refused = answers.iter().filter(|a| a["refused"] == "limit").count();
+    assert_eq!((made, refused), (1, 7), "{answers:?}");
+}

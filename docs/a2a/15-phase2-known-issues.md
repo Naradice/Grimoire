@@ -30,5 +30,5 @@ Costs found in Stage B, after the efficiency iteration (report section 11):
 | No button cancels a waiting task | Answer or dismiss the item, or ask the requester to `cancel_task` | A task view with cancel |
 | A chat closed and reopened mid-turn | The turn goes on; the reopened chat does not show it as running or offer Stop | Attach a reopened chat to the running turn |
 | Only an inbox answer resumes | A typed reply or `send_to_thread` leaves the task waiting until the agent reports `WORKING` | Decide what else ends a wait |
-| Delegation depth can be evaded | The limit is checked only when `parentTaskId` is given; read from the code, not run | Phase 3, step 1 of the budgets milestone |
+| Delegation depth could be evaded | Closed in Phase 3 M0: Core derives the lineage (plan 16, section 6) | Closed |
 | Stop differs by task kind | A stopped turn cancels a started task; a delegated task goes to stalled recovery (read from the code) | Phase 3 Stop semantics |

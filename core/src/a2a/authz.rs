@@ -15,6 +15,7 @@
 use super::decider::message_recipient;
 use super::manager::{self, A2aError, Mechanism, NewTask, TaskRow};
 use super::resolver;
+use super::lineage::{self, Position};
 use rusqlite::{OptionalExtension, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,8 +91,9 @@ pub(crate) fn thread_of(tx: &Transaction<'_>, thread: &str, agent: &str) -> Resu
 ///
 /// An agent creates tasks only as itself, only for a registered agent whose role its policy lets it
 /// delegate to. **No relationship is taken from an agent** (P2-A): ids, context, ancestry, depth,
-/// workflow and owner are refused if supplied, and derived here from `parent` when there is one, which
-/// must be a task the caller is working on (its assignee or workflow owner) and that has not ended.
+/// workflow and owner are refused if supplied, and derived here from what the caller is working on (`lineage`).
+/// A named `parent` must be a task the caller is working on (its assignee or workflow owner) and that has not
+/// ended; it never overrides what Core records.
 pub(crate) fn authorize_create(
     tx: &Transaction<'_>,
     caller: &Caller,
@@ -126,6 +128,7 @@ pub(crate) fn authorize_create(
         || new.routing_rule_id.is_some()
         || new.policy_ref.is_some()
         || new.depth != 0
+        || new.parent_task_id.is_some()
         || new.message.as_ref().is_some_and(|m| m.context_id.is_some());
     if supplied {
         return Err(DENIED);
@@ -136,21 +139,36 @@ pub(crate) fn authorize_create(
             return Err(DENIED);
         }
     }
-    if let Some(parent) = parent {
-        let parent = manager::read_task(tx, parent).map_err(|_| DENIED)?;
-        let works_on_it = parent.assignee_agent.as_deref() == Some(id.as_str())
-            || parent.workflow_owner.as_deref() == Some(id.as_str());
-        if !works_on_it || parent.state.is_terminal() {
-            return Err(DENIED);
+    // The parent an agent names is checked, and counts only where Core's records say nothing.
+    let named = match parent {
+        Some(parent) => {
+            let parent = manager::read_task(tx, parent).map_err(|_| DENIED)?;
+            let works_on_it = parent.assignee_agent.as_deref() == Some(id.as_str())
+                || parent.workflow_owner.as_deref() == Some(id.as_str());
+            if !works_on_it || parent.state.is_terminal() {
+                return Err(DENIED);
+            }
+            Some(parent)
         }
-        new.root_task_id = Some(parent.root_task_id);
+        None => None,
+    };
+    let position = match (lineage::of_caller(tx, &id, new.requester_thread.as_deref())?, named) {
+        (Position::Root, Some(named)) => Position::Under(Box::new(named)),
+        (position, _) => position,
+    };
+    if let Some(assignee) = new.assignee_agent.as_deref() {
+        lineage::refuse_cycle(tx, &id, &position, assignee)?;
+    }
+    if let Position::Under(parent) = position {
         new.depth = parent.depth + 1;
+        new.parent_task_id = Some(parent.task_id);
+        new.root_task_id = Some(parent.root_task_id);
         new.workflow_id = parent.workflow_id;
         new.workflow_owner = parent.workflow_owner;
         new.context_id = Some(parent.context_id);
         let limit = resolver::policy_for(tx, Some(&id))?.limit("max_delegation_depth");
         if limit.is_some_and(|limit| new.depth > limit) {
-            return Err(DENIED);
+            return Err(A2aError::Invalid("delegation_depth"));
         }
     }
     Ok(())

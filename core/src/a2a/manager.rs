@@ -81,13 +81,14 @@ pub(crate) struct TaskRow {
     pub inbox_ref: Option<String>,
     pub failure_reason: Option<String>,
     pub created_ms: i64,
+    pub parent_task_id: Option<String>,
 }
 
 const TASK_COLUMNS: &str = "task_id, context_id, root_task_id, workflow_id, workflow_owner, \
     requester_agent, requester_thread, assignee_agent, serving_thread, state, state_changed_ms, \
     status_message_json, mechanism, mechanism_epoch, mechanism_state, hold_reason, policy_ref, \
     routed_from_task_id, routing_rule_id, depth, deadline_at_ms, stall_consecutive, recovery_total, \
-    inbox_ref, failure_reason, created_ms";
+    inbox_ref, failure_reason, created_ms, parent_task_id";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
     let bad = |what: &str| rusqlite::Error::FromSqlConversionFailure(
@@ -125,6 +126,7 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<TaskRow> {
         inbox_ref: row.get(23)?,
         failure_reason: row.get(24)?,
         created_ms: row.get(25)?,
+        parent_task_id: row.get(26)?,
     })
 }
 
@@ -285,6 +287,7 @@ pub(crate) struct NewTask {
     pub routed_from_task_id: Option<String>,
     pub routing_rule_id: Option<String>,
     pub depth: i64,
+    pub parent_task_id: Option<String>,
     pub deadline_at_ms: Option<i64>,
     pub policy_ref: Option<String>,
     pub message: Option<Message>,
@@ -307,6 +310,7 @@ impl NewTask {
             routed_from_task_id: None,
             routing_rule_id: None,
             depth: 0,
+            parent_task_id: None,
             deadline_at_ms: None,
             policy_ref: None,
             message: None,
@@ -334,9 +338,9 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
            (task_id, context_id, root_task_id, workflow_id, workflow_owner, requester_agent,
             requester_thread, assignee_agent, serving_thread, state, state_changed_ms,
             mechanism, hold_reason, policy_ref, routed_from_task_id, routing_rule_id, depth,
-            deadline_at_ms, created_ms, updated_ms)
+            deadline_at_ms, created_ms, updated_ms, parent_task_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'TASK_STATE_SUBMITTED', ?10,
-                 ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?10, ?10)",
+                 ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?10, ?10, ?18)",
         params![
             task_id,
             context_id,
@@ -355,6 +359,7 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
             new.routing_rule_id,
             new.depth,
             new.deadline_at_ms,
+            new.parent_task_id,
         ],
     )?;
     for party in [&new.requester_agent, &new.assignee_agent, &new.workflow_owner].into_iter().flatten() {

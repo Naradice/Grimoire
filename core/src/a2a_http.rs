@@ -346,33 +346,38 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
                 .optional()?;
             Ok::<_, A2aError>((role.flatten(), Vec::new()))
         })?;
-        let new_task = state.runs.with_transaction(|tx| {
-            Ok::<_, A2aError>((manager::get_task(tx, &task_id, Some(0), false).is_err(), Vec::new()))
-        })?;
-        // The role note's limits hold for a delegation as for a started thread.
-        if new_task
-            && let Some(role) = &role
-            && let Err(refused) = a2a_spawn::admit(&state.runs, agent, role, false)?
-            // A role the policy does not list is refused below, as a matter of authority.
-            && refused.code != "not-allowed"
-        {
-            return Ok(json!({ "refused": refused.code, "message": refused.message }));
-        }
-        let task = state.runs.with_transaction(|tx| {
+        // Limits are checked and the task made in one transaction, so delegations asked at once
+        // cannot pass a limit together.
+        let mut limited = None;
+        let made = state.runs.with_transaction(|tx| {
             if let Ok(existing) = manager::get_task(tx, &task_id, Some(0), false) {
                 return Ok::<_, A2aError>((existing, Vec::new()));
+            }
+            // The role note's limits hold for a delegation as for a started thread.
+            if let Some(role) = &role
+                && let Err(refused) = a2a_spawn::admit_in(tx, agent, role, false)?
+                // A role the policy does not list is refused below, as a matter of authority.
+                && refused.code != "not-allowed"
+            {
+                limited = Some(refused);
+                return Err(A2aError::Denied);
             }
             authz::authorize_create(tx, &caller, &mut new, req.parent_task_id.as_deref())?;
             new.task_id = Some(task_id.clone());
             new.message = Some(message);
             let mut ctx = manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
             manager::create_task(tx, &mut ctx, new)?;
+            a2a_spawn::count_start(tx, agent)?;
             let task = manager::get_task(tx, &task_id, Some(0), false)?;
             Ok((task, ctx.feed))
-        })?;
-        if new_task {
-            a2a_spawn::count_start(&state.runs, agent)?;
-        }
+        });
+        let task = match made {
+            Ok(task) => task,
+            Err(error) => {
+                let Some(refused) = limited.or_else(|| a2a_spawn::lineage_refusal(&error)) else { return Err(error) };
+                return Ok(json!({ "refused": refused.code, "message": refused.message }));
+            }
+        };
         Ok(json!({ "task": task }))
     })
     .await

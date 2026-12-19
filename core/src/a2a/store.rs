@@ -177,6 +177,15 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             PRIMARY KEY (task_id, agent_id)
         );",
     )?;
+    // Phase 3: the task a delegation was made under. Absent on tasks made before it was recorded.
+    let has_parent: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'parent_task_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_parent {
+        tx.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT", [])?;
+    }
     super::dispatch::initialize(tx)?;
     super::escalation::initialize(tx)
 }

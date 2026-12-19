@@ -118,6 +118,7 @@ fn create_routed(tx: &Transaction<'_>, action: &ActionRow, now: i64, feed: &mut 
     new.routed_from_task_id = Some(source.task_id.clone());
     new.routing_rule_id = Some(rule);
     new.depth = source.depth + 1;
+    new.parent_task_id = Some(source.task_id.clone());
     new.policy_ref = source.policy_ref.clone();
     new.deadline_at_ms = source.deadline_at_ms;
     new.hold_reason = text(&action.target, "holdReason");

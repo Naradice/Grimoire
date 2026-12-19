@@ -15,6 +15,7 @@ pub(crate) mod endpoint;
 pub(crate) mod escalation;
 pub(crate) mod executors;
 pub(crate) mod ids;
+pub(crate) mod lineage;
 pub(crate) mod manager;
 pub(crate) mod model;
 pub(crate) mod outbox;
@@ -27,6 +28,8 @@ pub(crate) mod waits;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lineage;
 #[cfg(test)]
 mod tests_phase1;
 
