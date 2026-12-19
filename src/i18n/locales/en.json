@@ -1225,6 +1225,22 @@
       "failed": "Could not connect: {message}",
       "wrongCode": "That is not a Grimoire connection code. Use “Grimoire connection code” in the wordstation web UI."
     },
+    "managedTasks": {
+      "heading": "Managed tasks",
+      "enabled": {
+        "name": "Run delegated tasks",
+        "desc": "Grimoire Core runs the work a role delegates, each task in its own tab. Tasks already running carry on when this is turned off.",
+        "confirm": "Core will run role agents without you starting each turn. An agent that can run commands can reach Core with your authority. Turn managed tasks on?"
+      },
+      "fullAccess": {
+        "name": "Allow tasks without approvals",
+        "desc": "Let chats set to Auto delegate. Their tasks run commands and edit files without asking you.",
+        "confirm": "Delegated agents will run commands and edit files without asking, including ones Core starts while you are not watching. Nothing stands between them and Core's own credential. Allow this?"
+      },
+      "turnOn": "Turn on",
+      "failed": "Core did not change managed tasks: {error}",
+      "unavailable": "Grimoire Core is not answering, so these settings cannot be read."
+    },
     "wordstationRelay": {
       "name": "Grimoire Core and this server",
       "inSync": "Grimoire Core sends its questions to {url} too.",

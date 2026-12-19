@@ -9,6 +9,8 @@ import type {
   CoreConnection,
   CoreFollowerHooks,
 } from './app/execution/core/CoreChatExecution';
+import { CORE_PROVIDER_IDS } from './app/execution/core/CoreChatExecution';
+import { CoreTaskTabs } from './app/execution/core/coreTaskThreads';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
 
@@ -75,7 +77,7 @@ import { WordstationInboxStore } from './core/inbox/WordstationInboxStore';
 import { DEFAULT_WORDSTATION_URL } from './core/inbox/wordstationProtocol';
 import { WordstationTokenStore } from './core/inbox/wordstationTokenStore';
 import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
-import { CoreHttpClient,type CoreShadowEvent } from './core/next/CoreHttpClient';
+import { CoreHttpClient,type CoreShadowEvent, type CoreTaskThread } from './core/next/CoreHttpClient';
 import {
   assessWordstationRelay,
   giveWordstationRelayToken,
@@ -664,6 +666,16 @@ export default class GrimoirePlugin extends Plugin {
 
   private readCoreConnection: (() => Promise<CoreConnection>) | null = null;
 
+  /** Whether this vault runs Core. */
+  hasCore(): boolean {
+    return !!this.readCoreConnection;
+  }
+
+  async connectCore(): Promise<CoreHttpClient> {
+    if (!this.readCoreConnection) throw new Error('Grimoire Core is not set up for this vault.');
+    return new CoreHttpClient(await this.readCoreConnection());
+  }
+
   /**
    * Tells Grimoire Core which wordstation the settings name, so a question it
    * registers while Obsidian is closed goes where the Inbox looks. Core would
@@ -807,7 +819,8 @@ export default class GrimoirePlugin extends Plugin {
     try {
       await this.checkCoreWordstationAccess();
       const client = new CoreHttpClient(await this.readCoreConnection());
-      const { threadIds, approvals } = await client.getThreadsWithNotices();
+      const { threadIds, approvals, taskThreads } = await client.getThreadsWithNotices();
+      await this.coreTaskTabs.update(taskThreads ?? []);
       for (const threadId of threadIds) {
         const conversation = this.conversationOfCoreThread(threadId);
         if (conversation) await this.openInBackground(conversation.id);
@@ -837,6 +850,36 @@ export default class GrimoirePlugin extends Plugin {
       if (manager && tab) return { view, manager, tab };
     }
     return null;
+  }
+
+  private readonly coreTaskTabs = new CoreTaskTabs({
+    hasConversation: conversationId => this.getConversationList().some(item => item.id === conversationId),
+    createConversation: (conversationId, task) => this.createTaskConversation(conversationId, task),
+    open: async conversationId => {
+      await this.openInBackground(conversationId);
+      return !!this.tabOfConversation(conversationId);
+    },
+  });
+
+  /** The chat of a delegated task: the role it was given to, under the chat that asked. */
+  private async createTaskConversation(conversationId: string, task: CoreTaskThread): Promise<boolean> {
+    const providerId = (Object.keys(CORE_PROVIDER_IDS) as (keyof typeof CORE_PROVIDER_IDS)[])
+      .find(id => CORE_PROVIDER_IDS[id] === task.providerId);
+    if (!providerId) return false;
+    const parent = task.parentThreadId ? this.conversationOfCoreThread(task.parentThreadId) : null;
+    const conversation = await this.createConversation({
+      id: conversationId,
+      providerId,
+      projectId: parent ? this.getConversationSync(parent.id)?.projectId ?? null : null,
+    });
+    const brief = task.brief?.split('\n')[0].trim();
+    await this.updateConversation(conversation.id, {
+      title: brief ? `${task.name}: ${brief.slice(0, 40)}` : task.name,
+      ...(task.rolePath
+        ? { role: { notePath: task.rolePath, ...(parent ? { parent: { conversationId: parent.id } } : {}) } }
+        : {}),
+    });
+    return conversation.id === conversationId;
   }
 
   private readonly coreApprovals = new CoreApprovalNotices<Notice>({
@@ -1987,6 +2030,8 @@ export default class GrimoirePlugin extends Plugin {
   }
 
   async createConversation(options?: {
+    /** The id a chat must have, where something outside names it. Taken, the chat gets another. */
+    id?: string;
     providerId?: ProviderId;
     sessionId?: string;
     model?: string;
@@ -2039,7 +2084,7 @@ export default class GrimoirePlugin extends Plugin {
       });
     }
     let conversation = build(
-      sessionId && !claimedByAnother ? sessionId : this.generateConversationId(),
+      options?.id ?? (sessionId && !claimedByAnother ? sessionId : this.generateConversationId()),
     );
     try {
       await this.storage.sessions.createMetadata(

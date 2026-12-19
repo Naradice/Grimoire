@@ -1876,6 +1876,22 @@
       "failed": "연결하지 못했습니다: {message}",
       "wrongCode": "Grimoire 연결 코드가 아닙니다. wordstation 웹 UI에서 Grimoire 연결 코드를 발급해 사용하세요."
     },
+    "managedTasks": {
+      "heading": "작업 관리",
+      "enabled": {
+        "name": "위임된 작업 실행",
+        "desc": "역할이 위임한 작업을 Grimoire Core가 실행하며, 작업마다 별도의 탭을 사용합니다. 꺼도 이미 실행 중인 작업은 계속됩니다.",
+        "confirm": "각 턴을 직접 시작하지 않아도 Core가 역할 에이전트를 실행합니다. 명령을 실행할 수 있는 에이전트는 사용자의 권한으로 Core에 접근할 수 있습니다. 작업 관리를 켜시겠습니까?"
+      },
+      "fullAccess": {
+        "name": "승인 없는 작업 허용",
+        "desc": "권한 모드가 자동인 채팅의 위임을 허용합니다. 해당 작업은 묻지 않고 명령을 실행하고 파일을 편집합니다.",
+        "confirm": "위임된 에이전트는 사용자가 보지 않는 동안 Core가 시작한 것을 포함해 묻지 않고 명령을 실행하고 파일을 편집합니다. Core 자체 자격 증명을 보호하는 것은 없습니다. 허용하시겠습니까?"
+      },
+      "turnOn": "켜기",
+      "failed": "Core가 작업 관리 설정을 변경하지 못했습니다: {error}",
+      "unavailable": "Grimoire Core가 응답하지 않아 이 설정을 읽을 수 없습니다."
+    },
     "wordstationRelay": {
       "name": "Grimoire Core와 이 서버",
       "inSync": "Grimoire Core도 {url}로 질문을 보냅니다.",

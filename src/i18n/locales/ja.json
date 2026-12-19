@@ -1225,6 +1225,22 @@
       "failed": "接続できませんでした: {message}",
       "wrongCode": "Grimoire接続コードではありません。wordstationのWeb UIの「Grimoire 接続コード発行」を使ってください。"
     },
+    "managedTasks": {
+      "heading": "タスク管理",
+      "enabled": {
+        "name": "委譲されたタスクを実行する",
+        "desc": "役割が委譲した作業を Grimoire Core が実行し、タスクごとにタブを開きます。オフにしても、実行中のタスクは続きます。",
+        "confirm": "各ターンをあなたが始めなくても、Core が役割のエージェントを実行します。コマンドを実行できるエージェントは、あなたの権限で Core を操作できます。タスク管理をオンにしますか？"
+      },
+      "fullAccess": {
+        "name": "承認なしのタスクを許可する",
+        "desc": "権限モードが「自動」のチャットからの委譲を許可します。そのタスクは、確認なしでコマンドを実行し、ファイルを編集します。",
+        "confirm": "委譲先のエージェントは、あなたが見ていない間に Core が起動するものも含め、確認なしでコマンドを実行し、ファイルを編集します。Core の認証情報を守るものはありません。許可しますか？"
+      },
+      "turnOn": "オンにする",
+      "failed": "Core はタスク管理の設定を変更できませんでした: {error}",
+      "unavailable": "Grimoire Core が応答しないため、この設定を読み込めません。"
+    },
     "wordstationRelay": {
       "name": "Grimoire Core とこのサーバー",
       "inSync": "Grimoire Core も {url} に質問を送ります。",

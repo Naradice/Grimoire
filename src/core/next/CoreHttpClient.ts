@@ -803,6 +803,19 @@ function createNodeLoopbackFetch(): typeof fetch {
   };
 }
 
+/** A thread Core made for one delegated task, and the run a chat of it would show. */
+export interface CoreTaskThread {
+  threadId: string;
+  runId: string;
+  /** Core's id of the provider. */
+  providerId: string | null;
+  /** The agent the task was given to. */
+  name: string;
+  rolePath: string | null;
+  parentThreadId: string | null;
+  brief: string | null;
+}
+
 export class CoreHttpClient {
   readonly baseUrl: string;
   private readonly token: string;
@@ -963,6 +976,8 @@ export class CoreHttpClient {
     threadIds: string[];
     /** Runs Core began that wait for a person to allow something; an older Core names none. */
     approvals?: { threadId: string; questionId: string }[];
+    /** Threads Core made for delegated tasks that have a run to show; an older Core names none. */
+    taskThreads?: CoreTaskThread[];
   }> {
     return this.requestJson('GET', '/a2a/notices');
   }

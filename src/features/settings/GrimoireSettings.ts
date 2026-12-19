@@ -63,6 +63,7 @@ import { renderProjectWorkspaceSettings } from './ProjectWorkspaceSettings';
 import { renderAdvancedSection } from './ui/AdvancedSection';
 import { renderCoreSettings } from './ui/CoreSettingsSection';
 import { renderEnvironmentSettingsSection } from './ui/EnvironmentSettingsSection';
+import { renderManagedTaskSettings } from './ui/ManagedTaskSettings';
 
 type SettingsTabId = 'general' | 'providers' | 'workspace' | 'about';
 type WorkspaceSection = 'skills' | 'agents' | 'mcp' | 'environment' | 'commands';
@@ -2577,6 +2578,10 @@ export class GrimoireSettingTab extends PluginSettingTab {
     addHotkeySettingRow(hotkeyGrid, this.app, 'grimoire:new-session', 'settings.newSessionHotkey');
     addHotkeySettingRow(hotkeyGrid, this.app, 'grimoire:new-tab', 'settings.newTabHotkey');
     addHotkeySettingRow(hotkeyGrid, this.app, 'grimoire:close-current-tab', 'settings.closeTabHotkey');
+
+    if (this.plugin.hasCore?.()) {
+      renderManagedTaskSettings(this.app, advancedContainer, () => this.plugin.connectCore());
+    }
 
     // --- Diagnostics (advanced) ---
 

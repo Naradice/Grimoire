@@ -6,6 +6,8 @@ import { stripRoleFrontmatter } from '@/core/context/threadRole';
 import type { CoreHttpClient, CoreLaunchSettings } from '@/core/next/CoreHttpClient';
 import { parseRoleCollaboration, parseThreadSpawnPolicy } from '@/core/threads/threadSpawn';
 
+import { isTaskConversation } from './coreTaskThreads';
+
 /** What registering a role thread needs of Core. */
 export type CoreManagedClient = Pick<CoreHttpClient,
   'getA2aSettings' | 'createThread' | 'createProject' | 'createRole' | 'createAgent' | 'updateAgent'
@@ -156,6 +158,12 @@ async function publish(
       sourceHash: idOf('note', role.note),
       sourcePath: role.path,
     });
+  }
+
+  // A task's own thread is already the agent's Core gave the task to.
+  if (isTaskConversation(thread.conversationId)) {
+    registered.add(thread.conversationId);
+    return settings.enabled && delegates.length ? `\n\n${howToDelegate(delegates)}` : null;
   }
 
   const agentId = idOf('agent', thread.conversationId);

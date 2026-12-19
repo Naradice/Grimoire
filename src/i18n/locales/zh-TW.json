@@ -1876,6 +1876,22 @@
       "failed": "連線失敗：{message}",
       "wrongCode": "這不是 Grimoire 連線碼。請在 wordstation 網頁介面中產生 Grimoire 連線碼。"
     },
+    "managedTasks": {
+      "heading": "任務管理",
+      "enabled": {
+        "name": "執行委派的任務",
+        "desc": "由 Grimoire Core 執行角色委派的工作，每個任務使用獨立的分頁。關閉後，已在執行的任務會繼續。",
+        "confirm": "Core 會在你不必啟動每一輪的情況下執行角色代理。能執行指令的代理可以用你的權限存取 Core。要開啟任務管理嗎？"
+      },
+      "fullAccess": {
+        "name": "允許不需核准的任務",
+        "desc": "允許權限模式為「自動」的聊天進行委派。這些任務會在不詢問你的情況下執行指令與編輯檔案。",
+        "confirm": "受委派的代理會在不詢問的情況下執行指令與編輯檔案，包括你沒有注意時由 Core 啟動的代理。它們與 Core 本身的憑證之間沒有任何防護。要允許嗎？"
+      },
+      "turnOn": "開啟",
+      "failed": "Core 無法變更任務管理設定：{error}",
+      "unavailable": "Grimoire Core 沒有回應，無法讀取這些設定。"
+    },
     "wordstationRelay": {
       "name": "Grimoire Core 與此伺服器",
       "inSync": "Grimoire Core 也會把問題傳送到 {url}。",
