@@ -607,5 +607,24 @@ async fn role_execution(
 }
 
 async fn all_notices(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
-    blocking(move || Ok(Json(json!({ "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())? })))).await
+    blocking(move || Ok(Json(json!({
+        "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())?,
+        "approvals": waiting_approvals(&state)?,
+    })))).await
+}
+
+/// What runs Core itself began are waiting for a person to allow. Nobody may be looking at their chats.
+fn waiting_approvals(state: &AppState) -> Result<Vec<Value>, A2aError> {
+    Ok(state.runs.with_transaction(|tx| {
+        let found = tx
+            .prepare(
+                "SELECT q.thread_id, q.external_id FROM local_inbox q
+                   JOIN runs r ON r.id = q.run_id JOIN run_snapshots s ON s.run_id = r.id
+                  WHERE q.answer IS NULL AND q.closed = 0 AND q.kind != 'question' AND s.spawn_source = 'a2a'
+                    AND r.status NOT IN ('completed', 'cancelled', 'failed')",
+            )?
+            .query_map([], |row| Ok(json!({ "threadId": row.get::<_, String>(0)?, "questionId": row.get::<_, String>(1)? })))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
+    })?)
 }

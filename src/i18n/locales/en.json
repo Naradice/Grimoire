@@ -250,6 +250,7 @@
         "replayed": "The earlier session could not be resumed, so this chat continues in a new one, with the recent messages repeated to it."
       },
       "coreTasks": {
+        "needsApproval": "“{title}” needs your approval. Click to open it.",
         "ran": "Grimoire Core ran a turn on this thread.",
         "running": "Background tasks running: {count}",
         "stop": "Stop",

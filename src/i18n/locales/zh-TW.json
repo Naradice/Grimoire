@@ -250,6 +250,7 @@
         "replayed": "無法恢復先前的工作階段，因此此聊天將在新的工作階段中繼續，並重新傳送最近的訊息。"
       },
       "coreTasks": {
+        "needsApproval": "「{title}」需要你的核准。點擊即可開啟。",
         "ran": "Grimoire Core 在此討論串上執行了一輪。",
         "running": "執行中的背景工作：{count}",
         "stop": "停止",

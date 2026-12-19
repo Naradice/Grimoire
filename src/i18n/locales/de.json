@@ -250,6 +250,7 @@
         "replayed": "Die frühere Sitzung ließ sich nicht fortsetzen. Der Chat läuft in einer neuen weiter, der die letzten Nachrichten erneut übergeben werden."
       },
       "coreTasks": {
+        "needsApproval": "„{title}“ wartet auf deine Freigabe. Zum Öffnen klicken.",
         "ran": "Grimoire Core hat in diesem Thread eine Runde ausgeführt.",
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",

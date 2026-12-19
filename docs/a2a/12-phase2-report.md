@@ -180,7 +180,28 @@ Checks after the fix: Core unit 132 passed, 1 ignored; `tests/a2a.rs` 18 passed;
 (`--test-threads=4`); plugin unit 11241 passed, 8 skipped; integration 239 passed, 231 skipped; typecheck, lint
 and release build clean.
 
+### After the Stage A review
+
+No paid run was made. Each item was reproduced and checked in real Obsidian with the fake worker, which now asks for
+an approval, asks the person and finishes in the turn that carries the answer (`scenarios/approval-and-question.js`,
+`approval-panel-closed.js`, `legacy-notice.js`).
+
+| Finding | Change | Seen in Obsidian (fake worker) |
+|---|---|---|
+| Duplicate completion notice | As above | One completion wake, no plugin notice. With managed tasks off the plugin notice still arrives once. **Not yet seen with the real provider, so not closed** |
+| Requester woken by a question for a person | Core holds the `INPUT_REQUIRED` wake when the child has asked a person during this run, unless the requester's policy sets `notification.input_required`. A question for the requester wakes it as before | The parent ran no turn before the answer |
+| No notice for a background approval | `GET /a2a/notices` also lists approvals that Core-started task runs wait on. The plugin opens the child's tab behind, raises a `Notice` naming the thread (click: go to the card) and takes it away when the wait ends | Background tab, closed tab and closed chat panel: the click showed the card |
+
+The last case needed one more fix: a request raised while no tab was attached to its chat was dropped, so the card
+never appeared. The chat coordinator now keeps it and offers it to the next tab that attaches. This applies to any
+provider, not only Core tasks.
+
+Checks: Core unit 132 passed, 1 ignored; `tests/a2a.rs` 19 passed; contract 99 passed (`--test-threads=4`; default
+parallelism not run); plugin unit 11245 passed, 8 skipped; integration 239 passed, 231 skipped; typecheck, lint and
+release build clean.
+
 ### Left to run, with approval
 
-Run 2 again with the fix, then Stage B (3 old + 3 managed). Budget used so far: about 0.015 of 3 USD, an
-operational target and not an enforced limit.
+Stage A run 2 again, then Stage B (3 old + 3 managed), all `claude-haiku-5-5`. Cumulative use so far is the two
+Stage A runs: 26 requests; 52 input, 40,562 cache write, 718,376 cache read and 5,404 output tokens; about 0.015 USD
+at list prices. The 3 USD figure is an operational target and not an enforced limit.

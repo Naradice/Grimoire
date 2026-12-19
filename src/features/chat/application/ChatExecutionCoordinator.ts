@@ -243,6 +243,8 @@ export interface ChatExecutionCoordinatorOptions {
   readonly nextLeaseId: () => LifecycleLeaseId;
   /** Stable display identity, including for runs adopted after a reload. */
   readonly assistantMessageIdForRun: (runId: RunId) => string;
+  /** Waits on the host's clock; without one, a surface that cannot present yet is not asked again. */
+  readonly delay?: (milliseconds: number) => Promise<void>;
   /**
    * Called once an answer no turn of ours asked for has been saved.
    *
@@ -345,6 +347,7 @@ export class ChatExecutionCoordinator {
   private readonly nextRunId: () => RunId;
   private readonly nextLeaseId: () => LifecycleLeaseId;
   private readonly assistantMessageIdForRun: (runId: RunId) => string;
+  private readonly delay: ChatExecutionCoordinatorOptions['delay'];
   private readonly now: () => number;
   private readonly onBackgroundTurnSaved: ((conversationId: string) => void) | undefined;
   private readonly entries = new Map<string, ConversationEntry>();
@@ -364,6 +367,8 @@ export class ChatExecutionCoordinator {
    * still open, still visible — hung on its next approval.
    */
   private readonly interactionSurfaces = new Map<string, InteractionSurface[]>();
+  /** Requests raised while no surface was there to ask, for the first one that attaches. */
+  private readonly unpresented = new Map<string, ExecutionEventEnvelope[]>();
   private readonly loads = new Map<string, Promise<ConversationEntry>>();
   private disposed = false;
 
@@ -374,6 +379,7 @@ export class ChatExecutionCoordinator {
     this.nextRunId = options.nextRunId;
     this.nextLeaseId = options.nextLeaseId;
     this.assistantMessageIdForRun = options.assistantMessageIdForRun;
+    this.delay = options.delay;
     this.now = options.now ?? Date.now;
     this.onBackgroundTurnSaved = options.onBackgroundTurnSaved;
   }
@@ -622,6 +628,7 @@ export class ChatExecutionCoordinator {
     const surfaces = this.interactionSurfaces.get(conversationId) ?? [];
     surfaces.push(surface);
     this.interactionSurfaces.set(conversationId, surfaces);
+    this.presentWaiting(conversationId, surface, presenter);
     return () => {
       const current = this.interactionSurfaces.get(conversationId);
       if (!current) {
@@ -635,6 +642,34 @@ export class ChatExecutionCoordinator {
         this.interactionSurfaces.delete(conversationId);
       }
     };
+  }
+
+  /**
+   * Asks a newly attached surface about the requests raised while there was none.
+   * A tab attaches before it has built what presents them, so it is given a while.
+   */
+  private presentWaiting(
+    conversationId: string,
+    surface: InteractionSurface,
+    presenter: () => ExecutionInteractionPresenter | null,
+    triesLeft = 50,
+  ): void {
+    const waiting = this.unpresented.get(conversationId);
+    if (!waiting || !this.interactionSurfaces.get(conversationId)?.includes(surface)) return;
+    if (!presenter()) {
+      if (triesLeft > 0) {
+        void this.delay?.(200).then(() => this.presentWaiting(conversationId, surface, presenter, triesLeft - 1));
+      }
+      return;
+    }
+    this.unpresented.delete(conversationId);
+    // One already answered or cancelled is not offered again.
+    for (const envelope of waiting) {
+      if (envelope.event.kind === 'interaction-opened'
+        && this.readInteraction(envelope.event.interaction.interactionId)?.status === 'open') {
+        surface.bridge.accept(envelope);
+      }
+    }
   }
 
   /**
@@ -1143,7 +1178,13 @@ export class ChatExecutionCoordinator {
     // sends the answer back. Nothing else on this path does — the adapter's
     // bridge is attached when the *adapter* opens a session, and here the
     // coordinator opened it, so a provider that stopped to ask waited forever.
-    this.interactionSurfaces.get(entry.projection.conversationId)?.[0]?.bridge.accept(envelope);
+    const surface = this.interactionSurfaces.get(entry.projection.conversationId)?.[0];
+    if (surface) {
+      surface.bridge.accept(envelope);
+    } else if (envelope.event.kind === 'interaction-opened') {
+      const conversationId = entry.projection.conversationId;
+      this.unpresented.set(conversationId, [...this.unpresented.get(conversationId) ?? [], envelope]);
+    }
     this.trackInteraction(entry, envelope);
     if (targetRunId) {
       this.settleIfTerminal(entry, targetRunId);

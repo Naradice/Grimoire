@@ -62,6 +62,28 @@ fn setting<'a>(policy: &'a Resolved, key: &str, default: &'a str) -> &'a str {
     policy.defaults.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
+/// Whether the thread serving the task has put a question in the person's inbox since its latest turn began.
+fn asked_a_person(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<bool> {
+    let Some(thread) = task.serving_thread.as_deref() else { return Ok(false) };
+    // A database that never had the inbox tools has no questions.
+    let kept: bool = tx.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('grimoire_tool_items', 'run_snapshots')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !kept {
+        return Ok(false);
+    }
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM grimoire_tool_items
+          WHERE thread_id = ?1 AND state IN ('queued', 'sent')
+            AND created_at >= (SELECT MAX(s.created_at_ms) FROM runs r JOIN run_snapshots s ON s.run_id = r.id
+                                 WHERE r.thread_id = ?1))",
+        [thread],
+        |r| r.get(0),
+    )
+}
+
 impl Decider for PolicyDecider {
     fn decide(&self, tx: &Transaction<'_>, task: &TaskRow, event: &EventRow) -> rusqlite::Result<Vec<NewAction>> {
         match event.kind.as_str() {
@@ -111,6 +133,14 @@ impl Decider for PolicyDecider {
                             actions.push(escalate(task, "task_failed", json!({ "failureReason": reason })));
                         }
                         Ok(actions)
+                    }
+                    // Where the assignee asked a person in this same turn, the input is the person's to give:
+                    // waking the requester would buy a turn with nothing to do. A policy that names who hears
+                    // of this is followed as written, and a question for the requester is a message to it.
+                    "TASK_STATE_INPUT_REQUIRED"
+                        if !requester.defaults.contains_key("notification.input_required") && asked_a_person(tx, task)? =>
+                    {
+                        Ok(Vec::new())
                     }
                     "TASK_STATE_INPUT_REQUIRED" => Ok(notify(
                         task,

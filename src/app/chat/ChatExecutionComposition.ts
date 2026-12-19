@@ -28,6 +28,8 @@ import {
   type ChatSurfaceRenderTargetDeps,
 } from '@/features/chat/rendering/ChatSurfaceRenderTarget';
 
+import { delayThroughWindow } from '../execution/hostTimers';
+
 /**
  * The chat execution path, assembled.
  *
@@ -64,6 +66,7 @@ export class ChatExecutionComposition {
 
   constructor(options: ChatExecutionCompositionOptions) {
     this.coordinator = new ChatExecutionCoordinator({
+      delay: delayThroughWindow,
       lifecycle: options.lifecycle,
       conversations: options.conversations,
       nextExecutionSessionId: () => executionSessionId(opaqueId('es')),

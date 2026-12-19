@@ -1,6 +1,6 @@
 // A Claude worker that calls no model: it speaks Core's frames and does what markers in a prompt say.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const HOME = process.env.GRIMOIRE_EVAL_HOME;
@@ -63,6 +63,15 @@ function marker(frame, pattern) {
   return found;
 }
 
+const decisions = new Map();
+/** Asks Core for the person's approval, as the real worker does, and waits for it. */
+function approval(command) {
+  const requestId = `fake-approval-${++calls}`;
+  send({ type: 'can_use_tool', requestId, toolName: 'Bash', input: { command } });
+  return new Promise(resolve => decisions.set(requestId, resolve));
+}
+const asking = threadId => `${HOME}/asking-${Buffer.from(threadId).toString('base64url').slice(-120)}`;
+
 async function turn(frame) {
   log({ event: 'turn', turnId: frame.turnId, threadId: frame.threadId, resume: frame.resumeSessionId ?? null,
     model: frame.model ?? null, permissionMode: frame.permissionMode, servers: Object.keys(frame.mcpServers ?? {}), prompt: frame.prompt });
@@ -74,7 +83,25 @@ async function turn(frame) {
   const childWork = frame.prompt.includes('You asked:') ? null : marker(frame, /\[\[work (\w+)\]\]/);
   const sendOrder = marker(frame, /\[\[send ([^\]]+)\]\]/);
   const askOrder = marker(frame, /\[\[ask ([^\]]+)\]\]/);
-  if (spawnOrder) {
+  if (frame.prompt.includes('[Grimoire inbox') && existsSync(asking(frame.threadId))) {
+    // The answer to the question below: the task ends in this turn, which the plugin runs.
+    const listed = await hands.call('list_tasks', {});
+    const taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0] ?? readFileSync(asking(frame.threadId), 'utf8');
+    await hands.call('report_task', { taskId, state: 'TASK_STATE_WORKING', text: 'the answer arrived' });
+    await hands.call('report_task', { taskId, state: 'TASK_STATE_COMPLETED', text: 'done with the answer' });
+    say('Finished with your answer.');
+  } else if (childWork?.[1].startsWith('colour')) {
+    // Approval, then a question to the person and a report that the task waits for it.
+    const listed = await hands.call('list_tasks', {});
+    const taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0];
+    if (childWork[1] === 'colourlate') await sleep(12_000);
+    const decision = await approval('echo alpha > approve.txt');
+    say(`Approval: ${decision.allow ? 'allowed' : 'denied'}. `);
+    writeFileSync(asking(frame.threadId), taskId ?? '');
+    await hands.call('ask_human', { question: `Which colour for ${childWork[1]}?`, options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }] });
+    await hands.call('report_task', { taskId, state: 'TASK_STATE_INPUT_REQUIRED', text: 'which colour?' });
+    say('Waiting for the colour.');
+  } else if (spawnOrder) {
     say('Starting. ');
     for (const order of spawnOrder[1].split(';')) {
       const [title, work] = order.split('|');
@@ -111,6 +138,7 @@ async function turn(frame) {
 
 createInterface({ input: process.stdin }).on('line', line => {
   const frame = JSON.parse(line);
-  if (frame.type === 'turn') void turn(frame).catch(error => { log({ event: 'error', error: String(error?.stack ?? error) }); send({ type: 'worker_error', code: 'worker_crashed', message: String(error) }); });
+  if (frame.type === 'tool_decision') { decisions.get(frame.requestId)?.(frame); decisions.delete(frame.requestId); }
+  else if (frame.type === 'turn') void turn(frame).catch(error => { log({ event: 'error', error: String(error?.stack ?? error) }); send({ type: 'worker_error', code: 'worker_crashed', message: String(error) }); });
   else if (frame.type === 'close') process.exit(0);
 }).on('close', () => process.exit(0));

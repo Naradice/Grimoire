@@ -28,7 +28,10 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
   {
     name: 'report_task',
-    description: 'Report the state of a task assigned to you. Finish every task with TASK_STATE_COMPLETED or TASK_STATE_FAILED.',
+    description: 'Report the state of a task assigned to you. Finish every task with TASK_STATE_COMPLETED or TASK_STATE_FAILED. '
+      + 'When a person must answer, call ask_human first and then report TASK_STATE_INPUT_REQUIRED; '
+      + 'put a question for whoever gave you the task in message_task. '
+      + 'A task waiting for input goes back to TASK_STATE_WORKING before it can complete.',
     inputSchema: {
       type: 'object',
       properties: {

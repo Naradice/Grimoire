@@ -250,6 +250,7 @@
         "replayed": "이전 세션을 다시 시작할 수 없어, 최근 메시지를 다시 전달하여 새 세션에서 이어갑니다."
       },
       "coreTasks": {
+        "needsApproval": "“{title}”에 승인이 필요합니다. 클릭하면 열립니다.",
         "ran": "Grimoire Core가 이 스레드에서 턴을 실행했습니다.",
         "running": "백그라운드 작업 실행 중: {count}개",
         "stop": "중지",

@@ -10,10 +10,10 @@ here until it is fixed or closed.
 | Synthetic-provider processes left on Windows | `grimoire-core.exe --synthetic-acp-provider` can outlive some contract tests and lock the next build | Make the fixtures end with their test |
 | Moved evaluation scripts | The streaming, reload, restart, shadow and hand-off scenarios were not rerun from `scripts/eval/a2a` | Rerun them |
 
-Seen in the real-provider runs (report section 10), not yet decided on:
+Limits of the corrections made after the Stage A review (report section 10):
 
 | Issue | What is known | To close |
 |---|---|---|
-| A permission card in a background tab raises no notice | A woken or started child's turn waits until its tab is opened | Decide on a notice |
-| A child's `INPUT_REQUIRED` wakes its requester while it is asking the person | One extra requester turn | Decide whether an open inbox question should hold that wake |
-
+| Report before the question | A child that reports `INPUT_REQUIRED` before it calls `ask_human` still wakes its requester. The tool description gives the order | Count a question asked later in the same run |
+| A person and the requester at once | A child that has asked a person in this run does not wake its requester with `INPUT_REQUIRED`; it must use `message_task` for that | Phase 3 notification policy |
+| Approval notice delay | The plugin looks every 15 s, so the notice can come that late | Push from Core |

@@ -954,7 +954,11 @@ export class CoreHttpClient {
   }
 
   /** The threads that have a notice waiting, whether or not their chat is open. */
-  async getThreadsWithNotices(): Promise<{ threadIds: string[] }> {
+  async getThreadsWithNotices(): Promise<{
+    threadIds: string[];
+    /** Runs Core began that wait for a person to allow something; an older Core names none. */
+    approvals?: { threadId: string; questionId: string }[];
+  }> {
     return this.requestJson('GET', '/a2a/notices');
   }
 

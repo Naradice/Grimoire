@@ -594,6 +594,50 @@ fn limited(core: &Core) -> String {
 }
 
 #[test]
+fn a_question_put_to_a_person_does_not_wake_the_requester_and_one_for_the_requester_does() {
+    let fixture = Fixture::new("person-input");
+    let core = fixture.start();
+    world(&core);
+    let report = |core: &Core, operation: &str| {
+        let (status, started) = (200, spawn(core, &thread(core, "pm-a"), operation, operation, &format!("{operation} [slow-cancel]")));
+        assert_eq!(status, 200);
+        let task = started["taskId"].as_str().unwrap().to_string();
+        wait_for("the child to be working", || state_of(core, &task) == "TASK_STATE_WORKING");
+        let serving: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [&task], |r| r.get(0)));
+        (task, serving)
+    };
+    let waiting = |core: &Core, task: &str, serving: &str| {
+        let key = fixture.key_of(serving);
+        let body = json!({ "operationId": format!("ask-{task}"), "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "which colour?" });
+        let (status, answer) = tool(core, &key, "report", body);
+        assert_eq!(status, 200, "{answer}");
+    };
+
+    let (first, serving) = report(&core, "s1");
+    fixture.sql(|db| db.execute(
+        "INSERT INTO grimoire_tool_items (id, thread_id, state, created_at) VALUES ('q1', ?1, 'queued', ?2)",
+        rusqlite::params![serving, i64::MAX],
+    ));
+    waiting(&core, &first, &serving);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("pm-a"), 0, "the question is the person's");
+
+    let (second, serving) = report(&core, "s2");
+    // A run Core began that waits for an approval is named, so a surface can say so.
+    let run: String = fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE thread_id = ?1", [&serving], |r| r.get(0)));
+    fixture.sql(|db| db.execute(
+        "INSERT INTO local_inbox (external_id, thread_id, question, run_id, kind, options) VALUES ('local-a', ?1, 'Allow?', ?2, 'approval', '[]')",
+        rusqlite::params![serving, run],
+    ));
+    let listed = http(core.address, "GET", "/a2a/notices", TOKEN, None).1;
+    assert_eq!(listed["approvals"], json!([{ "threadId": serving, "questionId": "local-a" }]), "{listed}");
+    fixture.sql(|db| db.execute("UPDATE local_inbox SET answer = 'yes' WHERE external_id = 'local-a'", []));
+    assert_eq!(http(core.address, "GET", "/a2a/notices", TOKEN, None).1["approvals"], json!([]));
+    waiting(&core, &second, &serving);
+    wait_for("the requester to be asked", || fixture.runs_of("pm-a") == 1);
+}
+
+#[test]
 fn a_started_thread_is_run_by_core_and_its_last_words_wake_the_parent_once() {
     let fixture = Fixture::new("spawn");
     let core = fixture.start();

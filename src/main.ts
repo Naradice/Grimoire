@@ -2,6 +2,7 @@
 import { coreThreadId } from '@/core/next/CoreExecutionBackend';
 import { confirm } from '@/shared/modals/ConfirmModal';
 
+import { CoreApprovalNotices } from './app/execution/core/coreApprovalNotices';
 import type {
   CoreChildOutcome,
   CoreChildStart,
@@ -806,11 +807,12 @@ export default class GrimoirePlugin extends Plugin {
     try {
       await this.checkCoreWordstationAccess();
       const client = new CoreHttpClient(await this.readCoreConnection());
-      for (const threadId of (await client.getThreadsWithNotices()).threadIds) {
-        const conversation = this.getConversationList()
-          .find(item => coreThreadId({ kind: 'conversation', ownerId: item.id }) === threadId);
+      const { threadIds, approvals } = await client.getThreadsWithNotices();
+      for (const threadId of threadIds) {
+        const conversation = this.conversationOfCoreThread(threadId);
         if (conversation) await this.openInBackground(conversation.id);
       }
+      await this.coreApprovals.update(approvals ?? []);
       for (const task of (await client.getA2aStatus()).blocked) {
         if (this.toldBlocked.has(task.taskId)) continue;
         this.toldBlocked.add(task.taskId);
@@ -819,6 +821,49 @@ export default class GrimoirePlugin extends Plugin {
     } catch {
       // Core is away or older; the next look finds what was missed.
     }
+  }
+
+  private conversationOfCoreThread(threadId: string): { id: string; title: string } | null {
+    return this.getConversationList()
+      .find(item => coreThreadId({ kind: 'conversation', ownerId: item.id }) === threadId) ?? null;
+  }
+
+  /** The chat view and tab showing a conversation, if any does. */
+  private tabOfConversation(conversationId: string) {
+    for (const view of this.getAllViews()) {
+      const manager = view.getTabManager();
+      const tab = manager?.getAllTabs()
+        .find(item => (item.state.currentConversationId ?? item.conversationId) === conversationId);
+      if (manager && tab) return { view, manager, tab };
+    }
+    return null;
+  }
+
+  private readonly coreApprovals = new CoreApprovalNotices<Notice>({
+    conversationFor: threadId => this.conversationOfCoreThread(threadId),
+    isInFront: conversationId => {
+      const found = this.tabOfConversation(conversationId);
+      return !!found && found.manager.getActiveTab()?.id === found.tab.id
+        && found.view.containerEl.offsetParent !== null;
+    },
+    open: conversationId => this.openInBackground(conversationId),
+    notify: (title, reveal) => {
+      const notice = new Notice(t('chat.ui.coreTasks.needsApproval', { title }), 0);
+      notice.messageEl.addEventListener('click', reveal);
+      return notice;
+    },
+    dismiss: notice => notice.hide(),
+    reveal: conversationId => void this.revealConversationTab(conversationId),
+  });
+
+  /** Brings a conversation's tab forward, opening the chat panel and the tab where they are closed. */
+  private async revealConversationTab(conversationId: string): Promise<void> {
+    if (this.getAllViews().length === 0) await this.activateView();
+    await this.openInBackground(conversationId);
+    const found = this.tabOfConversation(conversationId);
+    if (!found) return;
+    await revealWorkspaceLeaf(this.app.workspace, found.view.leaf);
+    await found.manager.switchToTab(found.tab.id);
   }
 
   private async openInBackground(conversationId: string): Promise<void> {

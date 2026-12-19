@@ -250,6 +250,7 @@
         "replayed": "无法恢复之前的会话，因此此聊天将在新会话中继续，并重新发送最近的消息。"
       },
       "coreTasks": {
+        "needsApproval": "“{title}”需要你的批准。点击打开。",
         "ran": "Grimoire Core 在此线程上运行了一轮。",
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",
