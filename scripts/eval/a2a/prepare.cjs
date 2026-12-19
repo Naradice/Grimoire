@@ -18,6 +18,8 @@ once(path.join(VAULT, 'Roles', 'PM.md'),
 once(path.join(HOME, 'userData', 'obsidian.json'),
   JSON.stringify({ vaults: { a2aeval000000001: { path: VAULT, ts: Date.now(), open: true } } }));
 fs.mkdirSync(path.join(HOME, 'claude-config'), { recursive: true });
+// Core takes its database path only where the folder is already there.
+fs.mkdirSync(path.join(HOME, 'local', 'Grimoire-ops', 'db'), { recursive: true });
 const exe = process.platform === 'win32' ? 'grimoire-core.exe' : 'grimoire-core';
 const built = ['release', 'debug'].map(kind => path.join(REPO, 'core', 'target', kind, exe))
   .filter(fs.existsSync).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];

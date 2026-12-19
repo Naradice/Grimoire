@@ -21,6 +21,9 @@ The evaluation folder is `%TEMP%\grimoire-a2a-eval`, or `GRIMOIRE_EVAL_HOME`.
    Obsidian.exe --user-data-dir=<evaluation folder>\userData --remote-debugging-port=9333
    ```
 
+   A new profile first runs the Obsidian version the installer carries while it downloads the current one. If the
+   window title shows a version below the plugin's `minAppVersion`, close it and start it again.
+
 6. From `scripts/eval/a2a/`: `node cdp.mjs file lib.js`, then `node cdp.mjs file scenarios/first-run.js`. Run
    `lib.js` again after the plugin or window reloads.
 7. For the inbox, open `http://127.0.0.1:3843`, pair, issue a Grimoire connection code, and enter it in the

@@ -1,12 +1,13 @@
 # 12. Phase 2: what was built, checked and left open
 
 Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the report
-reviewed at `6a621aaf`.
+reviewed at `6e9343f9`. The code under test is `c81a64e1`; the commit after it changes only documents and the
+evaluation's instructions.
 
 **Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
 tab draws the run live. The requester is woken once when it ends, in its own provider session. This was run inside
-a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker. Answers from a real wordstation now resume
-both a chat and a task (section 7). **Still open:** anything with a real provider (section 9).
+a real Obsidian (1.15.1) against the real Core with a synthetic Claude worker, and the inbox paths against a real
+wordstation. **Still open:** anything with a real provider (sections 9 and 10), which waits for authorization.
 
 ## 1. `start_thread` in Core
 
@@ -72,69 +73,87 @@ Stand-in tests passed while these were wrong:
 
 ## 7. Real wordstation
 
-Checked in the isolated Obsidian with the real Core and a throwaway wordstation that the person set up and paired by
-hand. The provider was the fake one.
+Isolated Obsidian, real Core, a throwaway wordstation set up and paired by the person, fake provider. The Core token
+was the one the updated setup script issues; the plugin's token was not substituted.
 
-| Path | Result |
+| Check | Result |
 |---|---|
-| `ask_human` from a Core-run chat, answered in the plugin | Delivered once; the chat's session resumed with the answer |
-| A delegated task in `AUTH_REQUIRED`, answered in the plugin | Failed first (below). Then: assignee resumed once, task completed, requester told once |
+| `ask_human` from a Core-run chat (earlier run) | Delivered once; the chat's session resumed |
+| Task in `AUTH_REQUIRED`, fresh script token | Delivered once; assignee resumed once; requester woken once |
+| Token with the old permissions, after a plugin reload | Status and a notice named `items:read`, `deliveries:read`, `deliveries:ack`; answer stayed `pending` |
+| Recovery with the Settings action | The pending answer delivered once |
+| Recovery with `new-core-token` (run by the person) | The pending answer delivered once; one message on the task; requester woken once |
 
-Defects found and fixed:
+Recovery for existing installations: [14](14-core-wordstation-token.md). Permissions belong to the wordstation
+account, so re-issuing a token for the same account does not help.
 
-1. The setup script gave Core a token that could only register and write items. Core also takes a task's answer
-   back, so the answer stayed `pending`, the task stayed waiting, and nothing said why. The script now grants
-   `items:read`, `deliveries:read` and `deliveries:ack`. The working run used the plugin's token, handed to Core
-   with `giveCoreWordstationToken`; a token issued by the changed script was not tried against a real server.
-2. The item for the person said only `Task … needs you: auth_required.` It now carries the agent's own words.
+Defects found on the way, all fixed: the setup script's narrow token; the narrow token failing silently; the item
+for the person giving only the reason code, without the agent's words.
 
-Open:
+## 8. The two intermittent errors
 
-- A Core token made before this change is still too narrow. Core does not report a refused read, and Settings shows
-  an `unauthorized` state only while registrations are waiting, so the answer is lost from view. Re-run the setup,
-  or give Core a token with the scopes above.
-- Once, just after pairing, the inbox showed `Authentication required` until it was reloaded. The cause was not
-  found.
-- Once, when the plugin was reloaded after a Core restart, a notice said `Execution startup failed: Destination
-  file already exists!`. A second reload worked. The cause was not found.
+**`Destination file already exists!` on plugin reload: cause reproduced in a test and fixed.** `onunload` cannot
+await, so the unloading instance could still be writing a control record while the new instance "recovered" it. The
+per-file write queues lived in the module, which a reload evaluates again. They are now kept on the vault object.
+The same race could discard the unloading instance's last write of a record; the fix covers that. The test fails
+with the exact message without the fix (`VaultDurableStorage.reload.test.ts`). That this was what happened in the
+app is an inference. Seven reloads in the app afterwards, five of them with a child running, raised no error; one
+run and one wake resulted. A reload from a version without the fix to one with it is still exposed once.
 
-## 8. Tests
+**`Authentication required` just after pairing: not reproduced; known issue.** A second fresh pairing connected at
+once. A debug-log entry, `inbox.unauthorized`, now records whether a credential existed when the inbox started and
+exists now. Reloading the inbox recovers it, and no item is lost: items are held by wordstation.
+
+## 9. Tests, reproduction, limitations
 
 | Suite | Result |
 |---|---|
 | Core unit tests | 132 passed, 1 ignored |
 | `tests/a2a.rs` end to end | 18 passed |
 | Contract suite, `--test-threads=4` | 99 passed (default parallelism not run, not claimed) |
-| Plugin unit | 11236 passed, 8 skipped (before the last one-line change to the notice poll; rerun passed) |
+| Plugin unit | 11240 passed, 8 skipped |
 | Plugin integration | 239 passed, 231 skipped (27 of 38 suites are skipped by the project) |
 | Typecheck, lint, release build | Clean |
 
-The Obsidian checks used an isolated vault, profile, Core (own port and database) and a fake Claude worker that
-calls no model. They were driven by hand-written scripts that are not in the repository.
+The Obsidian evaluation is in [`scripts/eval/a2a`](../../scripts/eval/a2a/README.md), with its instructions. It
+keeps no credential in the repository; they are made in the evaluation folder. The streaming, reload, restart,
+shadow and hand-off scenarios were run before the scripts were moved there and were not rerun from their new
+place; `first-run`, `task-permission` and its check were.
 
-## 9. Limitations and risks
+Known limitations:
 
 * Nothing has run with a real provider: resume, tool-server start-up and session ids there are unproven.
 * The credential boundary (13): trusted local use only.
 * Core keeps the last 12 prompts and answers of agent-bound threads in its database (`thread_said`).
 * A chat that is closed when its thread is woken is drawn when it is next opened.
 * Live drawing polls Core; a very long run reopened is redrawn from its start.
-* A woken turn that needs an approval waits for a person who may not be looking.
-* The fake worker does not ask for approvals, so approval prompts on Core-started turns were not exercised.
+* A woken turn that needs an approval waits for a person who may not be looking. The fake worker asks for none, so
+  approval prompts on Core-started turns are not exercised (Stage A covers them).
+* The token notice is checked at start and every five minutes, so it can take that long to appear.
+* Contract tests can leave `--synthetic-acp-provider` processes running on Windows; two had to be stopped by hand.
 
-## 10. Proposed paid evaluation (not run; needs approval)
+## 10. Real-provider evaluation (not run; needs explicit authorization)
 
-Claude through the Claude Code worker, in the isolated vault and Core.
+Claude through the Claude Code worker, in the isolated vault and Core, `claude-haiku-5-5` only. No Sonnet run
+without a separate approval.
 
-| Stage | Model | Runs | What |
-|---|---|---|---|
-| A. Behaviour | `claude-haiku-5-5` | 2 | Resume after wake (recall a token); live stream and one wake; a question escalated and answered |
-| B. Comparison | `claude-haiku-5-5` | 3 old + 3 managed | One manager, two developers, a fixed two-file job with ten progress notes each |
+| Stage | Runs | What |
+|---|---|---|
+| A. Behaviour | 2 | Session continuity after a wake; live stream in a Core-created child; task tools; one completion wake; an inbox question answered; an approval prompt on a Core-started turn, approved once and rejected once. Stop here on a significant defect |
+| B. Comparison | 3 old + 3 managed | One manager, two developers, the same two-file job with ten progress notes each, same settings |
 
-Compared per run: requester turns, requester input/output/cache tokens (from the provider's own usage reports),
-all tokens, job success, duplicate notices.
+Recorded per run: requester wakes; requester input, output, cached and uncached tokens; tokens of all agents; job
+success; time; duplicate notices or runs. An engineering comparison, not a statistical benchmark.
 
-Estimate, from assumed rather than measured sizes (about 40 model requests a run, 30k-token prompts mostly read
-from cache, 500 output tokens): about 10M input and 0.2M output tokens in all, **under 1 USD at API list prices**
-(Haiku 5.5: 0.10 input, 0.01 cache read, 0.50 output USD per million). Proposed cap: 3 USD. Repeating B on
-`claude-sonnet-5-5` would be about 5 USD (cap 10 USD). Under a subscription login the cost is plan usage instead.
+**Price, checked on the Claude API pricing page on 2026-12-19:** `claude-haiku-5-5` costs 0.10 USD per million
+input tokens, 0.125 to write the 5-minute cache, 0.01 to read it and 0.50 output, for prompts up to 100,000 tokens
+(five times that above). The estimate, from assumed rather than measured sizes (about 40 model requests a run,
+30k-token prompts mostly read from cache, 500 output tokens), is under 1 USD for all eight runs. Cap: 3 USD.
+
+**The cap is not enforced by software.** Core passes the worker no spending limit. It would be kept by running one
+run at a time, adding up the provider's reported usage after each, and stopping when the next run could pass 3 USD.
+A workspace spend limit set by the account holder would be the firm guard.
+
+**Still needed before running:** authorization; a way for the isolated Core's worker to sign in, which the person
+provides (under a subscription login the cost is plan usage, not dollars); and a check that the installed Claude
+Code serves this model.

@@ -114,7 +114,7 @@ What of this is built, and what is not, is in `12-phase2-report.md`.
 |---|---|
 | 2B Runtime integration | Done; real providers not yet exercised |
 | 2C Plugin integration | Done: `start_thread` and `send_to_thread` run by Core, drawn live in the child's chat |
-| 2D Human interaction | Done, and run against a real wordstation in Obsidian (report section 7) |
+| 2D Human interaction | Done, run against a real wordstation in Obsidian, with token recovery (report section 7; document 14) |
 | 2E Migration | Done: off, pause, hand-back, shadow, notices for closed chats |
 | 2F Integration evaluation | Done in Obsidian with a synthetic provider; no real-provider run or token measurement |
 
