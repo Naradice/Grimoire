@@ -111,6 +111,8 @@ async function turn(frame) {
     const listed = await hands.call('list_tasks', {});
     const taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0] ?? readFileSync(asking(frame.threadId), 'utf8');
     // No report of being at work again: Core does that when the answer's turn begins.
+    // `colourheld` keeps that turn open, long enough to close its chat or stop it.
+    if (existsSync(`${asking(frame.threadId)}-held`)) await sleep(20_000);
     await hands.call('report_task', { taskId, state: 'TASK_STATE_COMPLETED', text: 'done with the answer' });
     say('Finished with your answer.');
   } else if (childWork?.[1].startsWith('colour')) {
@@ -118,6 +120,7 @@ async function turn(frame) {
     const listed = await hands.call('list_tasks', {});
     const taskId = listed?.content?.[0]?.text?.match(/task-[\w-]+/)?.[0];
     if (childWork[1] === 'colourlate') await sleep(12_000);
+    if (childWork[1] === 'colourheld') writeFileSync(`${asking(frame.threadId)}-held`, '');
     const decision = await approval('echo alpha > approve.txt');
     say(`Approval: ${decision.allow ? 'allowed' : 'denied'}. `);
     writeFileSync(asking(frame.threadId), taskId ?? '');

@@ -15,12 +15,23 @@ const sessions = [];
 const seen = new Set();
 for (const name of files) {
   const replies = new Map();
+  const called = new Set();
+  const tools = {};
+  let toolErrors = 0;
   let first = '';
   for (const line of fs.readFileSync(path.join(root, String(name)), 'utf8').split('\n')) {
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
     if (entry.timestamp && entry.timestamp < since) continue;
     const message = entry.message;
+    for (const part of Array.isArray(message?.content) ? message.content : []) {
+      if (part.type === 'tool_use' && !called.has(part.id)) {
+        called.add(part.id);
+        const tool = part.name.split('__').at(-1);
+        tools[tool] = (tools[tool] ?? 0) + 1;
+      }
+      if (part.type === 'tool_result' && part.is_error) toolErrors += 1;
+    }
     if (!first && entry.type === 'user' && message) first = JSON.stringify(message.content).slice(0, 160);
     if (entry.type === 'assistant' && message?.usage && !seen.has(message.id)) {
       replies.set(message.id, { usage: message.usage, model: message.model, at: entry.timestamp });
@@ -30,7 +41,10 @@ for (const name of files) {
   const sum = { file: path.basename(String(name), '.jsonl').slice(0, 8), models: new Set(), requests: 0,
     input: 0, cacheWrite: 0, cacheRead: 0, output: 0, usd: 0, from: '', to: '', first,
     // The prompt of one request (not a total): how large the context was, and how it grew.
-    context: { first: 0, last: 0, max: 0 } };
+    context: { first: 0, last: 0, max: 0 },
+    // Calls by tool name, and results that were errors: retrievals that were not needed, and retries.
+    tools: {}, toolErrors: 0 };
+  Object.assign(sum, { tools, toolErrors });
   for (const [id, { usage, model, at }] of replies) {
     seen.add(id);
     const counts = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens,

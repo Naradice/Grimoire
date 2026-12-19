@@ -39,6 +39,9 @@ export interface ToolServerEnvironment {
 const REQUEST_TIMEOUT_MS = 30_000;
 const UNKEPT = ' Core has saved it, but it has not reached the inbox server yet; Core will send it.';
 const CLOSED = 'Obsidian is closed, so this tool cannot run now. Try again later, or say so in your reply.';
+const ASK_HUMAN_IN_A_TASK = 'While you work on a task this blocks the task: once your turn ends it waits for '
+  + 'the answer, and whoever gave you the task is not told until then. Ask only what you cannot finish without.';
+
 const INBOX_TOOLS = new Set([ASK_HUMAN_TOOL_NAME, WITHDRAW_HUMAN_REQUEST_TOOL_NAME]);
 
 /** Answers one JSON-RPC line, or nothing for a notification. */
@@ -71,7 +74,13 @@ export async function handleToolMessage(
       const tools = getGrimoireToolDefinitions(capabilitiesOf(context, environment))
         .filter(tool => tool.name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME);
       const tasks = TASK_TOOL_DEFINITIONS.filter(tool => context.tools.includes(tool.name));
-      return reply({ tools: [...tools, ...SERVICE_TOOL_DEFINITIONS, ...tasks] });
+      // On a thread that reports tasks, a question to a person also holds the task.
+      const offered = context.tools.includes('report_task')
+        ? tools.map(tool => tool.name === ASK_HUMAN_TOOL_NAME
+          ? { ...tool, description: `${tool.description} ${ASK_HUMAN_IN_A_TASK}` }
+          : tool)
+        : tools;
+      return reply({ tools: [...offered, ...SERVICE_TOOL_DEFINITIONS, ...tasks] });
     }
     if (method === 'tools/call') {
       return reply(await callTool(line, message.params ?? {}, environment));

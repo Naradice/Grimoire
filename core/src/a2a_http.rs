@@ -262,7 +262,12 @@ async fn managed(
         state.runs.with_transaction(|tx| {
             let ids: Vec<String> = tx
                 .prepare(
-                    "SELECT task_id FROM tasks WHERE serving_thread = ?1 AND mechanism = 'managed'
+                    "SELECT task_id FROM tasks t WHERE (serving_thread = ?1 OR (serving_thread IS NULL AND EXISTS (
+                            SELECT 1 FROM wake_dispatches d
+                              JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                              JOIN runs r ON r.id = o.subject_id
+                             WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent AND r.thread_id = ?1)))
+                        AND mechanism = 'managed'
                         AND (state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')
                              OR state_changed_ms >= ?2)",
                 )?

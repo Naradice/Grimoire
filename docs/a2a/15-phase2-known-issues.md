@@ -24,5 +24,7 @@ Costs found in Stage B, after the efficiency iteration (report section 11):
 |---|---|---|
 | Token effect not measured | The wake, resume and tool answers are changed and checked with tests and the fake worker only | The proposed paid runs |
 | Tool search for Grimoire tools | One request per agent, both modes; a parent's first `start_thread` fails once for the same reason | The provider's tool loading; not changed |
-| An unanswered question holds the task | A started thread's task waits for any question it asked the person, so its requester is not told | Phase 3 notification policy |
+| An unanswered question holds the task | A started thread's task waits for any question it asked the person, with no deadline, reminder or escalation; its requester is told only by a `notification.input_required` policy | Phase 3 notification policy and human-wait deadlines |
+| No button cancels a waiting task | Answer or dismiss the item, or ask the requester to `cancel_task` | A task view with cancel |
+| A chat closed and reopened mid-turn | The turn goes on; the reopened chat does not show it as running or offer Stop | Attach a reopened chat to the running turn |
 | Only an inbox answer resumes | A typed reply or `send_to_thread` leaves the task waiting until the agent reports `WORKING` | Decide what else ends a wait |

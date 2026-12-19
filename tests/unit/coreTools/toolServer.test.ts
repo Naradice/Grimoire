@@ -106,6 +106,17 @@ describe('the grimoire tool script of a Core run', () => {
     expect(call?.body).toMatchObject({ taskId: 'task-1', operationId: expect.any(String) });
   });
 
+  it('says that a question blocks the task, only on a thread that reports tasks', async () => {
+    const describe = async (tools: string[]) => {
+      context = { ...context, tools };
+      const listed = await rpc('tools/list');
+      return listed.tools.find((tool: { name: string }) => tool.name === 'ask_human').description as string;
+    };
+
+    expect(await describe(['ask_human', 'report_task'])).toContain('blocks the task');
+    expect(await describe(['ask_human'])).not.toContain('blocks the task');
+  });
+
   it('registers a question through Core with the thread key', async () => {
     const result = await ask({ kind: 'decision', question: 'Which colour?', options: [{ label: 'Red' }, { label: 'Blue' }] });
 

@@ -1364,9 +1364,20 @@ export class TabManager implements TabManagerInterface {
     this.warmRuntimes.remove(tab.id);
     this.providerCommandWarmups.delete(tab.id);
     this.providerCommandCache.delete(tab.id);
-    await destroyTab(tab);
+    await this.destroyKeepingTaskWork(tab);
     this.callbacks.onTabClosed?.(tab.id);
     this.refreshThreadsPanel();
+  }
+
+  /**
+   * Closing a chat never cancels a Core task: a running turn of a chat that serves one goes on
+   * without it. A chat reopened meanwhile does not draw that turn or offer to stop it.
+   */
+  private async destroyKeepingTaskWork(tab: TabData): Promise<void> {
+    const conversationId = tab.state.currentConversationId ?? tab.conversationId;
+    const keepTurn = tab.state.isStreaming && !!conversationId
+      && await this.plugin.isCoreTaskThread?.(conversationId) === true;
+    await destroyTab(tab, { keepTurn });
   }
 
   /**
@@ -2493,7 +2504,7 @@ export class TabManager implements TabManagerInterface {
     );
 
     // Destroy all tabs in parallel (independent per-tab, must run after saves complete)
-    await Promise.all(Array.from(this.tabs.values()).map(tab => destroyTab(tab)));
+    await Promise.all(Array.from(this.tabs.values()).map(tab => this.destroyKeepingTaskWork(tab)));
 
     for (const timer of this.recallTimers.values()) window.clearTimeout(timer);
     this.recallTimers.clear();

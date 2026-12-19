@@ -924,6 +924,29 @@ fn a_turn_that_asked_the_person_waits_even_when_the_agent_reported_nothing() {
 }
 
 #[test]
+fn an_unanswered_question_holds_the_task_and_a_policy_that_names_who_hears_of_it_still_does() {
+    let fixture = Fixture::new("unanswered");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/roles/pm/policy", json!({ "document": { "delegation": { "allowed_roles": ["developer"] }, "notification": { "input_required": "notify:requester" } }, "sourceHash": "pm-3" }));
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &format!("pick a colour {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    fixture.sql(|db| db.execute("INSERT INTO a2a_spawned (task_id) VALUES (?1)", [&task]));
+    // Closing its chat must not stop this: the delegated task's thread is found through its wake.
+    assert_eq!(http(core.address, "GET", "/a2a/threads/a2a-dev-a/managed", TOKEN, None).1["managed"], true);
+    fixture.sql(|db| db.execute(
+        "INSERT INTO grimoire_tool_items (id, thread_id, state, created_at)
+         VALUES ('q', 'a2a-dev-a', 'sent', (SELECT MAX(created_at_ms) FROM run_snapshots))",
+        [],
+    ));
+    fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE thread_id = 'a2a-dev-a'", []));
+    wait_for("the task to wait", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester to hear, as its policy asks", || fixture.runs_of("pm-a") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED", "nothing ends the wait but an answer or a cancel");
+}
+
+#[test]
 fn an_answer_does_not_restart_a_canceled_task() {
     let fixture = Fixture::new("resume-canceled");
     let core = fixture.start();

@@ -68,7 +68,8 @@ This costs money or plan usage, and needs authorization for each evaluation.
 3. Start Core with `GRIMOIRE_EVAL_REAL_CLAUDE` naming the Claude Code executable, and Obsidian with
    `CLAUDE_CONFIG_DIR` set to the same folder. `real-worker.mjs` holds every Core turn to `claude-haiku-5-5`.
 4. After each run, `node usage.cjs <ISO start time>` adds up what the provider reported, with API list prices, and
-   gives each session's prompt size (first, last, largest request).
+   gives each session's prompt size (first, last, largest request), tool calls and errors. `node tasks.cjs <ISO start
+   time>` adds what Core kept: tasks, progress, refused transitions and runs per thread.
 
 With a real provider, `real-continuity` should wake the parent once and have it repeat its code word, and
 `real-approvals` shows two permission cards (it allows the first and denies the second), answers the inbox

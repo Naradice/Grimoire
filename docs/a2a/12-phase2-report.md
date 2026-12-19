@@ -283,9 +283,9 @@ Read from the session files of the Stage B runs and the Stage A rerun.
 | Suite | Result |
 |---|---|
 | Core unit tests | 132 passed, 1 ignored |
-| `tests/a2a.rs` | 24 passed (5 new: wake content, resume with duplicate delivery and completion, a started thread ending unreported, asking again, a canceled task) |
+| `tests/a2a.rs` | 25 passed (6 new: wake content, resume with duplicate delivery and completion, a started thread ending unreported, asking again, an unanswered question, a canceled task) |
 | Contract suite, `--test-threads=4` | 99 passed (default parallelism not run) |
-| Plugin unit / integration | 11245 passed, 8 skipped / 239 passed, 231 skipped |
+| Plugin unit / integration | 11248 passed, 8 skipped / 239 passed, 231 skipped |
 | Typecheck, lint, release build | Clean |
 
 In real Obsidian with the fake worker (no model is called):
@@ -297,6 +297,35 @@ In real Obsidian with the fake worker (no model is called):
 | `real-stage-p`, legacy | 20 checkpoints answered, parent woken 10 times (notices of the two children merged) |
 
 The fake worker shows that the paths work. It says nothing about tokens or about what a model does with the new text.
+
+### Lifecycle points of the efficiency review
+
+**`ask_human` blocks the task in Phase 2.** A thread that reports tasks is offered the tool with that said in its
+description. Other threads see the description unchanged.
+
+**Deadlines and escalation do not reach an unanswered question.** The review asked to confirm that they remain
+effective; they do not, and did not before this change:
+
+* No production code registers a wait (`task_waits`), so wait expiry has nothing to act on.
+* `task_deadline_ms` and `max_wait_ms` in a role policy are refused at publication as not yet enforced, and the task
+  deadline column is read only when a stalled `WORKING` task is recovered.
+* The inbox item does not expire (open items never do). The design's human wait with reminders and a seven-day limit
+  ([05](05-task-and-event-lifecycle.md)) is not built.
+
+So the task stays `INPUT_REQUIRED` until something ends the wait, and its requester is not told unless its role policy
+says `notification.input_required: notify:requester` (tested: it is told, and the task still waits). The ways out are
+answering or dismissing the inbox item, asking the requester to `cancel_task`, or the operator cancel route. The plugin
+has no button that cancels a waiting task. A waiting task does not count against the role's `max` for starting threads.
+
+**Closing a chat does not cancel its task.** It did: closing the chat of a started thread while the answer's turn ran
+canceled the task, because a force close stopped the turn. A chat whose thread serves a managed task now only stops
+drawing the turn (also a delegated task, found through its wake), and the task completed in real Obsidian with the fake
+worker. A chat reopened while that turn runs does not show it as running and has no Stop button for it; whether text the
+agent writes after the close appears in the reopened chat was not checked. Other chats close as before.
+
+**Stop is the same for a woken turn and an answer turn.** Stop cancels a started thread's task in both (checked for the
+answer turn in real Obsidian). For a delegated task both lead to stalled recovery (read from the code, not run). A turn
+the person typed is not tied to a task, so stopping it changes none.
 
 ### Scenarios for the reevaluation
 
@@ -322,6 +351,20 @@ Five runs, about **0.08 to 0.15 USD** at list prices; 0.5 USD as an operational 
 P estimate rests on about 60 to 80 requests at Stage B's cost per request and is the less certain one. `claude-haiku-5-5`
 only, one at a time, stop on a significant defect, record usage after each, no extra retries or comparisons. One run a
 side of P gives no measure of spread.
+
+P is built to produce intermediate notifications. It does not represent a task that completes within one
+uninterrupted turn, its result must not be generalized to such tasks, and neither scenario supports a claim of
+statistical significance.
+
+| Measurement | From |
+|---|---|
+| Task success, parent wakes, duplicate notifications, completion time | the scenario's result and `tasks.cjs` (state, runs per thread) |
+| Provider requests; input, cache write, cache read and output, parent and child apart; first, last and largest request; API-equivalent cost | `usage.cjs` |
+| Redundant retrievals, retries | `usage.cjs` tool calls by name and tool errors |
+| Refused state transitions (agent's and Core's own apart), duplicate executions | `tasks.cjs` |
+
+Core's own end-of-turn attempt to complete a task that is waiting is recorded as a refused transition; it costs no
+request and is counted apart. The five runs are compared with the earlier managed runs and the legacy baseline.
 
 ### Limitations
 
