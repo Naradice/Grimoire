@@ -2,7 +2,7 @@
 
 Branch `feat/a2a-phase2`, from the approved Phase 1 head `b372110b`. Nothing is merged. This replaces the report
 reviewed at `6e9343f9`. The code under test is `c81a64e1`; the commit after it changes only documents and the
-evaluation's instructions.
+evaluation scripts (the preparation step and its instructions).
 
 **Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
 tab draws the run live. The requester is woken once when it ends, in its own provider session. This was run inside
