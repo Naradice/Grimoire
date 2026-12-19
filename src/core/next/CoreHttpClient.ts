@@ -513,6 +513,8 @@ export type CoreShadowEvent =
 export interface CoreThreadBackground {
   readonly sessions: readonly CoreBackgroundSession[];
   readonly runs: readonly CoreWokenRun[];
+  /** Set while the thread's task waits for a person's answer. */
+  readonly waiting?: { readonly taskId: string; readonly inboxDownSinceMs?: number | null };
 }
 
 export interface CoreSessionLease {
@@ -1081,9 +1083,10 @@ export class CoreHttpClient {
     return this.requestJson<CoreRunSnapshot>('GET', `/runs/${encodedRunId}/snapshot`);
   }
 
-  async cancelRun(runId: string): Promise<CoreRunState> {
+  /** `byPerson` marks an explicit Stop, which also cancels the task the run was doing. */
+  async cancelRun(runId: string, byPerson = false): Promise<CoreRunState> {
     const encodedRunId = assertNonEmptyPathSegment(runId, 'runId');
-    return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel`);
+    return this.requestJson<CoreRunState>('POST', `/runs/${encodedRunId}/cancel${byPerson ? '?stop=person' : ''}`);
   }
 
   async createProfile(input: CoreCreateProfileInput): Promise<CoreProfile> {
@@ -1205,6 +1208,11 @@ export class CoreHttpClient {
     return this.requestJson<CoreThreadBackground>(
       'GET', `/threads/${encodeURIComponent(threadId)}/background`,
     );
+  }
+
+  /** Cancels a managed task, and with it the questions it still has open. */
+  async cancelTask(taskId: string): Promise<void> {
+    await this.requestJson('POST', `/a2a/tasks/${encodeURIComponent(taskId)}/cancel`, {});
   }
 
   async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {

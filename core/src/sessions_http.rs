@@ -234,6 +234,9 @@ pub(crate) fn interrupt(state: &AppState, session_id: &str, run_id: &str) {
 struct Background {
     sessions: Vec<SessionRecord>,
     runs: Vec<WokenRun>,
+    /// Set while the thread's task waits for a person's answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<serde_json::Value>,
 }
 
 /// What a thread's chat cannot learn from the runs it started itself.
@@ -247,7 +250,11 @@ async fn thread_background(
         let mut sessions = state.runs.provider_sessions().map_err(failed)?;
         sessions.retain(|session| session.thread_id == thread && session.state != "closed");
         let runs = state.runs.woken_runs(&thread).map_err(failed)?;
-        Ok(Background { sessions, runs })
+        let waiting = state
+            .runs
+            .with_transaction(|tx| Ok::<_, rusqlite::Error>((crate::a2a::human::waiting_on(tx, &thread)?, Vec::new())))
+            .map_err(failed)?;
+        Ok(Background { sessions, runs, waiting })
     })
     .await
 }

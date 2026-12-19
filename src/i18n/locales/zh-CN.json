@@ -254,6 +254,9 @@
         "ran": "Grimoire Core 在此线程上运行了一轮。",
         "running": "正在运行的后台任务：{count}",
         "stop": "停止",
+        "waiting": "正在等待你在收件箱中回答。",
+        "waitingInboxDown": "正在等待你回答，但无法连接收件箱服务器。",
+        "cancelTask": "取消任务",
         "stopFailed": "无法停止任务。请在当前回复结束后重试。",
         "settingsChanged": "有后台任务正在以之前的模型、权限或 MCP 设置运行。请停止任务或恢复设置后重新发送。"
       },

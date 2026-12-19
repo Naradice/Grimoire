@@ -819,7 +819,8 @@ describe('reloading the plugin while Core works', () => {
     // Said to be working while it is, or the chat looks as if it had ended there.
     await until(() => Boolean(working.at(-1)));
     await working.at(-1)?.stop();
-    expect(cancelRun).toHaveBeenCalledWith('core-run-1');
+    // The person's Stop, which is what cancels a task's run.
+    expect(cancelRun).toHaveBeenCalledWith('core-run-1', true);
     status = 'completed';
     await until(() => saved.length === 1);
     await until(() => working.at(-1) === null);
@@ -827,6 +828,62 @@ describe('reloading the plugin while Core works', () => {
     await until(() => storage.get('grimoire-core-pending-runs') === null);
     stop();
     await next.host.dispose();
+  });
+
+  it('shows a turn still watched from a closed chat as running, and stops it', async () => {
+    const storage = new Map<string, unknown>();
+    const app = {
+      loadLocalStorage: (key: string) => storage.get(key) ?? null,
+      saveLocalStorage: (key: string, value: unknown) => { storage.set(key, value); },
+    };
+    const core = fakeCore();
+    const cancelRun = jest.fn(core.client.cancelRun);
+    core.client.cancelRun = cancelRun;
+    core.client.listInboxQuestions = async () => [];
+    core.client.getRun = async () => ({ status: 'running', run: { id: 'core-run-1', outputText: '' } }) as never;
+    const open = await createRuntime(core.client, 'normal', { app });
+    void collect(open.runtime.query(open.runtime.prepareTurn({ text: 'long work' })));
+    await until(() => storage.size === 1);
+    storage.set('grimoire-core-pending-runs', [{ threadId: 'chat-conversation-conv-1', runId: 'core-run-1' }]);
+    const working: Array<CoreWorkingRun | null> = [];
+    const stop = open.chat.follow('conv-1', {
+      saveAnswer: async () => true,
+      showTasks: () => {},
+      showWorking: run => { working.push(run); },
+      callbacks: () => ({}),
+    });
+
+    await until(() => Boolean(working.at(-1)));
+    expect(working.at(-1)?.watched).toBe(true);
+    await working.at(-1)?.stop();
+    expect(cancelRun).toHaveBeenCalledWith('core-run-1', true);
+    stop();
+    await open.host.dispose();
+  });
+
+  it('shows a task that waits for a person and cancels it on request', async () => {
+    const core = fakeCore();
+    core.client.getThreadBackground = async () => ({
+      sessions: [], runs: [], waiting: { taskId: 'task-1', inboxDownSinceMs: null },
+    });
+    core.client.listInboxQuestions = async () => [];
+    const cancelTask = jest.fn(async () => {});
+    core.client.cancelTask = cancelTask;
+    const { host, chat } = await createRuntime(core.client);
+    const working: Array<CoreWorkingRun | null> = [];
+    const stop = chat.follow('conv-1', {
+      saveAnswer: async () => true,
+      showTasks: () => {},
+      showWorking: run => { working.push(run); },
+      callbacks: () => ({}),
+    });
+
+    await until(() => Boolean(working.at(-1)));
+    expect(working.at(-1)?.waiting).toEqual({ inboxDown: false });
+    await working.at(-1)?.stop();
+    expect(cancelTask).toHaveBeenCalledWith('task-1');
+    stop();
+    await host.dispose();
   });
 });
 

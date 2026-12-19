@@ -46,6 +46,7 @@ calls the fake worker saw, which is where wake counts and resumed sessions are r
 | `handoff` | One notice to a parent whose tab was closed, no second one |
 | `ask-human` | The answer arrives once in the same session |
 | `real-stage-p` | Two children, ten turns each with a checkpoint question; `window.evalRun={tag:'FM1',fake:true}` for the fake worker. Parent woken twice with managed tasks on, about ten times off |
+| `waiting-and-stop` | A waiting task offers Cancel and closes its question; a chat opened again offers Stop |
 | `task-permission`, then `.check` | The question carries the agent's words; answered, the task completes, the requester is told once |
 
 The role `PM` allows two working children and six starts before a person writes again; a scenario that exceeds

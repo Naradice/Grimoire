@@ -187,3 +187,32 @@ Deviations:
 Remaining risks: a thread serving two or more tasks can delegate only from a run Core started for one of them; tasks
 made before this change have no recorded parent; a routed stage counts one level deeper than its source, which M4
 must revisit so that a long chain can still delegate.
+
+### M1: done
+
+A question asked from a task's thread now has a wait, kept in the transaction that keeps the item
+(`a2a/human.rs`, table `human_waits`). Defaults: a reminder every 24 h, three at most, escalation a step after the
+third, `FAILED` / `unanswered` at 7 days. `PUT /a2a/settings/human-wait` changes them; a role may shorten the wait
+with `human_wait.fail_after_ms` or set `human_wait: no_expiry`. Reminders and withdrawals go through the inbox
+queue that already retries; a task fails only after the server has accepted the question's withdrawal, which it
+refuses once an answer is recorded. A thread's background state reports a waiting task, and its chat shows it with
+**Cancel task**. A chat opened again shows a turn still running behind it, with Stop.
+
+Exit criteria: 1-6 by tests with an injected clock and a fake inbox server (`a2a/tests_human.rs`, `tests/a2a.rs`);
+7 in real Obsidian with the fake worker (`scenarios/waiting-and-stop.js`): cancel a waiting task, reopen a running
+chat, Stop. Gate: Core unit 143 passed (1 ignored), `a2a.rs` 29, contract 99 (`--test-threads=4`), plugin unit
+11250 passed, integration 239, typecheck, lint, release build.
+
+Deviations:
+
+* **A Stop is named by the plugin** (`POST /runs/{id}/cancel?stop=person`). Without it the route ends a run and
+  leaves the task, so ending a run for any other reason cannot cancel work. An older plugin keeps the old
+  behaviour.
+* **Stop on a delegated task from a chat was not run in Obsidian:** its thread belongs to Core and has no chat.
+  Covered by the Core test.
+* A question the person dismisses without answering is escalated once and no longer waited for.
+* Registration uses the inbox queue and escalation the existing outbox action, not a new outbox kind for each step.
+
+Remaining risks: an escalation raised for another reason (authorization required, a task failing) still has no
+deadline of its own; reminders and expiry do not run while managed tasks are paused; the inbox outage is shown only
+on the waiting task's chat; reminders were checked against the fake server, not against wordstation.

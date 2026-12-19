@@ -254,6 +254,9 @@
         "ran": "Grimoire Core ran a turn on this thread.",
         "running": "Background tasks running: {count}",
         "stop": "Stop",
+        "waiting": "Waiting for your answer in the inbox.",
+        "waitingInboxDown": "Waiting for your answer, but the inbox server cannot be reached.",
+        "cancelTask": "Cancel task",
         "stopFailed": "Couldn’t stop the task. Try again when the current answer ends.",
         "settingsChanged": "A background task is running with the earlier model, permission or MCP settings. Stop it or restore them, then send again."
       },

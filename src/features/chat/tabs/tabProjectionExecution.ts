@@ -258,9 +258,15 @@ function showCoreTasks(tab: TabData, count: number, stop: () => Promise<void>): 
  * when Obsidian closed, or one that reports a finished task. It stands where a
  * live turn's status does, at the end of the chat column.
  */
-function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingRun | null): void {
+function showCoreWorking(tab: TabData, providerId: ProviderId, asked: CoreWorkingRun | null): void {
+  const run = asked?.watched && tab.state.isStreaming ? null : asked;
   const host = tab.dom.messagesEl;
-  const existing = host.querySelector<HTMLElement>('.grimoire-core-working');
+  const kind = run?.waiting ? (run.waiting.inboxDown ? 'inbox-down' : 'waiting') : 'working';
+  let existing = host.querySelector<HTMLElement>('.grimoire-core-working');
+  if (existing && run && existing.getAttribute('data-kind') !== kind) {
+    existing.remove();
+    existing = null;
+  }
   if (existing) {
     // A redraw or a saved answer lands after it; the status stays last.
     if (run && existing !== host.lastElementChild) host.appendChild(existing);
@@ -270,7 +276,15 @@ function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingR
   if (!run) return;
   const status = createTurnStatus(host, providerId);
   status.el.addClass('grimoire-core-working');
-  const button = status.el.createEl('button', { text: t('chat.ui.coreTasks.stop') });
+  status.el.setAttribute('data-kind', kind);
+  if (run.waiting) {
+    status.el.querySelector('span')?.setText(t(run.waiting.inboxDown
+      ? 'chat.ui.coreTasks.waitingInboxDown'
+      : 'chat.ui.coreTasks.waiting'));
+  }
+  const button = status.el.createEl('button', {
+    text: t(run.waiting ? 'chat.ui.coreTasks.cancelTask' : 'chat.ui.coreTasks.stop'),
+  });
   button.addEventListener('click', () => {
     button.disabled = true;
     run.stop().catch(() => {
@@ -278,6 +292,8 @@ function showCoreWorking(tab: TabData, providerId: ProviderId, run: CoreWorkingR
       new Notice(t('chat.ui.coreTasks.stopFailed'));
     });
   });
+  // A wait is measured in days, and its reminders are Core's: no clock to run here.
+  if (run.waiting) return;
   status.setElapsed(run.startedAtMs);
   const timers = status.el.ownerDocument.defaultView ?? window;
   const tick = timers.setInterval(() => {

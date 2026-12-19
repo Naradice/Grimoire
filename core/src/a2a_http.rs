@@ -47,6 +47,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/threads/{id}/notices", get(thread_notices))
         .route("/a2a/notices/{id}/delivered", post(notice_delivered))
         .route("/a2a/settings", get(read_settings).put(write_settings))
+        .route("/a2a/settings/human-wait", axum::routing::put(write_human_wait))
         .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
 }
@@ -490,6 +491,21 @@ async fn write_settings(
 ) -> Result<Json<Value>, Response> {
     blocking(move || {
         a2a_service::set_managed(&state.runs, value)?;
+        Ok(Json(json!(value)))
+    })
+    .await
+}
+
+async fn write_human_wait(
+    State(state): State<Arc<AppState>>,
+    Json(value): Json<crate::a2a::human::Times>,
+) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        if value.remind_every_ms <= 0 || value.fail_after_ms <= 0 || !(0..=3).contains(&value.reminders) {
+            return Err(A2aError::Invalid("human_wait"));
+        }
+        let text = serde_json::to_string(&value).map_err(|_| A2aError::Invalid("human_wait"))?;
+        state.runs.keep_setting(crate::a2a::human::SETTING, &text)?;
         Ok(Json(json!(value)))
     })
     .await

@@ -254,6 +254,9 @@
         "ran": "Grimoire Core a exécuté un tour dans ce fil.",
         "running": "Tâches en arrière-plan en cours : {count}",
         "stop": "Arrêter",
+        "waiting": "En attente de votre réponse dans la boîte de réception.",
+        "waitingInboxDown": "En attente de votre réponse, mais le serveur de la boîte de réception est injoignable.",
+        "cancelTask": "Annuler la tâche",
         "stopFailed": "Impossible d’arrêter la tâche. Réessayez à la fin de la réponse en cours.",
         "settingsChanged": "Une tâche en arrière-plan utilise les anciens réglages de modèle, d’autorisation ou MCP. Arrêtez-la ou rétablissez-les, puis renvoyez."
       },

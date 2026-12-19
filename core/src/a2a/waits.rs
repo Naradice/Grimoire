@@ -132,11 +132,12 @@ pub(crate) fn register(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, request: Registe
 }
 
 pub(crate) fn has_active(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<bool> {
-    tx.query_row(
+    let waiting: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM task_waits WHERE task_id = ?1 AND status = 'active')",
         [task_id],
         |r| r.get(0),
-    )
+    )?;
+    Ok(waiting || super::human::has_open(tx, task_id)?)
 }
 
 /// The task ended or was cancelled: its waits end with it, and waits that point

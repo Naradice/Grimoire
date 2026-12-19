@@ -32,17 +32,26 @@ fn task_of_run(tx: &Transaction<'_>, thread: &str, agent: &str) -> Result<Option
             |r| r.get(0),
         )
         .optional()?;
-    let Some(run) = run else { return Ok(None) };
+    match run {
+        Some(run) => task_named_by_run(tx, &run, agent),
+        None => Ok(None),
+    }
+}
+
+fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Option<TaskRow>, A2aError> {
+    let kept = |name: &str| -> rusqlite::Result<bool> {
+        tx.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |r| r.get(0))
+    };
     let mut task: Option<String> = tx
         .query_row(
             "SELECT d.task_id FROM workflow_operations o JOIN wake_dispatches d ON d.dispatch_id = o.operation_id
               WHERE o.action = 'start_run' AND o.subject_id = ?1 AND d.agent_id = ?2",
-            [&run, agent],
+            [run, agent],
             |r| r.get(0),
         )
         .optional()?;
     if task.is_none() && kept("a2a_resumed")? {
-        task = tx.query_row("SELECT task_id FROM a2a_resumed WHERE run_id = ?1", [&run], |r| r.get(0)).optional()?;
+        task = tx.query_row("SELECT task_id FROM a2a_resumed WHERE run_id = ?1", [run], |r| r.get(0)).optional()?;
     }
     task.map(|id| manager::read_task(tx, &id)).transpose()
 }
@@ -70,6 +79,29 @@ fn open_tasks(tx: &Transaction<'_>, thread: Option<&str>, agent: &str) -> Result
     ))?;
     let found = statement.query_map(rusqlite::params![agent, thread], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(found)
+}
+
+/// The open managed task the agent of `run`'s thread is doing in that run, if it is doing one.
+pub(crate) fn worked_by_run(tx: &Transaction<'_>, run: &str) -> Result<Option<TaskRow>, A2aError> {
+    let caller: Option<(String, String)> = tx
+        .query_row(
+            "SELECT r.thread_id, t.agent_id FROM runs r JOIN threads t ON t.id = r.thread_id
+              WHERE r.id = ?1 AND t.agent_id IS NOT NULL",
+            [run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((thread, agent)) = caller else { return Ok(None) };
+    let task = match task_named_by_run(tx, run, &agent)? {
+        // A turn about what this agent delegated is not work on that task.
+        Some(task) if task.assignee_agent.as_deref() != Some(agent.as_str()) => None,
+        Some(task) => Some(task),
+        None => match open_tasks(tx, Some(&thread), &agent)?.as_slice() {
+            [task] => Some(manager::read_task(tx, task)?),
+            _ => None,
+        },
+    };
+    Ok(task.filter(|task| !task.state.is_terminal() && task.mechanism == manager::Mechanism::Managed))
 }
 
 /// Refuses rather than guesses: a caller serving several tasks outside a run of any one of them has no

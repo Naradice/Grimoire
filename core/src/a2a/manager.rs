@@ -498,6 +498,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
         // What only mattered while the task ran goes; what happens because it ended stays (R2-01).
         outbox::abandon_obsolete_for_task(tx, &row.task_id, ctx.now)?;
         waits::cancel_for_task(tx, &row.task_id, ctx.now)?;
+        super::human::close_for_task(tx, &row.task_id, to, ctx.now)?;
     }
     if let Some(event) = event {
         after_event(tx, ctx, &event)?;

@@ -305,8 +305,8 @@ export class CoreClientSession {
     return this.http.getRunSnapshot(runId);
   }
 
-  async cancelRun(runId: string): Promise<CoreRunState> {
-    const runState = await this.http.cancelRun(runId);
+  async cancelRun(runId: string, byPerson = false): Promise<CoreRunState> {
+    const runState = await this.http.cancelRun(runId, byPerson);
     this.projectRunState(runState);
     return runState;
   }

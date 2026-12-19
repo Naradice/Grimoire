@@ -1035,7 +1035,7 @@ fn policy_features_that_nothing_acts_on_yet_are_rejected_by_name() {
         (json!({ "execution": { "max_parallel_tasks": 1 } }), "max_parallel_tasks"),
         (json!({ "execution": { "task_deadline_ms": 1000 } }), "task_deadline_ms"),
         (json!({ "delegation": { "max_delegation_depth": 1 } }), "max_delegation_depth"),
-        (json!({ "human_wait": "no_expiry" }), "human_wait"),
+        (json!({ "human_wait": "forever" }), "human_wait"),
         (json!({ "routing": { "on_complete": "qa-agent" } }), "routing.on_complete"),
         (json!({ "routing": { "fan_in": { "all": true } } }), "routing.fan_in"),
         (json!({ "notification": { "completed": "notify:everyone" } }), "notification.completed"),

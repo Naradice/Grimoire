@@ -254,6 +254,9 @@
         "ran": "Grimoire Core hat in diesem Thread eine Runde ausgeführt.",
         "running": "Laufende Hintergrundaufgaben: {count}",
         "stop": "Stoppen",
+        "waiting": "Wartet auf Ihre Antwort im Posteingang.",
+        "waitingInboxDown": "Wartet auf Ihre Antwort, aber der Posteingangsserver ist nicht erreichbar.",
+        "cancelTask": "Aufgabe abbrechen",
         "stopFailed": "Die Aufgabe konnte nicht gestoppt werden. Versuche es nach der aktuellen Antwort erneut.",
         "settingsChanged": "Eine Hintergrundaufgabe läuft mit den früheren Modell-, Berechtigungs- oder MCP-Einstellungen. Stoppe sie oder stelle die Einstellungen wieder her und sende erneut."
       },

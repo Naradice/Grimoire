@@ -254,6 +254,9 @@
         "ran": "Grimoire Core 在此討論串上執行了一輪。",
         "running": "執行中的背景工作：{count}",
         "stop": "停止",
+        "waiting": "正在等待你在收件匣中回覆。",
+        "waitingInboxDown": "正在等待你回覆，但無法連線到收件匣伺服器。",
+        "cancelTask": "取消任務",
         "stopFailed": "無法停止工作。請在目前回覆結束後再試一次。",
         "settingsChanged": "有背景工作正以先前的模型、權限或 MCP 設定執行。請停止工作或還原設定後重新傳送。"
       },

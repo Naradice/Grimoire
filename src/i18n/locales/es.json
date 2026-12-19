@@ -254,6 +254,9 @@
         "ran": "Grimoire Core ejecutó un turno en este hilo.",
         "running": "Tareas en segundo plano en curso: {count}",
         "stop": "Detener",
+        "waiting": "Esperando tu respuesta en la bandeja de entrada.",
+        "waitingInboxDown": "Esperando tu respuesta, pero no se puede contactar con el servidor de la bandeja.",
+        "cancelTask": "Cancelar tarea",
         "stopFailed": "No se pudo detener la tarea. Inténtalo de nuevo cuando termine la respuesta actual.",
         "settingsChanged": "Hay una tarea en segundo plano con los ajustes anteriores de modelo, permisos o MCP. Detenla o restáuralos y vuelve a enviar."
       },

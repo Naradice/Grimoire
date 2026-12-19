@@ -1018,3 +1018,54 @@ fn delegations_asked_at_once_do_not_pass_a_limit_together() {
     let refused = answers.iter().filter(|a| a["refused"] == "limit").count();
     assert_eq!((made, refused), (1, 7), "{answers:?}");
 }
+
+#[test]
+fn a_persons_stop_cancels_the_task_and_no_other_end_of_a_run_does() {
+    let fixture = Fixture::new("stop");
+    let core = fixture.start();
+    world(&core);
+    let brief = |n: &str| format!("{n} {} [slow-cancel]", "carefully ".repeat(20));
+    let held = |task: &str| {
+        wait_for("the agent to be working", || state_of(&core, task) == "TASK_STATE_WORKING");
+        let thread: String = fixture.sql(|db| db.query_row(
+            "SELECT COALESCE(t.serving_thread, 'a2a-dev-a') FROM tasks t WHERE t.task_id = ?1", [task], |r| r.get(0),
+        ));
+        fixture.sql(|db| db.query_row::<String, _, _>(
+            "SELECT id FROM runs WHERE thread_id = ?1 AND status = 'running'", [&thread], |r| r.get(0),
+        ))
+    };
+    let (delegated_task, _, _) = delegated(&fixture, &core, "op-1", &brief("delegated"));
+    let run = held(&delegated_task);
+    operator(&core, "POST", &format!("/runs/{run}/cancel?stop=person"), json!({}));
+    wait_for("the stopped task to be canceled", || state_of(&core, &delegated_task) == "TASK_STATE_CANCELED");
+
+    let started = spawn(&core, &thread(&core, "pm-a"), "s1", "chat-conversation-c1", &brief("started"));
+    let started = started["taskId"].as_str().unwrap().to_owned();
+    let run = held(&started);
+    operator(&core, "POST", &format!("/runs/{run}/cancel?stop=person"), json!({}));
+    wait_for("the stopped started task to be canceled", || state_of(&core, &started) == "TASK_STATE_CANCELED");
+}
+
+#[test]
+fn a_question_asked_from_a_task_thread_is_waited_for_and_shown_there() {
+    let fixture = Fixture::new("asks");
+    let core = fixture.start();
+    world(&core);
+    let (task, _, _) = delegated(&fixture, &core, "op-1", &format!("ask {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let key = fixture.key_of("a2a-dev-a");
+    let asked = json!({ "operationId": "q1", "request": {
+        "type": "decision", "question": "which colour?", "source": { "key": "grimoire:a2a-dev-a:q1" } } });
+    let (status, answer) = http(core.address, "POST", "/tools/inbox/items", &key, Some(asked));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM human_waits WHERE status = 'open' AND fail_at_ms IS NOT NULL"), 1);
+    let background = |core: &Core| operator(core, "GET", "/threads/a2a-dev-a/background", Value::Null);
+    assert_eq!(background(&core)["waiting"], Value::Null, "the turn still runs");
+    // The turn ends with the question open: the task waits, whatever the agent said.
+    fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE thread_id = 'a2a-dev-a'", []));
+    wait_for("the task to wait", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    assert_eq!(background(&core)["waiting"]["taskId"], task.as_str());
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
+    assert_eq!(background(&core)["waiting"], Value::Null);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM human_waits WHERE status = 'open'"), 0);
+}

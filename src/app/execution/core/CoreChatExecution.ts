@@ -115,6 +115,10 @@ interface PendingRun {
 export interface CoreWorkingRun {
   readonly startedAtMs: number;
   stop(): Promise<void>;
+  /** A turn whose watcher is another tab's: not to be drawn while this one is streaming it. */
+  readonly watched?: boolean;
+  /** No turn: the task waits for a person, and `stop` cancels it. */
+  readonly waiting?: { readonly inboxDown: boolean };
 }
 
 export interface CoreChatExecutionOptions {
@@ -351,16 +355,26 @@ export class CoreChatExecution {
       const recovered = await this.recoverRuns(client, threadId, hooks);
       if (stopped) return;
       const open = new Set([...woken.map(run => run.id), ...recovered]);
-      const workingId = [...open][0];
+      // A turn still watched from a chat that was closed runs on; a chat opened again shows it.
+      const watched = this.pendingRuns()
+        .filter(run => run.threadId === threadId && this.backend.watches(run.runId))
+        .map(run => run.runId);
+      const workingId = [...open][0] ?? watched[0];
       if (workingId) {
         workingSince.set(workingId, workingSince.get(workingId)
           ?? woken.find(run => run.id === workingId)?.createdAtMs
           ?? this.pendingRuns().find(run => run.runId === workingId)?.startedAtMs
           ?? Date.now());
       }
+      const waiting = state.waiting;
       hooks.showWorking(workingId ? {
         startedAtMs: workingSince.get(workingId) ?? Date.now(),
-        stop: () => client.cancelRun(workingId).then(() => undefined),
+        stop: () => client.cancelRun(workingId, true).then(() => undefined),
+        ...(open.has(workingId) ? {} : { watched: true }),
+      } : waiting && client.cancelTask ? {
+        startedAtMs: Date.now(),
+        stop: () => client.cancelTask!(waiting.taskId),
+        waiting: { inboxDown: typeof waiting.inboxDownSinceMs === 'number' },
       } : null);
       if (!open.size && !asked.size) return;
       for (const question of await client.listInboxQuestions(threadId)) {

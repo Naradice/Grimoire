@@ -61,7 +61,7 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
   // Managed tasks, which a stand-in without them simply does not have.
   & Partial<CoreManagedClient>
-  & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered'>>;
+  & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered' | 'cancelTask'>>;
 
 /** Core runs this plugin instance started and has not seen end. */
 export interface CoreRunLedger {
@@ -303,7 +303,7 @@ class CoreRun implements ExecutionRun {
     this.onFinish();
   }
 
-  async cancel(_reason?: CancellationReason): Promise<void> {
+  async cancel(reason?: CancellationReason): Promise<void> {
     if (this.finished || this.cancelRequested) return;
     // Reloading the plugin or quitting Obsidian must not stop the agent.
     if (this.options.detaching?.()) {
@@ -314,7 +314,7 @@ class CoreRun implements ExecutionRun {
     if (!this.coreRunId) return;
     const client = await this.options.client();
     try {
-      await client.cancelRun(this.coreRunId);
+      await client.cancelRun(this.coreRunId, (reason?.code ?? 'user') === 'user');
     } catch (error) {
       // A run that already ended refuses cancellation; the next poll reports how.
       if (!(error instanceof CoreHttpError && error.status === 409)) throw error;

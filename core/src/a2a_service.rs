@@ -637,7 +637,8 @@ fn assignee_turn_ended(
     limits: &RecoveryLimits,
 ) -> rusqlite::Result<()> {
     if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed
-        && run_status == "completed" && asked_in_turn(tx, operation)?
+        && run_status == "completed"
+        && (asked_in_turn(tx, operation)? || crate::a2a::human::has_open(tx, &task.task_id)?)
     {
         let _ = manager::apply_status(
             tx,
@@ -710,6 +711,7 @@ pub(crate) fn resume_answered(
                 |r| r.get(0),
             )?;
             asked = asked.max(at);
+            crate::a2a::human::answered(tx, thread, item, now)?;
         }
         let Some(asked) = asked else { return Ok(((), Vec::new())) };
         let waiting: Vec<String> = tx
@@ -778,6 +780,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     let sink = InboxSink { state: state.clone() };
     let services = scheduler::Services { runtime: &runtime, sink: &sink, decider: &PolicyDecider };
     settle(&state.runs, now_ms(), &limits)?;
+    crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
     scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
     Ok(())
 }
@@ -785,6 +788,9 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
+        if crate::a2a::human::has_work(tx)? {
+            return Ok((true, Vec::new()));
+        }
         let found: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM scheduler_actions WHERE status IN ('pending', 'claimed'))
                  OR EXISTS (SELECT 1 FROM wake_dispatches WHERE status IN ('created', 'attempted', 'started') OR (status = 'completed' AND settled_ms IS NULL))
@@ -796,6 +802,10 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
         )?;
         Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
     })
+}
+
+pub(crate) fn human_wait_times(runs: &crate::runs::Runs) -> rusqlite::Result<crate::a2a::human::Times> {
+    Ok(runs.setting(crate::a2a::human::SETTING)?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
 const SETTINGS: &str = "a2a_managed";

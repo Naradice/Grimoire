@@ -711,6 +711,34 @@ pub(crate) fn register_notice(
     Ok(true)
 }
 
+/// The inbox server as the waits for a person ask of it.
+pub(crate) struct CoreInbox<'a>(pub(crate) &'a AppState);
+
+impl crate::a2a::human::HumanInbox for CoreInbox<'_> {
+    fn item(&self, server_id: &str) -> crate::a2a::human::ItemState {
+        use crate::a2a::human::ItemState;
+        let Some(body) = core_get(self.0, &format!("/api/v1/items/{server_id}")) else {
+            return ItemState::Unreachable;
+        };
+        match body["item"]["status"].as_str() {
+            Some("answered") => ItemState::Answered,
+            Some("open") => ItemState::Open,
+            Some(_) => ItemState::Gone,
+            None => ItemState::Unreachable,
+        }
+    }
+
+    fn withdraw(&self, server_id: &str) -> crate::a2a::human::Withdrawal {
+        use crate::a2a::human::Withdrawal;
+        let _sending = self.0.inbox_tools.lock();
+        match self.0.inbox_tools.withdraw(server_id) {
+            Sent::Done(_) => Withdrawal::Done,
+            Sent::Refused(..) => Withdrawal::Refused,
+            Sent::Later => Withdrawal::Later,
+        }
+    }
+}
+
 /// A read of the inbox with Core's own token; `None` when it cannot be had now.
 pub(crate) fn core_get(state: &AppState, path: &str) -> Option<Value> {
     let server = state.inbox_tools.current()?;
@@ -926,10 +954,22 @@ async fn ask(
             return Ok(Json(json!({ "status": status, "id": known.server_id.unwrap_or(known.id) })));
         }
         let id = random_hex(16).map_err(internal)?;
-        state.runs.queue_item(
-            &id, &thread, Some(&input.operation_id), Some(&source_key),
-            Some(&request.to_string()), None, "queued",
-        ).map_err(internal)?;
+        let asked = now();
+        let agent = state.runs.thread_agent(&thread).map_err(internal)?;
+        let times = crate::a2a_service::human_wait_times(&state.runs).map_err(internal)?;
+        // The question and the task's wait for it are kept together, before anything is sent.
+        state.runs.with_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO grimoire_tool_items
+                 (id, thread_id, operation_id, source_key, request, state, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
+                params![id, thread, input.operation_id, source_key, request.to_string(), asked],
+            )?;
+            if let Some(agent) = &agent {
+                crate::a2a::human::open(tx, agent, &thread, &id, times, asked)?;
+            }
+            Ok::<_, rusqlite::Error>(((), Vec::new()))
+        }).map_err(internal)?;
         Ok(Json(match state.inbox_tools.register(&id, &request) {
             Sent::Done(body) => {
                 let server_id = body["item"]["id"].as_str().filter(|id| safe_id(id))

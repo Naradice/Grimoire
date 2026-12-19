@@ -254,6 +254,9 @@
         "ran": "O Grimoire Core executou um turno nesta conversa.",
         "running": "Tarefas em segundo plano em execução: {count}",
         "stop": "Parar",
+        "waiting": "Aguardando sua resposta na caixa de entrada.",
+        "waitingInboxDown": "Aguardando sua resposta, mas o servidor da caixa de entrada está inacessível.",
+        "cancelTask": "Cancelar tarefa",
         "stopFailed": "Não foi possível parar a tarefa. Tente novamente quando a resposta atual terminar.",
         "settingsChanged": "Uma tarefa em segundo plano está usando as configurações anteriores de modelo, permissão ou MCP. Pare-a ou restaure-as e envie novamente."
       },

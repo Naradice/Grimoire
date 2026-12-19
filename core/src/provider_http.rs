@@ -9,7 +9,7 @@ use crate::provider::{Answer, Decision, McpServer, ProviderAdapter, ProtocolFami
 use crate::runs::{RunState, Thread, ThreadRun};
 use crate::{AppState, sessions_http, thread_execution, workflow};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -414,14 +414,34 @@ pub(crate) fn stop_run(state: &AppState, run_id: &str) -> crate::workflow::Resul
     Ok(cancelled)
 }
 
+fn stop_task_of_run(state: &AppState, run_id: &str) {
+    let cancelled = state.runs.with_transaction(|tx| {
+        let mut ctx = crate::a2a::manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+        if let Some(task) = crate::a2a::lineage::worked_by_run(tx, run_id)? {
+            crate::a2a::manager::cancel_task(tx, &mut ctx, &task.task_id, "person")?;
+        }
+        Ok::<_, crate::a2a::manager::A2aError>(((), ctx.feed))
+    });
+    if cancelled.is_err() {
+        eprintln!("Could not cancel the task of a stopped run.");
+    }
+}
+
 async fn cancel_run(
     State(state): State<Arc<AppState>>,
     Path(run_id): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<RunState>, StatusCode> {
     state.run_cancels.mark_cancelled(&run_id);
     let cancel_state = state.clone();
     let id = run_id.clone();
-    let run_state = tokio::task::spawn_blocking(move || stop_run(&cancel_state, &id))
+    let run_state = tokio::task::spawn_blocking(move || {
+        // A person's Stop cancels the task the run was doing. Any other end of a run leaves the task.
+        if query.as_deref() == Some("stop=person") {
+            stop_task_of_run(&cancel_state, &id);
+        }
+        stop_run(&cancel_state, &id)
+    })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(map_workflow_error)?;

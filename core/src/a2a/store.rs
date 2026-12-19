@@ -186,6 +186,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !has_parent {
         tx.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT", [])?;
     }
+    super::human::initialize(tx)?;
     super::dispatch::initialize(tx)?;
     super::escalation::initialize(tx)
 }

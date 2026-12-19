@@ -19,7 +19,8 @@ const OWNER: &str = "grimoire-core";
 pub(crate) fn expects_answers(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
         let found: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM escalations WHERE status = 'delivered')",
+            "SELECT EXISTS (SELECT 1 FROM escalations WHERE status = 'delivered')
+                 OR EXISTS (SELECT 1 FROM human_waits WHERE reminders > 0)",
             [],
             |r| r.get(0),
         )?;
@@ -69,6 +70,16 @@ pub(crate) fn pull(state: &AppState) -> usize {
         )
         .is_none()
         {
+            continue;
+        }
+        // A reminder asks for nothing, so what is said to it changes nothing.
+        if delivery["target"]["reminderFor"].is_string() {
+            let _ = inbox_tools::core_post(
+                state,
+                &format!("/api/v1/deliveries/{id}/result"),
+                &format!("grimoire-core-result-{id}"),
+                &json!({ "leaseOwner": OWNER, "outcome": "delivered" }),
+            );
             continue;
         }
         let Some(detail) = inbox_tools::core_get(state, &format!("/api/v1/items/{item}")) else {
