@@ -56,3 +56,15 @@ that shows the refusal.
 one back, and `new-core-token` issues a new one as the recovery step does. With the narrow one, `task-permission`
 should leave the answer `pending`, and Grimoire should say which scopes are missing. After recovery the answer
 should be delivered exactly once.
+
+## With a real provider
+
+This costs money or plan usage, and needs authorization for each evaluation.
+
+1. Sign the isolated configuration in, in your own terminal:
+   `$env:CLAUDE_CONFIG_DIR = '<evaluation folder>\claude-config'; claude auth login`.
+2. In the evaluation vault, choose Haiku and turn automatic titles and "load user settings" off.
+3. Start Core with `GRIMOIRE_EVAL_REAL_CLAUDE` naming the Claude Code executable, and Obsidian with
+   `CLAUDE_CONFIG_DIR` set to the same folder. `real-worker.mjs` holds every Core turn to `claude-haiku-5-5`.
+4. After each run, `node usage.cjs <ISO start time>` adds up what the provider reported, with API list prices.
+

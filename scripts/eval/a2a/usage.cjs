@@ -1,0 +1,48 @@
+// What the provider reported for each Claude session of the evaluation, from the isolated session files.
+//   node usage.cjs [since ISO time]
+const fs = require('node:fs');
+const path = require('node:path');
+const { HOME } = require('./paths.cjs');
+
+const since = process.argv[2] ?? '';
+const root = path.join(HOME, 'claude-config', 'projects');
+const files = fs.existsSync(root)
+  ? fs.readdirSync(root, { recursive: true }).filter(name => String(name).endsWith('.jsonl')) : [];
+// USD per million: input, 5-minute cache write, cache read, output. Above 100k prompt tokens, five times.
+const RATES = [0.10, 0.125, 0.01, 0.50];
+const total = { requests: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, usd: 0 };
+const sessions = [];
+const seen = new Set();
+for (const name of files) {
+  const replies = new Map();
+  let first = '';
+  for (const line of fs.readFileSync(path.join(root, String(name)), 'utf8').split('\n')) {
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry.timestamp && entry.timestamp < since) continue;
+    const message = entry.message;
+    if (!first && entry.type === 'user' && message) first = JSON.stringify(message.content).slice(0, 160);
+    if (entry.type === 'assistant' && message?.usage && !seen.has(message.id)) {
+      replies.set(message.id, { usage: message.usage, model: message.model, at: entry.timestamp });
+    }
+  }
+  if (!replies.size) continue;
+  const sum = { file: path.basename(String(name), '.jsonl').slice(0, 8), models: new Set(), requests: 0,
+    input: 0, cacheWrite: 0, cacheRead: 0, output: 0, usd: 0, from: '', to: '', first };
+  for (const [id, { usage, model, at }] of replies) {
+    seen.add(id);
+    const counts = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens,
+      usage.output_tokens].map(value => value ?? 0);
+    const tier = counts[0] + counts[1] + counts[2] > 100_000 ? 5 : 1;
+    sum.models.add(model);
+    sum.requests += 1;
+    ['input', 'cacheWrite', 'cacheRead', 'output'].forEach((key, index) => { sum[key] += counts[index]; });
+    sum.usd += counts.reduce((cost, value, index) => cost + value * RATES[index] * tier / 1e6, 0);
+    sum.from ||= at;
+    sum.to = at;
+  }
+  for (const key of Object.keys(total)) total[key] += sum[key];
+  sum.models = [...sum.models];
+  sessions.push(sum);
+}
+process.stdout.write(`${JSON.stringify({ sessions, total }, null, 1)}\n`);

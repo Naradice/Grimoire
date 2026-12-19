@@ -1,4 +1,4 @@
-// The evaluation's own Core: its own port, database and vault. No real provider is reachable from it.
+// The evaluation's own Core: its own port, database and vault. No real provider is reachable from it unless asked for.
 const childProcess = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -16,10 +16,12 @@ inherited.LOCALAPPDATA = path.join(HOME, 'local');
 inherited.CLAUDE_CONFIG_DIR = path.join(HOME, 'claude-config');
 const env = coreEnv({ vault: VAULT, port: CORE_PORT }, path.join(HOME, 'local', 'Grimoire-ops'), inherited, token);
 const node = fs.realpathSync.native(process.execPath);
-// The fake worker stands where the Claude worker would.
-env.GRIMOIRE_CORE_CLAUDE_BIN = node;
+// GRIMOIRE_EVAL_REAL_CLAUDE names a Claude Code executable for a paid run, which needs its own authorization.
+const realClaude = process.env.GRIMOIRE_EVAL_REAL_CLAUDE;
+env.GRIMOIRE_CORE_CLAUDE_BIN = realClaude ? fs.realpathSync.native(realClaude) : node;
 env.GRIMOIRE_CORE_NODE_BIN = node;
-env.GRIMOIRE_CORE_CLAUDE_WORKER = path.join(__dirname, 'fake-worker.mjs');
+// Without one, the fake worker stands where the Claude worker would.
+env.GRIMOIRE_CORE_CLAUDE_WORKER = path.join(__dirname, realClaude ? 'real-worker.mjs' : 'fake-worker.mjs');
 env.GRIMOIRE_EVAL_HOME = HOME;
 fs.writeFileSync(path.join(VAULT, '.obsidian', 'plugins', 'grimoire', 'core-connection.json'),
   JSON.stringify({ baseUrl: `http://127.0.0.1:${CORE_PORT}`, token, workDir: VAULT }));
