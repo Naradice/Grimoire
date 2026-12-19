@@ -804,7 +804,7 @@ fn t3_a_routed_task_is_made_once_whatever_replays_or_races() {
     assert_eq!(next.root_task_id, source.root_task_id);
     assert_eq!(next.context_id, source.context_id);
     assert_eq!(next.workflow_id.as_deref(), Some("wf-1"));
-    assert_eq!(next.depth, 1);
+    assert_eq!(next.depth, 0, "a next stage is not a deeper delegation");
     assert_eq!(next.assignee_agent.as_deref(), Some("developer"));
     assert_eq!(next.requester_agent.as_deref(), Some("pm"), "the next stage answers to the workflow owner");
 }
@@ -1068,7 +1068,8 @@ fn the_root_budget_bounds_a_whole_tree_and_a_deadline_ends_a_task() {
     .unwrap();
     status(&runs, T0, &root.task_id, TaskState::Working);
     status(&runs, T0, &child.task_id, TaskState::Working);
-    let tight = RecoveryLimits { root_budget: Some(1), ..limits() };
+    // The child made below the root has used one of the two.
+    let tight = RecoveryLimits { root_budget: Some(2), ..limits() };
     let first = run(&runs, T0, &NoDecider, |tx, ctx| manager::turn_ended(tx, ctx, &root.task_id, &tight)).unwrap();
     assert_eq!(first, Recovery::Resumed);
     let second = run(&runs, T0, &NoDecider, |tx, ctx| manager::turn_ended(tx, ctx, &child.task_id, &tight)).unwrap();

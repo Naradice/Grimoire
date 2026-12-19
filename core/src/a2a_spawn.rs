@@ -131,6 +131,17 @@ pub(crate) fn admit_in(
             )));
         }
     }
+    if let Some(max) = policy.limit("max_parallel_tasks") {
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE requester_agent = ?1 AND state NOT IN
+                ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+            [agent],
+            |r| r.get(0),
+        )?;
+        if open >= max {
+            return Ok(Err(refusal("limit", format!("{open} task(s) you asked for are still open (at most {max}). Wait for one to end."))));
+        }
+    }
     if let Some(budget) = policy.limit("spawn_budget")
         && budget > 0
         && started_since_human(tx, agent)? >= budget
@@ -150,6 +161,16 @@ pub(crate) fn admit_in(
     Ok(Ok(()))
 }
 
+pub(crate) fn record_refusal(runs: &Runs, agent: &str, refused: &Refusal) -> rusqlite::Result<()> {
+    exec(runs, |tx| {
+        tx.execute(
+            "INSERT INTO a2a_refusals (agent_id, code, message, at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![agent, refused.code, refused.message, crate::a2a::endpoint::now_ms()],
+        )
+        .map(drop)
+    })
+}
+
 pub(crate) fn count_start(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<()> {
     let next = started_since_human(tx, agent)? + 1;
     tx.execute(
@@ -166,6 +187,7 @@ pub(crate) fn lineage_refusal(error: &manager::A2aError) -> Option<Refusal> {
         "delegation_depth" => refusal("limit", "Delegation is already as deep as it may go. Do this yourself, or report back."),
         "delegation_cycle" => refusal("not-allowed", "That agent or role is already further up this delegation. Send it a message instead."),
         "ambiguous_task" => refusal("unavailable", "Core cannot tell which of your tasks this is part of. Delegate from a turn about one task."),
+        "root_budget" => refusal("budget", "This work has used up its budget of tasks and retries. Finish with what you have and report."),
         "group_sealed" => refusal("not-allowed", "That group is sealed. Use a new groupId."),
         "dependency_ended" => refusal("unavailable", "A task this one depends on did not complete."),
         "dependency_cycle" => refusal("not-allowed", "A task cannot wait for itself or for the work it is part of."),
@@ -265,6 +287,7 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         return Ok(Ok(answer(&child)));
     }
     if let Err(refused) = admit(runs, &parent, &request.child_role_id, true)? {
+        record_refusal(runs, &parent, &refused)?;
         return Ok(Err(refused));
     }
     if request.execution.permission_mode == "full_access" && !settings.allow_full_access {
@@ -345,9 +368,11 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         Ok::<_, manager::A2aError>(((), ctx.feed))
     });
     if let Err(error) = made {
-        return Ok(Err(limited
+        let refused = limited
             .or_else(|| lineage_refusal(&error))
-            .unwrap_or_else(|| refusal("unavailable", "Core did not accept the task."))));
+            .unwrap_or_else(|| refusal("unavailable", "Core did not accept the task."));
+        record_refusal(runs, &parent, &refused)?;
+        return Ok(Err(refused));
     }
     Ok(Ok(answer(&child)))
 }

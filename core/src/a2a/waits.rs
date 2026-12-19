@@ -93,7 +93,9 @@ pub(crate) fn register(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, request: Registe
     if request.deadline_at_ms <= ctx.now {
         return Err(A2aError::Invalid("a wait needs a deadline in the future"));
     }
-    if request.deadline_at_ms > ctx.now + caps.max_wait_ms {
+    let assignee = super::manager::read_task(tx, &request.task_id)?.assignee_agent;
+    let own = super::resolver::policy_for_task(tx, &request.task_id, assignee.as_deref())?.limit("max_wait_ms");
+    if request.deadline_at_ms > ctx.now + own.map_or(caps.max_wait_ms, |ms| ms.min(caps.max_wait_ms)) {
         return Err(A2aError::Invalid("the deadline is beyond the longest wait allowed"));
     }
     let needs_target = !matches!(request.kind, WaitKind::Timer);

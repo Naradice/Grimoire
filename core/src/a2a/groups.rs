@@ -136,10 +136,13 @@ fn evaluate(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, group: &str, cause: &str) -
         .optional()?;
     let Some((owner, sync)) = found else { return Ok(()) };
     let (open, completed): (i64, Option<String>) = tx.query_row(
-        "SELECT COUNT(*) FILTER (WHERE t.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED',
+        // A stage whose successor is still to be made has not ended the work.
+        "SELECT COUNT(*) FILTER (WHERE t.going OR t.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED',
                     'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')),
-                MAX(CASE WHEN t.state = 'TASK_STATE_COMPLETED' THEN t.task_id END)
-           FROM task_group_members m JOIN tasks t ON t.task_id = m.task_id WHERE m.group_id = ?1",
+                MAX(CASE WHEN t.state = 'TASK_STATE_COMPLETED' AND NOT t.going THEN t.task_id END)
+           FROM (SELECT t.task_id, t.state, EXISTS (SELECT 1 FROM scheduler_actions a WHERE a.task_id = t.task_id
+                          AND a.kind = 'CreateRoutedTask' AND a.status IN ('pending', 'executing')) AS going
+                   FROM task_group_members m JOIN tasks t ON t.task_id = m.task_id WHERE m.group_id = ?1) t",
         [group],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;

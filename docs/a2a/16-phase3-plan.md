@@ -251,3 +251,39 @@ Deviations from document 06:
 Remaining risks: not run in real Obsidian or with a real provider; a dependent's assignee is given the result of
 what it waited for, which shares that text with another role; dependencies cancelled by the requester's own
 `cancel_task` wake nobody; a dependent that the dependency rule cancels is not escalated to the person.
+
+### M4: done
+
+A role's `routing.on_complete` names the next stage by `assigneeAgent` or `assigneeRole`, with an optional
+`instruction`. Core picks the agent of a role (same project first, then the fewest open tasks), gives it the
+instruction, the earlier brief and the last result, and keeps the root, context, workflow owner and requester. A next
+stage stands at the depth of the finished one, so a long chain does not use up delegation depth. A stage that hands on
+wakes nobody; the last one does. A group waits for the chain, not for its first stage. `notify:agent:<id>` is told
+only where the assignee may message that agent; otherwise it is escalated.
+
+A rule that returns to an agent or role already in the chain, names a role the finishing stage may not delegate to,
+or finds no live agent makes nothing and is escalated to the person.
+
+**Behaviour change:** before, a routing completion also woke the requester. A role that names
+`notification.completed` still hears of every stage.
+
+### M5: done
+
+| Limit | Where it is enforced |
+|---|---|
+| `root_budget` | tasks made below a root plus recoveries, counted in the transaction that adds one (default 20) |
+| `max_parallel_tasks` | open tasks the agent has asked for, checked with the other role limits at creation |
+| `task_deadline_ms` | at creation and on every pass, so a limit published later applies; the task fails `deadline` and its run is stopped |
+| `max_retries` | how often a start that failed is tried again, at most the default five |
+| `max_wait_ms` | the longest process wait that can be registered |
+
+A refused delegation is recorded (`a2a_refusals`). Gate after M4 and M5: Core unit 161 passed (1 ignored), `a2a.rs`
+30, contract 99 (`--test-threads=4`), plugin unit and integration, typecheck, lint, release build.
+
+Deviations: document 06's `previous_assignee` and `root_requester` targets are not added; a next stage receives the
+last result as text, not `referenceTaskIds`, because it may not read the earlier task; no agent tool registers a
+process wait, so `max_wait_ms` binds only the registration point.
+
+Remaining risks: after a routing rule fails, a group that contains the chain is never satisfied (the person is told);
+a dependency on a routed task is released by its first stage; `root_budget`'s default now also bounds how many tasks a
+tree may hold, which a large plan would have to raise; a role can only lower it, so 20 is the ceiling.

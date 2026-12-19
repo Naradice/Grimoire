@@ -1030,6 +1030,10 @@ fn a_persons_stop_cancels_the_task_and_no_other_end_of_a_run_does() {
         let thread: String = fixture.sql(|db| db.query_row(
             "SELECT COALESCE(t.serving_thread, 'a2a-dev-a') FROM tasks t WHERE t.task_id = ?1", [task], |r| r.get(0),
         ));
+        // The task can be working before its run has left the queue.
+        wait_for("its run to be running", || {
+            fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{thread}' AND status = 'running'")) == 1
+        });
         fixture.sql(|db| db.query_row::<String, _, _>(
             "SELECT id FROM runs WHERE thread_id = ?1 AND status = 'running'", [&thread], |r| r.get(0),
         ))

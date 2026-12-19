@@ -188,6 +188,12 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     }
     super::human::initialize(tx)?;
     super::groups::initialize(tx)?;
+    // What an agent was refused for a limit: the refusal is otherwise gone with its transaction.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS a2a_refusals (
+            agent_id TEXT NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL, at_ms INTEGER NOT NULL
+        );",
+    )?;
     super::dispatch::initialize(tx)?;
     super::escalation::initialize(tx)
 }

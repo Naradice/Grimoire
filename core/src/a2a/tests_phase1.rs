@@ -526,7 +526,7 @@ fn a_role_can_route_a_finished_task_onward_once() {
     let next = row(&runs, &routed[0]);
     assert_eq!((next.assignee_agent.as_deref(), next.state), (Some("qa-agent"), TaskState::Submitted));
     assert_eq!(rt.started_for("qa-agent"), 1, "the next stage's agent is woken");
-    assert_eq!(rt.started_for("pm-agent"), 1, "and the requester is told of the first stage");
+    assert_eq!(rt.started_for("pm-agent"), 0, "the requester hears when the last stage ends");
 }
 
 // ---- P1-03: the dispatch boundary ----------------------------------------------------
@@ -1031,8 +1031,6 @@ fn policy_features_that_nothing_acts_on_yet_are_rejected_by_name() {
         (json!({ "synchronization": { "priority_events": ["failed"] } }), "synchronization.priority_events"),
         (json!({ "wake": { "debounce_ms": 600_000 } }), "wake.debounce_ms"),
         (json!({ "execution": { "max_children": 3 } }), "max_children"),
-        (json!({ "execution": { "max_parallel_tasks": 1 } }), "max_parallel_tasks"),
-        (json!({ "execution": { "task_deadline_ms": 1000 } }), "task_deadline_ms"),
         (json!({ "delegation": { "max_delegation_depth": 1 } }), "max_delegation_depth"),
         (json!({ "human_wait": "forever" }), "human_wait"),
         (json!({ "routing": { "on_complete": "qa-agent" } }), "routing.on_complete"),

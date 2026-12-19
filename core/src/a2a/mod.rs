@@ -35,6 +35,8 @@ mod tests_groups;
 #[cfg(test)]
 mod tests_human;
 #[cfg(test)]
+mod tests_limits;
+#[cfg(test)]
 mod tests_lineage;
 #[cfg(test)]
 mod tests_phase1;

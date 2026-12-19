@@ -234,7 +234,10 @@ pub(crate) fn parse(document: &Value) -> Result<Parsed, Vec<String>> {
 /// rejects them by name, with the phase that will implement them (P1-05).
 pub(crate) fn unsupported(document: &PolicyDocument) -> Vec<String> {
     // `spawn_budget` and `max_usage` are held by `a2a_spawn::admit`.
-    const ENFORCED_LIMITS: [&str; 5] = ["max_stall_resumes", "max_recovery_total", "root_budget", "spawn_budget", "max_usage"];
+    const ENFORCED_LIMITS: [&str; 9] = [
+        "max_stall_resumes", "max_recovery_total", "root_budget", "spawn_budget", "max_usage", "max_parallel_tasks",
+        "max_retries", "task_deadline_ms", "max_wait_ms",
+    ];
     let mut problems = Vec::new();
     for name in document.limits.keys() {
         if !ENFORCED_LIMITS.contains(&name.as_str()) {
@@ -250,13 +253,18 @@ pub(crate) fn unsupported(document: &PolicyDocument) -> Vec<String> {
             "notification.completed" | "notification.failed" | "notification.input_required"
             | "notification.canceled" | "notification.thread_closed" => value
                 .as_str()
-                .is_some_and(|v| matches!(v, "notify:requester" | "notify:workflow_owner" | "none" | "escalate")),
+                .is_some_and(|v| matches!(v, "notify:requester" | "notify:workflow_owner" | "none" | "escalate")
+                    || v.strip_prefix("notify:agent:").is_some_and(|agent| !agent.is_empty())),
             "escalation.on_failed" => value.as_str().is_some_and(|v| matches!(v, "person" | "none")),
             "synchronization.default" => value.as_str().and_then(super::groups::Sync::parse).is_some(),
             "wake.debounce_ms" => value.as_i64().is_some_and(|ms| (0..=60_000).contains(&ms)),
             "human_wait" => value.as_str().is_some_and(|v| matches!(v, "bounded" | "no_expiry")),
             "human_wait.fail_after_ms" => value.as_i64().is_some_and(|ms| ms > 0),
-            "routing.on_complete" => value.get("assigneeAgent").and_then(Value::as_str).is_some(),
+            "routing.on_complete" => value.as_object().is_some_and(|rule| {
+                rule.keys().all(|k| matches!(k.as_str(), "assigneeAgent" | "assigneeRole" | "instruction"))
+                    && rule.values().all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                    && rule.contains_key("assigneeAgent") != rule.contains_key("assigneeRole")
+            }),
             key if key.starts_with("wake.") => true,
             _ => false,
         };

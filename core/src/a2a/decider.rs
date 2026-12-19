@@ -47,6 +47,7 @@ fn escalate(task: &TaskRow, reason: &str, detail: Value) -> NewAction {
 fn notify(task: &TaskRow, value: &str, purpose: ActionPurpose, reason: &str) -> Vec<NewAction> {
     match value {
         "none" => Vec::new(),
+        named if named.starts_with("notify:agent:") => vec![wake(task, purpose, &named["notify:agent:".len()..])],
         "escalate" => vec![escalate(task, reason, Value::Null)],
         "notify:workflow_owner" => task
             .workflow_owner
@@ -116,7 +117,12 @@ impl Decider for PolicyDecider {
                     "TASK_STATE_COMPLETED" => {
                         let synchronization =
                             requester.defaults.get("synchronization.default").and_then(Value::as_str);
-                        let mut actions = if super::groups::holds_completion(tx, task, synchronization)? {
+                        let assignee = policy_for_task(tx, &task.task_id, task.assignee_agent.as_deref())?;
+                        let next = assignee.defaults.get("routing.on_complete");
+                        // A stage that hands on has not finished the work: nobody is told until the last one,
+                        // unless the requester's role asks to hear of each.
+                        let handed_on = next.is_some() && !requester.defaults.contains_key("notification.completed");
+                        let mut actions = if handed_on || super::groups::holds_completion(tx, task, synchronization)? {
                             Vec::new()
                         } else {
                             notify(
@@ -134,13 +140,14 @@ impl Decider for PolicyDecider {
                                     json!(task.requester_thread.as_deref().unwrap_or_default());
                             }
                         }
-                        let assignee = policy_for_task(tx, &task.task_id, task.assignee_agent.as_deref())?;
-                        if let Some(next) = assignee.defaults.get("routing.on_complete") {
+                        if let Some(next) = next {
                             let mut route = NewAction::new(ActionKind::CreateRoutedTask, ActionPurpose::Routing, &task.task_id);
                             route.effect_key = format!("route:{}:on_complete", task.task_id);
                             route.target = json!({
                                 "ruleId": "on_complete",
                                 "assigneeAgent": next.get("assigneeAgent"),
+                                "assigneeRole": next.get("assigneeRole"),
+                                "instruction": next.get("instruction"),
                             });
                             actions.push(route);
                         }

@@ -450,7 +450,10 @@ fn delegate(
     match made {
         Ok(tasks) => Ok(Ok(tasks.iter().map(|task| json!(task)).collect())),
         Err(error) => match limited.or_else(|| a2a_spawn::lineage_refusal(&error)) {
-            Some(refused) => Ok(Err(refused)),
+            Some(refused) => {
+                a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+                Ok(Err(refused))
+            }
             None => Err(error),
         },
     }

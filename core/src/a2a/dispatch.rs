@@ -204,13 +204,27 @@ impl outbox::Executor for WakeExecutor {
         if resolved.is_none() && !is_party {
             return Err(ExecError::Permanent(format!("agent {agent} is not registered")));
         }
+        // Anybody else named by a policy is told only where the assignee may message them.
+        let is_owner = task.workflow_owner.as_deref() == Some(agent.as_str());
+        if !is_party && !is_owner {
+            let from = task.assignee_agent.as_deref().unwrap_or_default();
+            if !super::resolver::can_message(tx, from, &agent, Some(&task)).map_err(db)? {
+                return Err(ExecError::Permanent(format!("telling {agent} is not permitted by policy")));
+            }
+        }
         let thread = action
             .target
             .get("thread")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| {
-                if task.requester_agent.as_deref() == Some(agent.as_str()) { task.requester_thread.clone() } else { task.serving_thread.clone() }
+                if task.requester_agent.as_deref() == Some(agent.as_str()) {
+                    task.requester_thread.clone()
+                } else if task.assignee_agent.as_deref() == Some(agent.as_str()) {
+                    task.serving_thread.clone()
+                } else {
+                    None
+                }
             });
         let dispatch_id = stable_id("disp", &[&action.action_id]);
         // Execution is the boundary where a restriction imposed since the decision is enforced: a
@@ -226,12 +240,15 @@ impl outbox::Executor for WakeExecutor {
             "provider": resolved.as_ref().and_then(|a| a.provider_id.clone()),
             "reasons": kept,
         });
+        // A role may lower how often a start that failed is tried again, never raise it.
+        let retries = super::resolver::policy_for_task(tx, &action.task_id, Some(&agent)).map_err(db)?.limit("max_retries");
+        let attempts = retries.map_or(5, |n| (n + 1).min(5));
         tx.execute(
             "INSERT OR IGNORE INTO wake_dispatches
                (dispatch_id, action_id, task_id, agent_id, thread_id, request_json, status, max_attempts,
                 next_attempt_at_ms, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'created', 5, ?7, ?7)",
-            params![dispatch_id, action.action_id, action.task_id, agent, thread, request.to_string(), now],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'created', ?8, ?7, ?7)",
+            params![dispatch_id, action.action_id, action.task_id, agent, thread, request.to_string(), now, attempts],
         )
         .map_err(db)?;
         Ok(Applied { result_ref: Some(dispatch_id) })
@@ -411,7 +428,8 @@ pub(crate) fn revocable(tx: &Transaction<'_>) -> rusqlite::Result<Vec<DispatchRo
                 SELECT 1 FROM tasks t JOIN scheduler_actions a ON a.task_id = t.task_id
                  WHERE a.action_id = d.action_id
                    AND (t.mechanism != 'managed' OR t.mechanism_epoch != a.epoch
-                        OR (t.state = 'TASK_STATE_CANCELED' AND a.validity = 'obsolete_on_terminal')))"
+                        OR ((t.state = 'TASK_STATE_CANCELED' OR t.failure_reason = 'deadline')
+                            AND a.validity = 'obsolete_on_terminal')))"
     ))?;
     let rows = stmt.query_map([], row)?.collect();
     rows

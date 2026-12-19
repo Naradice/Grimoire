@@ -337,6 +337,29 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
         None => random_id(tx, "ctx")?,
     };
     let root = new.root_task_id.unwrap_or_else(|| task_id.clone());
+    let parties = [new.requester_agent.as_deref(), new.assignee_agent.as_deref()];
+    // A tree is bounded by what was made in it and what was recovered in it together. Both are counted
+    // from the rows, inside the transaction that adds one, and nothing gives a tree a new count.
+    if root != task_id {
+        let owner: Option<String> = tx
+            .query_row("SELECT requester_agent FROM tasks WHERE task_id = ?1", [&root], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let mut budget = None;
+        for agent in [new.requester_agent.as_deref(), owner.as_deref()] {
+            let limit = super::resolver::recovery_limits_for(tx, agent)?.root_budget;
+            budget = [budget, limit].into_iter().flatten().min();
+        }
+        if budget.is_some_and(|budget| tree_used(tx, &root).map_or(true, |used| used + 1 > budget)) {
+            return Err(A2aError::Invalid("root_budget"));
+        }
+    }
+    let mut deadline_at_ms = new.deadline_at_ms;
+    for agent in parties.into_iter().flatten() {
+        if let Some(limit) = super::resolver::policy_for(tx, Some(agent))?.limit("task_deadline_ms") {
+            deadline_at_ms = Some(deadline_at_ms.map_or(ctx.now + limit, |at| at.min(ctx.now + limit)));
+        }
+    }
     tx.execute(
         "INSERT INTO tasks
            (task_id, context_id, root_task_id, workflow_id, workflow_owner, requester_agent,
@@ -362,7 +385,7 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
             new.routed_from_task_id,
             new.routing_rule_id,
             new.depth,
-            new.deadline_at_ms,
+            deadline_at_ms,
             new.parent_task_id,
         ],
     )?;
@@ -800,12 +823,7 @@ pub(crate) fn charge_recovery(
     } else if task.recovery_total + 1 > limits.max_total {
         Some("recovery_budget")
     } else if let Some(budget) = limits.root_budget {
-        let used: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(recovery_total), 0) FROM tasks WHERE root_task_id = ?1",
-            [&task.root_task_id],
-            |r| r.get(0),
-        )?;
-        (used + 1 > budget).then_some("root_budget")
+        (tree_used(tx, &task.root_task_id)? + 1 > budget).then_some("root_budget")
     } else {
         None
     };
@@ -815,6 +833,52 @@ pub(crate) fn charge_recovery(
     }
     tx.execute("UPDATE tasks SET recovery_total = recovery_total + 1 WHERE task_id = ?1", [&task.task_id])?;
     Ok(None)
+}
+
+/// Tasks made below a root and recoveries spent anywhere in its tree.
+fn tree_used(tx: &Transaction<'_>, root: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COALESCE(SUM(recovery_total), 0) + COUNT(*) FILTER (WHERE task_id != ?1) FROM tasks WHERE root_task_id = ?1",
+        [root],
+        |r| r.get(0),
+    )
+}
+
+/// Ends the tasks past their deadline. The limit a role states now applies to a task made before it.
+pub(crate) fn enforce_deadlines(tx: &Transaction<'_>, ctx: &mut Ctx<'_>) -> Result<()> {
+    let open: Vec<String> = tx
+        .prepare(
+            "SELECT task_id FROM tasks WHERE mechanism = 'managed' AND state NOT IN
+                ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in open {
+        let task = read_task(tx, &id)?;
+        let created: i64 = tx.query_row("SELECT created_ms FROM tasks WHERE task_id = ?1", [&id], |r| r.get(0))?;
+        let mut at = task.deadline_at_ms;
+        for agent in [task.requester_agent.as_deref(), task.assignee_agent.as_deref()].into_iter().flatten() {
+            if let Some(limit) = super::resolver::policy_for_task(tx, &id, Some(agent))?.limit("task_deadline_ms") {
+                at = Some(at.map_or(created + limit, |at| at.min(created + limit)));
+            }
+        }
+        if at.is_some_and(|at| ctx.now >= at) {
+            fail_for(tx, ctx, &task, "deadline")?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether there is a task a deadline could end.
+pub(crate) fn has_deadlines(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE mechanism = 'managed' AND state NOT IN
+              ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')
+            AND (deadline_at_ms IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM policy_snapshots WHERE instr(document_json, 'task_deadline_ms') > 0)))",
+        [],
+        |r| r.get(0),
+    )
 }
 
 fn fail_for(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &TaskRow, reason: &'static str) -> Result<()> {

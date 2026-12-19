@@ -835,6 +835,11 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     settle(&state.runs, now_ms(), &limits)?;
     crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
     crate::a2a::groups::tick(&state.runs, now_ms())?;
+    state.runs.with_transaction(|tx| {
+        let mut ctx = manager::Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
+        manager::enforce_deadlines(tx, &mut ctx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok::<_, rusqlite::Error>(((), ctx.feed))
+    })?;
     scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
     Ok(())
 }
@@ -842,7 +847,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
-        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? {
+        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)? {
             return Ok((true, Vec::new()));
         }
         let found: bool = tx.query_row(
