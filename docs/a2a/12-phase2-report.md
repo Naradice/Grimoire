@@ -7,9 +7,10 @@ iteration that followed its review.
 **Short version.** With managed tasks on, `start_thread` and `send_to_thread` are run by Core, and the child's chat
 tab draws the run live. The requester is woken once when it ends, in its own provider session. Real-provider
 compatibility, the duplicate-notice fix, the handling of questions for a person, approval notices, session
-continuity and task success were accepted at `45a79b65`. **Token use was not**: parent wakes halved, parent tokens
-did not fall and total tokens rose by 39 %. Section 11 changes that code; its effect on tokens has **not been measured
-with a real provider**, which waits for authorization.
+continuity and task success were accepted at `45a79b65`, where token use was not. After the efficiency iteration
+(section 11), the five-run reevaluation shows: on the small task, fewer requests and tokens than before and the same
+total tokens as legacy; on the progress-heavy task, 78 % fewer parent tokens and 18 % fewer total tokens than legacy,
+with the children using 13 % more. One run a side on the second task: not a benchmark.
 
 ## 1. `start_thread` in Core
 
@@ -248,7 +249,8 @@ is an operational target and not an enforced limit.
 
 ## 11. Efficiency iteration (after the final evaluation review)
 
-No paid run was made. Nothing in the communication foundation changed.
+The changes were made without paid runs; the reevaluation that followed is at the end of this section.
+Nothing in the communication foundation changed.
 
 ### Where the overhead was
 
@@ -339,7 +341,7 @@ the person typed is not tied to a task, so stopping it changes none.
 `usage.cjs` reports input, cache write, cache read and output per session, with the prompt size of the first, last and
 largest request (context growth, apart from the cumulative totals).
 
-### Proposed paid runs (not authorized, not run)
+### Proposed paid runs (authorized and run, results below)
 
 | Runs | Count | Estimated cost, each |
 |---|---|---|
@@ -365,6 +367,66 @@ statistical significance.
 
 Core's own end-of-turn attempt to complete a task that is waiting is recorded as a refused transition; it costs no
 request and is counted apart. The five runs are compared with the earlier managed runs and the legacy baseline.
+
+### Reevaluation results
+
+Authorized by the user and run on 2026-12-19 at `9a7e4d04`: five runs, `claude-haiku-5-5` only, the isolated setup,
+Claude Code 2.1.339, one at a time. All succeeded. No run was repeated or added, no permission card beyond the
+expected one appeared, and no task or child turn ran twice.
+
+**S, small task** (means; tokens are input, cache write, cache read and output added)
+
+| | Legacy (L1-L3) | Managed before (M1-M3) | Managed now (M4-M6) |
+|---|---|---|---|
+| Parent wakes | 2 | 1 | 1 |
+| Requests, parent + child | 5 + 4 | 5 + 7 | 4 + 5 |
+| Parent tokens | 142,650 | 143,142 | 113,228 |
+| All tokens | 256,154 | 354,977 | 259,251 |
+| Cost USD | 0.0051 | 0.0069 | 0.0061 |
+| Time | 45 s | 46 s | 37 s |
+| `get_task` calls in three runs | n/a | 2 | 0 |
+| Refused transitions retried by the agent | n/a | 3 | 0 |
+
+The managed cost mean includes the first run of the day, which wrote the parent's prompt cache anew (28,756 cache
+write against about 7,000): 0.0078, then 0.0053 and 0.0052. By tokens managed is now level with legacy (+1 %); the
+two warm runs cost 1 to 4 % more. Each child still reported `INPUT_REQUIRED` after
+`ask_human`, which the description calls unnecessary. Each run also has one refused transition that is Core's own
+end-of-turn attempt, and one failed `start_thread` before the provider loaded the tool, as before.
+
+**P, progress-heavy** (one run a side)
+
+| | Legacy (PL1) | Managed (PM1) |
+|---|---|---|
+| Checkpoints answered | 18 | 18 |
+| Parent wakes | 17 | 2 |
+| Progress reports stored, no wake | n/a | 19 |
+| Requests, parent + children | 20 + 40 | 5 + 43 |
+| Parent tokens | 668,341 | 146,992 (-78 %) |
+| Children tokens | 1,267,042 | 1,433,353 (+13 %) |
+| All tokens | 1,935,383 | 1,580,345 (-18 %) |
+| Cost USD | 0.0293 | 0.0251 (-14 %) |
+| Time | 167 s | 167 s |
+
+| Usage by kind | Input | Cache write | Cache read | Output |
+|---|---|---|---|---|
+| PL1 parent | 40 | 15,886 | 648,197 | 4,218 |
+| PL1 children | 80 | 26,581 | 1,234,197 | 6,184 |
+| PM1 parent | 10 | 8,358 | 137,384 | 1,240 |
+| PM1 children | 86 | 32,094 | 1,392,903 | 8,270 |
+
+| Request prompt size | First | Last (also the largest) |
+|---|---|---|
+| Parent, legacy / managed | 27,554 / 27,710 | 37,593 / 30,065 |
+| Children, legacy | 27,234 | 35,201 and 34,794 |
+| Children, managed | 27,182 and 27,185 | 37,465 and 38,043 |
+
+No tool call failed and no transition was refused. The saving is the parent's; reporting progress is what the
+children pay for it. One child reported nine of its ten steps as progress (the tenth went straight to completion).
+P is built to produce intermediate notifications, so it says nothing about a task that completes in one
+uninterrupted turn, and one run a side gives no measure of spread.
+
+**Use of these five runs:** 135 requests; 270 input, 151,071 cache write, 4,116,872 cache read and 25,269 output
+tokens; about 0.073 USD at list prices. With the earlier nine runs: 239 requests, about 0.134 USD.
 
 ### Limitations
 

@@ -22,7 +22,8 @@ Costs found in Stage B, after the efficiency iteration (report section 11):
 
 | Issue | What is known | To close |
 |---|---|---|
-| Token effect not measured | The wake, resume and tool answers are changed and checked with tests and the fake worker only | The proposed paid runs |
+| Total-agent overhead remains | Small task: level with legacy in tokens. Progress-heavy: parent -78 %, all agents -18 %, children +13 % (report section 11; one run a side on the second) | Accepted as measured; no further tuning planned |
+| A redundant `INPUT_REQUIRED` report | The model still reports it after `ask_human` in the small task, one request | Not changed |
 | Tool search for Grimoire tools | One request per agent, both modes; a parent's first `start_thread` fails once for the same reason | The provider's tool loading; not changed |
 | An unanswered question holds the task | A started thread's task waits for any question it asked the person, with no deadline, reminder or escalation; its requester is told only by a `notification.input_required` policy | Phase 3 notification policy and human-wait deadlines |
 | No button cancels a waiting task | Answer or dismiss the item, or ask the requester to `cancel_task` | A task view with cancel |
