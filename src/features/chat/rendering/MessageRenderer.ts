@@ -1,5 +1,5 @@
-import type { App, Component } from 'obsidian';
-import { MarkdownRenderer, Menu, Notice, setIcon, setTooltip, TFile } from 'obsidian';
+import type { App } from 'obsidian';
+import { Component, MarkdownRenderer, Menu, Notice, setIcon, setTooltip, TFile } from 'obsidian';
 
 import { asActivatable } from '@/shared/components/activatable';
 
@@ -33,6 +33,7 @@ import { getAssistantResponseProviderIcon, getAssistantResponseProviderLabel } f
 import { localizeReasoningLevel } from '../utils/reasoningDisplay';
 import { InlineOrchestratorPlan } from './InlineOrchestratorPlan';
 import { renderStoredProgressBlock } from './ProgressBlockRenderer';
+import { StreamingMarkdown } from './StreamingMarkdown';
 import { resolveSubagentLifecycleAdapter } from './subagentLifecycleResolution';
 import {
   renderStoredAsyncSubagent,
@@ -172,6 +173,12 @@ const DEFER_RENDER_ABOVE = 30;
 const RENDER_BATCH = 20;
 /** How close to the top of the column the next older batch is drawn. */
 const LOAD_EARLIER_WITHIN_PX = 200;
+/** How long the end has to stay in view before older messages are taken away. */
+const TRIM_AFTER_MS = 1_000;
+
+function isAtBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+}
 
 /** What of a long transcript is drawn: the messages from `start` on. */
 interface TranscriptWindow {
@@ -197,6 +204,13 @@ export class MessageRenderer {
   private liveMessageEls = new Map<string, HTMLElement>();
   private sessionRestartNoticeEl: HTMLElement | null = null;
   private scrollOptions: MessageRendererScrollOptions;
+  /** What each drawn element's markdown loaded, to be unloaded with it. */
+  /** By what was loaded, the element it was drawn into. */
+  private renderScopes = new Map<Component, HTMLElement>();
+  private streaming = new WeakMap<HTMLElement, { blocks: StreamingMarkdown; exact: boolean }>();
+  private messageSource: (() => ChatMessage[]) | null = null;
+  private canTrim: () => boolean = () => false;
+  private trimTimer: number | null = null;
 
   constructor(
     plugin: GrimoirePlugin,
@@ -409,6 +423,7 @@ export class MessageRenderer {
     hydration?: ProviderHistoryHydration,
   ): HTMLElement {
     const previous = this.transcript;
+    this.releaseScopes(key => this.messagesEl.contains?.(key) === true || key.isConnected === false);
     this.messagesEl.empty();
     this.liveMessageEls.clear();
     this.sessionRestartNoticeEl = null;
@@ -488,7 +503,97 @@ export class MessageRenderer {
       const goingUp = scrollEl.scrollTop < this.lastScrollTop;
       this.lastScrollTop = scrollEl.scrollTop;
       if (goingUp && scrollEl.scrollTop <= LOAD_EARLIER_WITHIN_PX) this.loadEarlier();
+      else if (!goingUp && isAtBottom(scrollEl)) this.trimSoon();
     }, { passive: true });
+  }
+
+  /**
+   * Where the transcript is read from, and when it may be shortened. Without
+   * this nothing drawn is ever taken away.
+   */
+  setTrimSource(messages: () => ChatMessage[], canTrim: () => boolean): void {
+    this.messageSource = messages;
+    this.canTrim = canTrim;
+  }
+
+  /** Not at once: the reader may only be passing the end. */
+  private trimSoon(): void {
+    if (this.trimTimer !== null) window.clearTimeout(this.trimTimer);
+    this.trimTimer = window.setTimeout(() => {
+      this.trimTimer = null;
+      const scrollEl = this.getScrollEl();
+      if (!isAtBottom(scrollEl)) return;
+      this.trimEarlier();
+    }, TRIM_AFTER_MS);
+  }
+
+  /**
+   * Takes the older end of a long transcript off the screen again, leaving what
+   * a freshly opened conversation shows. Scrolling up draws it back.
+   */
+  trimEarlier(): void {
+    if (!this.messageSource || !this.canTrim()) return;
+    const children = Array.from(this.messagesEl.children) as HTMLElement[];
+    // A new conversation clears the column itself and is never drawn as a
+    // transcript, so what heads the column is read from the column.
+    const welcomeEl = children.find(child => child.classList.contains('grimoire-welcome'));
+    if (!welcomeEl) return;
+    let loadEarlierEl = children.find(child => child.classList.contains('grimoire-load-earlier')) ?? null;
+    const drawn = children.filter(child => child.getAttribute('data-message-id') !== null);
+    if (drawn.length <= DEFER_RENDER_ABOVE) return;
+
+    const messages = this.messageSource();
+    const ids = new Map(messages.map((msg, index) => [msg.id, index]));
+    const first = drawn.slice(-RENDER_BATCH).find(el => ids.has(el.getAttribute('data-message-id')!));
+    if (!first) return;
+    let from = children.indexOf(first);
+    // A prompt's images are drawn above its bubble and belong to it.
+    while (from > 0 && children[from - 1].classList.contains('grimoire-message-images')) from--;
+    const removed = children.slice(0, from).filter(child => (
+      child !== welcomeEl
+      && child !== loadEarlierEl
+      && !child.classList.contains('grimoire-history-notice')
+    ));
+    // Something still running there keeps its element, which gets its result.
+    if (removed.some(el => el.querySelector('.status-running, .status-awaiting'))) return;
+
+    this.releaseScopes(key => removed.some(el => el.contains(key)));
+    for (const el of removed) {
+      const id = el.getAttribute('data-message-id');
+      if (id) this.liveMessageEls.delete(id);
+      el.remove();
+    }
+    if (!loadEarlierEl) {
+      loadEarlierEl = this.createLoadEarlierButton();
+      this.messagesEl.insertBefore(loadEarlierEl, this.messagesEl.children[from - removed.length] ?? null);
+    }
+    this.transcript = {
+      welcomeEl,
+      loadEarlierEl,
+      messages,
+      start: ids.get(first.getAttribute('data-message-id')!)!,
+      expanded: false,
+    };
+    this.listenForEarlier();
+    this.getScrollEl().scrollTop = this.getScrollEl().scrollHeight;
+    this.lastScrollTop = this.getScrollEl().scrollTop;
+  }
+
+  /** Unloads everything this renderer loaded, when its column goes. */
+  dispose(): void {
+    if (this.trimTimer !== null) window.clearTimeout(this.trimTimer);
+    this.trimTimer = null;
+    this.releaseScopes(() => true);
+  }
+
+  private releaseScopes(which: (owner: HTMLElement) => boolean): void {
+    for (const [scope, owner] of this.renderScopes) {
+      if (which(owner)) this.releaseScope(scope);
+    }
+  }
+
+  private releaseScope(scope: Component): void {
+    if (this.renderScopes.delete(scope)) this.component.removeChild(scope);
   }
 
   private loadEarlier(): void {
@@ -1193,7 +1298,57 @@ export class MessageRenderer {
     markdown: string,
     options?: RenderContentOptions
   ): Promise<void> {
+    this.streaming.delete(el);
+    // Anything drawn inside this element goes with it, streamed blocks included.
+    this.releaseScopes(key => key === el || el.contains?.(key) === true);
     el.empty();
+    await this.drawMarkdown(el, markdown, options);
+  }
+
+  /**
+   * Draws a block that is still being written. Call `finishStreamingContent`
+   * once it is complete.
+   */
+  async renderStreamingContent(
+    el: HTMLElement,
+    markdown: string,
+    options?: RenderContentOptions
+  ): Promise<void> {
+    let state = this.streaming.get(el);
+    if (!state) {
+      el.empty();
+      state = { blocks: new StreamingMarkdown(el), exact: false };
+      this.streaming.set(el, state);
+    }
+    state.exact = await state.blocks.render(markdown, async (host, part) => {
+      // Owned by the element the block ends up in, not by the one it is drawn aside in.
+      const scope = await this.drawMarkdown(host, part, options, el);
+      return () => this.releaseScope(scope);
+    });
+  }
+
+  /**
+   * Draws a streamed block the way a stored one is drawn, unless that is what is
+   * already there.
+   */
+  async finishStreamingContent(el: HTMLElement, markdown: string, redraw = false): Promise<void> {
+    const state = this.streaming.get(el);
+    if (!redraw && (!state || state.exact)) {
+      this.streaming.delete(el);
+      return;
+    }
+    await this.renderContent(el, markdown);
+  }
+
+  private async drawMarkdown(
+    el: HTMLElement,
+    markdown: string,
+    options?: RenderContentOptions,
+    owner: HTMLElement = el,
+  ): Promise<Component> {
+    const scope = new Component();
+    this.component.addChild(scope);
+    this.renderScopes.set(scope, owner);
 
     try {
       const normalizedMarkdown = normalizeLatexDelimiters(markdown);
@@ -1213,7 +1368,7 @@ export class MessageRenderer {
         processedMarkdown,
         el,
         '',
-        this.component
+        scope
       );
 
       wrapMarkdownTables(el);
@@ -1279,6 +1434,7 @@ export class MessageRenderer {
         text: t('chat.ui.messages.renderFailed'),
       });
     }
+    return scope;
   }
 
   // ============================================

@@ -52,6 +52,7 @@ function createMockComponent() {
     registerDomEvent: jest.fn(),
     register: jest.fn(),
     addChild: jest.fn(),
+    removeChild: jest.fn(),
     load: jest.fn(),
     unload: jest.fn(),
   };

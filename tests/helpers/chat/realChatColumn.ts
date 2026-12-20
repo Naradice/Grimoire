@@ -147,6 +147,8 @@ export function createRealChatColumn(options: RealChatColumnOptions): RealChatCo
     state,
     renderer: {
       renderContent: () => Promise.resolve(),
+      renderStreamingContent: () => Promise.resolve(),
+      finishStreamingContent: () => Promise.resolve(),
       addTextCopyButton: () => undefined,
     } as never,
     subagentManager,

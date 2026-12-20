@@ -18,6 +18,7 @@
 ## Rendering
 
 - `MessageRenderer` owns message orchestration, markdown rendering, rewind/fork affordances, images, and copy buttons.
+- How a long chat stays cheap to draw, and what to keep when changing it, is in [`docs/chat-rendering.md`](../../../docs/chat-rendering.md): markdown is drawn only through `renderContent` / `renderStreamingContent`, so that what it loads can be unloaded.
 - `ToolCallRenderer`, `ThinkingBlockRenderer`, `WriteEditRenderer`, `DiffRenderer`, and `SubagentRenderer` own specialized render surfaces. Todo lists are parsed by `core/tools/todo` and presented through `rendering/todoUtils.ts`.
 - `toolRunFold.ts` folds a run of finished tool steps into one "Tools · N calls" row, over the rows already drawn. `MessageRenderer` calls it once per stored answer and `StreamController` whenever a step is drawn or settles. A step that is running, failed, refused, unfinished or awaiting permission is never folded, and neither is a step that changed a file (Write/Edit blocks, `apply_patch` calls), finished or not; each ends the run before it. The agent's prose ends a run.
 - Keep provider-specific tool normalization in provider code. Chat rendering should consume normalized `ToolCallInfo` and related shared types.

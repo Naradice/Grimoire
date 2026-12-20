@@ -117,6 +117,11 @@ export interface StreamControllerDeps {
   onSubagentActivityDetected?: () => void;
 }
 
+/** After a pass that took a while, how long to leave the column to the reader. */
+function streamingRenderPause(costMs: number): number {
+  return Math.min(1_000, costMs * 3);
+}
+
 export class StreamController {
 
   private deps: StreamControllerDeps;
@@ -126,6 +131,9 @@ export class StreamController {
   private resolvePendingTextRender: (() => void) | null = null;
   private isTextRenderRunning = false;
   private pendingThinkingRenderFrame: ScheduledAnimationFrame | null = null;
+  private lastTextRenderCostMs = 0;
+  private lastThinkingRenderCostMs = 0;
+  private lastThinkingRenderAt = -Infinity;
   private pendingThinkingRenderPromise: Promise<void> | null = null;
   private resolvePendingThinkingRender: (() => void) | null = null;
   private isThinkingRenderRunning = false;
@@ -989,6 +997,7 @@ export class StreamController {
       state.currentTextContent = '';
       this.currentTextPhase = phase;
       this.lastTextRenderAt = -Infinity;
+      this.lastTextRenderCostMs = 0;
     }
 
     state.currentTextContent += text;
@@ -999,14 +1008,15 @@ export class StreamController {
     const { state, renderer } = this.deps;
     await this.flushPendingTextRender();
 
+    if (state.currentTextEl && state.currentTextContent) {
+      await renderer.finishStreamingContent(
+        state.currentTextEl,
+        state.currentTextContent,
+        this.getStreamingRenderOptions(state.currentTextContent) !== undefined,
+      );
+    }
+
     if (msg && state.currentTextContent) {
-      if (
-        state.currentTextEl
-        && this.shouldDeferMathRendering()
-        && hasStreamingMathDelimiters(state.currentTextContent)
-      ) {
-        await renderer.renderContent(state.currentTextEl, state.currentTextContent);
-      }
       msg.contentBlocks = msg.contentBlocks || [];
       msg.contentBlocks.push({
         type: 'text',
@@ -1191,7 +1201,9 @@ export class StreamController {
     const ownerWindow = this.getStreamingRenderWindow();
     // Markdown reparses the whole block. Longer blocks need fewer passes, but
     // the first paint stays immediate and finalization bypasses this delay.
-    const interval = Math.min(100, Math.floor(this.deps.state.currentTextContent.length / 4_000) * 50);
+    const byLength = Math.min(100, Math.floor(this.deps.state.currentTextContent.length / 4_000) * 50);
+    // A pass that was slow (a long list or table cannot be cut) is given room after it.
+    const interval = Math.max(byLength, streamingRenderPause(this.lastTextRenderCostMs));
     const delay = interval - (performance.now() - this.lastTextRenderAt);
     const render = (): void => {
       this.pendingTextRenderFrame = null;
@@ -1227,11 +1239,13 @@ export class StreamController {
     try {
       if (textEl) {
         const options = this.getStreamingRenderOptions(content);
+        const startedAt = performance.now();
         if (options) {
-          await renderer.renderContent(textEl, content, options);
+          await renderer.renderStreamingContent(textEl, content, options);
         } else {
-          await renderer.renderContent(textEl, content);
+          await renderer.renderStreamingContent(textEl, content);
         }
+        this.lastTextRenderCostMs = performance.now() - startedAt;
         this.scrollToBottom();
       }
     } catch {
@@ -1300,6 +1314,8 @@ export class StreamController {
 
     this.hideThinkingIndicator();
     if (!state.currentThinkingState) {
+      this.lastThinkingRenderAt = -Infinity;
+      this.lastThinkingRenderCostMs = 0;
       state.currentThinkingState = createThinkingBlock(
         state.currentContentEl,
         (el, md) => renderer.renderContent(el, md)
@@ -1316,9 +1332,11 @@ export class StreamController {
     await this.flushPendingThinkingRender();
 
     const thinkingState = state.currentThinkingState;
-    if (this.getStreamingRenderOptions(thinkingState.content)) {
-      await renderer.renderContent(thinkingState.contentEl, thinkingState.content);
-    }
+    await renderer.finishStreamingContent(
+      thinkingState.contentEl,
+      thinkingState.content,
+      this.getStreamingRenderOptions(thinkingState.content) !== undefined,
+    );
 
     const durationSeconds = finalizeThinkingBlock(thinkingState);
 
@@ -1353,13 +1371,23 @@ export class StreamController {
     }
 
     if (this.pendingThinkingRenderFrame === null && !this.isThinkingRenderRunning) {
-      this.pendingThinkingRenderFrame = scheduleAnimationFrame(() => {
-        this.pendingThinkingRenderFrame = null;
-        void this.renderPendingThinking();
-      }, this.getThinkingRenderWindow());
+      this.scheduleThinkingRenderFrame();
     }
 
     return this.pendingThinkingRenderPromise;
+  }
+
+  private scheduleThinkingRenderFrame(): void {
+    const ownerWindow = this.getThinkingRenderWindow();
+    const delay = streamingRenderPause(this.lastThinkingRenderCostMs)
+      - (performance.now() - this.lastThinkingRenderAt);
+    const render = (): void => {
+      this.pendingThinkingRenderFrame = null;
+      void this.renderPendingThinking();
+    };
+    this.pendingThinkingRenderFrame = delay > 16 && ownerWindow
+      ? { kind: 'timeout', id: ownerWindow.setTimeout(render, delay), ownerWindow }
+      : scheduleAnimationFrame(render, ownerWindow);
   }
 
   private async flushPendingThinkingRender(): Promise<void> {
@@ -1386,11 +1414,14 @@ export class StreamController {
     try {
       if (thinkingState) {
         const options = this.getStreamingRenderOptions(content);
+        const startedAt = performance.now();
         if (options) {
-          await renderer.renderContent(thinkingState.contentEl, content, options);
+          await renderer.renderStreamingContent(thinkingState.contentEl, content, options);
         } else {
-          await renderer.renderContent(thinkingState.contentEl, content);
+          await renderer.renderStreamingContent(thinkingState.contentEl, content);
         }
+        this.lastThinkingRenderAt = performance.now();
+        this.lastThinkingRenderCostMs = this.lastThinkingRenderAt - startedAt;
         this.scrollToBottom();
       }
     } catch {
@@ -1400,10 +1431,7 @@ export class StreamController {
     }
 
     if (state.currentThinkingState === thinkingState && thinkingState && thinkingState.content !== content) {
-      this.pendingThinkingRenderFrame = scheduleAnimationFrame(() => {
-        this.pendingThinkingRenderFrame = null;
-        void this.renderPendingThinking();
-      }, this.getThinkingRenderWindow());
+      this.scheduleThinkingRenderFrame();
       return;
     }
 

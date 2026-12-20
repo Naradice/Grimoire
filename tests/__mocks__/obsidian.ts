@@ -726,3 +726,20 @@ export class TFolder {
     this.name = path.split('/').pop() || '';
   }
 }
+
+export class Component {
+  private children: Component[] = [];
+  load(): void {}
+  unload(): void {}
+  addChild<T extends Component>(child: T): T {
+    this.children.push(child);
+    return child;
+  }
+  removeChild<T extends Component>(child: T): T {
+    this.children = this.children.filter(other => other !== child);
+    child.unload();
+    return child;
+  }
+  register(): void {}
+  registerDomEvent(): void {}
+}

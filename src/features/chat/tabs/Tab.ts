@@ -1332,6 +1332,7 @@ export function initializeTabControllers(
       onAutoScrollSuppressed: () => updateAutoScrollUI(tab, plugin),
     },
   );
+  tab.renderer.setTrimSource(() => tab.state.messages, () => !tab.state.isStreaming);
 
   // Selection controller
   tab.controllers.selectionController = new SelectionController(
@@ -1870,6 +1871,9 @@ export function activateTab(tab: TabData): void {
  * Deactivates a tab (hides it and stops services).
  */
 export function deactivateTab(tab: TabData): void {
+  // A column left at its end is shortened, so that showing it again stays quick.
+  // One left further up keeps the reader's place.
+  if (tab.state.autoScrollEnabled) tab.renderer?.trimEarlier();
   tab.dom.contentEl.addClass('grimoire-hidden');
   tab.controllers.selectionController?.stop();
   tab.controllers.browserSelectionController?.stop();
@@ -1955,6 +1959,8 @@ export async function destroyTab(tab: TabData, options: { keepTurn?: boolean } =
     cleanup();
   }
   tab.dom.eventCleanups.length = 0;
+
+  tab.renderer?.dispose();
 
   // Clean up runtime before removing DOM. Discarded: see `replaceTabRuntime`.
   void tab.service?.cleanup();
