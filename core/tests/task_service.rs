@@ -366,6 +366,22 @@ fn a_held_task_survives_the_end_of_its_turn_however_it_ends() {
 }
 
 #[test]
+fn a_report_refused_because_the_task_is_held_says_to_end_the_turn() {
+    let (fixture, core) = started("held-report");
+    let (task, _, dev_thread) = developing(&fixture, &core);
+    hold(&core, &dev_thread, "w1");
+    let key = fixture.key_of(&dev_thread);
+    for state in ["TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED"] {
+        let report = json!({ "operationId": state, "taskId": task, "state": state, "text": "registered" });
+        let (status, answer) = tool(&core, &key, "report", report);
+        assert_eq!(status, 400, "{state}: {answer}");
+        assert!(answer["error"].as_str().unwrap().contains("end your turn"), "{state}: {answer}");
+    }
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+    stop_live_run(&fixture, &core, &dev_thread);
+}
+
+#[test]
 fn a_release_stores_everything_or_nothing_and_repeating_it_is_harmless() {
     let (fixture, core) = started("release");
     let (task, pm_thread, dev_thread) = developing(&fixture, &core);
