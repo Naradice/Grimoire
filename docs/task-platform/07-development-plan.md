@@ -21,7 +21,9 @@ parallel once the phase's API is agreed.
 | P4 | Change and control | Plan change proposals and diff, holds, pause, resume, cancel | UC-08 and UC-11 |
 | P5 | Agile and Mixed | `create_task`, check flows on dynamic Tasks, batched PM wakes with change reads, plugin labels, `handoff_to` removed | UC-09, 10, 12 with one unchanged Developer role; wake count and tokens measured |
 
-Later, only if needed: phone access, cost budgets, summaries of long history, automatic conversation hand-over.
+Later, to be planned: token accounting per phase, Task and step (from the Core run ids P2a stores on each attempt),
+and cost budgets on it; external MCP servers for attempts (decide at the P3 plan).
+Later, only if needed: phone access, summaries of long history, automatic conversation hand-over.
 
 P1a is first (decided by the owner) because agents stopping after "I will act once it is approved" happens in daily work now. It runs only
 standalone Tasks; plan review follows.
