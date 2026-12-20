@@ -67,4 +67,4 @@ end of a phase is needed only where the plan has an approval step.
 | D8 | [Verification plan](08-verification-plan.md) |
 | 09 | [Task service, Core boundary, web shell, existing scheduler features](09-task-service-and-shell.md) |
 | 10 | [Approval and credentials](10-approval-and-credentials.md) |
-| 11 | [P0 findings](11-p0-findings.md) |
+| 11 | [P0 findings](11-p0-findings.md), including the restart behaviour and the lost wake |

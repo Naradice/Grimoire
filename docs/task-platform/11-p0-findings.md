@@ -25,6 +25,11 @@ sessions; managed services survive.
 
 For planned work the Task service treats an interrupted attempt as *interrupted*, never as a failed verdict.
 
-## Busy-thread wake loss (R1)
+## Busy-thread wake loss (R1): reproduced, fix proposed
 
-Being reproduced separately from this redesign. Its result and fix proposal are reported with that work.
+Handled separately from this redesign. Reproduced with the real Core and a synthetic provider: a child task finished
+while its parent was still in a turn, and the completion notice was dropped after 5 attempts (`thread_busy`).
+
+The proposed fix (local commit `ddf50add`, not merged or pushed) retries a busy thread or session every 5 seconds
+without counting it against the 5 attempts. Still open, not reproduced: `session_settings_changed` and
+`session_lease_conflict` also use up attempts, and a turn that never ends now holds its wake indefinitely.
