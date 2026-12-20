@@ -4,6 +4,10 @@ User-facing changes by release.
 
 ## 2.0.17 - Unreleased
 
+### Fixed
+
+- With Grimoire Core managed tasks, a notice for a thread that is still in a turn (for example, a finished task's report to a parent that is still working) waits until the turn ends. It was given up after about a minute and a half, and the thread never heard of it.
+
 ### Changed
 
 - In a Claude chat run by Grimoire Core with “Enable Chrome extension” on, Claude is told to open a page straight away instead of leaving an empty tab, and the tool that only creates a blank tab is turned off (opening a URL in a new tab still works). Core's Claude process exits when a turn ends, and Chrome then removes a tab group holding only an empty tab, so Claude could report a tab you could not see.

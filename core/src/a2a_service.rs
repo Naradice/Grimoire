@@ -560,6 +560,10 @@ impl AgentRuntime for CoreRuntime {
                 StartOutcome::Started { runtime_ref: run_id }
             }
             Ok((true, _, None)) => StartOutcome::Indeterminate("a run was created without an execution".to_owned()),
+            // The thread is in a turn, by either check that says so: the wake waits for it to end.
+            Err(ProfileError::Conflict(code, message)) if code == "session_busy" || message == "thread_busy" => {
+                StartOutcome::Unavailable(format!("{}{code}: {message}", dispatch::BUSY))
+            }
             // Refused before anything existed: safe to try again, and the dispatch's own state decides.
             Err(ProfileError::Conflict(code, message)) => StartOutcome::Unavailable(format!("{code}: {message}")),
             Err(ProfileError::Database) => StartOutcome::Unavailable("the run could not be recorded".to_owned()),
