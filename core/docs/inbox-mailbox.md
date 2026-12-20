@@ -143,7 +143,9 @@ proposal.
 3. Plugin: send `grimoireTools` when the backend is wordstation.
 4. Verify with a second wordstation: ask, close Obsidian before the call, answer
    on the server's screen, reopen, see the answer arrive. Then update the
-   everyday copy.
+   everyday copy. (This is the plan as written on 2026-12-14, kept as a record.
+   Whether the everyday copy has been updated is not tracked here; check the
+   everyday copy itself.)
 
 ## Not built
 
