@@ -1,6 +1,8 @@
 # Task-centred agent collaboration: design for review
 
-Status: **proposal, awaiting human review.** No product code has been changed. Investigated at `27038bfb`
+Status: **the proposal of documents 01 to 12, followed by the phase plans.** P1a is implemented and deployed; P1b is
+implemented and accepted, not deployed; P2 and later are not started. Each phase plan (13, 14) carries its own status.
+The survey and proposal describe the code before any of this, investigated at `27038bfb`
 (`next`, not yet on the remote), 2026-12-20. Revised after the first design review.
 
 The request: `タスク中心のAgent協調基盤の再設計.md` (in the owner's vault). The Phase 3 Waterfall handoff

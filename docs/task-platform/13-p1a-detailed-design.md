@@ -1,6 +1,8 @@
 # 13. P1a detailed design: waiting for review results
 
-Status: **approved with corrections; R7 to R10 are included here. Not implemented.**
+Status: **implemented and deployed (2026-12-20).** The text below is the design as approved with corrections (R7 to R10
+included) and is kept as that record; "will" statements describe the plan at that time. In the owner's trial the two
+review flows passed; the report of a review-bridge problem was not verified.
 
 ## 13.1 Scope
 
