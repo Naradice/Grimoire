@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>計画レビューとTask管理の操作イメージ（試作・製品コードではない）</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --ink:#1f2937; --muted:#6b7280; --line:#d8dde5; --accent:#2f6f8f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#15181d; --card:#1d2128; --ink:#e5e7eb; --muted:#9ca3af; --line:#343b46; --accent:#7ab8d6; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.6 system-ui, "Yu Gothic UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); }
+  nav button, .btn { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:6px; padding:4px 12px; cursor:pointer; }
+  nav button[aria-selected="true"], .btn.primary { border-color:var(--accent); color:var(--accent); font-weight:600; }
+  main { padding:16px; }
+  .split { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:16px; }
+  @media (max-width:900px) { .split { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .scroll { overflow-x:auto; }
+  svg text { fill:var(--ink); font-size:12px; }
+  svg .sub { fill:var(--muted); font-size:11px; }
+  svg rect.node { fill:var(--card); stroke:var(--line); cursor:pointer; }
+  svg g:focus rect.node, svg g.sel rect.node { stroke:var(--accent); stroke-width:2; }
+  svg rect.human { stroke-dasharray:2 3; stroke:var(--ink); }
+  svg path.edge { fill:none; stroke:var(--muted); marker-end:url(#a); }
+  svg path.back { fill:none; stroke:var(--accent); stroke-dasharray:6 4; marker-end:url(#b); }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .muted { color:var(--muted); }
+  textarea { width:100%; font:inherit; background:var(--bg); color:inherit; border:1px solid var(--line); border-radius:6px; }
+  [hidden] { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <strong>案件: Grimoire の A2A 対応</strong> <span class="muted">— 試作。データは架空で、操作は何も送信しません。</span>
+  <nav id="nav"></nav>
+</header>
+<main id="main"></main>
+<script>
+const STATE = { done:"● 完了", run:"▶ 実行中", wait:"○ 依存待ち", human:"✋ 人の対応待ち", stale:"↺ 再検証", att:"! 要判断" };
+// 1つの計画データから、図と詳細の両方を作る。
+const phase = [
+  {id:"design", col:0,row:1, title:"設計", role:"Designer", kind:"work", state:"done", sum:"共通Interfaceを決める", out:"設計書", exit:"3 component の境界とAPIが書かれている", refs:"docs/a2a/04（守る決定）"},
+  {id:"ok",     col:1,row:1, title:"設計の承認", role:"人", kind:"approval", state:"done", needs:["design"], sum:"設計を承認する", out:"承認記録", exit:"版とhashに対して承認", refs:"設計書 @commit"},
+  {id:"key",    col:1,row:3, title:"APIキーを発行", role:"人", kind:"human", state:"human", sum:"外部サービスの申請。早めに依頼する", out:"接続設定", exit:"開発環境で接続できる", refs:"申請手順"},
+  {id:"core",   col:2,row:0, title:"Core 実装", role:"Developer", kind:"work", state:"done", needs:["ok"], sum:"Rust Core", out:"commit", exit:"unit test 成功", refs:"設計書 §2"},
+  {id:"plug",   col:2,row:1, title:"Plugin 実装", role:"Developer", kind:"work", state:"run", needs:["ok"], sum:"Obsidian Plugin", out:"commit", exit:"typecheck と test", refs:"設計書 §3"},
+  {id:"tool",   col:2,row:2, title:"Tool Server 実装", role:"Developer", kind:"work", state:"run", needs:["ok"], sum:"Tool Server", out:"commit", exit:"test 成功", refs:"設計書 §4"},
+  {id:"integ",  col:3,row:1, title:"統合", role:"Developer", kind:"work", state:"wait", needs:["core","plug","tool"], sum:"3つがすべて終わってから", out:"統合branch", exit:"build 成功", refs:"設計書 §5"},
+  {id:"qa",     col:4,row:1, title:"QA", role:"QA", kind:"check", state:"wait", needs:["integ","key"], sum:"実接続を含む検証", out:"テスト結果", exit:"全scenario合格", refs:"UC一覧", back:{integ:"不合格（実装）"}},
+  {id:"rev",    col:5,row:1, title:"Review", role:"Reviewer", kind:"check", state:"wait", needs:["qa"], sum:"差分とTestの確認", out:"指摘", exit:"重大な指摘なし", refs:"coding規約", back:{design:"設計の問題", qa:"Test不足"}},
+];
+const views = { "全体計画":overall, "Phase詳細":detail, "計画の変更":diff, "Task一覧":tasks, "あなたの対応待ち":inbox };
+const main = document.getElementById("main"), nav = document.getElementById("nav");
+let selected = "qa";
+for (const name of Object.keys(views)) {
+  const b = document.createElement("button"); b.textContent = name;
+  b.onclick = () => show(name); nav.append(b, " ");
+}
+function show(name) {
+  for (const b of nav.querySelectorAll("button")) b.setAttribute("aria-selected", b.textContent === name);
+  main.innerHTML = ""; views[name]();
+}
+function graph(nodes, onSelect) {
+  const W=150,H=54,DX=172,DY=80, pos=n=>[20+n.col*DX, 20+n.row*DY];
+  const by = Object.fromEntries(nodes.map(n=>[n.id,n]));
+  const width = Math.max(...nodes.map(n=>pos(n)[0]))+W+20, height = Math.max(...nodes.map(n=>pos(n)[1]))+H+90;
+  let s = `<svg width="${width}" height="${height}" role="group" aria-label="計画の図"><defs>
+    <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker>
+    <marker id="b" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--accent)"/></marker></defs>`;
+  for (const n of nodes) for (const d of n.needs||[]) {
+    const [x1,y1]=pos(by[d]), [x2,y2]=pos(n);
+    s += `<path class="edge" d="M${x1+W} ${y1+H/2} C ${x1+W+25} ${y1+H/2}, ${x2-25} ${y2+H/2}, ${x2} ${y2+H/2}"/>`;
+  }
+  let lane = 0;
+  for (const n of nodes) for (const to of Object.keys(n.back||{})) {
+    const [x1,y1]=pos(n), [x2,y2]=pos(by[to]), low = height-55+(lane++)*16;
+    s += `<path class="back" d="M${x1+W/2-lane*8} ${y1+H} L${x1+W/2-lane*8} ${low} L${x2+W/2+lane*8} ${low} L${x2+W/2+lane*8} ${y2+H}"><title>${n.title} → ${by[to].title}: ${n.back[to]}</title></path>`;
+  }
+  for (const n of nodes) {
+    const [x,y]=pos(n), human = n.kind==="human"||n.kind==="approval";
+    s += `<g tabindex="0" data-id="${n.id}" class="${n.id===selected?"sel":""}" aria-label="${n.title} ${STATE[n.state]||""}"><title>${n.sum}</title>
+      <rect class="node ${human?"human":""}" x="${x}" y="${y}" width="${W}" height="${H}" rx="8"/>
+      <text x="${x+10}" y="${y+20}">${n.title}</text>
+      <text class="sub" x="${x+10}" y="${y+40}">${n.role}　${STATE[n.state]||""}</text></g>`;
+  }
+  const box = document.createElement("div"); box.className="scroll"; box.innerHTML = s+"</svg>";
+  for (const g of box.querySelectorAll("g")) {
+    g.onclick = () => onSelect(g.dataset.id);
+    g.onkeydown = e => { if (e.key==="Enter"||e.key===" ") { e.preventDefault(); onSelect(g.dataset.id); } };
+  }
+  return box;
+}
+function overall() {
+  const ps = [
+    {id:"p0",col:0,row:0,title:"P0 調査",role:"成果: 調査報告",state:"done",sum:"不明点をなくす"},
+    {id:"p1",col:1,row:0,title:"P1 基盤",role:"承認あり",state:"run",needs:["p0"],sum:"Core・Plugin・Tool Server"},
+    {id:"p2",col:2,row:0,title:"P2 外部接続",role:"承認あり",state:"wait",needs:["p1"],sum:"外部A2A Agent"},
+    {id:"p3",col:2,row:1,title:"P3 移行文書",role:"成果: 手順書",state:"wait",needs:["p1"],sum:"P2と並列"},
+    {id:"p4",col:3,row:0,title:"P4 実運用確認",role:"人が実施",kind:"human",state:"wait",needs:["p2","p3"],sum:"人が確かめる"},
+  ];
+  const c = card(`<p><b>目標</b>: A2A対応。不要な進捗通知を抑え、外部Agentと連携する。<br><b>制約</b>: 既存機能との互換性。<br><span class="muted">全体計画の承認は、各Phaseの実装方法の承認を含みません。</span></p>`);
+  c.append(graph(ps, id => { if (id==="p1") show("Phase詳細"); }));
+  c.insertAdjacentHTML("beforeend", `<p class="muted">P1 を選ぶと詳細計画を表示します。</p>`);
+  main.append(c);
+}
+function detail() {
+  const wrap = document.createElement("div"); wrap.className="split";
+  const left = card(`<b>Phase 1 詳細計画　版2（承認済み）</b> <span class="muted">実線: 依存　破線の線: 差し戻し　点線の枠: 人</span>`);
+  const right = card("");
+  const draw = id => {
+    selected = id;
+    left.querySelector(".scroll")?.remove(); left.append(graph(phase, draw));
+    const n = phase.find(x=>x.id===id);
+    right.innerHTML = `<b>${n.title}</b> <span class="muted">${n.role} / ${STATE[n.state]}</span>
+      <p><b>目的</b> ${n.sum}<br><b>成果物</b> ${n.out}<br><b>合格条件</b> ${n.exit}<br>
+      <b>依存</b> ${(n.needs||[]).map(d=>phase.find(x=>x.id===d).title).join("、")||"なし"}<br>
+      <b>差し戻し</b> ${Object.entries(n.back||{}).map(([k,v])=>v+" → "+phase.find(x=>x.id===k).title).join("、")||"なし"}<br>
+      <b>関連文書</b> ${n.refs}</p>
+      <label>この工程についてAIに聞く<textarea rows="3" placeholder="例: 不合格の場合はどこに戻る？"></textarea></label>
+      <button class="btn">送る</button> <span class="muted">工程ID「${n.id}」と版2を添えて送ります</span>`;
+    right.querySelector("button").onclick = e => { e.target.nextElementSibling.textContent = "（試作のため送信しません）"; };
+  };
+  draw(selected); wrap.append(left,right); main.append(wrap);
+}
+function diff() {
+  const c = card(`<b>変更案　版2 → 版3（未承認）</b><p>理由: QAで、認証方式の設計に問題が見つかった。</p>
+  <table><tr><th>種類</th><th>工程</th><th>内容</th></tr>
+  <tr><td>＋追加</td><td>認証の再設計</td><td>Designer。統合の前に入る</td></tr>
+  <tr><td>±変更</td><td>統合</td><td>依存に「認証の再設計」を追加</td></tr>
+  <tr><td>±変更</td><td>QA</td><td>合格条件に「期限切れtokenの拒否」を追加</td></tr></table>
+  <p><b>承認を待つ間に止まる</b>: 統合、QA、Review　<b>続く</b>: Plugin 実装、Tool Server 実装、APIキーの発行<br>
+  <b>やり直しになる</b>: なし（完了した工程の記録は残ります）</p>
+  <button class="btn primary">版3を承認</button> <button class="btn">差し戻す</button> <button class="btn">質問する</button>`);
+  main.append(c);
+}
+function tasks() {
+  main.append(card(`<b>Task一覧</b><div class="scroll"><table><tr><th>Task</th><th>Phase</th><th>状態</th><th>担当</th><th>待っているもの</th></tr>
+  <tr><td>A2A Core</td><td>P1</td><td>● 完了</td><td>Developer A</td><td>—</td></tr>
+  <tr><td>A2A Plugin</td><td>P1</td><td>▶ 実行中（2回目: QAの指摘を修正）</td><td>Developer B</td><td>—</td></tr>
+  <tr><td>Tool Server</td><td>P1</td><td>▶ 実行中</td><td>Developer C</td><td>—</td></tr>
+  <tr><td>APIキー発行</td><td>P1</td><td>✋ 人の対応待ち（3時間）</td><td>あなた</td><td>QA がこれを待つ</td></tr>
+  <tr><td>統合とQA</td><td>P1</td><td>○ 依存待ち</td><td>—</td><td>Plugin、Tool Server</td></tr></table></div>
+  <p class="muted">行から、コメント・成果物・担当との会話・一時停止に進みます。</p>`));
+}
+function inbox() {
+  main.append(card(`<b>あなたの対応待ち</b><table><tr><th>種類</th><th>内容</th><th>止まっているもの</th><th></th></tr>
+  <tr><td>作業</td><td>外部サービスのAPIキーを発行する</td><td>QA だけ。実装は進んでいます</td><td><button class="btn">手順を見る</button> <button class="btn primary">完了した</button> <button class="btn">できない</button></td></tr>
+  <tr><td>承認</td><td>Phase 1 の変更案（版3）</td><td>統合、QA、Review</td><td><button class="btn primary" id="go">差分を見る</button></td></tr></table>`));
+  document.getElementById("go").onclick = () => show("計画の変更");
+}
+function card(html) { const d=document.createElement("div"); d.className="card"; d.innerHTML=html; return d; }
+show(decodeURIComponent(location.hash.slice(1)) in views ? decodeURIComponent(location.hash.slice(1)) : "Phase詳細");
+</script>
+</body>
+</html>
