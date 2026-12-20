@@ -17,28 +17,15 @@
 
 ## 3.2 Service separation
 
-| Criterion | Inside Core, mixed | **Module inside Core** | Separate service | Module now, split later |
-|---|---|---|---|---|
-| Boundary | None | Code and table boundary | Process boundary | As module |
-| Atomicity of plan state and attempt creation | Yes | Yes | No: needs its own outbox and reconciliation | Yes, until split |
-| Scheduler | Shared | Shared tick and outbox | Second one, or remote calls | Shared |
-| Auth | Existing | Existing plus browser session | Holds the operator token, needs own auth | As module |
-| Failure modes | One process | One process | Partial outage and divergence | One process |
-| Start, stop, update, backup | One | One | Two | One |
-| CPU and memory | Lowest | Lowest | Higher | Lowest |
-| Development and test cost | Low, then rising | Medium | High | Medium |
-
-The owner leans towards a separate service for long-term maintenance. The module gets most of that (own tables, own
-API, one narrow port to A2A) without the consistency cost. Split later if the module needs to serve something other
-than this Core, or its release cadence has to differ.
+See [09 §9.1](09-task-service-and-shell.md). Recommended: an independent service.
 
 ## 3.3 Source of truth
 
-| Information | Vault/Git text | **Core database** | Own task service |
+| Information | Vault/Git text | Core database | **Task service database** |
 |---|---|---|---|
 | Requirements, designs, reports, results | **Source** (Git where an external repository is named, else Vault) | Reference + version | Reference |
-| Tasks, assignee, dependencies, approvals, comments, run state | Concurrent writes, no transaction, drifts | **Source** | Source, with sync to Core |
-| Plan revisions | Editable after approval | **Source**, immutable snapshot | Source |
+| Tasks, assignee, dependencies, approvals, comments | Concurrent writes, no transaction, drifts | Possible, tied to Core releases | **Source** (run state stays in Core) |
+| Plan revisions | Editable after approval | Possible | **Source**, immutable snapshot |
 
 ## 3.4 Plan representation
 
@@ -51,13 +38,5 @@ than this Core, or its release cadence has to differ.
 
 ## 3.5 UI
 
-| Criterion | Obsidian plugin | Inbox server (wordstation) | **Web UI served by Core** | Separate web app |
-|---|---|---|---|---|
-| Works with Obsidian closed | No | Yes | Yes | Yes |
-| Graph libraries | Limited by plugin review and design gates | Free | Free | Free |
-| Auth | Reuses the token | Has sessions; needs a proxy holding Core rights | New pairing sign-in in Core | All new |
-| Scope | Fits | Changes its purpose (it is for what an AI asks a person) | Fits | Fits |
-| Repositories touched | One | Two | One | One or two |
-| Phone | No | Yes | Later | Later |
-
-Several UIs over one API stays possible with any choice, because the API is built first.
+See [09 §9.7](09-task-service-and-shell.md). Recommended: one web shell served by the inbox server, with the Task
+service behind a proxy. A plugin-only UI stops working when Obsidian is closed; a separate app makes the person switch.

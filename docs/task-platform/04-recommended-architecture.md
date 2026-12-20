@@ -71,15 +71,15 @@ given. An agent's turn ending, or an A2A task completing, changes none of these 
 
 ## The runner
 
-Deterministic, inside the existing scheduler pass. On each work event it, in one transaction:
+Deterministic, in the Task service. On each work event it, in one transaction:
 
 1. applies the verdict or outcome to the step;
 2. marks dependents `stale` on a send-back;
 3. moves satisfied steps to `ready`;
 4. writes one outbox action per start, keyed `(step, revision, round)`.
 
-Starting an attempt creates a managed A2A task as its own root, with that key, and suppresses the usual completion
-notice to a requester. Claims, leases, dispatch ids and recovery are the existing ones.
+Starting an attempt creates a managed A2A task as its own root, with that key. Claims, leases, dispatch ids and
+recovery of the run are Core's existing ones.
 
 **PM wakes**, batched per project, with reason, ids and what changed: planning requested; phase to be detailed; a
 verdict or failure with no transition; round or budget limit; a change requested by a person; phase or project
@@ -105,24 +105,20 @@ changed since this agent last read. Full history is a separate call.
 Round limit per send-back; one running attempt per step; per-project cap on concurrent and total attempts; PM wakes
 coalesced; a paused or over-limit project starts nothing.
 
-## Boundary of the module
+## Where this runs
 
-`core/src/work/` owns its tables (`work_*`) and `/work/*` routes. It reaches A2A through one port: *start attempt
-(idempotency key)*, *cancel attempt*, *observe attempt events*. No other SQL crosses. That keeps a later split
-possible; it does not make it free, because the shared transaction would then have to become an outbox.
+The objects, runner and tools above belong to an independent Task service. Its boundary with Core, failure behaviour
+and Core changes are in [09](09-task-service-and-shell.md); approval in [10](10-approval-and-credentials.md).
 
-## Why not the alternatives
-
-See [D3](03-architecture-comparison.md): B breaks A2A's terminal states; A mirrors state; a separate service loses
-atomicity; a text plan can change meaning after approval; a plugin-only UI stops working when Obsidian is closed.
+`Project` and `Phase` are optional: a `Task` can exist alone. A planned phase is Tasks created from an approved
+revision; an Agile Task is created directly. The runner sees only steps, so both use one model.
 
 ## Remaining risks
 
 | Risk | Handling |
 |---|---|
-| Approval can be forged by a process that reads the operator token | Accepted and documented; no agent tool; audit record |
-| Agents report a wrong verdict | Separate check session, exit criteria in the step, approval steps at key points |
+| Two databases disagree | One owner per datum, idempotent starts, reconciliation, restore procedure |
+| Core and service versions drift | Versioned contract and contract tests |
+| Agents report a wrong verdict | Separate check session, exit criteria, approval steps at key points |
 | Plans too large to review | Phase folding, diff view, ask about a step |
 | Parallel work collides | Work areas; integration as its own Task |
-| Sign-in in Core is new attack surface | Loopback only, pairing code, narrow scopes, security review before release |
-| Core release becomes heavier | Module boundary, feature off by default |

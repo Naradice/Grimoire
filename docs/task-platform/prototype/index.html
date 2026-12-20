@@ -33,7 +33,7 @@
 </head>
 <body>
 <header>
-  <strong>案件: Grimoire の A2A 対応</strong> <span class="muted">— 試作。データは架空で、操作は何も送信しません。</span>
+  <strong>Wordstation</strong> <span class="muted">受信箱・計画・Task を1つの画面に（1回のサインイン）　案件: Grimoire の A2A 対応（全体計画・Phase詳細の例）</span> <span class="muted">— 試作。データは架空で、操作は何も送信しません。</span>
   <nav id="nav"></nav>
 </header>
 <main id="main"></main>
@@ -51,7 +51,7 @@ const phase = [
   {id:"qa",     col:4,row:1, title:"QA", role:"QA", kind:"check", state:"wait", needs:["integ","key"], sum:"実接続を含む検証", out:"テスト結果", exit:"全scenario合格", refs:"UC一覧", back:{integ:"不合格（実装）"}},
   {id:"rev",    col:5,row:1, title:"Review", role:"Reviewer", kind:"check", state:"wait", needs:["qa"], sum:"差分とTestの確認", out:"指摘", exit:"重大な指摘なし", refs:"coding規約", back:{design:"設計の問題", qa:"Test不足"}},
 ];
-const views = { "全体計画":overall, "Phase詳細":detail, "計画の変更":diff, "Task一覧":tasks, "あなたの対応待ち":inbox };
+const views = { "受信箱":inbox, "全体計画":overall, "Phase詳細":detail, "計画の変更":diff, "Task一覧":tasks, "今回の開発計画":own };
 const main = document.getElementById("main"), nav = document.getElementById("nav");
 let selected = "qa";
 for (const name of Object.keys(views)) {
@@ -141,7 +141,7 @@ function tasks() {
   <tr><td>A2A Plugin</td><td>P1</td><td>▶ 実行中（2回目: QAの指摘を修正）</td><td>Developer B</td><td>—</td></tr>
   <tr><td>Tool Server</td><td>P1</td><td>▶ 実行中</td><td>Developer C</td><td>—</td></tr>
   <tr><td>APIキー発行</td><td>P1</td><td>✋ 人の対応待ち（3時間）</td><td>あなた</td><td>QA がこれを待つ</td></tr>
-  <tr><td>統合とQA</td><td>P1</td><td>○ 依存待ち</td><td>—</td><td>Plugin、Tool Server</td></tr></table></div>
+  <tr><td>統合とQA</td><td>P1</td><td>○ 依存待ち</td><td>—</td><td>Plugin、Tool Server</td></tr><tr><td>起動時の不具合を調べる（単発）</td><td>なし</td><td>▶ 実行中</td><td>Developer</td><td>—（案件・Phaseなしで開始）</td></tr></table></div>
   <p class="muted">行から、コメント・成果物・担当との会話・一時停止に進みます。</p>`));
 }
 function inbox() {
@@ -149,6 +149,21 @@ function inbox() {
   <tr><td>作業</td><td>外部サービスのAPIキーを発行する</td><td>QA だけ。実装は進んでいます</td><td><button class="btn">手順を見る</button> <button class="btn primary">完了した</button> <button class="btn">できない</button></td></tr>
   <tr><td>承認</td><td>Phase 1 の変更案（版3）</td><td>統合、QA、Review</td><td><button class="btn primary" id="go">差分を見る</button></td></tr></table>`));
   document.getElementById("go").onclick = () => show("計画の変更");
+}
+// 実例: この再設計そのものの段階計画（docs/task-platform/07）。
+function own() {
+  const ps = [
+    {id:"p0",col:0,row:0,title:"P0 調査と詳細設計",role:"詳細設計の承認",state:"run",sum:"不明点をなくし、APIを決める"},
+    {id:"p1",col:1,row:0,title:"P1 計画を見て承認",role:"開始前に承認",state:"wait",needs:["p0"],sum:"まだ実行しない"},
+    {id:"p2",col:2,row:0,title:"P2 1 Phaseを実行",role:"開始前に承認",state:"wait",needs:["p1"],sum:"QAと差し戻し"},
+    {id:"p3",col:3,row:0,title:"P3 並列と人の作業",role:"開始前に承認",state:"wait",needs:["p2"],sum:"部分的な差し戻し"},
+    {id:"p4",col:4,row:0,title:"P4 変更と停止",role:"開始前に承認",state:"wait",needs:["p3"],sum:"版の差分、再開"},
+    {id:"p5",col:5,row:0,title:"P5 Agile・Mixed",role:"開始前に承認",state:"wait",needs:["p4"],sum:"handoff_to を廃止"},
+  ];
+  const c = card(`<p><b>今回の開発計画</b>　目標: Task中心の協調基盤。<br><b>現在</b>: P0。製品の実装は、詳細設計の承認後。</p>`);
+  c.append(graph(ps, id => { const n = ps.find(x=>x.id===id); c.querySelector("#own").textContent = `${n.title}: ${n.sum}（${n.role}）`; }));
+  c.insertAdjacentHTML("beforeend", `<p id="own" class="muted">工程を選ぶと概要を表示します。</p>`);
+  main.append(c);
 }
 function card(html) { const d=document.createElement("div"); d.className="card"; d.innerHTML=html; return d; }
 show(decodeURIComponent(location.hash.slice(1)) in views ? decodeURIComponent(location.hash.slice(1)) : "Phase詳細");

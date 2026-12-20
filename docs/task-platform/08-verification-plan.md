@@ -2,10 +2,10 @@
 
 | Level | What | How |
 |---|---|---|
-| Unit (Rust) | State transitions, verdict routing, send-back and stale marking, join, round and concurrency limits, revision hashing | Table-driven tests of the evaluator, which is pure |
+| Unit (service) | State transitions, verdict routing, send-back and stale marking, join, round and concurrency limits, revision hashing | Table-driven tests of the evaluator, which is pure |
 | Property | Random plans and verdict sequences never start a step early, never run two attempts of a step, always stop | Generated cases |
-| Integration | Runner with a synthetic provider, inbox answers, plan change during a run | Core contract tests |
-| Restart and failure | Kill Core at each point between decision, outbox and dispatch; inbox server down; duplicate and late results | Fault injection; assert no repeat and no loss |
+| Integration | Runner against a fake Core port; then against a real Core with a synthetic provider | Service tests and Core contract tests |
+| Restart and failure | Stop Core or the Task service at each point between decision, outbox and dispatch; inbox server down; restore one database; duplicate and late results | Fault injection; assert no repeat and no loss |
 | Security | Agent key cannot approve or edit a revision; sign-in, CSRF, origin | Tests and a security review |
 | Regression | Existing A2A, inbox and plugin suites | Existing gates |
 | Real Obsidian | Role publication, labels, links | Isolated Obsidian harness |

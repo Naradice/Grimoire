@@ -1,7 +1,7 @@
 # Task-centred agent collaboration: design for review
 
 Status: **proposal, awaiting human review.** No product code has been changed. Investigated at `27038bfb`
-(`next`), 2026-12-20.
+(`next`, not yet on the remote), 2026-12-20. Revised after the first design review.
 
 The request: `タスク中心のAgent協調基盤の再設計.md` (in the owner's vault). The Phase 3 Waterfall handoff
 (`handoff_to`) is withdrawn as a way to express a development process. A2A transport, execution, persistence and
@@ -11,58 +11,47 @@ notification control stay.
 
 | Topic | Recommendation |
 |---|---|
-| Management Task vs A2A Task | **A layer over A2A** (option C). An A2A task is one execution attempt of one step |
-| Where it lives | **A module inside Core** with its own tables and `/work` API; it can be split out later |
-| Source of truth | State in Core's database. Documents stay in Git or the Vault and are referenced with a version |
-| Plan format | **Structured data** (steps, dependencies, verdict transitions), immutable per revision, hashed |
-| Who advances work | A deterministic runner for an approved revision. The PM agent is woken only on exceptions |
-| Roles | Permissions, limits, provider settings and instructions only. No "who is next" |
-| UI | **Web UI served by Core**; the inbox server only notifies and links; the plugin shows status |
-| Graph | Generated from the executed plan data. Never drawn separately by an AI |
+| Management Task vs A2A Task | **A layer over A2A.** An A2A task is one execution attempt of one step |
+| Where it lives | **An independent Task service** that drives Core over HTTP (changed from "module inside Core") |
+| Source of truth | Plans, Tasks and approvals: the service. Execution: Core. Documents: Git or Vault, by version |
+| Plan format | Structured data, immutable per revision, hashed |
+| Who advances work | A deterministic runner for an approved revision; the PM agent only on exceptions |
+| Roles | Permissions, limits, provider settings and instructions. No "who is next" |
+| UI | **One web shell** (the inbox server) with Inbox, Plans and Tasks; back ends stay separate |
+| Hierarchy | Project and phase are optional; a single Task can be started on its own |
 
 ```mermaid
 flowchart LR
-  H((Person)) -->|request| PM[PM agent]
-  PM -->|propose_plan| W
-  H -->|review, approve, do human tasks| UI[Web UI]
-  UI --> W
-  subgraph Core
-    W[Work module<br/>plans · tasks · runner] -->|start step, idempotent| A[A2A tasks<br/>dispatch · runs]
-    A -->|events, verdicts| W
-  end
-  A --> AG[Developer / QA / Reviewer]
-  W -->|approval or human task, with link| I[Inbox server]
-  I --> H
-  W -->|exceptions only| PM
-  G[(Git / Vault documents)] -.referenced by path and version.- W
+  H((Person)) --> UI[One web app<br/>Inbox · Plans · Tasks]
+  UI --> I[Inbox server]
+  I -->|proxy with signed identity| S[Task service<br/>plans · tasks · approvals · runner]
+  S -->|start attempt, idempotent| C[Core<br/>A2A · runs]
+  C --> AG[PM / Developer / QA / Reviewer]
+  AG -->|work tools, proxied by Core| S
+  G[(Git / Vault)] -.referenced by version.- S
 ```
 
-## What changes in the current implementation
+## Approval rules
 
-| Keep | Change | Stop using for planned work |
+A person approves the overall plan, and **each phase's detailed plan before that phase starts**. Acceptance at the
+end of a phase is needed only where the plan has an approval step.
+
+## Accepted trade-offs
+
+1. A second process and database to run, back up and keep compatible with Core.
+2. The Plans UI is unreachable while the inbox server is down.
+3. The approval record is not a security boundary against a hostile local process ([10](10-approval-and-credentials.md)).
+4. No expression language in plans.
+
+## Open decisions
+
+| # | Question | Proposed |
 |---|---|---|
-| A2A task and its state machine, outbox, dispatch, recovery, task tools, inbox transport, role instructions and permissions | Role policy (drop `routing`, `synchronization`), human wait rules, root budget accounting, wake retry, answer routing | `handoff_to`, `handoff_brief`, task chains, task groups, task dependencies |
-
-## Trade-offs to accept
-
-1. **Core grows.** A separate service would be easier to maintain in isolation, but plan state and task creation could
-   no longer commit together, A2A task creation is not idempotent over HTTP today, and the service would hold the full
-   operator token.
-2. **A new browser sign-in in Core.** This is the price of a web UI that works with Obsidian closed.
-3. **An approval is a record, not a lock.** Agents run as the same OS user and can reach the operator token
-   ([`13-credential-boundary`](../a2a/13-credential-boundary.md)). The design gives agents no tool to approve, but it
-   cannot stop a process that goes looking for credentials.
-4. **No expression language in plans.** Branches are limited to declared verdicts. Anything else wakes the PM.
-
-## Decisions needed from a person
-
-| # | Question | Proposed default |
-|---|---|---|
-| 1 | Where is the review and task UI? | Web UI served by Core |
-| 2 | Is review from a phone needed in the first release? | No; loopback only first |
-| 3 | Does every phase completion need a person's acceptance? | Only where the plan places an approval step |
-| 4 | Module inside Core, or a separate service now? | Module |
-| 5 | Is a trusted-local approval record enough? | Yes |
+| 1 | Independent Task service | Yes, from P1 |
+| 2 | Code location | Packages in the inbox server's repository, own process |
+| 3 | Does a standalone Task (no project or phase) need plan approval? | No: the person's request authorises it |
+| 4 | In an Agile phase, may the PM add Tasks inside the approved goal and limits without re-approval? | Yes |
+| 5 | Folder isolation per parallel Developer | Decide in P0 |
 
 ## Documents
 
@@ -76,3 +65,6 @@ flowchart LR
 | D6 | [Migration](06-migration.md) |
 | D7 | [Development plan](07-development-plan.md) |
 | D8 | [Verification plan](08-verification-plan.md) |
+| 09 | [Task service, Core boundary, web shell, existing scheduler features](09-task-service-and-shell.md) |
+| 10 | [Approval and credentials](10-approval-and-credentials.md) |
+| 11 | [P0 findings](11-p0-findings.md) |

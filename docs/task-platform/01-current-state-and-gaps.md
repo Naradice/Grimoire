@@ -58,6 +58,8 @@ from reading unless it cites an existing report. Paths are under `core/src/` unl
 | R3 | `requeue_wakes_of_failed_runs` joins a run id against a dispatch id (`a2a/outbox.rs`) | Looks like dead code |
 | R4 | `'claimed'` is queried where the status is `'executing'` (`a2a_service.rs`, `a2a_handoff.rs`) | Probably harmless |
 
+Further answers found in P0 are in [11](11-p0-findings.md).
+
 ## Not verified
 
 The behaviour above was not run. Also unchecked: whether a delegated-task thread can call `ask_human` in every mode;

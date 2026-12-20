@@ -42,6 +42,16 @@ sequenceDiagram
 | 11 Stop and resume | Pauses or cancels a project or Task; restarts anything | No new attempts while paused; after restart, state is read, nothing is re-sent | An attempt with unknown outcome is shown to the person, never re-run blindly |
 | 12 Role reuse | Uses one Developer role in three kinds of work | Flow comes from the plan or Task, not the role | — |
 
+## Small work without a hierarchy
+
+| Case | Person does | System does |
+|---|---|---|
+| Investigation or bug fix | Asks for it | Creates one Task with one step; no project, phase or plan |
+| Same, with review | Asks for it | One Task with a work step and a check step; sends back by itself |
+| It grows | — | The PM attaches the Task to a project, or proposes a phase plan that includes it |
+
+All of these use the same Task and step objects as a planned phase.
+
 ## Gaps and contradictions in the request, with the proposed reading
 
 | # | Point | Proposed reading |
@@ -55,4 +65,4 @@ sequenceDiagram
 
 ## To confirm with the owner
 
-The five decisions in the [README](README.md), and reading 1–6 above.
+The open decisions in the [README](README.md), and reading 1–6 above.
