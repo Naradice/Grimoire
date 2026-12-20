@@ -591,6 +591,26 @@ fn a_task_stays_held_while_any_of_its_holds_remains() {
     stop_live_run(&fixture, &core, &dev_thread);
 }
 
+#[test]
+fn a_notice_sent_on_its_own_to_a_held_thread_keeps_the_task_open_until_acted_on() {
+    let fixture = Fixture::new("lone-notice");
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    let child = "chat-conversation-c0";
+    let task = spawn(&core, &pm_thread, "s0", child, "[pause] answered")["taskId"].as_str().unwrap().to_owned();
+    wait_for("the child to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    hold(&core, child, "w1");
+    assert_eq!(release(&core, child, "w1", json!({ "action": "resume" })).0, 200);
+    wake(&core, child, "again", "[pause] the head moved");
+    wait_for_wake(&core, child, "again", "running");
+    assert_eq!(runs_in(&fixture, child, "completed"), 1, "the turn that asked has ended");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    // The woken turn is a turn of the task, and ends it.
+    wait_for_wake(&core, child, "again", "completed");
+    wait_for("the task to end", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+}
+
 type DuringCall = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 /// A fake Task service: what it was asked, and whether it answers calls.

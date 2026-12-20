@@ -93,6 +93,8 @@ of them remains. To replace a hold, place the newer one before releasing the old
   `thread_not_found`. A key already used with another text (`409 idempotency_conflict`) fails the whole release.
 - A turn of a resumed task does not end it while a wake of that release to the held thread is still to be acted on. If
   that wake is invalidated or undeliverable, the task stays `WORKING` until another wake or its deadline.
+- Nor does a turn end it while a wake sent on its own (`POST .../wakes`) has not started, for a thread a wait held for
+  that task. The woken turn is then a turn of the task.
 
 ### Wakes
 

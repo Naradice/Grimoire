@@ -88,15 +88,19 @@ pub(crate) fn held(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<bool
     )
 }
 
-/// Whether the end of a turn says nothing about the task: it is held, or the notice that released
-/// it has still to be acted on. That notice's own run no longer counts once it has ended.
+/// Whether the end of a turn says nothing about the task: it is held, or a notice has still to be
+/// acted on. That is the notice that released it, whose own run no longer counts once it has ended,
+/// or one not yet started for a thread a wait held for the task: a notice sent on its own, such as
+/// the one replacing an invalidated notice or one added by a repeated release.
 pub(crate) fn turn_is_waiting(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<bool> {
     Ok(held(tx, task_id)?
         || tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM thread_wakes w WHERE w.resumes_task = ?1 AND (
                 w.state = 'registered' OR (w.state IN ('starting', 'running') AND EXISTS (
                     SELECT 1 FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
-                     WHERE o.operation_id = w.operation_id AND r.status IN ('queued', 'running')))))",
+                     WHERE o.operation_id = w.operation_id AND r.status IN ('queued', 'running')))))
+                OR EXISTS (SELECT 1 FROM thread_wakes w JOIN a2a_holds h ON h.thread_id = w.thread_id
+                     WHERE h.task_id = ?1 AND w.state = 'registered' AND w.resumes_task IS NULL)",
             [task_id],
             |r| r.get(0),
         )?)
