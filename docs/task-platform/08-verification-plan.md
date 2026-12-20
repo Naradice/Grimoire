@@ -7,6 +7,7 @@
 | Integration | Runner against a fake Core port; then against a real Core with a synthetic provider | Service tests and Core contract tests |
 | Restart and failure | Stop Core or the Task service at each point between decision, outbox and dispatch; inbox server down; restore one database; duplicate and late results | Fault injection; assert no repeat and no loss |
 | Security | Agent key cannot approve or edit a revision; sign-in, CSRF, origin | Tests and a security review |
+| External waits | Old-commit approval, head moved after approval, duplicate and out-of-order observations, already satisfied, 401/404/rate limit, bridge job stuck or unposted | Fake GitHub and bridge in tests; one real pull request by the owner |
 | Regression | Existing A2A, inbox and plugin suites | Existing gates |
 | Real Obsidian | Role publication, labels, links | Isolated Obsidian harness |
 | Human operation | Each phase's exit criteria | The owner, on a development Core and Vault |

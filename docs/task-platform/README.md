@@ -19,6 +19,7 @@ notification control stay.
 | Roles | Permissions, limits, provider settings and instructions. No "who is next" |
 | UI | **One web shell** (the inbox server) with Inbox, Plans and Tasks; back ends stay separate |
 | Hierarchy | Project and phase are optional; a single Task can be started on its own |
+| External events | A `wait` step; watched without any model by an adapter in the Task service ([12](12-external-waits.md)) |
 
 ```mermaid
 flowchart LR
@@ -52,6 +53,8 @@ end of a phase is needed only where the plan has an approval step.
 | 3 | Does a standalone Task (no project or phase) need plan approval? | No: the person's request authorises it |
 | 4 | In an Agile phase, may the PM add Tasks inside the approved goal and limits without re-approval? | Yes |
 | 5 | Folder isolation per parallel Developer | Decide in P0 |
+| 6 | Deliver the PR review wait before plan review (P1a) | Yes |
+| 7 | Give the AI reviewer its own GitHub account or app | Yes, later; until then a body marker |
 
 ## Documents
 
@@ -68,3 +71,4 @@ end of a phase is needed only where the plan has an approval step.
 | 09 | [Task service, Core boundary, web shell, existing scheduler features](09-task-service-and-shell.md) |
 | 10 | [Approval and credentials](10-approval-and-credentials.md) |
 | 11 | [P0 findings](11-p0-findings.md), including the restart behaviour and the lost wake |
+| 12 | [Waiting for external events](12-external-waits.md) |

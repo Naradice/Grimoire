@@ -42,6 +42,17 @@ sequenceDiagram
 | 11 Stop and resume | Pauses or cancels a project or Task; restarts anything | No new attempts while paused; after restart, state is read, nothing is re-sent | An attempt with unknown outcome is shown to the person, never re-run blindly |
 | 12 Role reuse | Uses one Developer role in three kinds of work | Flow comes from the plan or Task, not the role | — |
 
+## UC-13: waiting for an external result
+
+| Case | System does | Failure path |
+|---|---|---|
+| Review requested | Records the head commit, asks through the bridge, watches; no agent runs | Request stuck or not posted → attention |
+| Changes requested | Resumes the developer in the same session; after a new commit asks again | Round limit → PM |
+| Approved on the head | Passes the step: PM woken or next step started | Head moved → ask again |
+| Merge needs a person | Inbox item; after approval the merge is watched | Closed without merge → PM |
+
+See [12](12-external-waits.md).
+
 ## Small work without a hierarchy
 
 | Case | Person does | System does |
