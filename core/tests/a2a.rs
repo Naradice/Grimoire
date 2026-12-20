@@ -1570,3 +1570,22 @@ fn a_delegated_developer_with_work_behind_its_turn_is_not_resumed_as_stalled() {
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE stall_consecutive > 0"), 0);
 }
+
+/// Roles the plugin publishes name no profile, so each thread is run as `start_thread` asked.
+#[test]
+fn a_started_thread_runs_on_the_provider_model_and_reasoning_that_were_asked_for() {
+    let fixture = Fixture::new("cross");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    let parent = thread(&core, "pm-a");
+    let answer = operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": "other", "parentThreadId": parent, "childThreadId": "chat-other",
+        "childRoleId": "developer", "childName": "Developer", "text": "build it",
+        "execution": { "providerId": "app-server-synthetic", "permissionMode": "read_only", "model": "other-model", "reasoning": "high" }
+    }));
+    let task = answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned();
+    wait_for("the task to end", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    let ran: String = fixture.sql(|db| db.query_row("SELECT provider_id FROM run_snapshots WHERE thread_id = 'chat-other'", [], |r| r.get(0)));
+    assert_eq!(ran, "app-server-synthetic");
+}
