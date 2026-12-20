@@ -1,7 +1,7 @@
 # 15. P2a detailed design: run an approved phase
 
-Status: **approved with corrections; this revision (R1 to R8) awaits the diff review.** No product code before that review.
-A paid model run, replacing the production Core and any deployment each need a person's separate approval.
+Status: **approved (re-review of `2cdab38a`); stage 1 in implementation.** Paid model runs, replacing the production Core and
+production deployment each need their own approval. Points to confirm in implementation are in 15.16.
 
 A person approves a phase plan, sees which agent and model will run each step, and the service then runs the steps one
 at a time: work, check, send-back, approval and human steps, with progress on the plan graph.
@@ -433,3 +433,13 @@ approval.**
 | Limits | 30 minutes per attempt, changeable; the run budget accounts for send-back rounds and warns |
 | Folder | One per agent run; a phase default, changeable per step; no isolation before P3 |
 | Finished phase | One inbox item and one PM turn, which evaluates and plans the next step |
+
+## 15.16 To confirm in implementation
+
+1. Stopping a provider run is not ending every external process the agent started; say what cannot be guaranteed.
+2. A result submitted before an abnormal end is finalised for a read-only check only if the provider's read-only
+   restriction really holds; otherwise the step goes to attention.
+3. The approval screen says which folder rules a provider does not apply; a required deny rule that cannot be applied
+   refuses the start.
+4. A changed model or permission at retry must reach a continued session; if that cannot be guaranteed, use a new one.
+5. External MCP stays out of P2a and is to be considered when P3 is planned.
