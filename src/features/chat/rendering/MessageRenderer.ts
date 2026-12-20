@@ -170,13 +170,27 @@ function normalizePipeTablesForMarkdown(markdown: string): string {
 
 const DEFER_RENDER_ABOVE = 30;
 const RENDER_BATCH = 20;
+/** How close to the top of the column the next older batch is drawn. */
+const LOAD_EARLIER_WITHIN_PX = 200;
+
+/** What of a long transcript is drawn: the messages from `start` on. */
+interface TranscriptWindow {
+  readonly messages: ChatMessage[];
+  start: number;
+  /** The reader asked for older messages, so a redraw keeps them. */
+  expanded: boolean;
+  readonly welcomeEl: HTMLElement;
+  loadEarlierEl: HTMLElement | null;
+}
 
 export class MessageRenderer {
   private app: App;
   private plugin: GrimoirePlugin;
   private component: Component;
   private messagesEl: HTMLElement;
-  private renderGeneration = 0;
+  private transcript: TranscriptWindow | null = null;
+  private listeningScrollEl: HTMLElement | null = null;
+  private lastScrollTop = 0;
   private rewindCallback?: (messageId: string, mode?: ChatRewindMode) => Promise<void>;
   private getCapabilities: () => ProviderCapabilities;
   private forkCallback?: (messageId: string) => Promise<void>;
@@ -394,6 +408,7 @@ export class MessageRenderer {
     getGreeting: () => string,
     hydration?: ProviderHistoryHydration,
   ): HTMLElement {
+    const previous = this.transcript;
     this.messagesEl.empty();
     this.liveMessageEls.clear();
     this.sessionRestartNoticeEl = null;
@@ -407,51 +422,106 @@ export class MessageRenderer {
     // reopened tomorrow is missing exactly as much as it is today.
     this.renderHydrationNotice(hydration);
 
-    // A long transcript is shown from its end, which is what is looked at, and
-    // the rest is filled in above it without holding the window.
-    const headerCount = this.messagesEl.children.length;
-    const start = messages.length > DEFER_RENDER_ABOVE ? messages.length - RENDER_BATCH : 0;
+    // A long transcript is drawn from its end, which is what is looked at. Older
+    // messages are drawn when the reader goes up to them, never on their own.
+    let start = messages.length > DEFER_RENDER_ABOVE ? messages.length - RENDER_BATCH : 0;
+    const keptId = previous?.expanded ? previous.messages[previous.start]?.id : undefined;
+    const keptIndex = keptId ? messages.findIndex(msg => msg.id === keptId) : -1;
+    if (keptIndex >= 0) start = Math.min(start, keptIndex);
+    const transcript: TranscriptWindow = {
+      messages,
+      start,
+      expanded: keptIndex >= 0,
+      welcomeEl: newWelcomeEl,
+      loadEarlierEl: start > 0 ? this.createLoadEarlierButton() : null,
+    };
+    this.transcript = transcript;
+
     for (let i = start; i < messages.length; i++) {
       this.renderStoredMessage(messages[i], messages, i);
     }
 
+    this.lastScrollTop = 0;
+    this.listenForEarlier();
     this.scrollToBottom();
-    const generation = ++this.renderGeneration;
-    if (start > 0) {
-      this.renderEarlierMessages(messages, start, headerCount, newWelcomeEl, generation);
-    }
     return newWelcomeEl;
   }
 
-  private renderEarlierMessages(
-    messages: ChatMessage[],
-    end: number,
-    headerCount: number,
-    welcomeEl: HTMLElement,
-    generation: number,
-  ): void {
-    window.setTimeout(() => {
-      // Another transcript was drawn, or this one cleared away.
-      if (generation !== this.renderGeneration
-        || !Array.from(this.messagesEl.children).includes(welcomeEl)) {
-        return;
-      }
-      const scrollEl = this.getScrollEl();
-      const fromBottom = scrollEl.scrollHeight - scrollEl.scrollTop;
-      const before = this.messagesEl.children[headerCount] ?? null;
-      const rendered = this.messagesEl.children.length;
-      const start = Math.max(0, end - RENDER_BATCH);
-      for (let i = start; i < end; i++) {
-        this.renderStoredMessage(messages[i], messages, i);
-      }
-      for (const element of Array.from(this.messagesEl.children).slice(rendered)) {
-        this.messagesEl.insertBefore(element, before);
-      }
-      scrollEl.scrollTop = scrollEl.scrollHeight - fromBottom;
-      if (start > 0) {
-        this.renderEarlierMessages(messages, start, headerCount, welcomeEl, generation);
-      }
-    }, 0);
+  /**
+   * Draws the transcript back to a message, for something that wants to scroll
+   * to it. Null when the message has no element to scroll to.
+   */
+  revealMessage(messageId: string): HTMLElement | null {
+    const transcript = this.transcript;
+    const index = transcript?.messages.findIndex(msg => msg.id === messageId) ?? -1;
+    if (transcript && index >= 0 && index < transcript.start) {
+      // A batch of margin, so arriving there does not at once load more and
+      // move the target under the reader.
+      this.renderFrom(Math.max(0, index - RENDER_BATCH));
+    }
+    return this.messagesEl.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+  }
+
+  /** Draws everything, for going to the first message. */
+  revealAll(): void {
+    this.renderFrom(0);
+  }
+
+  private createLoadEarlierButton(): HTMLElement {
+    const button = this.messagesEl.createEl('button', {
+      cls: 'grimoire-load-earlier',
+      text: t('chat.ui.messages.loadEarlier'),
+      attr: { type: 'button' },
+    });
+    button.addEventListener('click', () => this.loadEarlier());
+    return button;
+  }
+
+  private listenForEarlier(): void {
+    const scrollEl = this.getScrollEl();
+    if (this.listeningScrollEl === scrollEl) return;
+    this.listeningScrollEl = scrollEl;
+    // On the element itself, so that it goes when the tab's column does.
+    scrollEl.addEventListener('scroll', () => {
+      // Only on the way up. Markdown is drawn asynchronously, so a transcript
+      // is short for a moment and near the top without anyone having gone there.
+      const goingUp = scrollEl.scrollTop < this.lastScrollTop;
+      this.lastScrollTop = scrollEl.scrollTop;
+      if (goingUp && scrollEl.scrollTop <= LOAD_EARLIER_WITHIN_PX) this.loadEarlier();
+    }, { passive: true });
+  }
+
+  private loadEarlier(): void {
+    if (this.transcript) this.renderFrom(Math.max(0, this.transcript.start - RENDER_BATCH));
+  }
+
+  /** Draws the messages from `start` up to what is already drawn, above it. */
+  private renderFrom(start: number): void {
+    const transcript = this.transcript;
+    if (!transcript || start >= transcript.start) return;
+    const children = Array.from(this.messagesEl.children);
+    // The column was cleared away without another transcript being drawn.
+    if (!children.includes(transcript.welcomeEl)) return;
+
+    const scrollEl = this.getScrollEl();
+    const fromBottom = scrollEl.scrollHeight - scrollEl.scrollTop;
+    const buttonAt = transcript.loadEarlierEl ? children.indexOf(transcript.loadEarlierEl) : -1;
+    const before = this.messagesEl.children[buttonAt + 1] ?? null;
+    const end = transcript.start;
+    for (let i = start; i < end; i++) {
+      this.renderStoredMessage(transcript.messages[i], transcript.messages, i);
+    }
+    for (const element of Array.from(this.messagesEl.children).slice(children.length)) {
+      this.messagesEl.insertBefore(element, before);
+    }
+    transcript.start = start;
+    transcript.expanded = true;
+    if (start === 0) {
+      transcript.loadEarlierEl?.remove();
+      transcript.loadEarlierEl = null;
+    }
+    scrollEl.scrollTop = scrollEl.scrollHeight - fromBottom;
+    this.lastScrollTop = scrollEl.scrollTop;
   }
 
   /**

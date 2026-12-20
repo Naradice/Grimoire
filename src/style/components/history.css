@@ -265,24 +265,6 @@ input.grimoire-history-search-input {
   background: var(--grimoire-hover);
 }
 
-/* The conversation already open: a rule, which is what the accent draws. */
-.grimoire-history-item.active {
-  cursor: default;
-  border-left-color: var(--grimoire-accent);
-  background: transparent;
-}
-
-/*
- * Open in another tab: the same rule the current one wears, at the weight the
- * accent uses for a border. It was the hover ground, so a row nobody was
- * pointing at looked permanently pointed at - and on a list of twelve, one of
- * them always did.
- */
-.grimoire-history-item.is-open:not(.active) {
-  border-left-color: var(--grimoire-accent-line);
-  background: transparent;
-}
-
 .grimoire-history-item-content {
   grid-area: 1 / 1 / 2 / 3;
   display: grid;

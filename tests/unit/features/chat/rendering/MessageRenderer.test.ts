@@ -156,36 +156,71 @@ describe('MessageRenderer', () => {
 
     function setup() {
       const messagesEl = createMockEl();
+      const listen = jest.spyOn(messagesEl, 'addEventListener');
       const renderer = new MessageRenderer({} as any, createMockComponent() as any, messagesEl);
       jest.spyOn(renderer, 'renderStoredMessage').mockImplementation(msg => {
         messagesEl.createDiv({ cls: msg.id });
       });
       const shown = () => Array.from(messagesEl.children as ArrayLike<{ className: string }>)
         .slice(1).map(child => child.className);
-      return { messagesEl, renderer, shown };
+      const scrollTo = (top: number) => {
+        messagesEl.scrollTop = top;
+        (listen.mock.calls.find(call => call[0] === 'scroll')![1] as () => void)();
+      };
+      const scrollToTop = () => {
+        scrollTo(500);
+        scrollTo(0);
+      };
+      return { renderer, shown, scrollTo, scrollToTop };
     }
 
-    beforeEach(() => jest.useFakeTimers());
-    afterEach(() => jest.useRealTimers());
+    const ids = (from: number) => transcript.slice(from).map(msg => msg.id);
 
-    it('shows the newest messages first and fills in the older ones above them', () => {
+    it('draws only the newest messages, with a control for the older ones', () => {
       const { renderer, shown } = setup();
 
       renderer.renderMessages(transcript, () => 'Hello');
 
-      expect(shown()).toEqual(transcript.slice(25).map(msg => msg.id));
-      jest.runAllTimers();
-      expect(shown()).toEqual(transcript.map(msg => msg.id));
+      expect(shown()).toEqual(['grimoire-load-earlier', ...ids(25)]);
     });
 
-    it('drops the older messages of a transcript that is no longer shown', () => {
+    it('draws one batch more each time the reader reaches the top', () => {
+      const { renderer, shown, scrollToTop } = setup();
+      renderer.renderMessages(transcript, () => 'Hello');
+
+      scrollToTop();
+      expect(shown()).toEqual(['grimoire-load-earlier', ...ids(5)]);
+      scrollToTop();
+      expect(shown()).toEqual(ids(0));
+    });
+
+    it('loads nothing for a column that is near the top without having gone up', () => {
+      const { renderer, shown, scrollTo } = setup();
+      renderer.renderMessages(transcript, () => 'Hello');
+
+      scrollTo(0);
+      scrollTo(120);
+
+      expect(shown()).toEqual(['grimoire-load-earlier', ...ids(25)]);
+    });
+
+    it('keeps what the reader loaded when the same transcript is drawn again', () => {
+      const { renderer, shown, scrollToTop } = setup();
+      renderer.renderMessages(transcript, () => 'Hello');
+      scrollToTop();
+
+      renderer.renderMessages(transcript, () => 'Hello');
+
+      expect(shown()).toEqual(['grimoire-load-earlier', ...ids(5)]);
+    });
+
+    it('draws back to a message the outline asks for', () => {
       const { renderer, shown } = setup();
       renderer.renderMessages(transcript, () => 'Hello');
 
-      renderer.renderMessages(transcript.slice(0, 2), () => 'Hello');
-      jest.runAllTimers();
+      renderer.revealMessage('m22');
 
-      expect(shown()).toEqual(['m0', 'm1']);
+      expect(shown()).toEqual(['grimoire-load-earlier', ...ids(2)]);
     });
   });
 

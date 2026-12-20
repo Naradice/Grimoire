@@ -1,6 +1,6 @@
 import { Menu, Notice, setIcon, setTooltip } from 'obsidian';
 
-import { getActiveProject, isInProjectScope } from '../../../core/context/projectScope';
+import { getActiveProject, getProjectLabel, isInProjectScope } from '../../../core/context/projectScope';
 import type { ThreadRole } from '../../../core/context/threadRole';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import { buildFallbackTitle } from '../../../core/prompt/fallbackTitle';
@@ -846,7 +846,13 @@ export class ConversationController {
     const { plugin, state } = this.deps;
 
     container.empty();
-    const everyConversation = plugin.getConversationList();
+    // What a tab is showing is not history, and must not be within reach of
+    // "delete all".
+    const isShownInTab = (id: string): boolean => (
+      (options.getConversationOpenState?.(id)
+        ?? (id === state.currentConversationId ? 'current' : 'closed')) !== 'closed'
+    );
+    const everyConversation = plugin.getConversationList().filter(conv => !isShownInTab(conv.id));
     const project = getActiveProject(plugin.settings.contextEngine);
     const inScope = everyConversation.filter(conv => isInProjectScope(conv, project?.id ?? null));
     const hiddenCount = everyConversation.length - inScope.length;
@@ -890,7 +896,8 @@ export class ConversationController {
     deleteAllBtn.disabled = allConversations.length === 0;
     deleteAllBtn.addEventListener('click', (event) => {
       event.stopPropagation();
-      void this.deleteAllHistory(allConversations, options).catch(() => {
+      // Asked again: a tab may have opened one since the list was drawn.
+      void this.deleteAllHistory(allConversations.filter(conv => !isShownInTab(conv.id)), options).catch(() => {
         new Notice(t('chat.history.deleteAllFailed'));
       });
     });
@@ -921,7 +928,7 @@ export class ConversationController {
         groupEl.createDiv({ cls: 'grimoire-history-group-label', text: this.getHistoryGroupDisplayLabel(group.label) });
 
         for (const conv of group.conversations) {
-          this.renderHistoryConversationRow(groupEl, conv, options, state.currentConversationId);
+          this.renderHistoryConversationRow(groupEl, conv, options);
         }
       }
     };
@@ -949,7 +956,7 @@ export class ConversationController {
     band.createSpan({
       cls: 'grimoire-history-scope-name',
       text: project
-        ? project.name || t('settings.projectWorkspaces.untitled')
+        ? getProjectLabel(project)
         : t('chat.ui.history.vaultScope'),
     });
     const toggle = band.createEl('button', {
@@ -1027,19 +1034,10 @@ export class ConversationController {
     container: HTMLElement,
     conv: ConversationMeta,
     options: HistoryRenderOptions,
-    currentConversationId: string | null,
   ): void {
-    const isCurrent = conv.id === currentConversationId;
-    const openState = options.getConversationOpenState?.(conv.id) ?? (isCurrent ? 'current' : 'closed');
-    const item = container.createDiv({
-      cls: [
-        'grimoire-history-item',
-        isCurrent ? 'active' : '',
-        openState === 'open' ? 'is-open' : '',
-      ].filter(Boolean).join(' '),
-    });
+    const item = container.createDiv({ cls: 'grimoire-history-item' });
     item.setAttribute('data-conversation-id', conv.id);
-    item.setAttribute('tabindex', isCurrent ? '-1' : '0');
+    item.setAttribute('tabindex', '0');
 
     /*
      * The title, and under it the one fact that says which agent answered.
@@ -1068,7 +1066,7 @@ export class ConversationController {
     const stamp = item.createDiv({ cls: 'grimoire-history-item-stamp' });
     stamp.createSpan({
       cls: 'grimoire-history-item-time',
-      text: isCurrent ? t('chat.ui.history.current') : this.formatHistoryStamp(conv),
+      text: this.formatHistoryStamp(conv),
     });
     const modelLabel = conv.modelLabel?.trim();
     if (modelLabel) {
@@ -1081,50 +1079,48 @@ export class ConversationController {
       t('chat.ui.errors.loadConversationFailed'),
     );
 
-    if (!isCurrent) {
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (this.isHistoryNewTabModifierClick(e) && options.onOpenConversationInNewTab) {
-          e.preventDefault();
-          runConversationAction(
-            () => this.runHistoryAction(
-              () => options.onOpenConversationInNewTab?.(conv.id, true),
-              t('chat.ui.errors.loadConversationFailed'),
-            ),
-            t('chat.ui.errors.loadConversationFailed'),
-          );
-          return;
-        }
-
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.isHistoryNewTabModifierClick(e) && options.onOpenConversationInNewTab) {
+        e.preventDefault();
         runConversationAction(
           () => this.runHistoryAction(
-            () => options.onSelectConversation(conv.id),
+            () => options.onOpenConversationInNewTab?.(conv.id, true),
+            t('chat.ui.errors.loadConversationFailed'),
+          ),
+          t('chat.ui.errors.loadConversationFailed'),
+        );
+        return;
+      }
+
+      runConversationAction(
+        () => this.runHistoryAction(
+          () => options.onSelectConversation(conv.id),
+          t('chat.ui.errors.loadConversationFailed'),
+        ),
+        t('chat.ui.errors.loadConversationFailed'),
+      );
+    });
+
+    if (options.onOpenConversationInNewTab) {
+      item.addEventListener('auxclick', (e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        runConversationAction(
+          () => this.runHistoryAction(
+            () => options.onOpenConversationInNewTab?.(conv.id, true),
             t('chat.ui.errors.loadConversationFailed'),
           ),
           t('chat.ui.errors.loadConversationFailed'),
         );
       });
-
-      if (options.onOpenConversationInNewTab) {
-        item.addEventListener('auxclick', (e) => {
-          if (e.button !== 1) return;
-          e.preventDefault();
-          e.stopPropagation();
-          runConversationAction(
-            () => this.runHistoryAction(
-              () => options.onOpenConversationInNewTab?.(conv.id, true),
-              t('chat.ui.errors.loadConversationFailed'),
-            ),
-            t('chat.ui.errors.loadConversationFailed'),
-          );
-        });
-      }
     }
 
     item.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.showHistoryContextMenu(item, conv, isCurrent, options, e);
+      this.showHistoryContextMenu(item, conv, options, e);
     });
 
     const actions = item.createDiv({ cls: 'grimoire-history-item-actions' });
@@ -1331,42 +1327,28 @@ export class ConversationController {
   private showHistoryContextMenu(
     item: HTMLElement,
     conv: ConversationMeta,
-    isCurrent: boolean,
     options: HistoryRenderOptions,
     event: MouseEvent,
   ): void {
     const menu = new Menu();
     const conversationId = conv.id;
-    const openState = options.getConversationOpenState?.(conversationId) ?? (isCurrent ? 'current' : 'closed');
-
-    if (!isCurrent) {
-      if (openState === 'closed' && options.onOpenConversationInNewTab) {
-        menu.addItem((menuItem) => menuItem
-          .setTitle(t('chat.ui.history.openNewTab'))
-          .onClick(() => {
-            void this.runHistoryAction(
-              () => options.onOpenConversationInNewTab?.(conversationId, true),
-              t('chat.ui.errors.loadConversationFailed'),
-            );
-          }));
-        menu.addItem((menuItem) => menuItem
-          .setTitle(t('chat.ui.history.openBackgroundTab'))
-          .onClick(() => {
-            void this.runHistoryAction(
-              () => options.onOpenConversationInNewTab?.(conversationId, false),
-              t('chat.ui.errors.loadConversationFailed'),
-            );
-          }));
-      } else if (openState === 'open') {
-        menu.addItem((menuItem) => menuItem
-          .setTitle(t('chat.ui.history.switchOpenSession'))
-          .onClick(() => {
-            void this.runHistoryAction(
-              () => options.onSelectConversation(conversationId),
-              t('chat.ui.errors.loadConversationFailed'),
-            );
-          }));
-      }
+    if (options.onOpenConversationInNewTab) {
+      menu.addItem((menuItem) => menuItem
+        .setTitle(t('chat.ui.history.openNewTab'))
+        .onClick(() => {
+          void this.runHistoryAction(
+            () => options.onOpenConversationInNewTab?.(conversationId, true),
+            t('chat.ui.errors.loadConversationFailed'),
+          );
+        }));
+      menu.addItem((menuItem) => menuItem
+        .setTitle(t('chat.ui.history.openBackgroundTab'))
+        .onClick(() => {
+          void this.runHistoryAction(
+            () => options.onOpenConversationInNewTab?.(conversationId, false),
+            t('chat.ui.errors.loadConversationFailed'),
+          );
+        }));
     }
 
     // Offered whatever the title is now. Gating this on a failed generation made

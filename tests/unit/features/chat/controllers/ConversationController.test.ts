@@ -956,20 +956,6 @@ describe('ConversationController', () => {
         expect(getHistoryItems(dropdown).map(getHistoryTitle)).toEqual(['Patch work']);
       });
 
-      it('should mark current conversation as active', () => {
-        deps.state.currentConversationId = 'conv-1';
-
-        (deps.plugin.getConversationList as jest.Mock).mockReturnValue([
-          { id: 'conv-1', providerId: 'claude', title: 'Current', createdAt: 1000, lastResponseAt: 1000, messageCount: 1, preview: 'Current preview' },
-          { id: 'conv-2', providerId: 'codex', title: 'Other', createdAt: 2000, lastResponseAt: 2000, messageCount: 1, preview: 'Other preview' },
-        ]);
-
-        controller.updateHistoryDropdown();
-
-        const activeItem = getHistoryItems(dropdown).find((item: any) => item.hasClass('active'));
-        expect(activeItem).toBeDefined();
-      });
-
       it('should show loading indicator for pending title generation', () => {
         (deps.plugin.getConversationList as jest.Mock).mockReturnValue([
           { id: 'conv-1', providerId: 'claude', title: 'Generating...', createdAt: 1000, lastResponseAt: 1000, messageCount: 1, preview: 'Preview', titleGenerationStatus: 'pending' },
@@ -1359,6 +1345,22 @@ describe('ConversationController', () => {
         expect(onClose).not.toHaveBeenCalled();
       });
 
+      it('leaves what a tab is showing out of the list and out of delete all', () => {
+        const container = createMockEl();
+        (deps.plugin.getConversationList as jest.Mock).mockReturnValue([
+          { id: 'conv-1', providerId: 'claude', title: 'Shown', createdAt: 1000, messageCount: 1, preview: '' },
+          { id: 'conv-2', providerId: 'claude', title: 'Closed', createdAt: 1000, messageCount: 1, preview: '' },
+        ]);
+
+        controller.renderHistoryDropdown(container, {
+          onSelectConversation: jest.fn(),
+          getConversationOpenState: (id) => (id === 'conv-1' ? 'current' : 'closed'),
+        });
+
+        expect(getHistoryItem(container, 'conv-1')).toBeFalsy();
+        expect(getHistoryItem(container, 'conv-2')).toBeTruthy();
+      });
+
       it('confirms before deleting every conversation from history', async () => {
         const container = createMockEl();
         const onClose = jest.fn();
@@ -1629,36 +1631,6 @@ describe('ConversationController', () => {
         ]);
       });
 
-      it('should show switch action in the context menu for already-open conversations', () => {
-        const container = createMockEl();
-
-        deps.state.currentConversationId = 'conv-1';
-        (deps.plugin.getConversationList as jest.Mock).mockReturnValue([
-          { id: 'conv-1', providerId: 'claude', title: 'Current', createdAt: 1000, lastResponseAt: 2000, messageCount: 1, preview: 'Current preview' },
-          { id: 'conv-2', providerId: 'codex', title: 'Other', createdAt: 2000, lastResponseAt: 1000, messageCount: 1, preview: 'Other preview' },
-        ]);
-
-        controller.renderHistoryDropdown(container, {
-          onSelectConversation: jest.fn(),
-          onOpenConversationInNewTab: jest.fn().mockResolvedValue(undefined),
-          getConversationOpenState: () => 'open',
-        });
-
-        const otherItem = getHistoryItem(container, 'conv-2');
-        otherItem.dispatchEvent({
-          type: 'contextmenu',
-          stopPropagation: jest.fn(),
-          preventDefault: jest.fn(),
-        });
-
-        const menu = (Menu as typeof Menu & { instances: Array<{ items: Array<{ title: string }> }> }).instances[0];
-        expect(menu.items.map(item => item.title)).toEqual([
-          'Switch to open session',
-          'Regenerate title',
-          'Rename',
-          'Delete',
-        ]);
-      });
     });
   });
 
@@ -1821,14 +1793,13 @@ describe('ConversationController', () => {
       expect(mockNotice).toHaveBeenCalled();
     });
 
-    it('should delete conversation and reload active when deleting current conversation', async () => {
-      deps.state.currentConversationId = 'conv-1';
-
+    it('reloads when the conversation deleted became current after the list was drawn', async () => {
       (deps.plugin.getConversationList as jest.Mock).mockReturnValue([
         { id: 'conv-1', providerId: 'claude', title: 'Current', createdAt: 1000, lastResponseAt: 1000, messageCount: 1, preview: 'Preview' },
       ]);
 
       controller.updateHistoryDropdown();
+      deps.state.currentConversationId = 'conv-1';
 
       const item = getHistoryItem(dropdown, 'conv-1');
       const deleteBtn = item.querySelector('.grimoire-delete-btn');

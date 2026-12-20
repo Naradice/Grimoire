@@ -33,19 +33,8 @@ describe('history.css', () => {
     expect(css).not.toContain('.grimoire-history-btn[aria-expanded="true"]');
   });
 
-  it('marks the open conversation with a rule rather than a fill', () => {
-    const css = readHistoryCss();
-
-    const rowRule = getRule(css, '.grimoire-history-item');
-    expect(rowRule).toContain('height: 56px');
-    expect(rowRule).toContain('border-left: 1.5px solid transparent');
-    expect(getRule(css, '.grimoire-history-item.active'))
-      .toContain('border-left-color: var(--grimoire-accent)');
-    // Open in another tab is the same rule at the accent's border weight, not
-    // the hover ground: a row nobody was pointing at looked pointed at.
-    const openElsewhere = getRule(css, '.grimoire-history-item.is-open:not(.active)');
-    expect(openElsewhere).toContain('border-left-color: var(--grimoire-accent-line)');
-    expect(openElsewhere).toContain('background: transparent');
+  it('gives every row the same height', () => {
+    expect(getRule(readHistoryCss(), '.grimoire-history-item')).toContain('height: 56px');
   });
 
   it('styles the redesigned search and grouped history list', () => {

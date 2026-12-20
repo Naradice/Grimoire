@@ -199,6 +199,12 @@ class MockElement {
     return el;
   }
 
+  createEl(tag: string, options?: { cls?: string; text?: string; attr?: Record<string, string> }): MockElement {
+    const el = this.createDiv(options);
+    el.tagName = tag.toUpperCase();
+    return el;
+  }
+
   querySelector(selector: string): MockElement | null {
     return this.querySelectorAll(selector)[0] || null;
   }
@@ -581,6 +587,41 @@ describe('NavigationSidebar', () => {
       expect(items[0].getAttribute('aria-current')).toBeNull();
       expect(items[1].hasClass('is-active')).toBe(true);
       expect(items[1].getAttribute('aria-current')).toBe('location');
+    });
+  });
+
+  describe('a long conversation', () => {
+    const prompts = Array.from({ length: 75 }, (_, i) => (
+      { id: `m${i}`, role: 'user' as const, content: `prompt ${i + 1}`, timestamp: i + 1 }
+    ));
+
+    it('lists the latest prompts and has an older one drawn when it is chosen', () => {
+      const target = new MockElement('div');
+      target.offsetTop = 40;
+      const reveal = jest.fn(() => target as unknown as HTMLElement);
+      sidebar = new NavigationSidebar(
+        parentEl as unknown as HTMLElement,
+        messagesEl as unknown as HTMLElement,
+        messagesEl as unknown as HTMLElement,
+        undefined,
+        { messages: () => prompts, reveal, revealAll: jest.fn() },
+      );
+      // Reading the end of the thread, with nothing older drawn.
+      const drawn = messagesEl.createDiv({ cls: 'grimoire-message-user' });
+      drawn.setAttribute('data-message-id', 'm74');
+
+      parentEl.querySelector('.grimoire-nav-sidebar')!.children[1].click();
+      const items = () => parentEl.querySelectorAll('.grimoire-nav-directory-item');
+
+      expect(items()).toHaveLength(30);
+      expect(items()[0].querySelector('.grimoire-nav-directory-number')?.textContent).toBe('46');
+
+      parentEl.querySelector('.grimoire-nav-directory-more')!.click();
+      expect(items()).toHaveLength(60);
+
+      items()[0].click();
+      expect(reveal).toHaveBeenCalledWith('m15');
+      expect(messagesEl.scrollToCalls.at(-1)?.top).toBe(30);
     });
   });
 

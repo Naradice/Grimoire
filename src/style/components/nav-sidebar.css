@@ -142,6 +142,24 @@
   white-space: nowrap;
 }
 
+/* The class alone loses to Obsidian's `button:not(.clickable-icon)`. */
+button.grimoire-nav-directory-more {
+  flex: none;
+  height: var(--grimoire-list-row-h);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--grimoire-ink-faint);
+  cursor: pointer;
+  font-size: var(--grimoire-text-xs);
+}
+
+button.grimoire-nav-directory-more:hover,
+button.grimoire-nav-directory-more:focus-visible {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+}
+
 .grimoire-nav-directory-empty {
   padding: var(--grimoire-space-12) var(--grimoire-space-8);
   color: var(--grimoire-ink-muted);

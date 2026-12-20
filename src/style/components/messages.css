@@ -660,3 +660,22 @@
   min-width: 0;
   width: 100%;
 }
+
+/* Stands where the messages not yet drawn are. The class alone loses to
+   Obsidian's `button:not(.clickable-icon)`. */
+button.grimoire-load-earlier {
+  flex: none;
+  align-self: center;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--grimoire-ink-faint);
+  cursor: pointer;
+  font-size: var(--grimoire-text-xs);
+}
+
+button.grimoire-load-earlier:hover,
+button.grimoire-load-earlier:focus-visible {
+  background: var(--grimoire-hover);
+  color: var(--grimoire-ink);
+}

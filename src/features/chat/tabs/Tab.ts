@@ -1073,6 +1073,11 @@ export function initializeTabUI(
     dom.chatScrollEl,
     dom.messagesEl,
     () => scrollTabToBottom(tab, plugin),
+    {
+      messages: () => tab.state.messages,
+      reveal: (messageId) => tab.renderer?.revealMessage(messageId) ?? null,
+      revealAll: () => tab.renderer?.revealAll(),
+    },
   );
 
   initializeInstructionAndTodo(tab, plugin);

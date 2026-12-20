@@ -346,10 +346,21 @@ translucent circles at 16% opacity floating over the column: a control that hide
 then appears on top of what they are reading. Prev and next went with the float, because the outline
 reaches any message in one press and names it.
 
+The outline lists the latest 30 prompts. A quiet text row above them, "Show earlier prompts (n)", adds
+30 more; the numbers stay the prompt's position in the whole conversation. The drawing does not show
+this row: it was drawn for a short thread.
+
 ### 11.3 Transcript
 
 `flex: 1; padding: 16px 16px 8px; gap: 20px; line-height: 1.55`. It is inset one step further than
 the chrome around it, because it is the thing being read.
+
+A long conversation is drawn from its end: the latest 20 messages, with a quiet "Load earlier
+messages" text button where the rest would be. Scrolling up to it loads the next 20. Nothing older is
+drawn unasked. The drawing does not show this control.
+
+The history sheet leaves out conversations that a tab is showing, so it has no current or
+open-elsewhere row, and "Delete all" cannot reach them.
 
 - **User turn.** `padding: 10px 12px` on `--grimoire-plane` at radius 8. Ground says "this is
   yours" quietly enough to read the answer beside it; it was an accent wash inside an accent border,
