@@ -37,7 +37,7 @@ describe('Obsidian review gate', () => {
 
     expect(scripts['review:source']).toBe('node scripts/check-review-source.mjs');
     expect(scripts['review:css']).toBe('node scripts/check-review-css.mjs');
-    expect(scripts['prebuild:release']).toBe('npm run lint && npm run review:source && npm run review:css && npm run review:deps');
+    expect(scripts['prebuild:release']).toBe('npm run review:source && npm run review:css && npm run review:deps');
   });
 
   it('lints source and tests', () => {

@@ -80,7 +80,9 @@ npm run test -- --selectProjects unit
 npm run test -- --selectProjects integration
 ```
 
-Use this full local gate before publishing or pushing meaningful UI/provider changes:
+Use this full local gate before publishing or pushing meaningful UI/provider changes. The build scripts do not lint,
+so lint runs once, as its own step. While fixing, run only the affected tests and `npm run typecheck`; run the full gate
+once, before a milestone is merged for release.
 
 ```bash
 npm run test -- --selectProjects unit
