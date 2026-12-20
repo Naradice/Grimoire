@@ -1630,3 +1630,37 @@ fn a_delegation_names_a_provider_model_and_reasoning_from_what_the_plugin_publis
     let listed = operator(&core, "GET", "/a2a/notices", Value::Null)["taskThreads"].clone();
     assert_eq!((&listed[0]["model"], &listed[0]["reasoning"]), (&json!("big"), &json!("high")), "{listed}");
 }
+
+#[test]
+fn each_task_runs_with_the_model_reasoning_and_permission_of_its_own_choice() {
+    let fixture = Fixture::new("choose-each");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution",
+        json!({ "providerId": "app-server-synthetic", "permissionMode": "read_only" }));
+    operator(&core, "PUT", "/a2a/roles/developer/choices", json!([{
+        "provider": "codex",
+        "execution": { "providerId": "app-server-synthetic", "permissionMode": "approval_required" },
+        "models": [
+            { "id": "big", "model": "big-model", "reasoning": ["low", "high"], "usual": true },
+            { "id": "small", "model": "small-model", "alias": "tiny" }
+        ]
+    }]));
+    let parent = thread(&core, "pm-a");
+    let key = fixture.key_of(&parent);
+    let (_, answer) = tool(&core, &key, "delegate-many", json!({ "operationId": "each", "groupId": "g", "tasks": [
+        { "assigneeAgent": "dev-a", "text": "one [settings]", "provider": "codex", "reasoning": "high" },
+        { "assigneeAgent": "dev-a", "text": "two [settings]", "model": "tiny" },
+        { "assigneeAgent": "dev-a", "text": "three [settings]" }
+    ] }));
+    assert!(answer["tasks"].is_array(), "{answer}");
+    let said = |part: &str| fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND output_text LIKE '%{part}%'"));
+    wait_for("the three runs", || said("settings model=") == 3);
+    // Named a provider and a level: its usual model, run as that provider is set.
+    assert_eq!(said("model=big-model effort=high permission=approval_required"), 1);
+    // Named only a model, by another id it is listed under.
+    assert_eq!(said("model=small-model effort=- permission=approval_required"), 1);
+    // Named nothing: as before, the role's own settings.
+    assert_eq!(said("model=- effort=- permission=read_only"), 1);
+}

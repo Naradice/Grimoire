@@ -1,7 +1,7 @@
 import '@/providers';
 
 import { providerCatalog } from '@/core/providers/ProviderCatalog';
-import { describeChildModels, resolveChildModel } from '@/features/chat/roles/resolveChildModel';
+import { delegateModelChoices, describeChildModels, resolveChildModel } from '@/features/chat/roles/resolveChildModel';
 import { getBlankTabModelOptions, resolveBlankTabModel } from '@/features/chat/tabs/tabSettings';
 
 function setup(workspace: Record<string, unknown> = {}, onCore = true) {
@@ -144,5 +144,39 @@ describe('listing what a child thread may run on', () => {
 
     expect(describeChildModels(plugin, { ...parent, projectId: 'project-1' }))
       .toContain('project fixes the model "sonnet"');
+  });
+});
+
+describe('the choices published for a delegated task', () => {
+  const of = (plugin: never, providerId: string, projectId: string | null = null) =>
+    delegateModelChoices(plugin, projectId).find(one => one.providerId === providerId);
+
+  it('offers every enabled provider with what `start_thread` would accept, saving nothing', () => {
+    const { plugin, settings } = setup();
+    const before = JSON.stringify(settings);
+
+    for (const providerId of ['claude', 'codex']) {
+      const models = of(plugin, providerId)!.models;
+      expect(models.map(model => model.id)).toEqual(modelsOf(settings, providerId));
+      expect(models.filter(model => model.usual).map(model => model.id))
+        .toEqual([resolveBlankTabModel(plugin, providerId as 'claude')]);
+    }
+    expect(of(plugin, 'claude')!.models.find(model => model.id === 'opus')!.reasoning).toContain('low');
+    expect(JSON.stringify(settings)).toBe(before);
+  });
+
+  it('offers no level where one would not reach the CLI', () => {
+    const models = of(setup({}, false).plugin, 'claude')!.models;
+
+    expect(models.flatMap(model => model.reasoning)).toEqual([]);
+  });
+
+  it('offers only what the project of the thread fixes', () => {
+    const byProvider = setup({ providerId: 'codex' }).plugin;
+    expect(delegateModelChoices(byProvider, 'project-1').map(one => one.providerId)).toEqual(['codex']);
+
+    const byModel = setup({ model: 'opus' }).plugin;
+    expect(of(byModel, 'claude', 'project-1')!.models.map(model => model.id)).toEqual(['opus']);
+    expect(of(byModel, 'codex', 'project-1')!.models).toEqual([]);
   });
 });

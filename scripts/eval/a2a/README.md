@@ -45,6 +45,7 @@ calls the fake worker saw, which is where wake counts and resumed sessions are r
 | `send-to-thread` | The child's session resumed, one wake |
 | `shadow` | One notice recorded against one wake |
 | `handoff` | One notice to a parent whose tab was closed, no second one |
+| `delegate-provider` | The delegation naming an unknown provider is refused with those available; the one naming a model and reasoning runs on them (`turns`, `models`) |
 | `ask-human` | The answer arrives once in the same session |
 | `real-stage-p` | Two children, ten turns each with a checkpoint question; `window.evalRun={tag:'FM1',fake:true}` for the fake worker. Parent woken twice with managed tasks on, about ten times off |
 | `waiting-and-stop` | A waiting task offers Cancel and closes its question; a chat opened again offers Stop |
