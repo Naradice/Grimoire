@@ -28,4 +28,8 @@ standalone Tasks; plan review follows.
 P1b comes before the runner on purpose: the last redesign failed on a difference in understanding about how the feature would be
 used, and P1b puts the screen in front of the owner before the runner is built.
 
+**Progress on the graph (owner's request from the P1b check, to be designed in P2).** The same graph that shows a
+plan also shows it while it runs: finished steps are dimmed, running steps show progress, and steps waiting for a
+person stand out.
+
 No time estimate is given; it will be given per phase in that phase's plan.
