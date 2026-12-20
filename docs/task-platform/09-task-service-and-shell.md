@@ -61,7 +61,7 @@ sequenceDiagram
 |---|---|---|---|
 | C2 | Agent-tool proxy: Core authenticates the thread key and forwards `work` tools to the service with thread, agent and current A2A task. The service supplies the tool list, so later tool changes need no Core update | Medium | P1a |
 | C3 | Scoped service credential. Core has a single token and no scopes today. First thread wakes only, later tasks and events | Medium | P1a, P2 |
-| C7 | Durable thread wake: idempotent by key, waits while the thread is busy, with status | Medium | P1a |
+| C7 | Task holds, and a durable thread wake: idempotent, waits while busy, can be invalidated, knows deleted threads | Medium | P1a |
 | C1 | Idempotency key on `POST /a2a/tasks`; same key with a different body is refused | Small | P2 |
 | C4 | Structured result (verdict, issue kind, artifacts) on `report_task`, returned on read | Medium | P2 |
 | C5 | Execution settings (project, model) on task creation | Medium | P2, P3 |

@@ -83,6 +83,7 @@ Asking for a review goes through the bridge's own token.
 |---|---|
 | Already satisfied when registered | Every check reads current state, so it completes at once, subject to the rules below |
 | Bound to a commit | An approval counts only if its `commit_id` equals the current head. A push after approval makes it stale and the wait continues. Merge only with the approved head |
+| Linking | Only an explicit link to the request ([13 §13.4](13-p1a-detailed-design.md)); never time or commit alone |
 | Old reviews after a fix | A consumed review id is never used again; a new round needs a review of the new head |
 | Which reviewer | Configured account, and a match to the request ([13 §13.4](13-p1a-detailed-design.md)): one account serves two parties |
 | Comments instead of reviews | A plan or result review, or a repeated request. Matched to its request and read with a fixed verdict table ([13 §13.4](13-p1a-detailed-design.md)); anything else goes to a person or the PM. No model reads it |

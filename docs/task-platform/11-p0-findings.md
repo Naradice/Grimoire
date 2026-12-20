@@ -11,7 +11,7 @@ From reading the code at `27038bfb`; nothing was run unless stated.
 
 ## Remaining before P1a
 
-Listed in [13 §13.10](13-p1a-detailed-design.md).
+State of each item: [13 §13.12](13-p1a-detailed-design.md).
 
 ## Core restart with a run in flight
 

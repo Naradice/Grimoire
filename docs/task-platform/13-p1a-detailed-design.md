@@ -1,6 +1,6 @@
 # 13. P1a detailed design: waiting for review results
 
-Status: **for review; not implemented.** Answers review points R1 to R4.
+Status: **approved with corrections; R7 to R10 are included here. Not implemented.**
 
 ## 13.1 Scope
 
@@ -65,47 +65,91 @@ sequenceDiagram
 | Retried registration | `requestId` is the idempotency key: the same wait is returned |
 | Result already there | The first read finds it and the outcome is queued at once |
 | Agent still running when the result arrives | The wake waits in Core until the thread is idle, with no attempt limit for a busy thread |
-| Thread working on an A2A task | Registration moves that task to `INPUT_REQUIRED` in the same proxied call, so ending the turn neither fails nor completes it. Delivering the wake moves it back to `WORKING` |
+| Thread working on an A2A task | Core places a hold on it, see 13.3.1 |
 | Which thread can be resumed | A Core thread (Claude, Codex, Antigravity) with stored settings. Others get an error at registration |
 | Session | Core resumes the thread's last provider session. If the provider lost it, the wake text carries the Task summary, so the agent can continue |
 | Agent says it will wait but does not call the tool | Cannot be forced. Role instructions require the tool, and the waits screen shows what is really watched |
 
-Wait states: `preparing → watching → triggered → delivering → done`, with `attention`, `cancelled` and `superseded`.
+Wait states: `registering → watching → triggered → delivering → done`, with `aborting`, `attention`, `cancelled` and
+`superseded`.
 
-## 13.4 Matching a result to a request (R2)
+### 13.3.1 Two databases (R8)
+
+The service coordinates; Core keeps a **hold** `{waitId, thread, A2A task?}`. While a hold exists Core moves the task
+to `INPUT_REQUIRED` in the same transaction, sends no "input required" notice to the requester, and neither stall
+resumes, fails nor completes the task when a turn ends.
+
+Order of `await_review`: (1) the service stores the wait as `registering`; (2) it places the hold, idempotent by
+`waitId`; (3) it reads GitHub and verifies the post; (4) it commits `watching` and answers. Nothing is delivered before
+step 4.
+
+| Failure | Recovery |
+|---|---|
+| Service unreachable | Error to the agent; nothing exists |
+| Hold refused, or its reply lost and a retry cannot confirm it | Error; the wait becomes `aborting` until Core confirms the release |
+| GitHub read or post check fails | Release the hold; error |
+| Committed, but the reply to the agent is lost | The same `requestId` returns the same wait. If the agent never retries, the hold and the wait agree and watching continues |
+| The tool call times out and the turn ends | A wait still `registering` after 2 minutes is aborted: the task returns to `WORKING` and the thread is told it is **not** waiting |
+| Review arrives during registration | Read at step 3, stored, delivered after step 4 and after the turn ends |
+| Either side restarts | Holds and waits are compared. A hold without a wait is released with that notice; a wait without a hold places it again, or asks for attention if the thread is gone |
+
+### 13.3.2 When only the PM is told
+
+Each outcome names who is woken and what happens to the waiting thread's A2A task.
+
+| Outcome | Waiting task (developer) | Wake |
+|---|---|---|
+| Changes requested | Back to `WORKING` | The developer |
+| Approved, developer continues (for example merges) | Back to `WORKING` | The developer |
+| Approved, only the PM is told, and the PM requested the task | **Completed** by Core on release, result "approved: URL", recorded as written by the system | The ordinary completion notice; no second wake |
+| Approved, only the PM is told, and someone else requested it | Completed the same way | Completion notice to the requester and one wake to the PM |
+| Limit reached, or attention | Stays `INPUT_REQUIRED` | The PM |
+| Wait cancelled | Back to `WORKING` | The developer, saying why |
+
+A thread with no A2A task has only the wake.
+
+## 13.4 Matching a result to a request (R2, R7)
 
 The request record: `requestId`, Task, wait, round, kind (`code`, `plan`, `result`), repository, number, head SHA
-(code) or hash of the request post (plan, result), developer and reviewer accounts, request post id, time, bridge job
-id once found, consumed review or comment id.
+(code), **versions of the reviewed material** (plan, result), developer and reviewer accounts, request post id and
+hash, time, bridge job ids, consumed review or comment id.
+
+Reviewed material is what the verdict is about: an Issue body (hash), a comment (id and hash), a file at a commit, or a
+pull request head. The service reads and hashes each at registration and on every poll; a changed version supersedes
+the request and its verdict. In P1a material must be readable from GitHub; anything else is refused at registration.
 
 The marker block at the top of the post:
 
 ```text
-<!-- task-review req=<requestId> head=<sha or none> -->
+<!-- task-review req=<requestId> head=<sha or none> material=<hash> -->
 Copy the line above as the first line of your review, and state the verdict as
-"判定: APPROVE" or "判定: REQUEST_CHANGES".
+"判定: APPROVE" or "判定: REQUEST_CHANGES". For a pull request add "Reviewed-Commit: <sha>".
 ```
 
-A candidate is accepted by the first rule that holds:
+A candidate needs an **explicit link** to the request, one of:
 
-1. It echoes the marker with this `requestId`.
-2. The bridge job made from the request post (following `merged_into`) reports this review or comment URL.
-3. Formal reviews only: `commit_id` equals the requested head, the body's `Reviewed-Commit` equals it, it was
-   submitted after the request post, and this is the only open request for that head.
+1. it echoes the marker with this `requestId`;
+2. the bridge job made from the request post (following `merged_into`) reports this review or comment URL.
 
-Nothing matching → it is shown as an unmatched review and the Task asks for attention. It is never guessed.
+There is no third rule: position in time or a matching commit never links a result. And it must pass **every** check:
 
-| Case | Behaviour |
+| Check | Requirement |
 |---|---|
-| Second request on the same head | The new request supersedes the old one. ChatGPT may answer with a comment keeping its earlier verdict: rules 1 and 2 cover comments |
-| An id already consumed | Never used again |
-| Two answers to one request | The first is used; a later, different verdict raises attention |
-| Review of an older head | Stale; ignored and recorded |
-| The owner's own comment from the same account | Matches no rule |
-| Verdict text in a comment | Fixed table only: `APPROVE`, `approved`, `承認` → approved; `REQUEST_CHANGES`, `revisions_requested`, `要修正`, `concerns` → changes requested. Missing, conflicting or anything else (for example a withheld draft approval) → attention |
+| Author | The configured reviewer account |
+| Repository and number | Those of the request |
+| Time | Posted after the request post |
+| Commit (code) | Review `commit_id`, and `Reviewed-Commit` in the body, equal the requested head. A comment must state it |
+| Material (plan, result) | Unchanged since registration |
+| Verdict | A formal review's GitHub state. For a comment, the fixed table: `APPROVE`, `approved`, `承認` → approved; `REQUEST_CHANGES`, `revisions_requested`, `要修正`, `concerns` → changes requested |
+| Not used | The id was never consumed |
 
-A formal review's verdict is its GitHub state, not its text. A plan review by ChatGPT is a reviewer's verdict; it
-never stands in for a person's approval.
+A failed or missing check, both rules pointing at different requests, or two different verdicts → attention. Nothing is
+guessed. A newer request for the same subject supersedes the older one, whose late answer is recorded and not used. A
+plan review by ChatGPT is a reviewer's verdict, never a person's approval.
+
+The bridge already reports a URL for 54 of 55 completed GitHub jobs in its history, so rule 2 does not depend on
+ChatGPT copying the marker. When the bridge merges unsent posts into one job, the combined prompt contains them all,
+and the answer is linked to the newest open request only.
 
 ## 13.5 Head changes before the merge (R3)
 
@@ -153,64 +197,120 @@ instead of relying on them.
 
 The existing lost wake to a busy thread is a separate defect with its own fix; C7 does not use that path.
 
-## 13.7 Interfaces
+## 13.7 Wake lifecycle (R9)
+
+Core's wake has its own states; the service tracks them and never treats one as another.
+
+| State | Meaning |
+|---|---|
+| `registered` | Core stored it. It is not running yet |
+| `starting`, `running` | A run was started for it |
+| `completed` | The run ended. It does **not** mean the agent did what was asked |
+| `failed`, `invalidated`, `undeliverable` | Not delivered; the reason is kept |
+
+| Situation | Behaviour |
+|---|---|
+| Head moved or wait cancelled, wake not started | Invalidated in Core; it never runs |
+| …already running | Core says so. A second wake says the first notice is void |
+| Any tool call quoting a superseded request or wait | Refused. The service advances only from its own observations, never from what an agent did after a notice |
+| Thread deleted or archived | Core does not know this today. The plugin must tell Core (part of C7); the wake becomes `undeliverable` → attention. No new thread is created in its place |
+| Thread busy for a long time | The wake waits without using attempts. Shown after 30 minutes, attention after 4 hours; never forced in |
+| Core restarts during a wake's run | Re-queued once, with "check what was already done before acting". A second interruption → attention |
+
+**Limit.** A wake can be delivered more than once around a restart, and nothing here makes `git push`, a GitHub post or
+a merge happen exactly once. The request marker lets an agent find a post it already made, and
+`--match-head-commit` stops a merge of the wrong commit; other external effects are not guaranteed.
+
+## 13.8 Review limit and permissions (R10)
+
+- The limit is counted on the **Management Task**: every consumed "changes requested" verdict, default 3. New request
+  ids, new posts and a new pull request from the same thread stay in the same open Task and do not reset it. A second
+  cap, 10 requests per Task, stops loops made of re-requests.
+- At either limit nothing more is sent to the developer. The PM is woken with the history, and decides to stop, change
+  the work, or extend once by 2. Anything beyond needs a person.
+- Starting a fresh Task for the same pull request or Issue needs the PM or a person.
+
+| Who may be woken by a wait | Checked |
+|---|---|
+| The waiting thread itself | — |
+| The requester or root of its A2A task, or the thread that started it | By Core from its own lineage, at registration and again at delivery |
+| A project PM thread | Only one a person designated |
+
+Any other target is refused. Waits can be listed and cancelled by their owner, the notified PM and a person.
+Repositories are allowed by a person only.
+
+## 13.9 Interfaces
 
 Agent tools (proxied; the caller's thread, agent and task come from Core):
 
 | Tool | Result |
 |---|---|
-| `prepare_review_request(repo, number?, kind, head?)` | `requestId`, marker block |
-| `await_review(requestId, postUrl, onApproved, onChanges)` | `watching` or an error. Targets: this thread, or a named PM thread |
-| `list_waits()` / `cancel_wait(waitId)` | Own Task's waits |
+| `prepare_review_request(repo, number?, kind, head?, materials?, taskId?)` | `requestId`, marker block |
+| `await_review(requestId, postUrl, onApproved, onChanges)` | `watching` or an error |
+| `list_waits()`, `cancel_wait(waitId)`, `extend_review_limit(taskId)` | As permitted above |
 
-Core: `POST /a2a/threads/{id}/wakes {idempotencyKey, text, taskId?}` and `GET .../wakes/{key}`, accepted with the
-service credential only.
+| Core route (service credential only) | Purpose |
+|---|---|
+| `PUT`/`DELETE /a2a/threads/{id}/holds/{waitId}`, `GET /a2a/holds` | Hold, release (with `resume` or `complete`), reconcile |
+| `POST /a2a/threads/{id}/wakes`, `GET .../wakes/{key}`, `POST .../wakes/{key}/invalidate` | Durable wake |
 
-Tables: `task`, `wait`, `review_request`, `observation`, `candidate`, `approval`, `wake_outbox`, `work_event`,
-`repository_allowed`, `source_health`.
+Bridge (read-only token, this call only): `GET /api/v1/jobs?source_event_key=` returning job id, state,
+`merged_into` and the answer URL.
 
-Credentials: a read-only GitHub token (the service only), the bridge's read token, the inbox service token, the Core
-wake credential. None is given to agents.
+Tables: `task`, `wait`, `review_request`, `material`, `observation`, `candidate`, `approval`, `wake_outbox`,
+`work_event`, `repository_allowed`, `thread_designation`, `source_health`.
+
+Credentials: a read-only GitHub token **per repository owner** (a fine-grained token reaches one owner only) with read
+access to pull requests, issues and contents, confirmed at setup from GitHub's `X-Accepted-GitHub-Permissions` header;
+the bridge's read token; the inbox service token; the Core service credential. None is given to agents.
 
 Polling: every 60 s per active subject with `ETag`, serial, honouring `retry-after`. `401`, `403`, `404`: attention at
 once. Other errors: after 5 in a row. A reminder after 4 h, attention after 24 h; time never fails a wait.
 
 Screen (one route in the shared shell): each wait with what it waits for, watching / cannot check / overdue, last
-successful check, next action, round, links, and check now / stop.
+successful check, next action, round out of the limit, links, and check now / stop.
 
-## 13.8 Order of work
+## 13.10 Order of work
 
-1. Core: C7 thread wake. 2. Core: C2 proxy and C3 credential. 3. Task service with a fake GitHub.
+1. Core: C7 holds and wakes. 2. Core: C2 proxy and C3 credential. 3. Task service with a fake GitHub and bridge.
 4. Bridge: read token and job lookup. 5. Inbox server: proxy, assertion, Waits screen. 6. Role instructions.
-7. Trial on a real pull request and Issue.
+7. The three human trials.
 
 While developing, run only the affected tests; full suites run once, before merging to production and building.
 
-## 13.9 Exit criteria (operated by the owner)
+## 13.11 Exit criteria
+
+### Automated (fake GitHub, bridge and Core where noted)
+
+| # | Verifies |
+|---|---|
+| T1 | A late answer to a superseded request, an old-head review, an unlinked review and a consumed id are never used |
+| T2 | Every partial failure of 13.3.1 ends either watching or clearly not waiting, with no orphan hold |
+| T3 | An invalidated or superseded wake advances nothing; a running one is followed by the void notice |
+| T4 | The limit holds across new request ids, posts and pull requests; extension rules |
+| T5 | Disallowed repositories and notify targets are refused, at registration and delivery |
+| T6 | A changed Issue body, comment or file supersedes the verdict |
+| T7 | No agent run while waiting; result already present; result during a turn: delivered once |
+| T8 | Restart of Core or the service while waiting, registering and delivering (real Core, synthetic provider) |
+| T9 | Head moves after approval and after merge approval; merged head differs |
+| T10 | Revoked token, missing or stuck bridge job: shown as a problem, not as waiting |
+
+### Operated by the owner (three)
 
 | # | Scenario | Passes when |
 |---|---|---|
-| E1 | Pull request: request, changes requested, fix, re-request, approval | The developer is resumed in the same conversation; the PM is woken on approval; no one restarts an agent by hand |
-| E2 | While waiting | No agent run and no tokens used |
-| E3 | Issue plan review by comment | Changes requested and approval each reach the right thread |
-| E4 | Result already posted before registering; result arriving while the agent runs | Both delivered exactly once |
-| E5 | Re-request on the same head; old-head review; owner's unrelated comment | None consumed wrongly |
-| E6 | Push after approval, and after merge approval | Both approvals superseded; review asked again |
-| E7 | Merge approval in the inbox, then merge | Merged head equals the approved head, and is reported |
-| E8 | Stop and start Core, then the service, while waiting and during delivery | Nothing lost or repeated |
-| E9 | Token revoked; bridge tab closed | Shows "cannot check" or "request not sent", not normal waiting |
-| E10 | Registration fails (service stopped) | The agent is told it is not waiting and reports it |
+| H1 | A real pull request: changes requested, fix, approval, merge approval in the inbox, merge | The developer resumes by itself, the PM is told, the merged commit is the approved one |
+| H2 | A real plan review on an Issue | The verdict reaches the right thread |
+| H3 | Close the ChatGPT tab, then look at the Waits screen | It says the request was not sent, and what to do |
 
-Measure: agent runs per review round (one per outcome), and the time from a posted result to the wake (about a minute).
+## 13.12 P0 items
 
-## 13.10 Left in P0 before building
-
-| Item | Who |
+| Item | State |
 |---|---|
-| Try whether ChatGPT echoes the marker and the verdict line (one real review) | Owner and agent |
-| Put the verdict line and marker rule in the ChatGPT project instructions | Owner |
-| Create the read-only GitHub token; confirm the exact permissions | Owner |
-| Agree the small review_pipelines change (read token, job lookup, optional marker in its footer) | Owner |
-| Merge the lost-wake and tool-permission fixes into `next` | Owner approval |
-
-Folder isolation for parallel developers stays open; it blocks P3, not P1a.
+| Linking without ChatGPT's help | **Resolved**: the bridge records the answer URL (54 of 55) |
+| Token permissions | Narrowed to pull requests, issues, contents (read), one token per owner; confirmed when the tokens are made |
+| Thread deletion and archive | **Resolved**: Core does not know; added to C7 |
+| review_pipelines read lookup | **Agreed**; specified in 13.9 |
+| Lost wake fix | **Agreed** as independent; committed on its own branch, not merged |
+| Read-only tokens, ChatGPT project instructions | Owner, before H1 |
+| Worktree isolation | Deferred to P3 |
