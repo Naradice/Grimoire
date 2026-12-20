@@ -249,6 +249,10 @@ pub(crate) enum ProviderEvent {
     ContextUsage {
         usage: serde_json::Value,
     },
+    /// The tokens the turn used, where the provider reports them.
+    Usage {
+        usage: serde_json::Value,
+    },
     /// Something the provider did besides speak: a tool call, its result, thinking.
     Activity {
         event: serde_json::Value,
@@ -360,6 +364,14 @@ pub(crate) struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// The providers a run can be started on.
+    pub(crate) fn usable(&self) -> impl Iterator<Item = (&str, &ProviderCapabilities)> {
+        self.adapters
+            .iter()
+            .filter(|(id, adapter)| adapter.capabilities().validate_mandatory(id).is_ok())
+            .map(|(id, adapter)| (id.as_str(), adapter.capabilities()))
+    }
+
     pub(crate) fn from_env() -> Result<Self, &'static str> {
         let mut registry = Self::with_defaults();
         let isolated_vault = || {

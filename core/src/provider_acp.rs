@@ -701,6 +701,10 @@ fn run_acp_session(
     if prompt_resp.get("error").is_some() {
         return Err(check_rpc_error(&prompt_resp, "ACP prompt failed"));
     }
+    // Only the synthetic provider reports the tokens a run used.
+    if !is_real_cli && prompt_resp["result"]["usage"].is_object() {
+        sink.on_event(ProviderEvent::Usage { usage: prompt_resp["result"]["usage"].clone() });
+    }
     let final_session_id = prompt_resp["result"]["sessionId"]
         .as_str()
         .map(ToOwned::to_owned)
@@ -991,13 +995,14 @@ fn run_synthetic_acp_provider() -> ExitCode {
                 {
                     return ExitCode::FAILURE;
                 }
+                let mut ended = json!({ "sessionId": session_id, "stopReason": "end_turn" });
+                if prompt.contains("[tokens]") {
+                    ended["usage"] = json!({ "inputTokens": 1, "outputTokens": 2,
+                        "cacheWriteTokens": 3, "cacheReadTokens": 4 });
+                }
                 if write_rpc(
                     &mut stdout,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": session_id, "stopReason": "end_turn" }
-                    }),
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": ended }),
                 )
                 .is_err()
                 {

@@ -56,6 +56,9 @@ pub(crate) struct Run {
     /// How full the provider's context was at its last report; only for a run that reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<Value>,
+    /// The tokens the run used, where the provider reports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
     /// What the provider did besides speak (tool calls, thinking), in order; only the ones
     /// after the sequence number the reader asked for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,6 +140,7 @@ impl Runs {
             ("output_text", "ALTER TABLE runs ADD COLUMN output_text TEXT"),
             ("context_usage", "ALTER TABLE runs ADD COLUMN context_usage TEXT"),
             ("output_len", "ALTER TABLE runs ADD COLUMN output_len INTEGER NOT NULL DEFAULT 0"),
+            ("usage", "ALTER TABLE runs ADD COLUMN usage TEXT"),
         ] {
             let exists = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
@@ -914,6 +918,31 @@ impl Runs {
         Ok(())
     }
 
+    /// Keeps the tokens a run used. Only counts are kept, and also for a run that was stopped or
+    /// failed: they were spent all the same.
+    pub(crate) fn set_run_usage(&self, run_id: &str, usage: &Value) -> rusqlite::Result<()> {
+        let mut kept = serde_json::Map::new();
+        for name in ["inputTokens", "outputTokens", "cacheWriteTokens", "cacheReadTokens"] {
+            if let Some(count) = usage[name].as_u64() {
+                kept.insert(name.to_owned(), json!(count));
+            }
+        }
+        if let Some(cost) = usage["costUsd"].as_f64().filter(|cost| cost.is_finite() && *cost >= 0.0) {
+            kept.insert("costUsd".to_owned(), json!(cost));
+        }
+        if usage["mainLoopOnly"] == true {
+            kept.insert("mainLoopOnly".to_owned(), json!(true));
+        }
+        if kept.is_empty() {
+            return Ok(());
+        }
+        self.connection.lock().unwrap().execute(
+            "UPDATE runs SET usage = ?1 WHERE id = ?2",
+            params![Value::Object(kept).to_string(), run_id],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn complete_provider_run(
         &self,
         run_id: &str,
@@ -1153,6 +1182,7 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
             error_message: None,
             output_text: None,
             context_usage: None,
+            usage: None,
             events: Vec::new(),
         },
         status: row.get(2)?,
@@ -1172,6 +1202,7 @@ fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
             error_message: row.get(6)?,
             output_text: row.get(7)?,
             context_usage: None,
+            usage: None,
             events: Vec::new(),
         },
         status: row.get(2)?,
@@ -1184,7 +1215,7 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
                 runs.status, runs.provider_id, runs.session_id, runs.permission_mode,
                 runs.error_message, runs.output_text,
                 threads.project_id, threads.agent_id, runs.project_id, runs.agent_id,
-                runs.context_usage
+                runs.context_usage, runs.usage
         FROM runs JOIN threads ON threads.id = runs.thread_id
         WHERE runs.id = ?1",
         [id],
@@ -1211,6 +1242,9 @@ pub(crate) fn read_run(connection: &Connection, id: &str) -> rusqlite::Result<Th
                     output_text: row.get(9)?,
                     context_usage: row
                         .get::<_, Option<String>>(14)?
+                        .and_then(|text| serde_json::from_str(&text).ok()),
+                    usage: row
+                        .get::<_, Option<String>>(15)?
                         .and_then(|text| serde_json::from_str(&text).ok()),
                     events: Vec::new(),
                 },
