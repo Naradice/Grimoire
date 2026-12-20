@@ -595,20 +595,18 @@ fn run_app_server_session(
     });
 
     // 3. turn/start
-    send_rpc_line(
-        writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "turn/start",
-            "params": {
-                "threadId": session_id,
-                "prompt": request.prompt,
-                "permissionMode": request.permission_mode.as_str()
-            }
-        }),
-        sink,
-    )?;
+    let mut turn = json!({
+        "threadId": session_id,
+        "prompt": request.prompt,
+        "permissionMode": request.permission_mode.as_str()
+    });
+    if let Some(model) = &request.model {
+        turn["model"] = json!(model);
+    }
+    if let Some(reasoning) = &request.reasoning {
+        turn["effort"] = json!(reasoning);
+    }
+    send_rpc_line(writer, &json!({ "jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": turn }), sink)?;
 
     let mut output = String::new();
     let mut last_item = None;
@@ -896,7 +894,16 @@ fn run_synthetic_app_server_provider() -> ExitCode {
                     &json!({
                         "jsonrpc": "2.0",
                         "method": "item/agentMessage/delta",
-                        "params": { "threadId": session_id, "delta": prompt }
+                        "params": { "threadId": session_id, "delta": if prompt.contains("[settings]") {
+                            // What this turn was told to run with, for tests to read back.
+                            format!(
+                                "settings model={} effort={} permission={permission_mode};",
+                                msg["params"]["model"].as_str().unwrap_or("-"),
+                                msg["params"]["effort"].as_str().unwrap_or("-"),
+                            )
+                        } else {
+                            prompt.to_owned()
+                        } }
                     }),
                 )
                 .is_err()

@@ -1030,3 +1030,76 @@ describe('a run Core began', () => {
     await host.dispose();
   });
 });
+
+describe('publishing what a delegated task may run on', () => {
+  it('gives each provider Core runs the permission mode the person set for that provider', async () => {
+    const vaultPath = mkdtempSync(path.join(tmpdir(), 'grimoire-core-'));
+    const published = jest.fn(async (_roleId: string, _choices: unknown) => undefined);
+    const nothing = async () => undefined;
+    const client = {
+      ...quickCore().client,
+      getA2aSettings: async () => ({ enabled: true, shadow: false, allowFullAccess: false }),
+      reportPersonWrote: nothing,
+      createProject: nothing,
+      createRole: nothing,
+      createAgent: nothing,
+      updateAgent: nothing,
+      publishRoleExecution: nothing,
+      publishRoleChoices: published,
+      publishRolePolicy: nothing,
+      publishRoleInstructions: nothing,
+      bindThreadAgent: nothing,
+      getThreadManaged: async () => ({ managed: true }),
+    } as never;
+    const notes: Record<string, string> = {
+      'roles/pm.md': '---\nspawn:\n  - role: roles/developer.md\n---\nYou manage.',
+      'roles/developer.md': 'You build.',
+    };
+    const offered = (providerId: string) => ({
+      providerId, models: [{ id: `${providerId}-model`, reasoning: ['high'], usual: true }],
+    });
+    const { host, runtime } = await createRuntime(client, 'normal', {
+      app: {
+        vault: {
+          adapter: { basePath: vaultPath },
+          configDir: '.obsidian',
+          getFileByPath: (file: string) => (file in notes ? { path: file } : null),
+          cachedRead: async (file: { path: string }) => notes[file.path],
+        },
+      },
+      settings: {
+        settingsProvider: 'claude',
+        permissionMode: 'normal',
+        savedProviderPermissionMode: { claude: 'normal', codex: 'full_access' },
+        contextEngine: { projectWorkspaces: [] },
+      },
+      delegateModelChoices: () => [offered('claude'), offered('codex'), offered('opencode')],
+      getApplicationRuntimeOrNull: () => ({ runsOnCore: () => true, workspaceServicesFor: () => null }),
+    });
+    runtime.syncConversationState({ id: 'conv-choices', sessionId: null, providerState: {} });
+
+    await collect(runtime.query(runtime.prepareTurn({
+      text: 'delegate it',
+      threadRoleContext: { notePath: 'roles/pm.md', name: 'PM', instructions: 'You manage.' },
+    } as never), [], {}));
+
+    expect(published).toHaveBeenCalledTimes(1);
+    // OpenCode is not run by Core, so it is not offered.
+    expect(published.mock.calls[0][1]).toEqual([
+      {
+        provider: 'claude',
+        execution: expect.objectContaining({ providerId: 'claude', permissionMode: 'approval_required' }),
+        models: [{ id: 'claude-model', model: 'claude-model', reasoning: ['high'], usual: true }],
+      },
+      {
+        provider: 'codex',
+        execution: expect.objectContaining({ providerId: 'codex', permissionMode: 'full_access' }),
+        models: [{ id: 'codex-model', model: 'codex-model', reasoning: ['high'], usual: true }],
+      },
+    ]);
+
+    await runtime.cleanup();
+    await host.dispose();
+    rmSync(vaultPath, { recursive: true, force: true });
+  });
+});

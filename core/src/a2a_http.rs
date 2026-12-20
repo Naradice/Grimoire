@@ -6,6 +6,7 @@
 //! Requests carry no relationships: identity, ancestry, ownership and mechanism are Core's to say.
 
 use crate::a2a_choice::{self, Asked};
+use crate::a2a_follow;
 use crate::a2a::authz::{self, Caller};
 use crate::a2a::groups;
 use crate::a2a::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
@@ -364,6 +365,8 @@ struct Delegate {
     provider: Option<String>,
     model: Option<String>,
     reasoning: Option<String>,
+    /// An ended task this carries on from, with the agent that did it.
+    follows_task_id: Option<String>,
 }
 
 /// Several tasks made at once, as one group that is sealed when they are.
@@ -398,6 +401,7 @@ struct Wanted {
     parent: Option<String>,
     depends_on: Vec<String>,
     asked: Asked,
+    follows: Option<String>,
 }
 
 struct Grouped {
@@ -440,7 +444,7 @@ fn runs_without_approvals(state: &AppState, assignee: &str, thread: &str) -> Res
 /// Makes the delegated tasks in one transaction: limits are checked and the tasks made together, so
 /// delegations asked at once cannot pass a limit, and a list is made whole or not at all.
 fn delegate(
-    state: &AppState, caller: &Caller, agent: &str, thread: &str, wanted: Vec<Wanted>, group: Option<Grouped>,
+    state: &AppState, caller: &Caller, agent: &str, thread: &str, mut wanted: Vec<Wanted>, group: Option<Grouped>,
     seal: bool,
 ) -> Result<Result<Vec<Value>, a2a_spawn::Refusal>, A2aError> {
     let settings = a2a_service::managed(&state.runs)?;
@@ -449,7 +453,31 @@ fn delegate(
     }
     // Everything a delegation names is settled before anything is made.
     let mut picked = std::collections::HashMap::new();
-    for one in &wanted {
+    let mut followed = std::collections::HashMap::new();
+    for one in &mut wanted {
+        // Carried on in the thread that did the first one, so as that thread is run.
+        let mut runs_on = None;
+        if let Some(before) = &one.follows {
+            let found = match a2a_follow::find(&state.runs, agent, &one.assignee, before)? {
+                Ok(_) if one.asked.any() => {
+                    Err("A follow-up runs as that task did. Leave provider, model and reasoning out.".to_owned())
+                }
+                found => found,
+            };
+            match found {
+                Ok(found) => {
+                    one.message.context_id = Some(found.context_id.clone());
+                    one.message.reference_task_ids = vec![found.task_id.clone()];
+                    runs_on = Some(a2a_follow::thread_of(&found));
+                    followed.insert(one.task_id.clone(), found);
+                }
+                Err(message) => {
+                    let refused = a2a_spawn::Refusal { code: "unavailable", message };
+                    a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+                    return Ok(Err(refused));
+                }
+            }
+        }
         let chosen = if one.asked.any() {
             match a2a_choice::pick(state, role_of(state, &one.assignee)?.as_deref(), &one.asked)? {
                 Ok(chosen) => Some(chosen),
@@ -465,7 +493,10 @@ fn delegate(
         if !settings.allow_full_access {
             let unasked = match &chosen {
                 Some(chosen) => chosen.permission_mode == "full_access",
-                None => runs_without_approvals(state, &one.assignee, thread)?,
+                None => match runs_on.map(|on| state.launch_secrets.recall(&state.runs, &on)).transpose()?.flatten() {
+                    Some(kept) => matches!(kept, Ok(found) if found.permission_mode == "full_access"),
+                    None => runs_without_approvals(state, &one.assignee, thread)?,
+                },
             };
             if unasked {
                 let refused = a2a_spawn::full_access_refusal();
@@ -527,6 +558,9 @@ fn delegate(
             if let Some(chosen) = picked.get(&one.task_id) {
                 a2a_choice::keep(tx, &one.task_id, chosen)?;
             }
+            if let Some(before) = followed.get(&one.task_id) {
+                a2a_follow::keep(tx, &one.task_id, before)?;
+            }
             a2a_spawn::count_start(tx, agent)?;
             tasks.push(manager::get_task(tx, &one.task_id, Some(0), false)?);
         }
@@ -569,6 +603,7 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
             parent: req.parent_task_id,
             depends_on: req.depends_on,
             asked: Asked { provider: req.provider, model: req.model, reasoning: req.reasoning },
+            follows: req.follows_task_id,
         };
         let group = grouped(req.group_id, req.sync, req.fail_fast)?;
         Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false)? {
@@ -604,6 +639,7 @@ async fn tool_delegate_many(State(state): State<Arc<AppState>>, headers: HeaderM
                 parent: None,
                 depends_on,
                 asked: Asked { provider: one.provider, model: one.model, reasoning: one.reasoning },
+                follows: None,
             });
         }
         let group = grouped(Some(req.group_id), req.sync, req.fail_fast)?;

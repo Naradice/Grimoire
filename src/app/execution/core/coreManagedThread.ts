@@ -53,6 +53,7 @@ async function ensure(make: () => Promise<unknown>): Promise<void> {
 const howToDelegate = (agents: readonly string[]): string =>
   `To hand work to another role, use delegate_task (or delegate_tasks for several at once) with assigneeAgent: ${agents.join(', ')}. `
   + 'Name provider, model or reasoning, as list_thread_models lists them, to run the work on another one. '
+  + 'For more from an agent whose task has ended, give that task as followsTaskId: the same one carries on. '
   + 'You are woken when it needs you; do not wait or poll.';
 
 /**

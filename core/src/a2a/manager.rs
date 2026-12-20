@@ -556,7 +556,7 @@ pub(crate) fn send_message(
         return Err(A2aError::Invalid("contextId does not match"));
     }
     if row.state.is_terminal() {
-        return Err(A2aError::Unsupported("the task has ended; start a new task that references it"));
+        return Err(A2aError::Unsupported("the task has ended; start a new task that references it (delegate_task with followsTaskId)"));
     }
     if let (Some(peer), Some(id)) = (&remote.peer, &remote.message_id) {
         let known: bool = tx.query_row(

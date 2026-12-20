@@ -43,6 +43,11 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         assigneeAgent: ASSIGNEE,
         text: TEXT,
         parentTaskId: { type: 'string', description: 'The task you are working on, if this is part of it.' },
+        followsTaskId: {
+          type: 'string',
+          description: 'An ended task you gave this agent: the same agent carries on from it, remembering it. '
+            + 'Use this to ask for changes or additions. Leave provider, model and reasoning out.',
+        },
         ...RUNS_ON,
         ...GROUP,
         dependsOn: {
