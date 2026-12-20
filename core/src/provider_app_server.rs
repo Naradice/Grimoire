@@ -326,6 +326,8 @@ pub(crate) fn codex_thread_request(
                 // never reach the elicitation that trusts Grimoire's own tools.
                 if crate::inbox_tools::is_grimoire_server(&server.name) {
                     entry["default_tools_approval_mode"] = json!("approve");
+                    // A Task service tool may take longer than Codex's own minute.
+                    entry["tool_timeout_sec"] = json!(120);
                 }
                 (server.name.clone(), entry)
             })
@@ -1027,6 +1029,7 @@ mod tests {
 
         let servers = &params["config"]["mcp_servers"];
         assert_eq!(servers["grimoire"]["default_tools_approval_mode"], "approve");
+        assert_eq!(servers["grimoire"]["tool_timeout_sec"], 120);
         assert!(servers["other"].get("default_tools_approval_mode").is_none());
     }
 

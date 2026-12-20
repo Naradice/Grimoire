@@ -33,7 +33,7 @@ struct Server {
 const WORDSTATION_ADDRESS: &str = "wordstation_address";
 
 /// `http://127.0.0.1:<port>` and nothing else: Core's token goes only to this machine.
-fn parse_address(url: &str) -> Option<SocketAddr> {
+pub(crate) fn parse_address(url: &str) -> Option<SocketAddr> {
     url.strip_prefix("http://")
         .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
         .filter(|address| address.ip().is_loopback())

@@ -297,7 +297,7 @@ fn made(
 /// The settings a wake of `thread` runs with: its own where it has had a turn or was started with
 /// some; else its role's; else where and on what provider the delegating thread runs, without that
 /// thread's model, memory or profile, which are its own and not the role's.
-fn recall_for(
+pub(crate) fn recall_for(
     state: &AppState, thread: &str, agent: &str, task: &str,
 ) -> rusqlite::Result<Option<Result<thread_execution::Execution, &'static str>>> {
     if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
@@ -340,7 +340,7 @@ pub(crate) fn set_role_instructions(runs: &crate::runs::Runs, role: &str, text: 
     runs.keep_setting(&instructions_key(role), text)
 }
 
-fn role_instructions(runs: &crate::runs::Runs, agent: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn role_instructions(runs: &crate::runs::Runs, agent: &str) -> rusqlite::Result<Option<String>> {
     let role: Option<String> = runs.with_transaction(|tx| {
         let found: Option<Option<String>> =
             tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
@@ -728,7 +728,7 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
 }
 
 /// What the task last said, so that a change Core makes does not wipe it.
-fn task_message(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Option<crate::a2a::model::Message>> {
+pub(crate) fn task_message(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Option<crate::a2a::model::Message>> {
     let kept: Option<String> =
         tx.query_row("SELECT status_message_json FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))?;
     Ok(kept.and_then(|text| serde_json::from_str(&text).ok()))
@@ -792,6 +792,11 @@ fn assignee_turn_ended(
                 failure_reason: None,
             },
         );
+        return Ok(());
+    }
+    // Held for a wait, or with its notice still to come: the turn that ended is neither a stall
+    // nor the answer.
+    if crate::task_waits::turn_is_waiting(tx, &task.task_id)? {
         return Ok(());
     }
     let waiting: bool = tx.query_row(
@@ -1027,7 +1032,7 @@ pub(crate) fn set_managed(runs: &crate::runs::Runs, value: Managed) -> rusqlite:
 }
 
 /// The permission mode a wake would have: the thread's own, else its agent's profile.
-fn wake_mode(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn wake_mode(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
         "SELECT p.permission_mode FROM agents a
            LEFT JOIN roles r ON r.id = a.role_id

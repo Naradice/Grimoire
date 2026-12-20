@@ -189,6 +189,8 @@ impl Decider for PolicyDecider {
                     {
                         Ok(Vec::new())
                     }
+                    // A wait holds the task: nothing is wanted of the requester.
+                    "TASK_STATE_INPUT_REQUIRED" if crate::task_waits::held(tx, &task.task_id)? => Ok(Vec::new()),
                     "TASK_STATE_INPUT_REQUIRED" => Ok(notify(
                         task,
                         setting(&requester, "notification.input_required", "notify:requester"),

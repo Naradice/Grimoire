@@ -168,6 +168,7 @@ impl Runs {
         crate::thread_execution::initialize(&transaction)?;
         crate::a2a_handoff::initialize(&transaction)?;
         crate::a2a_spawn::initialize(&transaction)?;
+        crate::task_waits::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {

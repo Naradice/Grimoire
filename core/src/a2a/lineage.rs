@@ -71,7 +71,7 @@ fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Opt
 }
 
 /// Open managed tasks `agent` is serving on `thread` (on any thread when none is known).
-fn open_tasks(tx: &Transaction<'_>, thread: Option<&str>, agent: &str) -> Result<Vec<String>, A2aError> {
+pub(crate) fn open_tasks(tx: &Transaction<'_>, thread: Option<&str>, agent: &str) -> Result<Vec<String>, A2aError> {
     let runs_kept: bool = tx.query_row(
         "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('runs', 'workflow_operations')",
         [],

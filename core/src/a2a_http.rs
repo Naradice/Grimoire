@@ -58,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/settings/root-budget", get(read_root_budget).put(write_root_budget))
         .route("/a2a/threads/{id}/key", axum::routing::delete(revoke_key))
         .route("/a2a/threads/{id}/managed", get(managed))
+        .route("/a2a/threads/{id}/retired", put(crate::task_waits::retire_thread))
 }
 
 pub(crate) fn tool_routes() -> Router<Arc<AppState>> {

@@ -172,11 +172,13 @@ pub(crate) struct Ctx<'a> {
     pub now: i64,
     pub decider: &'a dyn Decider,
     pub feed: Vec<DurableEvent>,
+    /// Set only while a hold is being released, which is what may move a held task.
+    pub releasing_hold: bool,
 }
 
 impl<'a> Ctx<'a> {
     pub(crate) fn new(now: i64, decider: &'a dyn Decider) -> Self {
-        Self { now, decider, feed: Vec::new() }
+        Self { now, decider, feed: Vec::new(), releasing_hold: false }
     }
 }
 
@@ -467,6 +469,10 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             None,
             &Remote::default(),
         )?;
+        return Ok(StatusOutcome::Rejected { from, to });
+    }
+    // A wait holds the task in `INPUT_REQUIRED`: only its release takes it on.
+    if to == TaskState::Working && !ctx.releasing_hold && crate::task_waits::held(tx, change.task_id)? {
         return Ok(StatusOutcome::Rejected { from, to });
     }
     if to == TaskState::Working {

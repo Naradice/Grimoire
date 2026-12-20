@@ -1,0 +1,685 @@
+//! P1a: the Task service's holds, wakes and tool proxy against the real Core binary, the synthetic
+//! ACP provider and a fake Task service (`docs/task-service.md`).
+//! Windows only, like the other tests that start provider processes.
+#![cfg(windows)]
+#![allow(dead_code)]
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Long enough for several scheduler passes: what has not happened by now is not going to.
+const QUIET: Duration = Duration::from_secs(5);
+
+struct Core {
+    child: Child,
+    address: SocketAddr,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Fixture {
+    root: PathBuf,
+    db: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("grimoire-core-wait-{label}-{}-{stamp}", std::process::id()));
+        let dir = root.join("Grimoire-next-dev").join("db");
+        fs::create_dir_all(&dir).unwrap();
+        Self { db: dir.join("core.sqlite"), root }
+    }
+
+    fn start(&self) -> Core {
+        self.start_with_inbox(None)
+    }
+
+    fn start_with_inbox(&self, inbox: Option<SocketAddr>) -> Core {
+        self.start_with(inbox, None)
+    }
+
+    fn start_with(&self, inbox: Option<SocketAddr>, tool_server: Option<(&PathBuf, &PathBuf)>) -> Core {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
+        command
+            .arg("127.0.0.1:0")
+            .env("LOCALAPPDATA", &self.root)
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", &self.db)
+            .env_remove("GRIMOIRE_CORE_A2A")
+            .env_remove("GRIMOIRE_CORE_WORK_DIR")
+            .env_remove("GRIMOIRE_CORE_ENABLE_AGY_ACP")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_URL")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        if let Some(inbox) = inbox {
+            let token = self.root.join("inbox-token");
+            fs::write(&token, "inbox-test-token").unwrap();
+            command
+                .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{inbox}"))
+                .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", token);
+        }
+        for name in ["GRIMOIRE_CORE_TOOLS_NODE", "GRIMOIRE_CORE_TOOLS_SCRIPT", "GRIMOIRE_CORE_TOOLS_CONNECTION_FILE"] {
+            command.env_remove(name);
+        }
+        if let Some((node, script)) = tool_server {
+            command
+                .env("GRIMOIRE_CORE_TOOLS_NODE", node)
+                .env("GRIMOIRE_CORE_TOOLS_SCRIPT", script)
+                .env("GRIMOIRE_CORE_TOOLS_CONNECTION_FILE", self.root.join("core-connection.json"));
+        }
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        Core { address: line.trim().parse().unwrap(), child }
+    }
+
+    fn sql<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> T {
+        let db = Connection::open(&self.db).unwrap();
+        db.busy_timeout(TIMEOUT).unwrap();
+        query(&db).unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.sql(|db| db.query_row(sql, [], |r| r.get(0)))
+    }
+
+    fn runs_of(&self, agent: &str) -> i64 {
+        self.count(&format!("SELECT COUNT(*) FROM runs WHERE agent_id = '{agent}'"))
+    }
+
+    /// The key of a thread's tools, giving the thread one if the plugin never described it.
+    /// The thread the agent last ran on.
+    fn serving(&self, agent: &str) -> String {
+        self.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1", [agent], |r| r.get(0)))
+    }
+
+    fn key_of(&self, thread: &str) -> String {
+        let key = format!("{:0>64}", thread.bytes().map(|b| format!("{b:02x}")).collect::<String>());
+        let key = key[key.len() - 64..].to_owned();
+        self.sql(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO grimoire_tool_threads (thread_id, key, context, registered_at) VALUES (?1, ?2, ?3, CAST(unixepoch() AS INTEGER) * 1000)",
+                [thread, &key, r#"{"tools":["get_task"],"origin":{"conversationId":"x","providerId":"x","threadTitle":"x"},"openItems":[],"openInVault":0}"#],
+            )?;
+            db.query_row("SELECT key FROM grimoire_tool_threads WHERE thread_id = ?1", [thread], |r| r.get(0))
+        })
+    }
+}
+
+fn http(address: SocketAddr, method: &str, path: &str, bearer: &str, body: Option<Value>) -> (u16, Value) {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+fn operator(core: &Core, method: &str, path: &str, body: Value) -> Value {
+    let (status, answer) = http(core.address, method, path, TOKEN, (!body.is_null()).then_some(body));
+    assert!((200..300).contains(&status), "{method} {path}: {status} {answer}");
+    answer
+}
+
+fn tool(core: &Core, key: &str, path: &str, body: Value) -> (u16, Value) {
+    http(core.address, "POST", &format!("/tools/tasks/{path}"), key, Some(body))
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A project, a synthetic provider profile, the roles pm / developer / qa with one agent each, and
+/// a pm that may delegate to developers only.
+fn world(core: &Core) {
+    operator(core, "PUT", "/a2a/settings", json!({ "enabled": true }));
+    operator(core, "POST", "/projects", json!({ "id": "p1", "name": "P" }));
+    operator(core, "POST", "/profiles", json!({ "id": "prof", "name": "Synthetic", "providerId": "acp-synthetic", "permissionMode": "read_only" }));
+    for (role, agent) in [("pm", "pm-a"), ("developer", "dev-a"), ("qa", "qa-a")] {
+        operator(core, "POST", "/roles", json!({ "id": role, "name": role, "defaultProfileId": "prof" }));
+        operator(core, "POST", "/agents", json!({ "id": agent, "name": agent, "projectId": "p1", "roleId": role, "status": "active" }));
+    }
+    operator(core, "PUT", "/a2a/roles/pm/policy", json!({ "document": { "delegation": { "allowed_roles": ["developer"] } }, "sourceHash": "pm-1" }));
+}
+
+fn thread(core: &Core, agent: &str) -> String {
+    operator(core, "POST", "/threads", json!({ "projectId": "p1", "agentId": agent }))["id"].as_str().unwrap().to_owned()
+}
+
+fn state_of(core: &Core, task: &str) -> String {
+    operator(core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["status"]["state"].as_str().unwrap().to_owned()
+}
+
+/// pm delegates to dev through the pm thread's tool; dev's run is held open so it can report.
+fn delegated(fixture: &Fixture, core: &Core, operation: &str, brief: &str) -> (String, String, String) {
+    let pm_thread = thread(core, "pm-a");
+    let pm_key = fixture.key_of(&pm_thread);
+    let (status, answer) = tool(core, &pm_key, "delegate", json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": brief }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    (task, pm_thread, pm_key)
+}
+
+fn spawn(core: &Core, parent: &str, operation: &str, child: &str, text: &str) -> Value {
+    operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": operation, "parentThreadId": parent, "childThreadId": child,
+        "childRoleId": "developer", "childName": "Developer", "text": text,
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "read_only" }
+    }))
+}
+
+fn limited(core: &Core) -> String {
+    world(core);
+    operator(core, "PUT", "/a2a/roles/pm/policy", json!({ "document": {
+        "delegation": { "allowed_roles": [{ "role": "developer", "max": 1 }] },
+        "execution": { "spawn_budget": 2 }
+    }, "sourceHash": "pm-2" }));
+    thread(core, "pm-a")
+}
+
+const CORE_TOKEN_OF_SERVICE: &str = "service-core-token";
+const TOOL_TOKEN: &str = "service-tool-token";
+
+fn configure(fixture: &Fixture, url: &str) {
+    let config = json!({ "url": url, "toolToken": TOOL_TOKEN, "coreToken": CORE_TOKEN_OF_SERVICE });
+    fs::write(fixture.db.parent().unwrap().join("task-service.json"), config.to_string()).unwrap();
+}
+
+/// A Core with the service set up (at an address nothing listens on) and the world of roles.
+fn started(label: &str) -> (Fixture, Core) {
+    let fixture = Fixture::new(label);
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    world(&core);
+    (fixture, core)
+}
+
+/// As the service calls Core.
+fn service(core: &Core, method: &str, path: &str, body: Value) -> (u16, Value) {
+    http(core.address, method, path, CORE_TOKEN_OF_SERVICE, (!body.is_null()).then_some(body))
+}
+
+fn done(core: &Core, method: &str, path: &str, body: Value) -> Value {
+    let (status, answer) = service(core, method, path, body);
+    assert!((200..300).contains(&status), "{method} {path}: {status} {answer}");
+    answer
+}
+
+fn wake(core: &Core, thread: &str, key: &str, text: &str) -> Value {
+    done(core, "POST", &format!("/a2a/threads/{thread}/wakes"), json!({ "idempotencyKey": key, "text": text }))
+}
+
+fn wake_of(core: &Core, thread: &str, key: &str) -> Value {
+    done(core, "GET", &format!("/a2a/threads/{thread}/wakes/{key}"), Value::Null)
+}
+
+fn wait_for_wake(core: &Core, thread: &str, key: &str, state: &str) {
+    wait_for(&format!("the wake {key} to be {state}"), || wake_of(core, thread, key)["state"] == state);
+}
+
+fn invalidate(core: &Core, thread: &str, key: &str) -> Value {
+    done(core, "POST", &format!("/a2a/threads/{thread}/wakes/{key}/invalidate"), json!({}))
+}
+
+fn hold(core: &Core, thread: &str, wait: &str) -> Value {
+    done(core, "PUT", &format!("/a2a/threads/{thread}/holds/{wait}"), Value::Null)
+}
+
+fn release(core: &Core, thread: &str, wait: &str, body: Value) -> (u16, Value) {
+    service(core, "POST", &format!("/a2a/threads/{thread}/holds/{wait}/release"), body)
+}
+
+/// A thread that has had one turn, so it has settings and a provider session.
+fn talked(fixture: &Fixture, core: &Core, agent: &str) -> String {
+    let thread = thread(core, agent);
+    assert_eq!(turn(core, &thread, &format!("first-{thread}"), "hello", json!({})).0, 201);
+    wait_for("the first turn", || runs_in(fixture, &thread, "completed") == 1);
+    thread
+}
+
+fn turn(core: &Core, thread: &str, operation: &str, prompt: &str, extra: Value) -> (u16, Value) {
+    let mut body = json!({ "operationId": operation, "providerId": "acp-synthetic", "prompt": prompt, "permissionMode": "read_only" });
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        body[key] = value;
+    }
+    http(core.address, "POST", &format!("/threads/{thread}/runs"), TOKEN, Some(body))
+}
+
+fn runs_in(fixture: &Fixture, thread: &str, status: &str) -> i64 {
+    fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{thread}' AND status = '{status}'"))
+}
+
+fn all_runs(fixture: &Fixture, thread: &str) -> i64 {
+    fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{thread}'"))
+}
+
+fn stop_live_run(fixture: &Fixture, core: &Core, thread: &str) {
+    let run: String = fixture.sql(|db| db.query_row(
+        "SELECT id FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running')", [thread], |r| r.get(0)));
+    operator(core, "POST", &format!("/runs/{run}/cancel"), json!({}));
+}
+
+/// The developer at work on a task of the PM's, its turn held open: (task, pm thread, dev thread).
+fn developing(fixture: &Fixture, core: &Core) -> (String, String, String) {
+    let (task, pm_thread, _) = delegated(fixture, core, "op-1", &format!("build {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(core, &task) == "TASK_STATE_WORKING");
+    wait_for("the developer's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'running'") == 1);
+    let dev_thread = fixture.serving("dev-a");
+    (task, pm_thread, dev_thread)
+}
+
+fn stall_resumes(fixture: &Fixture) -> i64 {
+    fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status != 'abandoned'")
+}
+
+#[test]
+fn the_service_credential_opens_its_routes_and_nothing_else() {
+    let fixture = Fixture::new("credential");
+    let core = fixture.start();
+    world(&core);
+    let loose = thread(&core, "dev-a");
+    // Off: the routes are not there, whoever asks.
+    assert_eq!(service(&core, "GET", "/a2a/holds", Value::Null).0, 404);
+    assert_eq!(http(core.address, "GET", "/a2a/holds", TOKEN, None).0, 404);
+    drop(core);
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+
+    assert_eq!(service(&core, "GET", "/a2a/holds", Value::Null), (200, json!({ "holds": [] })));
+    let key = fixture.key_of(&loose);
+    for other in [TOKEN, &key, TOOL_TOKEN] {
+        assert_eq!(http(core.address, "GET", "/a2a/holds", other, None).0, 401);
+    }
+    for (method, path) in [
+        ("GET", "/a2a/tasks"), ("GET", "/a2a/status"), ("GET", "/snapshot"), ("GET", "/version"),
+        ("POST", "/admin/shutdown"), ("GET", "/a2a/notices"),
+    ] {
+        assert_eq!(service(&core, method, path, Value::Null).0, 401, "{path}");
+    }
+    let retired = format!("/a2a/threads/{loose}/retired");
+    assert_eq!(service(&core, "PUT", &retired, json!({ "reason": "deleted" })).0, 401);
+    assert_eq!(service(&core, "POST", "/threads", json!({})).0, 401);
+    assert_eq!(service(&core, "POST", "/tools/tasks/list", json!({})).0, 401);
+    assert_eq!(service(&core, "GET", "/tools/service/tools", Value::Null).0, 401);
+    assert_eq!(http(core.address, "GET", "/tools/service/tools", TOKEN, None).0, 401);
+}
+
+#[test]
+fn a_held_task_survives_the_end_of_its_turn_however_it_ends() {
+    let fixture = Fixture::new("held-end");
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    // A started thread's task ends with its turn's last words, or fails with it, unless held.
+    for (n, brief) in ["[pause] answered", "[pause] [crash-midstream] broke"].into_iter().enumerate() {
+        let child = format!("chat-conversation-c{n}");
+        let task = spawn(&core, &pm_thread, &format!("s{n}"), &child, brief)["taskId"].as_str().unwrap().to_owned();
+        wait_for("the child to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        assert_eq!(hold(&core, &child, &format!("w{n}")), json!({ "waitId": format!("w{n}"), "threadId": child, "a2aTaskId": task }));
+        assert_eq!(hold(&core, &child, &format!("w{n}"))["a2aTaskId"], task.as_str(), "placing it again changes nothing");
+        assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+        wait_for("the turn to end", || runs_in(&fixture, &child, "completed") + runs_in(&fixture, &child, "failed") == 1);
+        std::thread::sleep(QUIET);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED", "{brief}");
+        assert_eq!(all_runs(&fixture, &child), 1);
+    }
+    assert_eq!(fixture.runs_of("pm-a"), 0, "the requester is not told that input is wanted");
+    assert_eq!(stall_resumes(&fixture), 0);
+    let holds = done(&core, "GET", "/a2a/holds", Value::Null)["holds"].as_array().unwrap().clone();
+    assert_eq!(holds.len(), 2);
+    assert!(holds[0]["createdAt"].as_str().unwrap().ends_with('Z'), "{holds:?}");
+}
+
+#[test]
+fn a_release_stores_everything_or_nothing_and_repeating_it_is_harmless() {
+    let (fixture, core) = started("release");
+    let (task, pm_thread, dev_thread) = developing(&fixture, &core);
+    hold(&core, &dev_thread, "w1");
+    stop_live_run(&fixture, &core, &dev_thread);
+    let held = || {
+        assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+        assert_eq!(done(&core, "GET", "/a2a/holds", Value::Null)["holds"].as_array().unwrap().len(), 1);
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE key != 'taken'"), 0);
+    };
+    let one = |thread: &str, key: &str| json!({ "threadId": thread, "idempotencyKey": key, "text": "approved" });
+
+    // A wake that cannot be stored: nothing happens.
+    let paused = json!({ "paused": true });
+    operator(&core, "PUT", "/a2a/pause", paused);
+    wake(&core, &pm_thread, "taken", "something else");
+    let (status, answer) = release(&core, &dev_thread, "w1", json!({ "action": "complete", "wakes": [one(&pm_thread, "a"), one(&pm_thread, "taken")] }));
+    assert_eq!((status, answer["error"]["code"].as_str()), (409, Some("idempotency_conflict")), "{answer}");
+    held();
+
+    let body = json!({ "action": "complete", "completionText": "approved: https://example.test/1", "wakes": [one(&pm_thread, "a")] });
+    let (status, first) = release(&core, &dev_thread, "w1", body.clone());
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_COMPLETED");
+    assert_eq!(wake_of(&core, &pm_thread, "a")["state"], "registered");
+    // The reply was lost: asked again, the same answer and nothing more, also with fewer wakes.
+    assert_eq!(release(&core, &dev_thread, "w1", body.clone()), (200, first.clone()));
+    assert_eq!(release(&core, &dev_thread, "w1", json!({ "action": "complete", "wakes": [] })), (200, first));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes"), 2);
+    let said: String = fixture.sql(|db| db.query_row("SELECT status_message_json FROM tasks WHERE task_id = ?1", [&task], |r| r.get(0)));
+    assert!(said.contains("approved: https://example.test/1") && said.contains("grimoire.writtenBy"), "{said}");
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": false }));
+    wait_for_wake(&core, &pm_thread, "a", "completed");
+    wait_for("the completion notice", || {
+        fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm_thread}' AND output_text LIKE '%completion_notice%'")) == 1
+    });
+
+    // Never placed as far as Core knows: released, and a late `PUT` holds nothing.
+    assert_eq!(release(&core, &dev_thread, "lost", json!({ "action": "resume" })).0, 200);
+    let (status, late) = service(&core, "PUT", &format!("/a2a/threads/{dev_thread}/holds/lost"), Value::Null);
+    assert_eq!((status, late["error"]["code"].as_str()), (409, Some("hold_released")));
+}
+
+#[test]
+fn a_resumed_task_waits_for_its_notice_and_the_woken_turn_is_a_turn_of_it() {
+    let (fixture, core) = started("resumed");
+    let (task, _, dev_thread) = developing(&fixture, &core);
+    hold(&core, &dev_thread, "w1");
+    // Released while the turn that registered the wait is still running.
+    let body = json!({ "action": "resume", "wakes": [{ "threadId": dev_thread, "idempotencyKey": "k", "text": "[pause] changes requested" }] });
+    assert_eq!(release(&core, &dev_thread, "w1", body).0, 200);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!(wake_of(&core, &dev_thread, "k")["state"], "registered", "not while the thread runs");
+    stop_live_run(&fixture, &core, &dev_thread);
+    wait_for_wake(&core, &dev_thread, "k", "running");
+    assert_eq!(stall_resumes(&fixture), 0, "the notice is what resumes it");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_resumed"), 1);
+    wait_for_wake(&core, &dev_thread, "k", "completed");
+    wait_for("the woken turn to end as a turn of the task", || stall_resumes(&fixture) == 1);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    let output: String = fixture.sql(|db| db.query_row("SELECT output_text FROM runs WHERE output_text IS NOT NULL ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+    assert!(output.contains("changes requested"), "{output}");
+}
+
+#[test]
+fn a_wake_waits_for_a_busy_thread_without_using_attempts() {
+    let (fixture, core) = started("busy");
+    let dev_thread = talked(&fixture, &core, "dev-a");
+    assert_eq!(turn(&core, &dev_thread, "u2", "[slow-cancel] the person is talking", json!({})).0, 201);
+    let registered = wake(&core, &dev_thread, "k", "review arrived");
+    assert_eq!(wake(&core, &dev_thread, "k", "review arrived")["registeredAt"], registered["registeredAt"]);
+    let (status, conflict) = service(&core, "POST", &format!("/a2a/threads/{dev_thread}/wakes"), json!({ "idempotencyKey": "k", "text": "other" }));
+    assert_eq!((status, conflict["error"]["code"].as_str()), (409, Some("idempotency_conflict")));
+    std::thread::sleep(QUIET);
+    assert_eq!(wake_of(&core, &dev_thread, "k")["state"], "registered");
+    assert_eq!(fixture.count("SELECT failures FROM thread_wakes"), 0);
+    assert_eq!(all_runs(&fixture, &dev_thread), 2);
+    stop_live_run(&fixture, &core, &dev_thread);
+    wait_for_wake(&core, &dev_thread, "k", "completed");
+    let (output, session): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT output_text, session_id FROM runs WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1", [&dev_thread], |r| Ok((r.get(0)?, r.get(1)?))));
+    assert!(output.starts_with(&format!("resumed({session})")) && output.contains("review arrived"), "{output}");
+}
+
+#[test]
+fn an_invalidated_wake_never_runs_and_a_started_one_says_so() {
+    let (fixture, core) = started("invalidate");
+    let dev_thread = talked(&fixture, &core, "dev-a");
+
+    // Invalidation first.
+    assert_eq!(turn(&core, &dev_thread, "u2", "[slow-cancel] busy", json!({})).0, 201);
+    wake(&core, &dev_thread, "before", "old head");
+    let answer = invalidate(&core, &dev_thread, "before");
+    assert_eq!((answer["invalidated"].as_bool(), answer["state"].as_str()), (Some(true), Some("invalidated")));
+    assert_eq!(invalidate(&core, &dev_thread, "before")["invalidated"], true);
+    stop_live_run(&fixture, &core, &dev_thread);
+    std::thread::sleep(QUIET);
+    assert_eq!(all_runs(&fixture, &dev_thread), 2);
+
+    // Start first.
+    wake(&core, &dev_thread, "after", "[slow-cancel] notice");
+    wait_for_wake(&core, &dev_thread, "after", "running");
+    let answer = invalidate(&core, &dev_thread, "after");
+    assert_eq!((answer["invalidated"].as_bool(), answer["state"].as_str()), (Some(false), Some("running")));
+    stop_live_run(&fixture, &core, &dev_thread);
+    wait_for_wake(&core, &dev_thread, "after", "failed");
+
+    // Racing the start: whichever won, the answer and the runs agree.
+    for n in 0..6 {
+        let key = format!("race{n}");
+        let before = all_runs(&fixture, &dev_thread);
+        wake(&core, &dev_thread, &key, "notice");
+        std::thread::sleep(Duration::from_millis(n * 110));
+        let ran = invalidate(&core, &dev_thread, &key)["invalidated"] == false;
+        if ran {
+            wait_for_wake(&core, &dev_thread, &key, "completed");
+        } else {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert_eq!(all_runs(&fixture, &dev_thread) - before, i64::from(ran), "{key}");
+    }
+}
+
+#[test]
+fn a_restart_during_a_wakes_run_queues_it_once_more_and_no_further() {
+    let (fixture, core) = started("restart");
+    let dev_thread = talked(&fixture, &core, "dev-a");
+    // A pause rather than an endless turn: the provider outlives the killed Core and ends by itself.
+    wake(&core, &dev_thread, "k", "[pause] apply the review");
+    wait_for_wake(&core, &dev_thread, "k", "running");
+    drop(core);
+    let core = fixture.start();
+    wait_for("the second run", || wake_of(&core, &dev_thread, "k")["state"] == "running" && all_runs(&fixture, &dev_thread) == 3);
+    assert_eq!(wake_of(&core, &dev_thread, "k")["interruptions"], 1);
+    let shown: String = fixture.sql(|db| db.query_row("SELECT display FROM a2a_runs ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+    assert!(shown.contains("Check what was already done before acting") && shown.contains("apply the review"), "{shown}");
+    drop(core);
+    let core = fixture.start();
+    let ended = wake_of(&core, &dev_thread, "k");
+    assert_eq!((ended["state"].as_str(), ended["reason"].as_str()), (Some("failed"), Some("interrupted")), "{ended}");
+    std::thread::sleep(QUIET);
+    assert_eq!(all_runs(&fixture, &dev_thread), 3);
+}
+
+#[test]
+fn nothing_is_delivered_to_a_deleted_thread_and_no_other_takes_its_place() {
+    let (fixture, core) = started("deleted");
+    let dev_thread = talked(&fixture, &core, "dev-a");
+    assert_eq!(turn(&core, &dev_thread, "u2", "[slow-cancel] busy", json!({})).0, 201);
+    wake(&core, &dev_thread, "queued", "notice");
+    let threads = fixture.count("SELECT COUNT(*) FROM threads");
+    operator(&core, "PUT", &format!("/a2a/threads/{dev_thread}/retired"), json!({ "reason": "deleted" }));
+    stop_live_run(&fixture, &core, &dev_thread);
+    let queued = wake_of(&core, &dev_thread, "queued");
+    assert_eq!((queued["state"].as_str(), queued["reason"].as_str()), (Some("undeliverable"), Some("thread_deleted")));
+    assert_eq!(wake(&core, &dev_thread, "later", "notice")["state"], "undeliverable");
+    for (method, path) in [("PUT", format!("/a2a/threads/{dev_thread}/holds/w")), ("GET", format!("/a2a/threads/{dev_thread}/notify-targets"))] {
+        let (status, answer) = service(&core, method, &path, Value::Null);
+        assert_eq!((status, answer["error"]["code"].as_str()), (404, Some("thread_not_found")), "{path}");
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(all_runs(&fixture, &dev_thread), 2);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM threads"), threads);
+}
+
+#[test]
+fn notify_targets_come_from_cores_lineage_and_unattended_full_access_needs_consent() {
+    let (fixture, core) = started("targets");
+    let (_, pm_thread, dev_thread) = developing(&fixture, &core);
+    let targets = done(&core, "GET", &format!("/a2a/threads/{dev_thread}/notify-targets"), Value::Null);
+    assert_eq!(targets["targets"], json!([
+        { "threadId": dev_thread, "relation": "self" },
+        { "threadId": pm_thread, "relation": "requester" },
+    ]));
+    stop_live_run(&fixture, &core, &dev_thread);
+
+    let open = thread(&core, "qa-a");
+    assert_eq!(turn(&core, &open, "u1", "hello", json!({})).0, 201);
+    wait_for("the turn", || runs_in(&fixture, &open, "completed") == 1);
+    // The synthetic provider takes no full access, so the thread is made to have run with it.
+    fixture.sql(|db| db.execute("UPDATE thread_execution SET permission_mode = 'full_access'", []));
+    let path = format!("/a2a/threads/{open}/holds/w");
+    let (status, answer) = service(&core, "PUT", &path, Value::Null);
+    assert_eq!((status, answer["error"]["code"].as_str()), (409, Some("thread_not_resumable")), "{answer}");
+    wake(&core, &open, "k", "notice");
+    wait_for_wake(&core, &open, "k", "failed");
+    assert_eq!(wake_of(&core, &open, "k")["reason"], "full_access_not_allowed");
+    operator(&core, "PUT", "/a2a/settings", json!({ "enabled": true, "allowFullAccess": true }));
+    assert_eq!(service(&core, "PUT", &path, Value::Null).0, 200);
+
+    // A thread nothing is known of has nothing to resume with.
+    let fresh = operator(&core, "POST", "/threads", json!({}))["id"].as_str().unwrap().to_owned();
+    let (status, answer) = service(&core, "PUT", &format!("/a2a/threads/{fresh}/holds/w2"), Value::Null);
+    assert_eq!((status, answer["error"]["code"].as_str()), (409, Some("thread_not_resumable")), "{answer}");
+}
+
+#[test]
+fn releasing_what_core_never_stored_succeeds_and_keeps_the_wakes() {
+    let (fixture, core) = started("never-stored");
+    let dev_thread = talked(&fixture, &core, "dev-a");
+    let one = |thread: &str| json!({ "threadId": thread, "idempotencyKey": "k", "text": "notice" });
+    let body = json!({ "action": "resume", "wakes": [one(&dev_thread), one("nobody")] });
+    assert_eq!(release(&core, &dev_thread, "lost", body).0, 200);
+    wait_for_wake(&core, &dev_thread, "k", "completed");
+    let gone = wake_of(&core, "nobody", "k");
+    assert_eq!((gone["state"].as_str(), gone["reason"].as_str()), (Some("undeliverable"), Some("thread_not_found")));
+    let (status, answer) = release(&core, "nobody", "lost-too", json!({ "action": "complete" }));
+    assert_eq!(status, 200, "{answer}");
+}
+
+#[test]
+fn a_task_stays_held_while_any_of_its_holds_remains() {
+    let (fixture, core) = started("two-holds");
+    let (task, _, dev_thread) = developing(&fixture, &core);
+    for (action, older, newer) in [("resume", "w1", "w2"), ("complete", "w3", "w4")] {
+        hold(&core, &dev_thread, older);
+        hold(&core, &dev_thread, newer);
+        assert_eq!(release(&core, &dev_thread, older, json!({ "action": action })).0, 200);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED", "{action}");
+        assert_eq!(release(&core, &dev_thread, newer, json!({ "action": "resume" })).0, 200);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING", "{action}");
+    }
+    stop_live_run(&fixture, &core, &dev_thread);
+}
+
+type DuringCall = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// A fake Task service: what it was asked, and whether it answers calls.
+fn task_service(answering: Arc<Mutex<bool>>, during_call: DuringCall) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut line, mut length) = (String::new(), String::new(), 0usize);
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            log.lock().unwrap().push(format!("{head}\n{}", String::from_utf8_lossy(&body)));
+            let answer = if head.starts_with("GET /core/tools") {
+                json!({ "tools": [
+                    { "name": "await_review", "description": "wait", "inputSchema": { "type": "object" }, "readOnly": false },
+                    { "name": "list_waits", "description": "list", "inputSchema": { "type": "object" }, "readOnly": true },
+                ] })
+            } else if !*answering.lock().unwrap() {
+                continue;
+            } else {
+                if let Some(call) = during_call.lock().unwrap().take() {
+                    call();
+                }
+                json!({ "result": { "state": "watching" } })
+            };
+            let answer = answer.to_string();
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+        }
+    });
+    (address, seen)
+}
+
+#[test]
+fn the_services_tools_follow_the_permission_mode_and_an_unreachable_service_is_not_an_unknown_outcome() {
+    let answering = Arc::new(Mutex::new(true));
+    let during_call: DuringCall = Arc::new(Mutex::new(None));
+    let (address, seen) = task_service(answering.clone(), during_call.clone());
+    let fixture = Fixture::new("proxy");
+    configure(&fixture, &format!("http://{address}"));
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    let dev_thread = talked(&fixture, &core, "dev-a");
+    let key = fixture.key_of(&dev_thread);
+    let call = |core: &Core, name: &str| {
+        http(core.address, "POST", &format!("/tools/service/call/{name}"), &key,
+            Some(json!({ "arguments": { "requestId": "r1", "caller": { "threadId": "forged" } } })))
+    };
+    let code = |answer: &(u16, Value)| answer.1["error"]["code"].as_str().map(str::to_owned);
+
+    let listed = http(core.address, "GET", "/tools/service/tools", &key, None).1;
+    assert_eq!(listed["tools"].as_array().unwrap().len(), 2, "{listed}");
+    // The thread's last turn was read only.
+    let refused = call(&core, "await_review");
+    assert_eq!((refused.0, code(&refused).as_deref()), (403, Some("permission_mode")));
+    assert_eq!(call(&core, "list_waits"), (200, json!({ "result": { "state": "watching" } })));
+    assert_eq!(turn(&core, &dev_thread, "u2", "go on", json!({ "permissionMode": "workspace_write" })).0, 201);
+    wait_for("the turn", || runs_in(&fixture, &dev_thread, "completed") == 2);
+    // The service calls Core back while Core waits for it.
+    let (core_address, held_thread, held) = (core.address, dev_thread.clone(), Arc::new(Mutex::new(0)));
+    let answered = held.clone();
+    *during_call.lock().unwrap() = Some(Box::new(move || {
+        let path = format!("/a2a/threads/{held_thread}/holds/during");
+        *answered.lock().unwrap() = http(core_address, "PUT", &path, CORE_TOKEN_OF_SERVICE, None).0;
+    }));
+    assert_eq!(call(&core, "await_review").0, 200);
+    assert_eq!(*held.lock().unwrap(), 200);
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    assert!(sent.starts_with("POST /core/tools/await_review ") && sent.contains(&format!("Bearer {TOOL_TOKEN}")), "{sent}");
+    let body: Value = serde_json::from_str(sent.rsplit('\n').next().unwrap()).unwrap();
+    assert_eq!(body["caller"], json!({ "threadId": dev_thread, "agentId": "dev-a", "a2aTaskId": null }), "{body}");
+    assert_eq!(call(&core, "no_such_tool").0, 404);
+
+    *answering.lock().unwrap() = false;
+    assert_eq!(code(&call(&core, "await_review")).as_deref(), Some("task_service_unknown"));
+    configure(&fixture, "http://127.0.0.1:9");
+    assert_eq!(code(&call(&core, "await_review")).as_deref(), Some("task_service_unreachable"));
+    // Offered still, as last listed.
+    let listed = http(core.address, "GET", "/tools/service/tools", &key, None).1;
+    assert_eq!(listed["tools"].as_array().unwrap().len(), 2, "{listed}");
+}

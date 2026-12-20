@@ -36,6 +36,8 @@ mod thread_execution;
 mod turn_images;
 mod services;
 mod services_http;
+mod task_service;
+mod task_waits;
 mod sessions_http;
 mod runs;
 mod workflow;
@@ -77,6 +79,7 @@ struct AppState {
     launch_secrets: thread_execution::LaunchSecrets,
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
+    task_service: task_service::TaskService,
     shutdown: watch::Sender<bool>,
 }
 
@@ -191,6 +194,8 @@ async fn serve() -> Result<(), &'static str> {
     runs.reconcile_orphan_sessions(backends.selected())
         .map_err(|_| "Could not reconcile orphan provider sessions.")?;
     inbox_tools.restore(&runs);
+    task_waits::recover_at_startup(&runs).map_err(|_| "Could not recover queued wakes.")?;
+    let task_service = task_service::TaskService::new(db_path.parent().unwrap_or(std::path::Path::new("")));
     let services = services::Services::new(
         db_path.parent().map_or_else(|| "services".into(), |dir| dir.join("services")),
     );
@@ -209,6 +214,7 @@ async fn serve() -> Result<(), &'static str> {
         launch_secrets: Default::default(),
         inbox_tools,
         services,
+        task_service,
         shutdown: shutdown_signal,
     });
     let app = Router::new()
@@ -264,6 +270,9 @@ async fn serve() -> Result<(), &'static str> {
         .merge(inbox_tools::tool_routes())
         .merge(services_http::tool_routes())
         .merge(a2a_http::tool_routes())
+        .merge(task_service::tool_routes())
+        // The Task service's own credential opens these, and nothing else.
+        .merge(task_waits::routes(state.clone()))
         .with_state(state.clone());
 
     let bound = listener
@@ -276,6 +285,7 @@ async fn serve() -> Result<(), &'static str> {
     // The one scheduler worker. `GRIMOIRE_CORE_A2A=0` keeps tasks recorded and wakes nobody.
     let scheduling = (env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"))
         .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
+    let waking = scheduling.is_some().then(|| tokio::spawn(task_waits::run_worker(state.clone())));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -287,6 +297,9 @@ async fn serve() -> Result<(), &'static str> {
     let _ = watching.await;
     if let Some(scheduling) = scheduling {
         let _ = scheduling.await;
+    }
+    if let Some(waking) = waking {
+        let _ = waking.await;
     }
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {

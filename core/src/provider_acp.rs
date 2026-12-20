@@ -923,6 +923,11 @@ fn run_synthetic_acp_provider() -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
 
+                // Long enough for a test to act while the turn runs, then an ordinary end.
+                if prompt.contains("[pause]") {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+
                 if prompt.contains("[crash-midstream]") {
                     let _ = write_rpc(
                         &mut stdout,
