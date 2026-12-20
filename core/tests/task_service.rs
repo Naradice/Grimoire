@@ -875,6 +875,8 @@ fn an_attempt_runs_with_what_it_was_given_and_is_refused_what_core_will_not_run(
         (json!("acp-synthetic"), json!("read_only"), json!({ "deny": 1, "ask": 0 })));
     let session = listed["providers"].as_array().unwrap().iter().find(|p| p["id"] == "session-synthetic").unwrap();
     assert_eq!(session["appliesFolderRules"], true, "{listed}");
+    let synthetic = listed["providers"].as_array().unwrap().iter().find(|p| p["id"] == "acp-synthetic").unwrap();
+    assert_eq!(synthetic["models"], json!(["role-model"]), "{listed}");
 
     // An agent made through the service has no role and no profile.
     let new = service(&core, "POST", "/a2a/agents", json!({ "id": "free", "name": "Free", "projectId": "p1" }));
@@ -911,6 +913,16 @@ fn an_attempt_runs_with_what_it_was_given_and_is_refused_what_core_will_not_run(
     }
     assert!(said.trim_end().ends_with("work"), "{said}");
     assert_eq!(over["folderRules"], json!({ "deny": 1, "ask": 0 }), "{over}");
+
+    // `.` is the root Core serves.
+    made(&core, "run:s2:1:1", "free", "[launch]", json!({
+        "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "."
+    }));
+    let at_root = ended(&core, "run:s2:1:1");
+    assert_eq!(at_root["state"], "TASK_STATE_COMPLETED", "{at_root}");
+    let refused = attempt(&core, "refused", "wr-a", "x",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "." }), json!({}));
+    assert_eq!(error_code(&refused).1, "working_folder_unavailable");
 }
 
 #[test]

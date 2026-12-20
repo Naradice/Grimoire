@@ -311,8 +311,15 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Option
     {
         return Err(cannot("folder_rules_not_applicable", "The provider cannot apply the role's deny rules."));
     }
+    // `.` is the root Core serves, where a run without a folder works. Folder rules are kept for a folder
+    // below it, so they cannot go there.
+    let at_root = wanted.working_folder.as_deref() == Some(".");
+    if at_root && rules.is_some() {
+        return Err(cannot("working_folder_unavailable", "With the role's folder rules, name a folder below the root."));
+    }
     let project = match (&wanted.working_folder, rules) {
         (None, None) => None,
+        _ if at_root => None,
         (folder, rules) => {
             let rules = rules.unwrap_or_else(|| ProjectInput {
                 working_folder: String::new(),
@@ -587,6 +594,23 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
             .collect();
         state.runs.with_transaction(|tx| {
             let settings = a2a_service::managed_tx(tx)?;
+            // Names to offer: those published for roles. Core cannot tell whether a name is valid.
+            let published: Vec<(String, String)> = tx
+                .prepare(
+                    "SELECT DISTINCT provider_id, model FROM thread_execution
+                      WHERE thread_id LIKE 'role:%' AND model IS NOT NULL ORDER BY model",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let providers: Vec<Value> = providers
+                .into_iter()
+                .map(|mut provider| {
+                    let models: Vec<&String> =
+                        published.iter().filter(|(id, _)| provider["id"] == id.as_str()).map(|(_, model)| model).collect();
+                    provider["models"] = json!(models);
+                    provider
+                })
+                .collect();
             let projects: Vec<Value> = tx
                 .prepare("SELECT id, name FROM projects ORDER BY id")?
                 .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)? })))?

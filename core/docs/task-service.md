@@ -177,9 +177,11 @@ a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`,
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
 
 `GET /a2a/agents` → `{ "managedTasks", "allowFullAccess", "providers": [ { "id", "permissionModes",
-"appliesFolderRules" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
+"appliesFolderRules", "models" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
 "status", "providerId", "permissionMode", "folderRules": { "deny", "ask" } | null } ] }`. `providerId` and
-`permissionMode` are what the agent's profile holds it to, null without a profile.
+`permissionMode` are what the agent's profile holds it to, null without a profile. `models` lists the model names
+published for roles of that provider. A `workingFolder` of `.` is the root itself (refused for a
+role with folder rules).
 
 `POST /a2a/agents` `{ "id"?, "name", "projectId" }` → `201 { "agent": { ... } }`, with no role and no profile.
 
