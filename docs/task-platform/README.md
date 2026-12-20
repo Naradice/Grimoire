@@ -74,3 +74,4 @@ Decided: P1a (waiting for reviews) comes first; a separate GitHub account for th
 | 11 | [P0 findings](11-p0-findings.md), including the restart behaviour and the lost wake |
 | 12 | [Waiting for external events](12-external-waits.md) |
 | 13 | [P1a detailed design and exit criteria](13-p1a-detailed-design.md) |
+| 14 | [P1b detailed design: see and approve a plan](14-p1b-detailed-design.md) (awaiting review) |
