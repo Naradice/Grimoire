@@ -443,3 +443,19 @@ approval.**
    refuses the start.
 4. A changed model or permission at retry must reach a continued session; if that cannot be guaranteed, use a new one.
 5. External MCP stays out of P2a and is to be considered when P3 is planned.
+
+## 15.17 Added after H1 (owner's requests)
+
+**Suggested model.** `work` and `check` steps take an optional `complexity`: `low`, `medium` or `high`, written by the
+PM when it proposes the plan (missing counts as `medium`). The assignment table is pre-filled with a suggestion, so
+that no row starts empty: the role's default for that complexity if the person set one, otherwise a built-in one for
+the provider (Claude: low Haiku, medium Sonnet, high Opus). The person can change it; only what is approved is used.
+The suggestion costs no model call.
+
+**Token records.** New Core change **C9** (with increment 2): a run keeps the tokens it used, as far as the provider
+reports them: input, output, cache write, cache read, and cost if given. Claude's result carries them; other
+providers are unverified and record nothing rather than a guess. The service stores them on the attempt with
+provider, model, role, step kind and complexity.
+
+**Estimate.** When a model is chosen, the table shows the median of earlier attempts with the same step kind,
+complexity and model, and how many there were; with none it says so. Nothing is converted from one model to another.
