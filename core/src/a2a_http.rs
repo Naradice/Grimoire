@@ -459,6 +459,17 @@ fn delegate(
     if !settings.enabled {
         return Err(A2aError::Invalid("managed_tasks_are_off"));
     }
+    let in_attempt = state.runs.with_transaction(|tx| {
+        Ok::<_, rusqlite::Error>((crate::attempts::thread_in_attempt(tx, thread)?, Vec::<DurableEvent>::new()))
+    })?;
+    if in_attempt {
+        let refused = a2a_spawn::Refusal {
+            code: "not-allowed",
+            message: "A step of a plan does not delegate. Do it yourself, or report it blocked.".to_owned(),
+        };
+        a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+        return Ok(Err(refused));
+    }
     // Everything a delegation names is settled before anything is made.
     let mut picked = std::collections::HashMap::new();
     let mut followed = std::collections::HashMap::new();

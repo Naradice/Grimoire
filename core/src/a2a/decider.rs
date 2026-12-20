@@ -113,6 +113,10 @@ fn asked_and_unanswered(tx: &Transaction<'_>, task: &TaskRow, asker: &str, answe
 
 impl Decider for PolicyDecider {
     fn decide(&self, tx: &Transaction<'_>, task: &TaskRow, event: &EventRow) -> rusqlite::Result<Vec<NewAction>> {
+        // The Task service reads an attempt itself: it is woken once and tells nobody anything.
+        if !matches!(event.kind.as_str(), "task_created" | "released") && crate::attempts::is_attempt(tx, &task.task_id)? {
+            return Ok(Vec::new());
+        }
         match event.kind.as_str() {
             // A new task, or a held one released: the assignee is told there is work. Whatever
             // else is decided for the same agent in the same transaction joins this wake.

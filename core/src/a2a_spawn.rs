@@ -304,6 +304,9 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
     let Some(parent) = runs.thread_agent(&request.parent_thread_id)? else {
         return unavailable("The calling thread is not registered with Core.");
     };
+    if exec(runs, |tx| crate::attempts::thread_in_attempt(tx, &request.parent_thread_id))? {
+        return Ok(Err(refusal("not-allowed", "A step of a plan does not delegate. Do it yourself, or report it blocked.")));
+    }
     let task_id = stable_id("task", &[&parent, &request.operation_id]);
     let answer = |child: &str| json!({ "taskId": task_id, "threadId": request.child_thread_id, "agentId": child });
     if exec(runs, |tx| Ok(manager::get_task(tx, &task_id, Some(0), false).is_ok()))? {
@@ -416,6 +419,7 @@ pub(crate) fn finish_spawned(
     tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str, dispatch_id: &str, run_status: &str,
 ) -> rusqlite::Result<bool> {
     let spawned: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM a2a_spawned WHERE task_id = ?1)", [task_id], |r| r.get(0))?;
+    let spawned = spawned || crate::attempts::is_attempt(tx, task_id)?;
     let waiting: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM task_waits WHERE task_id = ?1 AND status = 'active')", [task_id], |r| r.get(0),
     )?;

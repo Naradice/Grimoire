@@ -81,6 +81,10 @@ pub(crate) struct Tool {
     /// A tool that does not say is one that changes something.
     #[serde(default)]
     read_only: bool,
+    /// The report of an attempt: a narrow state update kept by the service, which an attempt that
+    /// may change nothing can still make.
+    #[serde(default)]
+    attempt_report: bool,
 }
 
 /// Why no usable answer came back.
@@ -186,6 +190,12 @@ fn calling_mode(state: &AppState, thread: &str) -> rusqlite::Result<Option<Strin
     })
 }
 
+/// Core's own finding, whatever the service marked: the caller's task is an attempt.
+fn calls_from_attempt(state: &AppState, thread: &str) -> rusqlite::Result<bool> {
+    let Some(task) = crate::task_waits::task_of_thread(&state.runs, thread)? else { return Ok(false) };
+    state.runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((crate::attempts::is_attempt(tx, &task)?, Vec::new())))
+}
+
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
 }
@@ -244,7 +254,9 @@ fn proxy(state: &AppState, thread: &str, name: &str, arguments: Value) -> rusqli
         return Ok(refusal(StatusCode::NOT_FOUND, "unknown_tool", "The Task service offers no such tool."));
     };
     // Unknown is refused as well: nothing is changed on a guess.
+    let reports = tool.attempt_report && calls_from_attempt(state, thread)?;
     if !tool.read_only
+        && !reports
         && calling_mode(state, thread)?.is_none_or(|mode| matches!(mode.as_str(), "plan" | "read_only"))
     {
         return Ok(refusal(
