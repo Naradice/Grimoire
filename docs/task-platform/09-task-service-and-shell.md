@@ -16,7 +16,7 @@ Added after the first design review. It replaces the earlier "module inside Core
 | Consistency | One transaction | Outbox, idempotency key, reconciliation | One transaction, which the split must then undo |
 | Operations | One process | Two to start, watch, back up and restore | One, then two |
 
-**Recommendation: B, from P1.** The earlier argument for A was that plan state and task creation commit together.
+**Recommendation: B, from P1a (approved in review).** The earlier argument for A was that plan state and task creation commit together.
 An outbox plus an idempotent create gives the same outcome (no lost start, no double start) with a delay, and Core
 already works this way between its own outbox and runs. C pays for B's boundary and then pays again to move data.
 The strongest point for B is that it can be updated without stopping agents.
@@ -59,12 +59,13 @@ sequenceDiagram
 
 | # | Change | Size | Phase |
 |---|---|---|---|
+| C2 | Agent-tool proxy: Core authenticates the thread key and forwards `work` tools to the service with thread, agent and current A2A task. The service supplies the tool list, so later tool changes need no Core update | Medium | P1a |
+| C3 | Scoped service credential. Core has a single token and no scopes today. First thread wakes only, later tasks and events | Medium | P1a, P2 |
+| C7 | Durable thread wake: idempotent by key, waits while the thread is busy, with status | Medium | P1a |
 | C1 | Idempotency key on `POST /a2a/tasks`; same key with a different body is refused | Small | P2 |
-| C2 | Agent-tool proxy: Core authenticates the thread key and forwards `work` tools to the service with thread, agent and current A2A task. The service supplies the tool list, so later tool changes need no Core update | Medium | P1 |
-| C3 | Scoped service credential: create with key, read and cancel its own tasks, read events. Core has a single token and no scopes today | Medium | P2 |
 | C4 | Structured result (verdict, issue kind, artifacts) on `report_task`, returned on read | Medium | P2 |
-| C5 | Execution settings (project, model) on task creation | Medium | P2/P3 |
-| — | Event feed | None: use `/events` and the re-read rule above | |
+| C5 | Execution settings (project, model) on task creation | Medium | P2, P3 |
+| — | Event feed | None: use `/events` and the re-read rule above | P2 |
 
 The service never receives an agent's thread key, so it cannot act as that agent.
 
@@ -105,7 +106,8 @@ flowchart LR
 | Sign-in | The inbox server's pairing and session. New scopes need a migration for existing sessions |
 | To the Task service | The proxy checks session, CSRF and Origin, strips client credentials, and adds a signed, short-lived assertion (principal, device, method, body hash). The service holds only the public key |
 | Notification | One inbox item per approval or human task, registered by the service |
-| Approving | On the plan screen, where the thing approved is visible. The item is answered elsewhere, so the inbox cannot approve it; the service records the approval and then closes the item |
+| Approving a plan | On the plan screen, where the thing approved is visible. The item is answered elsewhere, so the inbox cannot approve it; the service records the approval and then closes the item |
+| Approving a merge (P1a) | In the inbox item itself, bound to the head commit: there is no plan screen yet |
 | Dismissing an item | Is neither approval nor rejection; the request stays open in the Task screens |
 | Cost | If the inbox server is down the Plans UI is unreachable (the service keeps running). A UI change means releasing that server |
 
@@ -117,7 +119,7 @@ as front door (every existing client, sign-in origin and phone setup would have 
 | Feature | Fate | Why |
 |---|---|---|
 | `handoff_to`, `handoff_brief`, role `routing.on_complete` | **Abolish** after P5 | Process in roles; cannot send back |
-| Task chains | **Abolish** after P5, with refactoring: group and dependency code reads chain outcomes | Exist for routing |
+| Task chains | **Undecided**: assess after the Task service exists | Exist for routing, but group and dependency code reads their outcomes |
 | Task groups, `seal_group`, sync modes | **Keep for A2A only** (fan-out inside one step) | Owned by the requesting agent, one-shot |
 | Task dependencies (`after`) | **Keep for A2A only** | Same requester required; a failure cancels dependents for good |
 | `delegate_task(s)`, delegation limits | Keep for A2A only | Ad-hoc help inside a step |

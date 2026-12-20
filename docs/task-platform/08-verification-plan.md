@@ -23,6 +23,8 @@
 | Person's actions to see what is waiting | 1 screen |
 | Time for the owner to understand a phase plan | Recorded at each review |
 
+While developing, only the affected tests run; the full suites run once, before merging to production and building.
+
 All automated tests use synthetic providers. A paid run needs a separate approval with its cost stated.
 
 ## Coverage of the requested exit criteria

@@ -38,6 +38,7 @@ A `TASK` may exist without a plan (Agile). It then has whatever steps the PM gav
 |---|---|---|
 | `work` | an agent | deliverables and `done` or `blocked` |
 | `check` | a different agent session | verdict `pass` or `changes` (with an issue kind) or `blocked` |
+| `wait` | nobody: an adapter watches an external source ([12](12-external-waits.md)) | a declared outcome, or attention |
 | `human` | a person | done or cannot |
 | `approval` | a person | approve, reject, send back; recorded against a subject hash |
 
@@ -94,7 +95,7 @@ complete. Nothing else.
 
 ## Agent tools
 
-`propose_plan`, `propose_plan_change`, `create_task` (Agile), `get_task_context`, `submit_step_result`,
+`prepare_review_request`, `await_review`, `list_waits`, `cancel_wait` (P1a), `propose_plan`, `propose_plan_change`, `create_task` (Agile), `get_task_context`, `submit_step_result`,
 `request_human_task`, `add_task_reference`, `comment_task`.
 
 `get_task_context` returns the short state, the wake reason, references with their `why`, the last result and what

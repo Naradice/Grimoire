@@ -21,19 +21,20 @@ observed result is its verdict.
 
 ```json
 { "id": "review", "kind": "wait", "needs": ["impl"],
-  "source": "github.pull_request",
-  "subject": { "repo": "owner/name", "pr": "from:impl" },
-  "reviewers": [{ "account": "…", "marker": "Review Type:" }],
-  "bindTo": "head",
-  "request": { "via": "review_pipelines" },
+  "source": "github.review", "review": "code",
+  "subject": { "repo": "owner/name", "number": "from:impl" },
+  "reviewer": "configured reviewer account",
   "onOutcome": { "changes_requested": { "sendBack": "impl" }, "approved": "pass", "closed": "attention" },
   "maxRounds": 3, "remindAfter": "4h", "attentionAfter": "24h" }
 ```
 
+`review` is `code`, `plan` or `result`. The same fields are what `await_review` records dynamically
+([13](13-p1a-detailed-design.md), which also has the matching rules and supersedes the sketches below where they differ).
+
 | Style | Who registers it |
 |---|---|
 | Waterfall | Written in the approved plan |
-| Agile or standalone | The agent calls `await_event`, then ends its turn. On an outcome the same session is resumed, or the PM is woken, as registered |
+| Agile or standalone | The agent calls `await_review`, then ends its turn. On an outcome the same session is resumed, or the PM is woken, as registered |
 
 Registering, changing and removing: the plan changes through revisions; a dynamic wait is changed or cancelled by its
 owner agent, the PM or a person. Cancelling or finishing the Task removes its waits. Agents may only name repositories
@@ -83,8 +84,8 @@ Asking for a review goes through the bridge's own token.
 | Already satisfied when registered | Every check reads current state, so it completes at once, subject to the rules below |
 | Bound to a commit | An approval counts only if its `commit_id` equals the current head. A push after approval makes it stale and the wait continues. Merge only with the approved head |
 | Old reviews after a fix | A consumed review id is never used again; a new round needs a review of the new head |
-| Which reviewer | Configured account, plus a body marker where one account serves two parties. A marker is not authentication |
-| Comments instead of reviews | Accepted only in a fixed form that states the verdict and the reviewed commit. Anything else is `unrecognised` and goes to a person or the PM. No model reads it |
+| Which reviewer | Configured account, and a match to the request ([13 §13.4](13-p1a-detailed-design.md)): one account serves two parties |
+| Comments instead of reviews | A plan or result review, or a repeated request. Matched to its request and read with a fixed verdict table ([13 §13.4](13-p1a-detailed-design.md)); anything else goes to a person or the PM. No model reads it |
 | `COMMENTED`, `PENDING`, dismissed | Not a verdict |
 | Duplicates | Observation key: source, subject, event id, state. A step transition happens once |
 | Agent busy when it arrives | The outcome is stored first; the wake waits for the thread (needs the lost-wake fix, [11](11-p0-findings.md)) |
@@ -92,14 +93,14 @@ Asking for a review goes through the bridge's own token.
 | Waiting vs cannot check | Each wait shows last successful check and last error. `401`, `403`, `404` ask for attention at once; network errors after several tries |
 | Request went nowhere | Bridge job stuck, waiting for a person, or answered but not posted → attention, not silent waiting |
 | Deadline | Reminder, then attention. Time alone never fails the step |
-| A person's approval | A merge approval is given on the Task screens. A GitHub `APPROVED` from the owner's account is **not** treated as the person's approval |
+| A person's approval | A merge approval is given in an inbox approval item in P1a, on the Task screens later. A GitHub `APPROVED` from the owner's account is **not** treated as the person's approval |
 
 ## 12.7 The review loop
 
 ```mermaid
 stateDiagram-v2
   [*] --> requesting
-  requesting --> watching: asked, head recorded
+  requesting --> watching: post verified, head recorded
   watching --> fixing: changes requested
   fixing --> requesting: new commit
   watching --> stale: head moved
@@ -108,10 +109,11 @@ stateDiagram-v2
   watching --> passed: approved on head
   passed --> merge_approval: plan asks a person
   merge_approval --> wait_merge
-  wait_merge --> [*]: merged, checks green
+  wait_merge --> [*]: merged
 ```
 
-The review request is made by the service as part of the step, so an agent cannot forget it.
+The developer agent posts the request (as today, and the bridge picks it up); the wait starts only when the service
+has verified that post.
 
 ## 12.8 Screens
 
@@ -121,4 +123,4 @@ round, and a link. Actions: check now, stop watching, change the deadline.
 ## 12.9 Later sources
 
 CI (`check_suite` of the head commit), deployment, Study Manager experiment completion: each is another adapter that
-produces observations. None is built now.
+produces observations. **None is in P1a or otherwise scheduled**; the interface only leaves room for them.

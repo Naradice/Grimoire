@@ -5,7 +5,8 @@
 | A2A task | Reuse | One attempt. Own root, so the tree budget does not apply to planned work |
 | Task event store | Reuse the pattern | The service keeps its own `work_event` |
 | Scheduler, outbox, dispatch, recovery | Reuse through Core's API | Fix R1 and R2 first |
-| Dependency, group, chain | Keep for ad-hoc delegation, not used by plans | Review removal after Phase 5 |
+| Dependency, group | Keep for ad-hoc delegation, not used by plans | |
+| Task chain | **Undecided** | Not used by plans; assess its use and need after the Task service exists |
 | Role policy | Change | `routing` and `synchronization` ignored for planned work |
 | Root budget | Keep in Core | The service budgets per project, phase and Task |
 | Wake control | Reuse | Fix busy-thread retry |

@@ -48,13 +48,14 @@ end of a phase is needed only where the plan has an approval step.
 
 | # | Question | Proposed |
 |---|---|---|
-| 1 | Independent Task service | Yes, from P1 |
+| 1 | Independent Task service | Approved |
 | 2 | Code location | Packages in the inbox server's repository, own process |
 | 3 | Does a standalone Task (no project or phase) need plan approval? | No: the person's request authorises it |
 | 4 | In an Agile phase, may the PM add Tasks inside the approved goal and limits without re-approval? | Yes |
 | 5 | Folder isolation per parallel Developer | Decide in P0 |
-| 6 | Deliver the PR review wait before plan review (P1a) | Yes |
-| 7 | Give the AI reviewer its own GitHub account or app | Yes, later; until then a body marker |
+| 6 | Small change in review_pipelines (read token, job lookup) | Yes |
+
+Decided: P1a (waiting for reviews) comes first; a separate GitHub account for the AI reviewer is not required.
 
 ## Documents
 
@@ -72,3 +73,4 @@ end of a phase is needed only where the plan has an approval step.
 | 10 | [Approval and credentials](10-approval-and-credentials.md) |
 | 11 | [P0 findings](11-p0-findings.md), including the restart behaviour and the lost wake |
 | 12 | [Waiting for external events](12-external-waits.md) |
+| 13 | [P1a detailed design and exit criteria](13-p1a-detailed-design.md) |

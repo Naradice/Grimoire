@@ -9,6 +9,10 @@ From reading the code at `27038bfb`; nothing was run unless stated.
 | Role with a usage cap | `delegate_task` is refused when the role has `max_usage > 0`, because usage is not checked on that path | Defect to fix on its own; C1 to C5 must check usage |
 | Operator-created A2A tasks | Have no requesting agent. Whether any notice is sent on completion is to be confirmed in P2 | |
 
+## Remaining before P1a
+
+Listed in [13 §13.10](13-p1a-detailed-design.md).
+
 ## Core restart with a run in flight
 
 | Case | Today | Expected for this design |
