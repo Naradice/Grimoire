@@ -17,6 +17,7 @@ use crate::a2a::model::TaskState;
 use crate::a2a::{resolver, scheduler};
 use crate::events::DurableEvent;
 use crate::profiles::{ProfileError, ResolveRunInput};
+use rusqlite::OptionalExtension as _;
 use crate::provider::ProviderRunRequest;
 use crate::{AppState, a2a_inbox, a2a_spawn, inbox_tools, provider_http, thread_execution};
 use rusqlite::{OptionalExtension, Transaction};
@@ -299,6 +300,9 @@ fn recall_for(
     state: &AppState, thread: &str, agent: &str, task: &str,
 ) -> rusqlite::Result<Option<Result<thread_execution::Execution, &'static str>>> {
     if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = crate::a2a_choice::chosen(state, agent, task)? {
         return Ok(Some(found));
     }
     let (role, requester): (Option<String>, Option<String>) = state.runs.with_transaction(|tx| {
@@ -713,6 +717,7 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
             }
         }
         settle_answered(tx, &mut ctx, limits)?;
+        settle_background(tx, &mut ctx, limits)?;
         Ok::<_, rusqlite::Error>((settled, ctx.feed))
     })
 }
@@ -744,6 +749,28 @@ fn assignee_turn_ended(
     tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &manager::TaskRow, operation: &str, run_status: &str,
     limits: &RecoveryLimits,
 ) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM a2a_background WHERE task_id = ?1", [&task.task_id])?;
+    // A turn that left work running behind it is not the end of the task: the work may wake the
+    // thread again, and it is that turn which has the answer.
+    if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed && run_status == "completed" {
+        let thread: Option<String> = tx
+            .query_row(
+                "SELECT r.thread_id FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
+                  WHERE o.operation_id = ?1 AND o.action = 'start_run'",
+                [operation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(thread) = thread
+            && crate::sessions::has_running_tasks(tx, &thread)?
+        {
+            tx.execute(
+                "INSERT INTO a2a_background (task_id, operation_id) VALUES (?1, ?2)",
+                [task.task_id.as_str(), operation],
+            )?;
+            return Ok(());
+        }
+    }
     if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed
         && run_status == "completed"
         && (asked_in_turn(tx, operation)? || crate::a2a::human::has_open(tx, &task.task_id)?)
@@ -890,6 +917,33 @@ fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLim
     Ok(())
 }
 
+/// The background work a task waited for is over, and any turn it woke has ended: the last of
+/// those turns ends the assignee's turn on the task.
+fn settle_background(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLimits) -> rusqlite::Result<()> {
+    let ended: Vec<(String, String, String)> = tx
+        .prepare(
+            "SELECT b.task_id, b.operation_id,
+                    (SELECT r.status FROM runs r LEFT JOIN run_snapshots s ON s.run_id = r.id
+                      WHERE r.thread_id = d.thread_id AND r.rowid >= d.rowid
+                        AND (r.id = d.id OR s.spawn_source = 'background_task')
+                      ORDER BY r.rowid DESC LIMIT 1)
+               FROM a2a_background b
+               JOIN workflow_operations o ON o.operation_id = b.operation_id AND o.action = 'start_run'
+               JOIN runs d ON d.id = o.subject_id
+              WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.thread_id = d.thread_id AND r.status IN ('queued', 'running'))
+                AND NOT EXISTS (SELECT 1 FROM background_tasks t JOIN provider_sessions p ON p.id = t.session_id
+                                 WHERE p.thread_id = d.thread_id AND t.status = 'running')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (task_id, operation, status) in ended {
+        let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // Also where the task has ended by other means: the row goes.
+        assignee_turn_ended(tx, ctx, &task, &operation, &status, limits)?;
+    }
+    Ok(())
+}
+
 /// One pass of the worker.
 pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     let limits = RecoveryLimits::default();
@@ -919,7 +973,8 @@ fn has_work(state: &AppState) -> rusqlite::Result<bool> {
                  OR EXISTS (SELECT 1 FROM wake_dispatches WHERE status IN ('created', 'attempted', 'started') OR (status = 'completed' AND settled_ms IS NULL))
                  OR EXISTS (SELECT 1 FROM escalations WHERE status IN ('queued', 'delivering'))
                  OR EXISTS (SELECT 1 FROM task_waits WHERE status = 'active')
-                 OR EXISTS (SELECT 1 FROM a2a_resumed)",
+                 OR EXISTS (SELECT 1 FROM a2a_resumed)
+                 OR EXISTS (SELECT 1 FROM a2a_background)",
             [],
             |r| r.get(0),
         )?;

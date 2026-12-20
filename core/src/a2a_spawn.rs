@@ -43,6 +43,17 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             operation_id TEXT NOT NULL,
             PRIMARY KEY (run_id, task_id)
          );
+         CREATE TABLE IF NOT EXISTS a2a_choice (
+            task_id TEXT PRIMARY KEY NOT NULL,
+            provider TEXT NOT NULL,
+            model_id TEXT,
+            model TEXT,
+            reasoning TEXT
+         );
+         CREATE TABLE IF NOT EXISTS a2a_background (
+            task_id TEXT PRIMARY KEY NOT NULL,
+            operation_id TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS thread_said (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             run_id TEXT UNIQUE NOT NULL,
@@ -407,11 +418,17 @@ pub(crate) fn finish_spawned(
     if !spawned || waiting {
         return Ok(false);
     }
+    // The dispatched turn, or the last turn its background work woke after it.
     let said: Option<String> = tx
         .query_row(
             "SELECT CASE WHEN r.status = 'completed' THEN r.output_text ELSE r.error_message END
-               FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
-              WHERE o.operation_id = ?1 AND o.action = 'start_run'",
+               FROM workflow_operations o
+               JOIN runs d ON d.id = o.subject_id
+               JOIN runs r ON r.thread_id = d.thread_id AND r.rowid >= d.rowid
+               LEFT JOIN run_snapshots s ON s.run_id = r.id
+              WHERE o.operation_id = ?1 AND o.action = 'start_run'
+                AND (r.id = d.id OR s.spawn_source = 'background_task')
+              ORDER BY r.rowid DESC LIMIT 1",
             [dispatch_id],
             |r| r.get(0),
         )

@@ -120,6 +120,44 @@ export function describeChildModels(
   return sections.join('\n\n') || 'No provider is enabled.';
 }
 
+export interface DelegateModelChoices {
+  readonly providerId: ProviderId;
+  readonly models: readonly {
+    readonly id: string;
+    readonly alias?: string;
+    readonly reasoning: readonly string[];
+    readonly usual: boolean;
+  }[];
+}
+
+/**
+ * What a delegation from a thread of this project may name: what `resolveChildModel` would accept,
+ * as a list, for Core to check where the plugin is not asked.
+ */
+export function delegateModelChoices(plugin: GrimoirePlugin, projectId: string | null): DelegateModelChoices[] {
+  const settings = plugin.settings as unknown as Record<string, unknown>;
+  const fixed = fixedByProject(plugin, projectId);
+  return providerCatalog().enabledIds(settings)
+    .filter(providerId => !fixed.provider || fixed.provider === providerId)
+    .map(providerId => {
+      const { options, runsHere } = modelsOf(settings, providerId);
+      const usual = resolveBlankTabModel(plugin, providerId);
+      return {
+        providerId,
+        models: options
+          .filter(option => runsHere(option.value) && (!fixed.model || fixed.model === option.value))
+          .map(option => ({
+            id: option.value,
+            ...(option.resolvedModel ? { alias: option.resolvedModel } : {}),
+            reasoning: carriesReasoning(plugin, providerId)
+              ? reasoningLevels(providerId, option.value, snapshotFor(settings, providerId, option.value))
+              : [],
+            usual: option.value === usual,
+          })),
+      };
+    });
+}
+
 export function resolveChildModel(plugin: GrimoirePlugin, request: ChildModelRequest): ChildModelChoice {
   const settings = plugin.settings as unknown as Record<string, unknown>;
   const catalog = providerCatalog();

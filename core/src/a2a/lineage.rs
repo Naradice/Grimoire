@@ -53,6 +53,20 @@ fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Opt
     if task.is_none() && kept("a2a_resumed")? {
         task = tx.query_row("SELECT task_id FROM a2a_resumed WHERE run_id = ?1", [run], |r| r.get(0)).optional()?;
     }
+    // A turn that work left behind by the task's turn woke is still a turn of that task.
+    if task.is_none() && kept("a2a_background")? {
+        task = tx
+            .query_row(
+                "SELECT b.task_id FROM a2a_background b
+                   JOIN workflow_operations o ON o.operation_id = b.operation_id AND o.action = 'start_run'
+                   JOIN runs d ON d.id = o.subject_id
+                   JOIN runs r ON r.thread_id = d.thread_id AND r.id = ?1
+                   JOIN run_snapshots s ON s.run_id = r.id AND s.spawn_source = 'background_task'",
+                [run],
+                |r| r.get(0),
+            )
+            .optional()?;
+    }
     task.map(|id| manager::read_task(tx, &id)).transpose()
 }
 

@@ -1503,3 +1503,130 @@ fn an_older_plugin_is_said_in_the_answer_to_a_delegation() {
     let warned = give("two");
     assert!(warned["warning"].as_str().is_some_and(|text| text.contains("older than Core")), "{warned}");
 }
+
+/// `start_thread` on the provider that keeps its session and runs background tasks.
+fn started_in_a_session(fixture: &Fixture, core: &Core, text: &str) -> String {
+    world(core);
+    operator(core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'developer'", []));
+    let pm_thread = thread(core, "pm-a");
+    let answer = operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": "bg", "parentThreadId": pm_thread, "childThreadId": "chat-bg",
+        "childRoleId": "developer", "childName": "Developer", "text": text,
+        "execution": { "providerId": "session-synthetic", "permissionMode": "approval_required" }
+    }));
+    answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned()
+}
+
+fn said_of(core: &Core, task: &str) -> String {
+    operator(core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["status"]["message"].to_string()
+}
+
+#[test]
+fn a_task_that_leaves_work_behind_ends_with_the_turn_that_work_wakes() {
+    let fixture = Fixture::new("bg-wake");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][wake]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    // What the woken turn said, not the turn that left the work behind.
+    let said = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["status"]["message"]["parts"][0]["text"].clone();
+    assert!(said.as_str().is_some_and(|text| text.starts_with("pid=") && text.ends_with(" woken")), "{said}");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+}
+
+#[test]
+fn a_task_is_not_complete_while_its_background_work_runs() {
+    let fixture = Fixture::new("bg-run");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task]");
+    wait_for("the developer's turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg' AND status = 'completed'") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!((fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg'"), fixture.runs_of("pm-a")), (1, 0));
+}
+
+#[test]
+fn background_work_that_ends_without_a_word_completes_the_task_with_the_turns_answer() {
+    let fixture = Fixture::new("bg-quiet");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][quiet]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    assert!(said_of(&core, &task).contains("pid="), "{}", said_of(&core, &task));
+}
+
+#[test]
+fn a_delegated_developer_with_work_behind_its_turn_is_not_resumed_as_stalled() {
+    let fixture = Fixture::new("bg-delegate");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "approval_required" }));
+    operator(&core, "POST", "/agents", json!({ "id": "dev-s", "name": "dev-s", "projectId": "p1", "roleId": "developer", "profileId": "sess", "status": "active" }));
+    let key = fixture.key_of(&thread(&core, "pm-a"));
+    let (status, answer) = tool(&core, &key, "delegate", json!({ "operationId": "bg", "assigneeAgent": "dev-s", "text": "build [task]" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the turn to be settled", || fixture.count("SELECT COUNT(*) FROM a2a_background") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE stall_consecutive > 0"), 0);
+}
+
+/// Roles the plugin publishes name no profile, so each thread is run as `start_thread` asked.
+#[test]
+fn a_started_thread_runs_on_the_provider_model_and_reasoning_that_were_asked_for() {
+    let fixture = Fixture::new("cross");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    let parent = thread(&core, "pm-a");
+    let answer = operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": "other", "parentThreadId": parent, "childThreadId": "chat-other",
+        "childRoleId": "developer", "childName": "Developer", "text": "build it",
+        "execution": { "providerId": "app-server-synthetic", "permissionMode": "read_only", "model": "other-model", "reasoning": "high" }
+    }));
+    let task = answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned();
+    wait_for("the task to end", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    let ran: String = fixture.sql(|db| db.query_row("SELECT provider_id FROM run_snapshots WHERE thread_id = 'chat-other'", [], |r| r.get(0)));
+    assert_eq!(ran, "app-server-synthetic");
+}
+
+#[test]
+fn a_delegation_names_a_provider_model_and_reasoning_from_what_the_plugin_published() {
+    let fixture = Fixture::new("choose");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    let publish = |mode: &str| operator(&core, "PUT", "/a2a/roles/developer/choices", json!([{
+        "provider": "codex",
+        "execution": { "providerId": "app-server-synthetic", "permissionMode": mode },
+        "models": [{ "id": "big", "model": "big-model", "reasoning": ["low", "high"], "usual": true }]
+    }]));
+    publish("read_only");
+    let parent = thread(&core, "pm-a");
+    let key = fixture.key_of(&parent);
+    let delegate = |operation: &str, extra: Value| {
+        let mut body = json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "build it" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        tool(&core, &key, "delegate", body).1
+    };
+    for (operation, extra, said) in [
+        ("p", json!({ "provider": "claude" }), "codex"),
+        ("m", json!({ "provider": "codex", "model": "huge" }), "big"),
+        ("r", json!({ "provider": "codex", "reasoning": "max" }), "low, high"),
+    ] {
+        let answer = delegate(operation, extra);
+        assert_eq!(answer["refused"], "unavailable", "{answer}");
+        assert!(answer["message"].as_str().unwrap().contains(said), "{answer}");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+    // The mode is the one published for that provider, and is held to the same permission.
+    publish("full_access");
+    assert_eq!(delegate("f", json!({ "provider": "codex" }))["refused"], "not-allowed");
+    publish("read_only");
+
+    let answer = delegate("ok", json!({ "provider": "codex", "model": "big", "reasoning": "high" }));
+    assert!(answer["task"]["id"].is_string(), "{answer}");
+    wait_for("the developer's run", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND provider_id = 'app-server-synthetic'") >= 1);
+    let listed = operator(&core, "GET", "/a2a/notices", Value::Null)["taskThreads"].clone();
+    assert_eq!((&listed[0]["model"], &listed[0]["reasoning"]), (&json!("big"), &json!("high")), "{listed}");
+}

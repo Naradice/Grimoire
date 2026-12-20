@@ -18,6 +18,7 @@ function fakeClient(enabled: boolean, shadow = false) {
   const client = {
     getA2aSettings: jest.fn(async () => ({ enabled, shadow, allowFullAccess: false })),
     publishRoleExecution: jest.fn(async () => undefined),
+    publishRoleChoices: jest.fn(async () => undefined),
     spawnThread: jest.fn(async () => ({ taskId: 'task-1' })),
     reportPersonWrote: jest.fn(async () => undefined),
     createThread: jest.fn(async () => ({})),
@@ -92,6 +93,17 @@ describe('registerManagedThread', () => {
     }];
     expect(policy.document.execution).toEqual({ spawn_budget: 3, max_usage: 90 });
     expect(client.publishRoleExecution).toHaveBeenCalledWith(expect.stringMatching(/^role-/), delegateExecution);
+  });
+
+  it('publishes what a delegation may name with each role the note allows', async () => {
+    const client = fakeClient(true);
+    const delegateChoices = [{
+      provider: 'codex', execution: { providerId: 'codex', permissionMode: 'approval_required' as const }, models: [],
+    }];
+
+    await registerManagedThread(client, vault, { ...thread, conversationId: 'conv-5', delegateChoices });
+
+    expect(client.publishRoleChoices).toHaveBeenCalledWith(expect.stringMatching(/^role-/), delegateChoices);
   });
 
   it('tells the thread when Core refuses the registration, instead of leaving it without tools unsaid', async () => {

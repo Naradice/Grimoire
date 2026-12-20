@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Vault } from 'obsidian';
 
 import { stripRoleFrontmatter } from '@/core/context/threadRole';
-import type { CoreHttpClient, CoreLaunchSettings } from '@/core/next/CoreHttpClient';
+import type { CoreHttpClient, CoreLaunchSettings, CoreRoleChoice } from '@/core/next/CoreHttpClient';
 import { parseRoleCollaboration, parseThreadSpawnPolicy } from '@/core/threads/threadSpawn';
 
 import { isTaskConversation } from './coreTaskThreads';
@@ -11,7 +11,7 @@ import { isTaskConversation } from './coreTaskThreads';
 /** What registering a role thread needs of Core. */
 export type CoreManagedClient = Pick<CoreHttpClient,
   'getA2aSettings' | 'createThread' | 'createProject' | 'createRole' | 'createAgent' | 'updateAgent'
-  | 'publishRolePolicy' | 'publishRoleInstructions' | 'publishRoleExecution' | 'bindThreadAgent'
+  | 'publishRolePolicy' | 'publishRoleInstructions' | 'publishRoleExecution' | 'publishRoleChoices' | 'bindThreadAgent'
   | 'getThreadManaged' | 'spawnThread' | 'reportPersonWrote'>;
 
 export interface ManagedRoleThread {
@@ -21,6 +21,8 @@ export interface ManagedRoleThread {
   readonly rolePath: string;
   /** How a thread of a role this one delegates to is run while Obsidian is not there to say. */
   readonly delegateExecution?: CoreLaunchSettings;
+  /** What a delegation from this thread may name. */
+  readonly delegateChoices?: readonly CoreRoleChoice[];
 }
 
 const registered = new Set<string>();
@@ -50,6 +52,7 @@ async function ensure(make: () => Promise<unknown>): Promise<void> {
 
 const howToDelegate = (agents: readonly string[]): string =>
   `To hand work to another role, use delegate_task (or delegate_tasks for several at once) with assigneeAgent: ${agents.join(', ')}. `
+  + 'Name provider, model or reasoning, as list_thread_models lists them, to run the work on another one. '
   + 'You are woken when it needs you; do not wait or poll.';
 
 /**
@@ -133,6 +136,10 @@ async function publish(
       await ensure(() => client.createAgent({ id: agentId, name: nameOf(rule.role), projectId, roleId: childRoleId }));
       allowed.push({ role: childRoleId, max: rule.max });
       if (thread.delegateExecution) await client.publishRoleExecution(childRoleId, thread.delegateExecution);
+      // A Core without this refuses a delegation that names a provider, and runs the rest.
+      if (thread.delegateChoices) {
+        await client.publishRoleChoices?.(childRoleId, thread.delegateChoices).catch(() => undefined);
+      }
       names.push(`${agentId} (${nameOf(rule.role)})`);
       if (rule.role === handoffTo) handoffRole = childRoleId;
     }
