@@ -11,6 +11,7 @@ import type {
 } from './app/execution/core/CoreChatExecution';
 import { CORE_PROVIDER_IDS } from './app/execution/core/CoreChatExecution';
 import { CoreTaskTabs } from './app/execution/core/coreTaskThreads';
+import { RetiredCoreThreads } from './app/execution/core/retiredCoreThreads';
 import { patchSetMaxListenersForElectron } from './utils/electronCompat';
 patchSetMaxListenersForElectron();
 
@@ -819,6 +820,7 @@ export default class GrimoirePlugin extends Plugin {
 
   private async lookForCoreNotices(): Promise<void> {
     if (!this.readCoreConnection) return;
+    await this.retiredCoreThreads.flush();
     try {
       await this.checkCoreWordstationAccess();
       const client = new CoreHttpClient(await this.readCoreConnection());
@@ -2166,7 +2168,15 @@ export default class GrimoirePlugin extends Plugin {
 
     await this.orphanInboxItems(id);
     await this.deleteConversationControlRecords(id);
+    if (this.hasCore()) {
+      void this.retiredCoreThreads.retire(coreThreadId({ kind: 'conversation', ownerId: id }));
+    }
   }
+
+  private readonly retiredCoreThreads = new RetiredCoreThreads({
+    files: () => this.storage.getAdapter(),
+    tellCore: async threadId => (await this.connectCore()).retireThread(threadId, 'deleted'),
+  });
 
   /**
    * Resolves the wordstation adapter token from Obsidian SecretStorage (with

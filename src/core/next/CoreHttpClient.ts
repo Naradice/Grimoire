@@ -1020,6 +1020,11 @@ export class CoreHttpClient {
     await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/instructions`, { text });
   }
 
+  /** A deleted or archived thread: Core delivers no wake to it from now on. */
+  async retireThread(threadId: string, reason: 'deleted' | 'archived'): Promise<void> {
+    await this.requestJson('PUT', `/a2a/threads/${encodeURIComponent(threadId)}/retired`, { reason });
+  }
+
   async bindThreadAgent(threadId: string, agentId: string): Promise<void> {
     await this.requestJson('PUT', `/a2a/threads/${encodeURIComponent(threadId)}/agent`, { agentId });
   }
