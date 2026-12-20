@@ -1,7 +1,7 @@
 # Task-centred agent collaboration: design for review
 
 Status: **the proposal of documents 01 to 12, followed by the phase plans.** P1a is implemented and deployed; P1b is
-implemented and accepted, not deployed; P2 and later are not started. Each phase plan (13, 14) carries its own status.
+implemented and accepted, not deployed; P2a is designed for review, and P2a and later are not implemented. Each phase plan (13 to 15) carries its own status.
 The survey and proposal describe the code before any of this, investigated at `27038bfb`
 (`next`, not yet on the remote), 2026-12-20. Revised after the first design review.
 
@@ -77,3 +77,4 @@ Decided: P1a (waiting for reviews) comes first; a separate GitHub account for th
 | 12 | [Waiting for external events](12-external-waits.md) |
 | 13 | [P1a detailed design and exit criteria](13-p1a-detailed-design.md) |
 | 14 | [P1b detailed design: see and approve a plan](14-p1b-detailed-design.md) (implemented and accepted, not deployed) |
+| 15 | [P2a detailed design: run an approved phase](15-p2a-detailed-design.md) (proposed) |
