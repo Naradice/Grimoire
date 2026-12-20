@@ -43,6 +43,10 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             operation_id TEXT NOT NULL,
             PRIMARY KEY (run_id, task_id)
          );
+         CREATE TABLE IF NOT EXISTS a2a_follows (
+            task_id TEXT PRIMARY KEY NOT NULL,
+            first_task TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS a2a_choice (
             task_id TEXT PRIMARY KEY NOT NULL,
             provider TEXT NOT NULL,

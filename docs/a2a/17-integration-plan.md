@@ -155,5 +155,7 @@ Deployed to the everyday version, then changed from what real use showed:
 * A delegation may name `provider`, `model` and `reasoning`. The plugin publishes with each delegable role what can be
   named and how a thread on each provider is run (`PUT /a2a/roles/{id}/choices`); Core only picks among them, so an
   agent cannot choose the permission mode. Named nothing, the work runs where the delegating thread does, as before.
+* An ended task takes no message. `delegate_task` with `followsTaskId` makes a new task that references it, in its
+  context and in the thread that did it, run as that thread is, so the same session carries on.
 * The inbox receives only what an agent asks a person (`auth_required`, `input_required`). Every other escalation,
   including a role's `on_failed: person`, is listed in `GET /a2a/notices` as `alerts` and shown as a notice.

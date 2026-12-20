@@ -1664,3 +1664,36 @@ fn each_task_runs_with_the_model_reasoning_and_permission_of_its_own_choice() {
     // Named nothing: as before, the role's own settings.
     assert_eq!(said("model=- effort=- permission=read_only"), 1);
 }
+
+#[test]
+fn a_follow_up_to_an_ended_task_carries_on_in_the_same_thread_and_session() {
+    let fixture = Fixture::new("follow");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution",
+        json!({ "providerId": "app-server-synthetic", "permissionMode": "read_only" }));
+    let parent = thread(&core, "pm-a");
+    let key = fixture.key_of(&parent);
+    let delegate = |operation: &str, assignee: &str, extra: Value| {
+        let mut body = json!({ "operationId": operation, "assigneeAgent": assignee, "text": "write a number" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        tool(&core, &key, "delegate", body).1
+    };
+    let first = delegate("first", "dev-a", json!({}))["task"]["id"].as_str().unwrap().to_owned();
+    let said = || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'");
+    wait_for("the first run", || said() == 1);
+    let early = delegate("early", "dev-a", json!({ "followsTaskId": first }));
+    assert_eq!(early["refused"], "unavailable", "{early}");
+    tool(&core, &key, "cancel", json!({ "taskId": first }));
+    wait_for("the first task to end", || state_of(&core, &first) == "TASK_STATE_CANCELED");
+
+    assert_eq!(delegate("other", "qa-a", json!({ "followsTaskId": first }))["refused"], "unavailable");
+    let answer = delegate("more", "dev-a", json!({ "followsTaskId": first }));
+    let second = answer["task"]["id"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned();
+    assert_ne!(first, second);
+    wait_for("the follow-up run", || said() == 2);
+    assert_eq!(fixture.count("SELECT COUNT(DISTINCT thread_id) FROM runs WHERE agent_id = 'dev-a'"), 1);
+    // The provider session of the first run is the one continued.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND output_text LIKE 'resumed(%'"), 1);
+}

@@ -258,7 +258,8 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
         })
         .map_err(|e| e.to_string())?;
     if assigned {
-        let own = crate::a2a::ids::stable_id(TASK_THREAD, &[&request.task_id]);
+        let first = crate::a2a_follow::thread_task(&state.runs, &request.task_id).map_err(|e| e.to_string())?;
+        let own = crate::a2a::ids::stable_id(TASK_THREAD, &[&first]);
         return made(state, &own, project, &request.agent_id, &bound);
     }
     let talked_in: Option<String> = state
