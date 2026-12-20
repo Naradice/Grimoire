@@ -302,6 +302,9 @@ fn recall_for(
     if let Some(found) = state.launch_secrets.recall(&state.runs, thread)? {
         return Ok(Some(found));
     }
+    if let Some(found) = crate::a2a_choice::chosen(state, agent, task)? {
+        return Ok(Some(found));
+    }
     let (role, requester): (Option<String>, Option<String>) = state.runs.with_transaction(|tx| {
         let role: Option<Option<String>> =
             tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;

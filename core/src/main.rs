@@ -1,4 +1,5 @@
 mod a2a;
+mod a2a_choice;
 mod a2a_handoff;
 mod a2a_http;
 mod a2a_inbox;

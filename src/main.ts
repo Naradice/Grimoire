@@ -133,6 +133,7 @@ import {
 import { noticeNewInboxItem } from './features/chat/inbox/inboxNotice';
 import type { InboxProblem } from './features/chat/inbox/InboxPanel';
 import { InboxView, isInboxView } from './features/chat/InboxView';
+import { type DelegateModelChoices,delegateModelChoices } from './features/chat/roles/resolveChildModel';
 import { bindTabToConversation } from './features/chat/tabs/bindTabToConversation';
 import { isThreadsView, ThreadsView } from './features/chat/ThreadsView';
 import { registerVaultPathMenu } from './features/chat/vaultPathMenu';
@@ -870,6 +871,10 @@ export default class GrimoirePlugin extends Plugin {
     },
   });
 
+  delegateModelChoices(projectId: string | null): DelegateModelChoices[] {
+    return delegateModelChoices(this, projectId);
+  }
+
   /** The chat of a delegated task: the role it was given to, under the chat that asked. */
   private async createTaskConversation(conversationId: string, task: CoreTaskThread): Promise<boolean> {
     const providerId = (Object.keys(CORE_PROVIDER_IDS) as (keyof typeof CORE_PROVIDER_IDS)[])
@@ -880,6 +885,8 @@ export default class GrimoirePlugin extends Plugin {
       id: conversationId,
       providerId,
       projectId: parent ? this.getConversationSync(parent.id)?.projectId ?? null : null,
+      ...(task.model ? { model: task.model } : {}),
+      ...(task.reasoning ? { reasoning: task.reasoning } : {}),
     });
     const brief = task.brief?.split('\n')[0].trim();
     await this.updateConversation(conversation.id, {

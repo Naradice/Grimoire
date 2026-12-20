@@ -35,6 +35,7 @@ import {
   type CoreLaunchSettings,
   type CoreMcpServer,
   type CorePermissionMode,
+  type CoreRoleChoice,
   type CoreRunEvent,
 } from '@/core/next/CoreHttpClient';
 import { getAutoCompactTokens } from '@/core/providers/autoCompact';
@@ -606,7 +607,9 @@ export class CoreChatExecution {
       if (turn.byPerson) await client.reportPersonWrote?.(threadId);
       if (!rolePath) return null;
       const project = await coreRunProject(plugin, this.options.providerId, projectId);
+      const delegateChoices = await this.delegateChoices(projectId ?? null);
       return await registerManagedThread(client as CoreManagedClient, plugin.app.vault, {
+        delegateChoices,
         threadId,
         conversationId,
         projectId,
@@ -621,6 +624,32 @@ export class CoreChatExecution {
       plugin.recordDebugLog({ error, event: 'a2a.registerFailed', level: 'warn', scope: 'core' });
       return null;
     }
+  }
+
+  /** The providers Core runs, each with how a thread on it is run and the models it may be given. */
+  private async delegateChoices(projectId: string | null): Promise<CoreRoleChoice[]> {
+    const { plugin } = this.options;
+    const choices: CoreRoleChoice[] = [];
+    for (const { providerId, models } of plugin.delegateModelChoices?.(projectId ?? null) ?? []) {
+      if (!(providerId in CORE_PROVIDER_IDS) || !plugin.getApplicationRuntimeOrNull?.()?.runsOnCore(providerId)) continue;
+      const id = providerId as CoreRoutedProviderId;
+      const project = await coreRunProject(plugin, id, projectId ?? undefined);
+      const autoCompactTokens = getAutoCompactTokens(plugin.settings, id);
+      choices.push({
+        provider: id,
+        execution: {
+          providerId: CORE_PROVIDER_IDS[id],
+          permissionMode: corePermissionMode(plugin, id),
+          ...(autoCompactTokens ? { autoCompactTokens } : {}),
+          ...(project ? { project } : {}),
+        },
+        models: models.flatMap(one => {
+          const model = coreModel(plugin, id, one.id);
+          return model ? [{ ...one, model, reasoning: [...one.reasoning] }] : [];
+        }),
+      });
+    }
+    return choices;
   }
 
   /**

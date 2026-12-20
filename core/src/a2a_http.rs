@@ -5,6 +5,7 @@
 //!
 //! Requests carry no relationships: identity, ancestry, ownership and mechanism are Core's to say.
 
+use crate::a2a_choice::{self, Asked};
 use crate::a2a::authz::{self, Caller};
 use crate::a2a::groups;
 use crate::a2a::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
@@ -47,6 +48,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/shadow", get(shadow_report).post(shadow_event))
         .route("/a2a/threads/{id}/person", post(person_wrote))
         .route("/a2a/roles/{id}/execution", put(role_execution))
+        .route("/a2a/roles/{id}/choices", put(role_choices))
         .route("/a2a/notices", get(all_notices))
         .route("/a2a/threads/{id}/notices", get(thread_notices))
         .route("/a2a/notices/{id}/delivered", post(notice_delivered))
@@ -359,6 +361,9 @@ struct Delegate {
     /// Tasks of this caller that have to complete first.
     #[serde(default)]
     depends_on: Vec<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    reasoning: Option<String>,
 }
 
 /// Several tasks made at once, as one group that is sealed when they are.
@@ -381,6 +386,9 @@ struct OneOfMany {
     /// Places, counted from zero, of earlier tasks in this list that have to complete first.
     #[serde(default)]
     after: Vec<usize>,
+    provider: Option<String>,
+    model: Option<String>,
+    reasoning: Option<String>,
 }
 
 struct Wanted {
@@ -389,6 +397,7 @@ struct Wanted {
     message: Message,
     parent: Option<String>,
     depends_on: Vec<String>,
+    asked: Asked,
 }
 
 struct Grouped {
@@ -406,14 +415,18 @@ fn grouped(name: Option<String>, sync: Option<String>, fail_fast: bool) -> Resul
     }
 }
 
+fn role_of(state: &AppState, agent: &str) -> Result<Option<String>, A2aError> {
+    Ok(state.runs.with_transaction(|tx| {
+        let found: Option<Option<String>> =
+            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent], |r| r.get(0)).optional()?;
+        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
+    })?)
+}
+
 /// Whether a task given to `assignee` would run without approvals: with its role's settings, else
 /// with those of the thread asking.
 fn runs_without_approvals(state: &AppState, assignee: &str, thread: &str) -> Result<bool, A2aError> {
-    let role: Option<String> = state.runs.with_transaction(|tx| {
-        let found: Option<Option<String>> =
-            tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [assignee], |r| r.get(0)).optional()?;
-        Ok::<_, rusqlite::Error>((found.flatten(), Vec::<DurableEvent>::new()))
-    })?;
+    let role = role_of(state, assignee)?;
     let mut kept = match role {
         Some(role) => state.launch_secrets.recall(&state.runs, &a2a_spawn::role_execution_key(&role))?,
         None => None,
@@ -434,13 +447,34 @@ fn delegate(
     if !settings.enabled {
         return Err(A2aError::Invalid("managed_tasks_are_off"));
     }
-    if !settings.allow_full_access {
-        for one in &wanted {
-            if runs_without_approvals(state, &one.assignee, thread)? {
+    // Everything a delegation names is settled before anything is made.
+    let mut picked = std::collections::HashMap::new();
+    for one in &wanted {
+        let chosen = if one.asked.any() {
+            match a2a_choice::pick(state, role_of(state, &one.assignee)?.as_deref(), &one.asked)? {
+                Ok(chosen) => Some(chosen),
+                Err(message) => {
+                    let refused = a2a_spawn::Refusal { code: "unavailable", message };
+                    a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+                    return Ok(Err(refused));
+                }
+            }
+        } else {
+            None
+        };
+        if !settings.allow_full_access {
+            let unasked = match &chosen {
+                Some(chosen) => chosen.permission_mode == "full_access",
+                None => runs_without_approvals(state, &one.assignee, thread)?,
+            };
+            if unasked {
                 let refused = a2a_spawn::full_access_refusal();
                 a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
                 return Ok(Err(refused));
             }
+        }
+        if let Some(chosen) = chosen {
+            picked.insert(one.task_id.clone(), chosen);
         }
     }
     let mut limited = None;
@@ -490,6 +524,9 @@ fn delegate(
             new.task_id = Some(one.task_id.clone());
             new.message = Some(one.message);
             manager::create_task(tx, &mut ctx, new)?;
+            if let Some(chosen) = picked.get(&one.task_id) {
+                a2a_choice::keep(tx, &one.task_id, chosen)?;
+            }
             a2a_spawn::count_start(tx, agent)?;
             tasks.push(manager::get_task(tx, &one.task_id, Some(0), false)?);
         }
@@ -531,6 +568,7 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
             message: instruction(state, req.operation_id, req.text)?,
             parent: req.parent_task_id,
             depends_on: req.depends_on,
+            asked: Asked { provider: req.provider, model: req.model, reasoning: req.reasoning },
         };
         let group = grouped(req.group_id, req.sync, req.fail_fast)?;
         Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false)? {
@@ -565,6 +603,7 @@ async fn tool_delegate_many(State(state): State<Arc<AppState>>, headers: HeaderM
                 message: instruction(state, operation, one.text)?,
                 parent: None,
                 depends_on,
+                asked: Asked { provider: one.provider, model: one.model, reasoning: one.reasoning },
             });
         }
         let group = grouped(Some(req.group_id), req.sync, req.fail_fast)?;
@@ -885,6 +924,21 @@ async fn role_execution(
     .await
 }
 
+/// What a delegation to this role may name.
+async fn role_choices(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(published): Json<Vec<a2a_choice::Published>>,
+) -> Result<Json<Value>, Response> {
+    blocking(move || {
+        if !a2a_choice::publish(&state, &id, published)? {
+            return Err(A2aError::Invalid("execution"));
+        }
+        Ok(Json(json!({ "roleId": id })))
+    })
+    .await
+}
+
 async fn all_notices(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
     blocking(move || Ok(Json(json!({
         "threadIds": a2a_handoff::threads_with_notices(&state.runs, inbox_tools::now())?,
@@ -923,13 +977,15 @@ fn task_threads(state: &AppState, now: i64) -> Result<Vec<Value>, A2aError> {
                         (SELECT json_extract(e.payload_json, '$.message.parts[0].text') FROM task_events e
                           WHERE e.task_id = k.task_id AND e.kind IN ('task_created', 'message')
                             AND json_extract(e.payload_json, '$.message') IS NOT NULL
-                          ORDER BY e.rowid LIMIT 1)
+                          ORDER BY e.rowid LIMIT 1),
+                        c.model_id, c.reasoning
                    FROM runs r JOIN run_snapshots s ON s.run_id = r.id JOIN threads t ON t.id = r.thread_id
                    JOIN agents a ON a.id = t.agent_id LEFT JOIN roles o ON o.id = a.role_id
                    JOIN wake_dispatches d ON d.dispatch_id = (
                         SELECT w.operation_id FROM workflow_operations w
                          WHERE w.subject_id = r.id AND w.action = 'start_run')
                    JOIN tasks k ON k.task_id = d.task_id
+                   LEFT JOIN a2a_choice c ON c.task_id = k.task_id
                   WHERE r.thread_id LIKE ?1
                     AND r.rowid = (SELECT MAX(rowid) FROM runs WHERE thread_id = r.thread_id)
                     AND (r.status IN ('queued', 'running') OR s.created_at_ms >= ?2)",
@@ -946,6 +1002,8 @@ fn task_threads(state: &AppState, now: i64) -> Result<Vec<Value>, A2aError> {
                         "parentThreadId": row.get::<_, Option<String>>(5)?,
                         "brief": row.get::<_, Option<String>>(6)?
                             .map(|text| text.chars().take(80).collect::<String>()),
+                        "model": row.get::<_, Option<String>>(7)?,
+                        "reasoning": row.get::<_, Option<String>>(8)?,
                     }))
                 },
             )?

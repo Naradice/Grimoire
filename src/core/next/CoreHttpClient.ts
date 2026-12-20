@@ -804,7 +804,17 @@ function createNodeLoopbackFetch(): typeof fetch {
 }
 
 /** A thread Core made for one delegated task, and the run a chat of it would show. */
+/** A provider a delegation may name: how a thread on it is run, and the models it may ask for. */
+export interface CoreRoleChoice {
+  provider: string;
+  execution: CoreLaunchSettings;
+  models: { id: string; model: string; alias?: string; reasoning: string[]; usual: boolean }[];
+}
+
 export interface CoreTaskThread {
+  /** What the delegation named, where it named anything. */
+  model?: string | null;
+  reasoning?: string | null;
   threadId: string;
   runId: string;
   /** Core's id of the provider. */
@@ -965,6 +975,10 @@ export class CoreHttpClient {
   /** A person wrote to the thread: what it started so far no longer counts against its budget. */
   async reportPersonWrote(threadId: string): Promise<void> {
     await this.requestJson('POST', `/a2a/threads/${encodeURIComponent(threadId)}/person`, {});
+  }
+
+  async publishRoleChoices(roleId: string, choices: readonly CoreRoleChoice[]): Promise<void> {
+    await this.requestJson('PUT', `/a2a/roles/${encodeURIComponent(roleId)}/choices`, choices);
   }
 
   async publishRoleExecution(roleId: string, execution: CoreLaunchSettings): Promise<void> {

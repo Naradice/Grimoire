@@ -100,7 +100,7 @@ function playbook(frame) {
 
 async function turn(frame) {
   log({ event: 'turn', turnId: frame.turnId, threadId: frame.threadId, resume: frame.resumeSessionId ?? null,
-    model: frame.model ?? null, permissionMode: frame.permissionMode, servers: Object.keys(frame.mcpServers ?? {}), prompt: frame.prompt });
+    model: frame.model ?? null, reasoning: frame.reasoning ?? null, permissionMode: frame.permissionMode, servers: Object.keys(frame.mcpServers ?? {}), prompt: frame.prompt });
   send({ type: 'session_bound', sessionId: frame.resumeSessionId ?? session });
   const say = text => send({ type: 'delta', text });
   const hands = await tools(frame);

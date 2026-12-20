@@ -24,6 +24,13 @@ const GROUP = {
   failFast: { type: 'boolean', description: 'Cancel the rest of the group when one fails.' },
 };
 
+/** Where the work runs, as `start_thread` takes it. Left out, it runs where the delegating thread does. */
+const RUNS_ON = {
+  provider: { type: 'string', description: 'A provider, as list_thread_models names it. Leave out to use this thread\'s.' },
+  model: { type: 'string', description: 'One of that provider\'s models, as list_thread_models lists them.' },
+  reasoning: { type: 'string', description: 'One of that model\'s reasoning levels.' },
+};
+
 export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'delegate_task',
@@ -36,6 +43,7 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         assigneeAgent: ASSIGNEE,
         text: TEXT,
         parentTaskId: { type: 'string', description: 'The task you are working on, if this is part of it.' },
+        ...RUNS_ON,
         ...GROUP,
         dependsOn: {
           type: 'array',
@@ -63,6 +71,7 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
             properties: {
               assigneeAgent: ASSIGNEE,
               text: TEXT,
+              ...RUNS_ON,
               after: {
                 type: 'array',
                 items: { type: 'integer', minimum: 0 },

@@ -152,5 +152,8 @@ Deployed to the everyday version, then changed from what real use showed:
 * A turn that ends with background work or a scheduled wake-up still live does not end the task. It ends with the last
   turn that work woke, or with the dispatched turn where nothing woke. Work that never ends (a server left running in a
   background shell) keeps the task open until the session is closed or the work is stopped.
+* A delegation may name `provider`, `model` and `reasoning`. The plugin publishes with each delegable role what can be
+  named and how a thread on each provider is run (`PUT /a2a/roles/{id}/choices`); Core only picks among them, so an
+  agent cannot choose the permission mode. Named nothing, the work runs where the delegating thread does, as before.
 * The inbox receives only what an agent asks a person (`auth_required`, `input_required`). Every other escalation,
   including a role's `on_failed: person`, is listed in `GET /a2a/notices` as `alerts` and shown as a notice.

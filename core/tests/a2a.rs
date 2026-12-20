@@ -1589,3 +1589,44 @@ fn a_started_thread_runs_on_the_provider_model_and_reasoning_that_were_asked_for
     let ran: String = fixture.sql(|db| db.query_row("SELECT provider_id FROM run_snapshots WHERE thread_id = 'chat-other'", [], |r| r.get(0)));
     assert_eq!(ran, "app-server-synthetic");
 }
+
+#[test]
+fn a_delegation_names_a_provider_model_and_reasoning_from_what_the_plugin_published() {
+    let fixture = Fixture::new("choose");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL", []));
+    let publish = |mode: &str| operator(&core, "PUT", "/a2a/roles/developer/choices", json!([{
+        "provider": "codex",
+        "execution": { "providerId": "app-server-synthetic", "permissionMode": mode },
+        "models": [{ "id": "big", "model": "big-model", "reasoning": ["low", "high"], "usual": true }]
+    }]));
+    publish("read_only");
+    let parent = thread(&core, "pm-a");
+    let key = fixture.key_of(&parent);
+    let delegate = |operation: &str, extra: Value| {
+        let mut body = json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "build it" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        tool(&core, &key, "delegate", body).1
+    };
+    for (operation, extra, said) in [
+        ("p", json!({ "provider": "claude" }), "codex"),
+        ("m", json!({ "provider": "codex", "model": "huge" }), "big"),
+        ("r", json!({ "provider": "codex", "reasoning": "max" }), "low, high"),
+    ] {
+        let answer = delegate(operation, extra);
+        assert_eq!(answer["refused"], "unavailable", "{answer}");
+        assert!(answer["message"].as_str().unwrap().contains(said), "{answer}");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+    // The mode is the one published for that provider, and is held to the same permission.
+    publish("full_access");
+    assert_eq!(delegate("f", json!({ "provider": "codex" }))["refused"], "not-allowed");
+    publish("read_only");
+
+    let answer = delegate("ok", json!({ "provider": "codex", "model": "big", "reasoning": "high" }));
+    assert!(answer["task"]["id"].is_string(), "{answer}");
+    wait_for("the developer's run", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND provider_id = 'app-server-synthetic'") >= 1);
+    let listed = operator(&core, "GET", "/a2a/notices", Value::Null)["taskThreads"].clone();
+    assert_eq!((&listed[0]["model"], &listed[0]["reasoning"]), (&json!("big"), &json!("high")), "{listed}");
+}
