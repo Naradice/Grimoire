@@ -16,7 +16,7 @@
 | `delegate_task(s)`, `report_task`, `message_task`, `cancel_task` | Keep | For ad-hoc help inside a step |
 | `get_task`, `list_tasks` | Keep | Management reads are new tools |
 | Threads | Keep | A thread is a place to talk and run; it gets a Task label |
-| Agent tools that operate threads (`start_thread`, `send_to_thread`, `close_thread`) | Retire later | Once the Task service starts work (P2 or later). Not in P1b; they keep working until a replacement exists. The exact list, replacement and timing are decided in that phase's plan |
+| Agent tools that operate threads (`start_thread`, `send_to_thread`, `close_thread`) | Retire later | Once the Task service starts work (P2 or later). Not in P1b; they keep working until then. `delegate_task` and its companions have no counterpart for `close_thread` (and may lack others): that phase's plan compares the two sets first and decides what stays and what has to be moved over |
 
 ## Compatibility
 
