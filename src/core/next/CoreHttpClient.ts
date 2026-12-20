@@ -1030,7 +1030,7 @@ export class CoreHttpClient {
   }
 
   /** `endedSince` also counts a task that ended since then: Core has told its requester. */
-  async getThreadManaged(threadId: string, endedSince?: number): Promise<{ managed: boolean }> {
+  async getThreadManaged(threadId: string, endedSince?: number): Promise<{ managed: boolean; waiting?: boolean }> {
     const query = endedSince === undefined ? '' : `?endedSince=${endedSince}`;
     return this.requestJson('GET', `/a2a/threads/${encodeURIComponent(threadId)}/managed${query}`);
   }

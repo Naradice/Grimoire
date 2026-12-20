@@ -737,6 +737,18 @@ export default class GrimoirePlugin extends Plugin {
     }
   }
 
+  /** Whether this conversation's thread ended its turn only to wait: held for a result, or about to be woken. */
+  async isCoreThreadWaiting(conversationId: string): Promise<boolean> {
+    if (!this.readCoreConnection) return false;
+    try {
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const threadId = coreThreadId({ kind: 'conversation', ownerId: conversationId });
+      return (await client.getThreadManaged(threadId)).waiting === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Turns Core's managed tasks on or off, after saying what turning them on trusts an agent with. */
   private async setCoreManagedTasks(enabled: boolean): Promise<void> {
     if (!this.readCoreConnection) return;

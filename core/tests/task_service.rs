@@ -580,6 +580,11 @@ fn releasing_what_core_never_stored_succeeds_and_keeps_the_wakes() {
 fn a_task_stays_held_while_any_of_its_holds_remains() {
     let (fixture, core) = started("two-holds");
     let (task, _, dev_thread) = developing(&fixture, &core);
+    let waiting = || http(core.address, "GET", &format!("/a2a/threads/{dev_thread}/managed"), TOKEN, None).1["waiting"].clone();
+    assert_eq!(waiting(), false);
+    hold(&core, &dev_thread, "w0");
+    assert_eq!(waiting(), true);
+    assert_eq!(release(&core, &dev_thread, "w0", json!({ "action": "resume" })).0, 200);
     for (action, older, newer) in [("resume", "w1", "w2"), ("complete", "w3", "w4")] {
         hold(&core, &dev_thread, older);
         hold(&core, &dev_thread, newer);

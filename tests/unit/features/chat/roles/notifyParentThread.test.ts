@@ -105,6 +105,22 @@ describe('telling a parent its children finished', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('says nothing while the child only waits, and reports the turn that ends its work', async () => {
+    const { plugin, sendMessage, child } = setup();
+    let waiting = true;
+    const isCoreThreadWaiting = async () => waiting;
+    const worker = { ...child('Developer'), conversationId: 'conv-waiting-1' };
+
+    notifyParentOfFinishedChild({ ...plugin, isCoreThreadWaiting } as never, worker as never);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    waiting = false;
+    notifyParentOfFinishedChild({ ...plugin, isCoreThreadWaiting } as never, worker as never);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('says a child failed and why, not that it finished', () => {
     const { plugin, sendMessage, child } = setup();
     const failed = { ...child('T-001 QA'), state: { turnFailure: 'Usage limit.\nTry again later.', messages: [] } };

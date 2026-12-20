@@ -280,7 +280,8 @@ async fn publish_policy(
 /// Whether a thread serves a managed task that has not ended: a surface that announces children
 /// itself must not announce these (one notification path, not two).
 /// `?endedSince=<ms>` names when the turn being judged was asked: a task that ended after that ended in it,
-/// and Core has told the requester.
+/// and Core has told the requester. `waiting`: the thread is held for a wait, or a wake for it has not
+/// started, so the turn that ended is not the end of its work.
 async fn managed(
     State(state): State<Arc<AppState>>,
     Path(thread): Path<String>,
@@ -304,7 +305,13 @@ async fn managed(
                 )?
                 .query_map(rusqlite::params![thread, ended_since], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            Ok::<_, A2aError>((Json(json!({ "managed": !ids.is_empty(), "taskIds": ids })), Vec::new()))
+            let waiting: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM a2a_holds WHERE thread_id = ?1 AND released_ms IS NULL)
+                     OR EXISTS (SELECT 1 FROM thread_wakes WHERE thread_id = ?1 AND state IN ('registered', 'starting'))",
+                [&thread],
+                |r| r.get(0),
+            )?;
+            Ok::<_, A2aError>((Json(json!({ "managed": !ids.is_empty(), "taskIds": ids, "waiting": waiting })), Vec::new()))
         })
     })
     .await

@@ -308,14 +308,24 @@ export function notifyParentOfFinishedChild(plugin: GrimoirePlugin, child: TabDa
   // The turn that just ended was Core's run of a Core task: Core tells the requester.
   const asked = [...(child.state?.messages ?? [])].reverse().find(message => message.role === 'user');
   if (asked && child.coreOwnedTurns?.has(asked.id)) return;
-  // A thread that serves a Core task is Core's to report: it wakes the requester itself.
-  if (childId && isRegisteredManagedThread(childId) && plugin.isCoreTaskThread) {
-    void plugin.isCoreTaskThread(childId, asked?.timestamp).then(managed => {
-      if (!managed) gatherFinished(plugin, child, parentConversationId, title);
+  const report = () => {
+    // A thread that serves a Core task is Core's to report: it wakes the requester itself.
+    if (childId && isRegisteredManagedThread(childId) && plugin.isCoreTaskThread) {
+      void plugin.isCoreTaskThread(childId, asked?.timestamp).then(managed => {
+        if (!managed) gatherFinished(plugin, child, parentConversationId, title);
+      });
+      return;
+    }
+    gatherFinished(plugin, child, parentConversationId, title);
+  };
+  // A turn that ended only to wait is not the end of the work: the turn it is woken for reports.
+  if (childId && plugin.isCoreThreadWaiting) {
+    void plugin.isCoreThreadWaiting(childId).then(waiting => {
+      if (!waiting) report();
     });
     return;
   }
-  gatherFinished(plugin, child, parentConversationId, title);
+  report();
 }
 
 function gatherFinished(
