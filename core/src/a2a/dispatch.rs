@@ -316,16 +316,32 @@ pub(crate) fn record_start(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRo
     })
 }
 
+/// Marks a start refused because the thread is in a turn. A turn has no expected length, so such a
+/// refusal is waited out and is not one of the dispatch's attempts.
+pub(crate) const BUSY: &str = "busy: ";
+const BUSY_RETRY_MS: i64 = 5_000;
+
 /// Only a dispatch the runtime said it never started comes back to `created`.
 fn retry_or_fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str) -> rusqlite::Result<bool> {
     let blocked = reason.starts_with("blocked: ");
-    if !blocked && dispatch.attempts >= dispatch.max_attempts {
+    let busy = reason.starts_with(BUSY);
+    if !blocked && !busy && dispatch.attempts >= dispatch.max_attempts {
         return fail(tx, now, dispatch, reason, "dispatch_exhausted");
     }
+    let delay = if blocked {
+        30_000
+    } else if busy {
+        BUSY_RETRY_MS
+    } else {
+        // Waits for a busy thread raised both counts, and do not lengthen the backoff.
+        backoff(dispatch.attempts.min(5 - (dispatch.max_attempts - dispatch.attempts)).max(1))
+    };
+    // `attempts` also names the attempt, so it never goes back: a wait raises the limit instead.
     Ok(tx.execute(
-        "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = ?4, last_error = ?5
+        "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = ?4, last_error = ?5,
+                max_attempts = max_attempts + ?6
           WHERE dispatch_id = ?1 AND status = ?2 AND attempts = ?3",
-        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now + if blocked { 30_000 } else { backoff(dispatch.attempts) }, reason],
+        params![dispatch.dispatch_id, dispatch.status, dispatch.attempts, now + delay, reason, i64::from(busy)],
     )? > 0)
 }
 

@@ -1697,3 +1697,43 @@ fn a_follow_up_to_an_ended_task_carries_on_in_the_same_thread_and_session() {
     // The provider session of the first run is the one continued.
     assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND output_text LIKE 'resumed(%'"), 1);
 }
+
+/// A parent is often still in its own turn when its child finishes. However long that turn takes,
+/// the completion notice waits for the thread; it is not an attempt that failed.
+#[test]
+fn a_wake_to_a_busy_thread_outlasts_any_number_of_attempts_and_arrives_when_the_thread_is_free() {
+    let fixture = Fixture::new("busy");
+    let core = fixture.start();
+    world(&core);
+    let (task, pm_thread, _) = delegated(&fixture, &core, "op-1", &format!("build {} [slow-cancel]", "carefully ".repeat(20)));
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let dev_key = fixture.key_of(&fixture.serving("dev-a"));
+    let (status, held) = turn(&core, &pm_thread, "u1", "[slow-cancel] the person is talking to me", json!({}));
+    assert_eq!(status, 201, "{held}");
+    let held = held["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(tool(&core, &dev_key, "report", json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "built" })).0, 200);
+
+    // More attempts than a failing start is given, without waiting out the pauses between them.
+    let notice = || {
+        fixture.sql(|db| {
+            db.query_row(
+                "SELECT status, attempts, last_error FROM wake_dispatches WHERE agent_id = 'pm-a'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
+            )
+        })
+    };
+    wait_for("the notice to be queued", || fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE agent_id = 'pm-a'") == 1);
+    wait_for("the notice to be tried seven times", || {
+        fixture.sql(|db| db.execute("UPDATE wake_dispatches SET next_attempt_at_ms = 0 WHERE agent_id = 'pm-a' AND status = 'created'", []));
+        let (status, attempts, error) = notice();
+        assert_ne!(status, "failed", "given up after {attempts} attempts: {error:?}");
+        attempts >= 7
+    });
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM escalations WHERE reason = 'dispatch_exhausted'"), 0);
+
+    operator(&core, "POST", &format!("/runs/{held}/cancel"), json!({}));
+    wait_for("the notice, once the thread is free", || {
+        fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm_thread}' AND status = 'completed'")) == 1
+    });
+}
