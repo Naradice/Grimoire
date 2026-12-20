@@ -640,7 +640,7 @@ pub(crate) fn min_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-fn permission_rank(mode: PermissionMode) -> u8 {
+pub(crate) fn permission_rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::Plan | PermissionMode::ReadOnly => 0,
         PermissionMode::ApprovalRequired => 1,

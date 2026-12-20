@@ -222,6 +222,7 @@ pub(crate) fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/a2a/threads/{id}/wakes/{key}", get(read_wake))
         .route("/a2a/threads/{id}/wakes/{key}/invalidate", post(invalidate_wake))
         .route("/a2a/threads/{id}/notify-targets", get(notify_targets))
+        .merge(crate::attempts::routes())
         .route_layer(middleware::from_fn_with_state(state, authenticate))
 }
 
