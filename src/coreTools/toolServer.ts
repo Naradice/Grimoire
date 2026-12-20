@@ -15,6 +15,7 @@ import {
   WITHDRAW_HUMAN_REQUEST_TOOL_NAME,
 } from '../core/mcp/grimoireToolDefinitions';
 import { callServiceTool, isServiceTool, SERVICE_TOOL_DEFINITIONS } from './serviceTools';
+import { callTaskServiceTool, listTaskServiceTools } from './taskServiceTools';
 import { callTaskTool, isTaskTool, TASK_TOOL_DEFINITIONS } from './taskTools';
 
 /** Core's description of the calling thread (`GET /tools/inbox/context`). */
@@ -37,6 +38,8 @@ export interface ToolServerEnvironment {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Over Core's own limit for a Task service call, so that Core is the one that gives up. */
+const SERVICE_CALL_TIMEOUT_MS = 100_000;
 const UNKEPT = ' Core has saved it, but it has not reached the inbox server yet; Core will send it.';
 const CLOSED = 'Obsidian is closed, so this tool cannot run now. Try again later, or say so in your reply.';
 const ASK_HUMAN_IN_A_TASK = 'While you work on a task this blocks the task: once your turn ends it waits for '
@@ -80,7 +83,11 @@ export async function handleToolMessage(
           ? { ...tool, description: `${tool.description} ${ASK_HUMAN_IN_A_TASK}` }
           : tool)
         : tools;
-      return reply({ tools: [...offered, ...SERVICE_TOOL_DEFINITIONS, ...tasks] });
+      const own = [...offered, ...SERVICE_TOOL_DEFINITIONS, ...tasks];
+      const taken = new Set<string>(own.map(tool => tool.name));
+      const awaited = (await listTaskServiceTools((verb, route) => core(environment, verb, route)))
+        .filter(tool => !taken.has(tool.name));
+      return reply({ tools: [...own, ...awaited] });
     }
     if (method === 'tools/call') {
       return reply(await callTool(line, message.params ?? {}, environment));
@@ -107,7 +114,13 @@ async function callTool(
     return callServiceTool(name, args, (method, route, body) => core(environment, method, route, body));
   }
   const context = await readContext(environment);
-  if (!context.tools.includes(name)) return failure(`The ${name} tool is not available in this conversation.`);
+  if (!context.tools.includes(name)) {
+    const relay = (method: string, route: string, body?: unknown) => core(environment, method, route, body);
+    if ((await listTaskServiceTools(relay)).some(tool => tool.name === name)) {
+      return callTaskServiceTool(name, args, relay);
+    }
+    return failure(`The ${name} tool is not available in this conversation.`);
+  }
   if (isTaskTool(name)) {
     return callTaskTool(name, args, (method, route, body) => core(environment, method, route, body));
   }
@@ -269,6 +282,7 @@ async function core(
   const answer = await send(
     new URL(route, environment.coreUrl()).href, method, environment.key,
     body === undefined ? undefined : JSON.stringify(body),
+    route.startsWith('/tools/service/call/') ? SERVICE_CALL_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
   );
   let parsed: unknown = {};
   try {
@@ -279,12 +293,14 @@ async function core(
   return { status: answer.status, body: parsed };
 }
 
-function send(url: string, method: string, key?: string, body?: string): Promise<{ status: number; body: string }> {
+function send(
+  url: string, method: string, key?: string, body?: string, timeout = REQUEST_TIMEOUT_MS,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const request = http.request(url, {
       method,
       agent: false,
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout,
       headers: {
         ...(key ? { Authorization: `Bearer ${key}` } : {}),
         ...(body === undefined
