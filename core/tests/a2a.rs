@@ -1503,3 +1503,70 @@ fn an_older_plugin_is_said_in_the_answer_to_a_delegation() {
     let warned = give("two");
     assert!(warned["warning"].as_str().is_some_and(|text| text.contains("older than Core")), "{warned}");
 }
+
+/// `start_thread` on the provider that keeps its session and runs background tasks.
+fn started_in_a_session(fixture: &Fixture, core: &Core, text: &str) -> String {
+    world(core);
+    operator(core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'developer'", []));
+    let pm_thread = thread(core, "pm-a");
+    let answer = operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": "bg", "parentThreadId": pm_thread, "childThreadId": "chat-bg",
+        "childRoleId": "developer", "childName": "Developer", "text": text,
+        "execution": { "providerId": "session-synthetic", "permissionMode": "approval_required" }
+    }));
+    answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned()
+}
+
+fn said_of(core: &Core, task: &str) -> String {
+    operator(core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["status"]["message"].to_string()
+}
+
+#[test]
+fn a_task_that_leaves_work_behind_ends_with_the_turn_that_work_wakes() {
+    let fixture = Fixture::new("bg-wake");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][wake]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    // What the woken turn said, not the turn that left the work behind.
+    let said = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["status"]["message"]["parts"][0]["text"].clone();
+    assert!(said.as_str().is_some_and(|text| text.starts_with("pid=") && text.ends_with(" woken")), "{said}");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+}
+
+#[test]
+fn a_task_is_not_complete_while_its_background_work_runs() {
+    let fixture = Fixture::new("bg-run");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task]");
+    wait_for("the developer's turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg' AND status = 'completed'") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!((fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg'"), fixture.runs_of("pm-a")), (1, 0));
+}
+
+#[test]
+fn background_work_that_ends_without_a_word_completes_the_task_with_the_turns_answer() {
+    let fixture = Fixture::new("bg-quiet");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][quiet]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    assert!(said_of(&core, &task).contains("pid="), "{}", said_of(&core, &task));
+}
+
+#[test]
+fn a_delegated_developer_with_work_behind_its_turn_is_not_resumed_as_stalled() {
+    let fixture = Fixture::new("bg-delegate");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "approval_required" }));
+    operator(&core, "POST", "/agents", json!({ "id": "dev-s", "name": "dev-s", "projectId": "p1", "roleId": "developer", "profileId": "sess", "status": "active" }));
+    let key = fixture.key_of(&thread(&core, "pm-a"));
+    let (status, answer) = tool(&core, &key, "delegate", json!({ "operationId": "bg", "assigneeAgent": "dev-s", "text": "build [task]" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the turn to be settled", || fixture.count("SELECT COUNT(*) FROM a2a_background") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE stall_consecutive > 0"), 0);
+}

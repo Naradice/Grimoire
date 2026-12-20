@@ -149,5 +149,8 @@ Deployed to the everyday version, then changed from what real use showed:
 * Settings, Advanced chooses how delegated work runs, threads or managed tasks, and each mode has its own answer to
   delegation without approvals: threads allow it unless turned off, as they did before; managed tasks refuse it until
   allowed. Before this, turning managed tasks on also took `start_thread` away from chats without approvals.
+* A turn that ends with background work or a scheduled wake-up still live does not end the task. It ends with the last
+  turn that work woke, or with the dispatched turn where nothing woke. Work that never ends (a server left running in a
+  background shell) keeps the task open until the session is closed or the work is stopped.
 * The inbox receives only what an agent asks a person (`auth_required`, `input_required`). Every other escalation,
   including a role's `on_failed: person`, is listed in `GET /a2a/notices` as `alerts` and shown as a notice.
