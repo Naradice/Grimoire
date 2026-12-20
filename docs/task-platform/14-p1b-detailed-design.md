@@ -1,6 +1,7 @@
 # 14. P1b detailed design: see and approve a plan
 
-Status: **approved (diff review of `69e41a71`); implementation in progress.** Production deployment, P2 features and
+Status: **implemented; accepted by the owner (H1 and H2).** Not deployed. In H2 the owner did not send a question:
+questions and answers are checked by T7, T12 and a browser run with a synthetic provider only. Production deployment, P2 features and
 removal of old tools are not part of this approval. The paid model run of H2 needs the owner's approval first.
 
 ## 14.1 Goal and scope
