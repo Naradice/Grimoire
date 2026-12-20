@@ -16,6 +16,7 @@ use crate::runs::Runs;
 use crate::thread_execution::{self, Execution};
 use crate::{AppState, a2a_service, a2a_spawn, inbox_tools, provider_http, sessions_http};
 use axum::extract::rejection::JsonRejection;
+use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
@@ -676,16 +677,38 @@ async fn read_wake(
     run(move || state.runs.with_transaction(|tx| Ok((Json(read(tx, &thread, &key)?), Vec::new())))).await
 }
 
+/// What to store with an invalidation, for either of its two answers.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FollowUps {
+    if_invalidated: Option<NewWake>,
+    if_started: Option<NewWake>,
+}
+
 async fn invalidate_wake(
     State(state): State<Arc<AppState>>,
     Path((thread, key)): Path<(String, String)>,
+    body: Bytes,
 ) -> Result<Json<Value>, Refused> {
-    run(move || invalidate(&state.runs, &thread, &key).map(Json)).await
+    let follow: FollowUps = if body.is_empty() {
+        FollowUps::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| invalid("The invalidation is not readable."))?
+    };
+    run(move || {
+        for wake in [&follow.if_invalidated, &follow.if_started].into_iter().flatten() {
+            check_wake(&state, &wake.idempotency_key, &wake.text)?;
+        }
+        invalidate(&state.runs, &thread, &key, &follow).map(Json)
+    })
+    .await
 }
 
 /// Against the start of its run this is one or the other: the start moves the wake out of
-/// `registered` in the transaction that creates the run.
-pub(crate) fn invalidate(runs: &Runs, thread: &str, key: &str) -> Result<Value, Refused> {
+/// `registered` in the transaction that creates the run. The follow-up for the answer is stored in
+/// the same one, so that no turn ends, and no failure falls, between a notice and its replacement.
+/// It stands where the notice did: a task that was to be resumed by one waits for the other.
+pub(crate) fn invalidate(runs: &Runs, thread: &str, key: &str, follow: &FollowUps) -> Result<Value, Refused> {
     runs.with_transaction(|tx| {
         read(tx, thread, key)?;
         tx.execute(
@@ -701,6 +724,15 @@ pub(crate) fn invalidate(runs: &Runs, thread: &str, key: &str) -> Result<Value, 
         )?;
         let mut answer = read(tx, thread, key)?;
         answer["invalidated"] = json!(never_ran);
+        if let Some(next) = if never_ran { &follow.if_invalidated } else { &follow.if_started } {
+            store_wake(tx, thread, &next.idempotency_key, &next.text, now())?;
+            tx.execute(
+                "UPDATE thread_wakes SET resumes_task =
+                    (SELECT resumes_task FROM thread_wakes WHERE thread_id = ?1 AND key = ?2)
+                  WHERE thread_id = ?1 AND key = ?3 AND state = 'registered'",
+                params![thread, key, next.idempotency_key],
+            )?;
+        }
         Ok((answer, Vec::new()))
     })
 }

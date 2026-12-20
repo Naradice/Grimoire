@@ -105,6 +105,10 @@ A wake resumes a thread's last provider session with `text`, outside any task st
 - `GET /a2a/threads/{threadId}/wakes/{key}` → wake, or `404 wake_not_found`.
 - `POST /a2a/threads/{threadId}/wakes/{key}/invalidate` → wake plus `"invalidated": boolean`. It is atomic against the
   start of the run: either the wake never runs (`true`), or it had started (`false`).
+  An optional body `{ "ifInvalidated": { "idempotencyKey", "text" }, "ifStarted": { ... } }` stores the one for the
+  answer, on the same thread and **in the same transaction**: a replacement for a notice that never ran, or word that
+  a started one is void. It takes the place of the invalidated wake for the task, so no turn ends the task between
+  them. Send the same body when repeating the call. Replace a notice this way, never with a second request.
 
 ```json
 { "key": "...", "state": "registered|starting|running|completed|failed|invalidated|undeliverable",

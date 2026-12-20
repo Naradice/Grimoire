@@ -611,6 +611,42 @@ fn a_notice_sent_on_its_own_to_a_held_thread_keeps_the_task_open_until_acted_on(
     wait_for("the task to end", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
 }
 
+#[test]
+fn an_invalidation_stores_its_follow_up_with_it() {
+    let fixture = Fixture::new("replace");
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    let pm_thread = limited(&core);
+    let child = "chat-conversation-c0";
+    let task = spawn(&core, &pm_thread, "s0", child, "[pause] answered")["taskId"].as_str().unwrap().to_owned();
+    wait_for("the child to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    hold(&core, child, "w1");
+    let notice = json!({ "action": "resume", "wakes": [{ "threadId": child, "idempotencyKey": "old", "text": "changes" }] });
+    assert_eq!(release(&core, child, "w1", notice).0, 200);
+    let body = json!({
+        "ifInvalidated": { "idempotencyKey": "again", "text": "[pause] the head moved" },
+        "ifStarted": { "idempotencyKey": "void", "text": "void" },
+    });
+    let path = format!("/a2a/threads/{child}/wakes/old/invalidate");
+    let first = done(&core, "POST", &path, body.clone());
+    assert_eq!(first["invalidated"], true, "{first}");
+    assert_eq!(done(&core, "POST", &path, body)["invalidated"], true, "a repeat stores nothing more");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE key != 'old'"), 1);
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE key = 'again' AND resumes_task IS NOT NULL"), 1,
+    );
+
+    wait_for_wake(&core, child, "again", "running");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING", "the turn that asked ended without ending the task");
+    let started = done(&core, "POST", &format!("/a2a/threads/{child}/wakes/again/invalidate"), json!({
+        "ifInvalidated": { "idempotencyKey": "never", "text": "never" },
+        "ifStarted": { "idempotencyKey": "void", "text": "that notice is void" },
+    }));
+    assert_eq!(started["invalidated"], false, "{started}");
+    wait_for_wake(&core, child, "void", "completed");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE key = 'never'"), 0);
+}
+
 type DuringCall = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 /// A fake Task service: what it was asked, and whether it answers calls.
