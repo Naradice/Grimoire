@@ -161,4 +161,4 @@ ever needs this too, the retry store can become a mailbox the plugin imports.
   runs that script: its first run prints the access it creates.
 - Core and the plugin are each told where wordstation is. Nothing checks that
   they name the same server.
-- (試験 h1) 待機機能の試験のため、この1行を追加した。
+- (Test h1) This line was added to test the await_review feature.
