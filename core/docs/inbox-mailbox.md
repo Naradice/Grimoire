@@ -2,7 +2,9 @@
 
 Status: steps 1 to 3 are implemented. On 2026-12-14 a Codex thread in the
 development vault asked with Obsidian closed, against a real test wordstation,
-and got the answer after reopening. The everyday copy is not updated.
+and got the answer after reopening. The note of 2026-12-14 that the everyday
+copy was not updated is out of date; this note no longer tracks that state, so
+check the everyday copy's own version instead.
 
 ## Problem
 
@@ -141,7 +143,9 @@ proposal.
 3. Plugin: send `grimoireTools` when the backend is wordstation.
 4. Verify with a second wordstation: ask, close Obsidian before the call, answer
    on the server's screen, reopen, see the answer arrive. Then update the
-   everyday copy.
+   everyday copy. (This is the plan as written on 2026-12-14, kept as a record.
+   Whether the everyday copy has been updated is not tracked here; check the
+   everyday copy itself.)
 
 ## Not built
 
