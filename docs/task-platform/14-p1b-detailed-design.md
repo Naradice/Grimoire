@@ -1,7 +1,7 @@
 # 14. P1b detailed design: see and approve a plan
 
-Status: **approved with required changes (review of `5f78742c`); revised, awaiting a diff review.** Nothing in this
-document is implemented, and no product code is started before that review.
+Status: **approved (diff review of `69e41a71`); implementation in progress.** Production deployment, P2 features and
+removal of old tools are not part of this approval. The paid model run of H2 needs the owner's approval first.
 
 ## 14.1 Goal and scope
 
@@ -261,3 +261,10 @@ and is run only with the owner's approval.
 | Show differences between revisions in P1b | Yes |
 | May the PM start work after approval, before P2 | No |
 | Check the screen with a sample plan before the agent side | Yes |
+
+## 14.13 To confirm in implementation and result review
+
+- Recovery when a failure falls between storing a proposal and Core registering the hold.
+- The inbox item and hold of a phase proposal that becomes `outdated` through a new overall approval.
+- The old thread's hold and undelivered wakes when a person moves a plan to another thread.
+- T14: waking the PM to tell it of the approval is allowed; starting any work named in the approved plan is not.
