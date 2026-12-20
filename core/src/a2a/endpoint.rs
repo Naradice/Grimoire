@@ -126,7 +126,7 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             let result = match outcome {
                 // A wait holds it: the agent cannot move it, and is told what to do instead.
                 StatusOutcome::Rejected { .. } if crate::task_waits::held(tx, &report.task_id)? => {
-                    Err(A2aError::Invalid("the task is held for a review wait: end your turn, you are woken with the result"))
+                    Err(A2aError::Invalid("the task is held for a pending decision: end your turn and wait for the result"))
                 }
                 StatusOutcome::Rejected { .. } => Err(A2aError::Invalid("transition not allowed")),
                 _ => Ok(task),

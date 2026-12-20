@@ -382,6 +382,20 @@ fn a_report_refused_because_the_task_is_held_says_to_end_the_turn() {
 }
 
 #[test]
+fn a_report_refused_for_another_reason_keeps_its_wording() {
+    let (fixture, core) = started("unheld-report");
+    let (task, _, dev_thread) = developing(&fixture, &core);
+    let key = fixture.key_of(&dev_thread);
+    let report = |operation: &str| {
+        let body = json!({ "operationId": operation, "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "which?" });
+        tool(&core, &key, "report", body)
+    };
+    assert_eq!(report("first").0, 200);
+    assert_eq!(report("again"), (400, json!({ "error": "transition not allowed" })));
+    stop_live_run(&fixture, &core, &dev_thread);
+}
+
+#[test]
 fn a_release_stores_everything_or_nothing_and_repeating_it_is_harmless() {
     let (fixture, core) = started("release");
     let (task, pm_thread, dev_thread) = developing(&fixture, &core);
