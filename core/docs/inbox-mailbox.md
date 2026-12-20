@@ -2,7 +2,9 @@
 
 Status: steps 1 to 3 are implemented. On 2026-12-14 a Codex thread in the
 development vault asked with Obsidian closed, against a real test wordstation,
-and got the answer after reopening. The everyday copy is not updated.
+and got the answer after reopening. The note of 2026-12-14 that the everyday
+copy was not updated is out of date; this note no longer tracks that state, so
+check the everyday copy's own version instead.
 
 ## Problem
 
