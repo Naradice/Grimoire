@@ -357,7 +357,10 @@ the chrome around it, because it is the thing being read.
 
 A long conversation is drawn from its end: the latest 20 messages, with a quiet "Load earlier
 messages" text button where the rest would be. Scrolling up to it loads the next 20. Nothing older is
-drawn unasked. The drawing does not show this control.
+drawn unasked. The drawing does not show this control. A column left at its end goes back to the latest
+20 after a second there, or when its tab is left. While an answer is being written, an unfinished code
+block (or a table past 4,000 characters) is plain monospace text until it ends
+([`chat-rendering.md`](chat-rendering.md)).
 
 The history sheet leaves out conversations that a tab is showing, so it has no current or
 open-elsewhere row, and "Delete all" cannot reach them.

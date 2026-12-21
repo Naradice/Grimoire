@@ -6,10 +6,12 @@ User-facing changes by release.
 
 ### Fixed
 
+- Embeds in chat messages are unloaded when the message is drawn again or taken off screen. Each redraw used to leave the earlier ones loaded.
 - With Grimoire Core managed tasks, a notice for a thread that is still in a turn (for example, a finished task's report to a parent that is still working) waits until the turn ends. It was given up after about a minute and a half, and the thread never heard of it.
 
 ### Changed
 
+- Long chats stay responsive. While an answer is being written only its unfinished end is drawn again, and an unfinished code block or very long table shows as plain text until it ends; the finished answer is drawn as before. A column left at its end goes back to the latest 20 messages (scrolling up draws the older ones again), which keeps switching tabs and resizing quick.
 - In a Claude chat run by Grimoire Core with “Enable Chrome extension” on, Claude is told to open a page straight away instead of leaving an empty tab, and the tool that only creates a blank tab is turned off (opening a URL in a new tab still works). Core's Claude process exits when a turn ends, and Chrome then removes a tab group holding only an empty tab, so Claude could report a tab you could not see.
 - In a chat run by Grimoire Core, the context meter empties after `/compact` instead of keeping the size from before it, and the next message shows the real one. If the provider has lost the session a chat was resuming, the message is sent again in a new session with the recent messages in front of it, and the chat says so, instead of ending in an error.
 - Obsidian no longer waits for Grimoire to finish starting before it shows your files; the chat view says it is starting until then. Long chats appear from their newest messages first, and startup no longer reads finished run records again.

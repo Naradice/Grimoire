@@ -147,6 +147,8 @@ function createMockDeps(): StreamControllerDeps {
     state,
     renderer: {
       renderContent: jest.fn(),
+      renderStreamingContent: jest.fn(),
+      finishStreamingContent: jest.fn(),
       addTextCopyButton: jest.fn(),
     } as any,
     subagentManager: {
@@ -297,13 +299,13 @@ describe('StreamController - Text Content', () => {
       await controller.appendText('Hello ');
       await controller.appendText('World');
 
-      expect(deps.renderer.renderContent).not.toHaveBeenCalled();
+      expect(deps.renderer.renderStreamingContent).not.toHaveBeenCalled();
 
       jest.advanceTimersByTime(16);
       await Promise.resolve();
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(1);
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(1);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         deps.state.currentTextEl,
         'Hello World'
       );
@@ -315,7 +317,7 @@ describe('StreamController - Text Content', () => {
       await controller.appendText(longText);
       jest.advanceTimersByTime(16);
       await Promise.resolve();
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(1);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(1);
 
       await controller.appendText(' first');
       jest.advanceTimersByTime(16);
@@ -323,10 +325,10 @@ describe('StreamController - Text Content', () => {
       await controller.appendText(' last');
       jest.advanceTimersByTime(16);
       await Promise.resolve();
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(1);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(1);
 
       await controller.finalizeCurrentTextBlock(msg);
-      expect(deps.renderer.renderContent).toHaveBeenLastCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenLastCalledWith(
         expect.anything(), `${longText} first last`,
       );
       expect(msg.contentBlocks).toContainEqual({ type: 'text', content: `${longText} first last` });
@@ -340,8 +342,8 @@ describe('StreamController - Text Content', () => {
       await controller.appendText(' live');
       jest.advanceTimersByTime(100);
       await Promise.resolve();
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(2);
-      expect(deps.renderer.renderContent).toHaveBeenLastCalledWith(expect.anything(), `${longText} live`);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(2);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenLastCalledWith(expect.anything(), `${longText} live`);
     });
 
     it('cancels a throttled render when the stream is reset', async () => {
@@ -352,7 +354,7 @@ describe('StreamController - Text Content', () => {
       controller.resetStreamingState();
       jest.advanceTimersByTime(500);
       await Promise.resolve();
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(1);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(1);
     });
 
     it('should defer math rendering during live text renders', async () => {
@@ -363,7 +365,7 @@ describe('StreamController - Text Content', () => {
       jest.advanceTimersByTime(16);
       await Promise.resolve();
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         deps.state.currentTextEl,
         'Euler: $e^{i\\pi} + 1 = 0$',
         { deferMath: true }
@@ -379,7 +381,7 @@ describe('StreamController - Text Content', () => {
       jest.advanceTimersByTime(16);
       await Promise.resolve();
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         deps.state.currentTextEl,
         'Euler: $e^{i\\pi} + 1 = 0$'
       );
@@ -391,7 +393,7 @@ describe('StreamController - Text Content', () => {
       await controller.appendText('Hello');
       await controller.finalizeCurrentTextBlock(msg);
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         expect.anything(),
         'Hello'
       );
@@ -411,16 +413,16 @@ describe('StreamController - Text Content', () => {
       await controller.appendText('Final $x^2$');
       await controller.finalizeCurrentTextBlock(msg);
 
-      expect(deps.renderer.renderContent).toHaveBeenNthCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenNthCalledWith(
         1,
         expect.anything(),
         'Final $x^2$',
         { deferMath: true }
       );
-      expect(deps.renderer.renderContent).toHaveBeenNthCalledWith(
-        2,
+      expect(deps.renderer.finishStreamingContent).toHaveBeenCalledWith(
         expect.anything(),
-        'Final $x^2$'
+        'Final $x^2$',
+        true
       );
       expect(deps.renderer.addTextCopyButton).toHaveBeenCalledWith(
         expect.anything(),
@@ -1756,13 +1758,13 @@ describe('StreamController - Text Content', () => {
       await controller.handleStreamChunk({ type: 'thinking', content: 'Let ' }, msg);
       await controller.handleStreamChunk({ type: 'thinking', content: 'me think' }, msg);
 
-      expect(deps.renderer.renderContent).not.toHaveBeenCalled();
+      expect(deps.renderer.renderStreamingContent).not.toHaveBeenCalled();
 
       jest.advanceTimersByTime(16);
       await Promise.resolve();
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledTimes(1);
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(contentEl, 'Let me think');
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledTimes(1);
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(contentEl, 'Let me think');
     });
 
     it('should defer math rendering during live thinking renders', async () => {
@@ -1782,7 +1784,7 @@ describe('StreamController - Text Content', () => {
       jest.advanceTimersByTime(16);
       await Promise.resolve();
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         contentEl,
         'Reasoning $x^2$',
         { deferMath: true }
@@ -1804,16 +1806,16 @@ describe('StreamController - Text Content', () => {
       await controller.handleStreamChunk({ type: 'thinking', content: 'Reasoning $x^2$' }, msg);
       await controller.finalizeCurrentThinkingBlock(msg);
 
-      expect(deps.renderer.renderContent).toHaveBeenNthCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenNthCalledWith(
         1,
         contentEl,
         'Reasoning $x^2$',
         { deferMath: true }
       );
-      expect(deps.renderer.renderContent).toHaveBeenNthCalledWith(
-        2,
+      expect(deps.renderer.finishStreamingContent).toHaveBeenCalledWith(
         contentEl,
-        'Reasoning $x^2$'
+        'Reasoning $x^2$',
+        true
       );
       expect(msg.contentBlocks).toContainEqual(
         expect.objectContaining({ type: 'thinking', content: 'Reasoning $x^2$' })
@@ -1826,7 +1828,7 @@ describe('StreamController - Text Content', () => {
       await controller.handleStreamChunk({ type: 'thinking', content: 'Reasoning' }, msg);
       await controller.finalizeCurrentThinkingBlock(msg);
 
-      expect(deps.renderer.renderContent).toHaveBeenCalledWith(
+      expect(deps.renderer.renderStreamingContent).toHaveBeenCalledWith(
         expect.anything(),
         'Reasoning'
       );
