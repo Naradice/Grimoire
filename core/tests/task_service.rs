@@ -890,7 +890,7 @@ fn an_attempt_runs_with_what_it_was_given_and_is_refused_what_core_will_not_run(
     assert_eq!(code("dev-a", read_only()), "folder_rules_not_applicable");
     assert_eq!(code("nobody", read_only()), "agent_not_available");
     assert_eq!(
-        code("free", json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "missing" })),
+        code("free", json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "../missing" })),
         "working_folder_unavailable"
     );
     assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_attempts"), 0);
@@ -1052,6 +1052,30 @@ fn an_attempt_runs_the_listed_commands_and_is_refused_the_rest_without_asking() 
     assert_eq!(code(json!({ "providerId": "sdk-worker-synthetic", "permissionMode": "read_only", "commands": ["ls"] })),
         "invalid_request");
     assert_eq!(code(execution("workspace_write", json!(["a && b"]))), "invalid_request");
+}
+
+#[test]
+fn an_attempt_makes_its_missing_working_folder_unless_it_only_reads() {
+    let (fixture, core) = started("attempt-folder");
+    done_created(&core, "free");
+    let vault = fixture.root.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let execution = |mode: &str, folder: &str| {
+        json!({ "providerId": "session-synthetic", "permissionMode": mode, "workingFolder": folder })
+    };
+    let code = |key: &str, execution: Value| error_code(&attempt(&core, key, "free", "x", execution, json!({}))).1;
+
+    let read = json!({ "providerId": "sdk-worker-synthetic", "permissionMode": "read_only", "workingFolder": "h2/read" });
+    assert_eq!(code("read", read), "working_folder_unavailable");
+    assert_eq!(code("out", execution("workspace_write", "h2/../../out")), "working_folder_unavailable");
+    assert_eq!(code("hidden", execution("workspace_write", ".grimoire/x")), "working_folder_unavailable");
+    // An attempt refused for another reason makes nothing either.
+    assert_eq!(code("plan", execution("plan", "h2/plan")), "mode_not_allowed");
+    assert!(!vault.join("h2").exists() && !vault.join(".grimoire").join("x").exists());
+
+    made(&core, "run:s1:1:1", "free", "go", execution("workspace_write", "h2/memo"));
+    assert!(vault.join("h2").join("memo").is_dir());
+    assert_eq!(ended(&core, "run:s1:1:1")["state"], "TASK_STATE_COMPLETED");
 }
 
 /// An agent with no role and no profile, as the service makes one.

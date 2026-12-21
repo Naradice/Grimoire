@@ -306,8 +306,19 @@ fn plain(text: &str) -> bool {
     !text.is_empty() && text.len() <= 200 && !text.starts_with('-') && !text.chars().any(char::is_control)
 }
 
-/// Whether the values can be run now, and the folder and rules the attempt then has.
-fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Option<ProjectInput>, Refused> {
+/// What an attempt that may be run has: its folder and rules, and what is to be made for it.
+struct Admitted {
+    project: Option<ProjectInput>,
+    /// The root under which the working folder is missing and is to be made.
+    make_below: Option<std::path::PathBuf>,
+}
+
+fn folder_unavailable() -> Refused {
+    cannot("working_folder_unavailable", "The working folder is not available.")
+}
+
+/// Whether the values can be run now.
+fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitted, Refused> {
     let settings: a2a_service::Managed = a2a_service::managed_tx(tx)?;
     if !settings.enabled {
         return Err(cannot("managed_tasks_are_off", "Managed tasks are off."));
@@ -391,14 +402,23 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Option
             })
         }
     };
-    if let Some(project) = &project
-        && crate::database_path::resolve_provider_root()
-            .and_then(|root| crate::project_launch::resolve(project, &root))
-            .is_none()
-    {
-        return Err(cannot("working_folder_unavailable", "The working folder is not available."));
+    let mut make_below = None;
+    if let Some(project) = &project {
+        let root = crate::database_path::resolve_provider_root().ok_or_else(folder_unavailable)?;
+        if crate::project_launch::resolve(project, &root).is_none() {
+            if !crate::project_launch::can_create_working_folder(project, &root) {
+                return Err(folder_unavailable());
+            }
+            if mode == PermissionMode::ReadOnly {
+                return Err(cannot(
+                    "working_folder_unavailable",
+                    "The working folder does not exist, and a read-only attempt creates nothing.",
+                ));
+            }
+            make_below = Some(root);
+        }
     }
-    Ok(project)
+    Ok(Admitted { project, make_below })
 }
 
 fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
@@ -425,11 +445,12 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
                 _ => Ok((view(tx, &body.key)?, Vec::new())),
             };
         }
-        let project = admit(state, tx, &body)?;
+        let Admitted { project: folder, make_below } = admit(state, tx, &body)?;
         let task_id = stable_id("attempt", &[&body.key]);
         let execution = serde_json::to_string(&body.execution).map_err(|_| invalid("The execution is not readable."))?;
-        let project = project
-            .map(|p| serde_json::to_string(&p))
+        let project = folder
+            .as_ref()
+            .map(serde_json::to_string)
             .transpose()
             .map_err(|_| invalid("The folder is not readable."))?;
         // Before the task: what is decided on its creation already knows it for an attempt.
@@ -455,6 +476,12 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
         });
         let mut ctx = Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         manager::create_task(tx, &mut ctx, new)?;
+        // Last, so that a refused attempt leaves nothing behind.
+        if let (Some(folder), Some(root)) = (&folder, &make_below)
+            && !crate::project_launch::create_working_folder(folder, root)
+        {
+            return Err(folder_unavailable());
+        }
         Ok::<_, Refused>((view(tx, &body.key)?, ctx.feed))
     })
 }

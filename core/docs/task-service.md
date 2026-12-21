@@ -167,6 +167,11 @@ for. Refusals (`409`): `managed_tasks_are_off`, `agent_not_available`, `provider
 `provider_not_allowed`, `mode_not_allowed`, `full_access_not_allowed`, `folder_rules_not_applicable` (deny rules on
 a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`, `task_refused`.
 
+A `workingFolder` (or the folder of the role's rules) that does not exist is made when the attempt is created, after
+every other check: each missing level below the root Core serves, never over a file, through a link that leaves the
+root, or in or below a folder whose name starts with `.`. A `read_only` attempt makes nothing and is refused with
+`working_folder_unavailable`; so is a folder that cannot be made.
+
 `GET /a2a/attempts/{key}` (`404 attempt_not_found`) and `POST /a2a/attempts/{key}/cancel`:
 
 ```json
