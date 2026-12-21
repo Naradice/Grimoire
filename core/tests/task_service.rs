@@ -1013,6 +1013,47 @@ fn an_attempt_is_not_over_while_its_background_work_runs() {
     assert_eq!(fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE kind != 'Wake'"), 0);
 }
 
+#[test]
+fn an_attempt_runs_the_listed_commands_and_is_refused_the_rest_without_asking() {
+    let (fixture, core) = started("attempt-commands");
+    done_created(&core, "free");
+    let execution = |mode: &str, commands: Value| {
+        json!({ "providerId": "session-synthetic", "permissionMode": mode, "commands": commands })
+    };
+
+    made(&core, "run:s1:1:1", "free",
+        "[run npm test] [run npm test -- a/b] [run npm test && rm x] [run rm -rf x] [question]",
+        execution("workspace_write", json!(["npm test *"])));
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["state"], "TASK_STATE_COMPLETED", "{over}");
+    let said = output_of(&fixture, &over["runs"][0]);
+    // The brief is echoed after the decisions.
+    assert!(said.starts_with("decision:allow;decision:allow;decision:deny;decision:deny;decision:deny;"), "{said}");
+
+    // Without a list, everything asked is refused.
+    made(&core, "run:s2:1:1", "free", "[run npm test]",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    let over = ended(&core, "run:s2:1:1");
+    assert!(output_of(&fixture, &over["runs"][0]).starts_with("decision:deny;"), "{over}");
+
+    // Another kind of provider: its own request is refused, and nobody is asked.
+    made(&core, "run:s3:1:1", "free", "[request-permission]",
+        json!({ "providerId": "acp-synthetic", "permissionMode": "workspace_write" }));
+    let over = ended(&core, "run:s3:1:1");
+    assert_eq!(over["waitingForApproval"], false, "{over}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox"), 0);
+
+    let code = |execution: Value| error_code(&attempt(&core, "refused", "free", "x", execution, json!({}))).1;
+    for mode in ["plan", "approval_required"] {
+        assert_eq!(code(json!({ "providerId": "session-synthetic", "permissionMode": mode })), "mode_not_allowed");
+    }
+    assert_eq!(code(json!({ "providerId": "acp-synthetic", "permissionMode": "read_only", "commands": ["ls"] })),
+        "commands_not_applicable");
+    assert_eq!(code(json!({ "providerId": "sdk-worker-synthetic", "permissionMode": "read_only", "commands": ["ls"] })),
+        "invalid_request");
+    assert_eq!(code(execution("workspace_write", json!(["a && b"]))), "invalid_request");
+}
+
 /// An agent with no role and no profile, as the service makes one.
 fn done_created(core: &Core, id: &str) {
     let made = service(core, "POST", "/a2a/agents", json!({ "id": id, "name": id, "projectId": "p1" }));

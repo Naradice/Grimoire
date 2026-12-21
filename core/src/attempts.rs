@@ -15,7 +15,7 @@ use crate::a2a::model::{Message, Part, Role, TaskState, rfc3339};
 use crate::project_launch::ProjectInput;
 use crate::provider::{PermissionMode, ProtocolFamily};
 use crate::thread_execution::Execution;
-use crate::{AppState, a2a_service, a2a_spawn, agents, profiles, provider_http, sessions_http};
+use crate::{AppState, a2a_service, a2a_spawn, agents, profiles, provider_http, sessions_http, unattended};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -55,6 +55,38 @@ pub(crate) fn thread_in_attempt(tx: &Transaction<'_>, thread: &str) -> rusqlite:
     )
 }
 
+/// For the run of an attempt, the commands it runs unasked; `None` for any other run.
+pub(crate) fn unattended(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result<Option<Vec<String>>> {
+    let thread: Option<String> =
+        tx.query_row("SELECT thread_id FROM runs WHERE id = ?1", [run_id], |r| r.get(0)).optional()?;
+    let Some(thread) = thread else { return Ok(None) };
+    // The attempt whose wake started the run; else the open one served in its thread (a woken turn).
+    let execution: Option<String> = tx
+        .query_row(
+            "SELECT a.execution_json FROM a2a_attempts a
+               JOIN wake_dispatches d ON d.task_id = a.task_id
+               JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+              WHERE o.subject_id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let execution = match execution {
+        Some(execution) => Some(execution),
+        None if thread_in_attempt(tx, &thread)? => tx
+            .query_row(
+                "SELECT a.execution_json FROM a2a_attempts a JOIN tasks t ON t.task_id = a.task_id
+                  WHERE t.serving_thread = ?1 ORDER BY a.created_ms DESC, a.rowid DESC LIMIT 1",
+                [&thread],
+                |r| r.get(0),
+            )
+            .optional()?
+            .or_else(|| Some(String::new())),
+        None => None,
+    };
+    Ok(execution.map(|text| serde_json::from_str::<Wanted>(&text).map_or_else(|_| Vec::new(), |w| w.commands)))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Wanted {
@@ -64,6 +96,10 @@ struct Wanted {
     reasoning: Option<String>,
     /// Relative to the root Core serves, with forward slashes.
     working_folder: Option<String>,
+    /// Shell commands that run without asking (`unattended`). Left out when empty, so that the request
+    /// of an attempt made before reads as the same one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    commands: Vec<String>,
 }
 
 /// What a wake of an attempt runs with, whatever the thread or the role says. `None` for any other task.
@@ -285,8 +321,22 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Option
         .get_adapter(&wanted.provider_id)
         .ok_or_else(|| cannot("provider_not_available", "Core has no such provider."))?;
     let mode = PermissionMode::parse(&wanted.permission_mode).map_err(|_| invalid("Unknown permission mode."))?;
+    if matches!(mode, PermissionMode::Plan | PermissionMode::ApprovalRequired) {
+        return Err(cannot("mode_not_allowed", "An attempt runs unattended: nobody would be asked in this mode."));
+    }
     if !adapter.capabilities().allowed_permission_modes.contains(&mode) {
         return Err(cannot("mode_not_allowed", "The provider does not offer this permission mode."));
+    }
+    if !wanted.commands.is_empty() {
+        if adapter.capabilities().protocol != ProtocolFamily::SdkStream {
+            return Err(cannot("commands_not_applicable", "The provider cannot be held to a list of commands."));
+        }
+        if mode != PermissionMode::WorkspaceWrite {
+            return Err(invalid("Commands go with workspace_write only."));
+        }
+        if wanted.commands.len() > unattended::MAX_COMMANDS || !wanted.commands.iter().all(|c| unattended::valid_entry(c)) {
+            return Err(invalid("A command is not usable: letters, digits, space and _-./:=+ only, and a final ` *`."));
+        }
     }
     if let Some(profile) = profile_of(tx, &agent)? {
         if profile.provider_id != wanted.provider_id {
@@ -310,6 +360,11 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Option
         && adapter.capabilities().protocol != ProtocolFamily::SdkStream
     {
         return Err(cannot("folder_rules_not_applicable", "The provider cannot apply the role's deny rules."));
+    }
+    // A folder rule that asks before a shell command wants a person, and a listed command is run without one.
+    let asks_shell = |rule: &String| rule.starts_with("Bash") || rule.starts_with("PowerShell");
+    if !wanted.commands.is_empty() && rules.as_ref().is_some_and(|r| r.ask.iter().any(asks_shell)) {
+        return Err(cannot("commands_not_applicable", "The role's folder rules ask before shell commands."));
     }
     // `.` is the root Core serves, where a run without a folder works. Folder rules are kept for a folder
     // below it, so they cannot go there.
@@ -589,6 +644,7 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                     "id": id,
                     "permissionModes": capabilities.allowed_permission_modes.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
                     "appliesFolderRules": capabilities.protocol == ProtocolFamily::SdkStream,
+                    "allowsCommands": capabilities.protocol == ProtocolFamily::SdkStream,
                 })
             })
             .collect();

@@ -626,6 +626,22 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                     " images={}", images.iter()
                         .filter_map(|image| image["mediaType"].as_str()).collect::<Vec<_>>().join(",")));
                 // What the turn was launched with.
+                // Asks to run each command named `[run <command>]`, or a question for `[question]`, and says
+                // what it was told.
+                let asked = prompt.split("[run ").skip(1).filter_map(|part| part.split_once(']')).map(|part| {
+                    json!({ "type": "can_use_tool", "toolName": "Bash", "input": { "command": part.0 } })
+                });
+                let question = prompt.contains("[question]").then(|| json!({ "type": "ask_user",
+                    "questions": [{ "question": "Which?", "options": [{ "label": "a" }] }] }));
+                let asks: Vec<Value> = asked.chain(question).collect();
+                for (number, mut ask) in asks.into_iter().enumerate() {
+                    ask["requestId"] = json!(format!("synthetic-{number}"));
+                    send(ask);
+                    let Some(Ok(reply)) = lines.next() else { return Some(ExitCode::FAILURE) };
+                    let reply = serde_json::from_str::<Value>(&reply).unwrap_or_default();
+                    let chosen = if reply["allow"] == true { "allow" } else { "deny" };
+                    send(json!({ "type": "delta", "text": format!("decision:{chosen};") }));
+                }
                 let launched = if prompt.contains("[launch]") {
                     format!(
                         " model={} reasoning={} mode={} rules={} cwd={}",

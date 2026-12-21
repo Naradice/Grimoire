@@ -311,6 +311,11 @@ pub(crate) trait ProviderSink: Send + Sync {
     fn on_process_started(&self, control: Arc<OwnedProcessControl>);
     fn on_event(&self, event: ProviderEvent);
     fn is_cancelled(&self) -> bool;
+    /// `Some` for a run of an attempt, where nobody answers: the commands that run unasked. Whatever
+    /// else would be asked is refused, not put to anyone.
+    fn unattended(&self) -> Option<Vec<String>> {
+        None
+    }
     /// Blocks until the person answers. `None` when the run is cancelled or Core is stopping.
     fn request_decision(&self, decision: Decision) -> Option<Answer>;
     /// Records whether the answer reached the live provider session.

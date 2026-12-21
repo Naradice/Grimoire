@@ -145,6 +145,20 @@ An attempt is one managed A2A task with one turn. The service reaches only the a
                  "model": null, "reasoning": null, "workingFolder": "path/below/the/root" } }
 ```
 
+An attempt runs unattended. `permissionMode` `plan` and `approval_required` are refused (`mode_not_allowed`), and
+whatever a provider would ask a person (a tool approval, a question, a plan) is refused at once, never put to anyone,
+so `waitingForApproval` stays false.
+
+`execution.commands` (optional, at most 20) lists shell commands that run without asking. It goes with
+`workspace_write` on Claude only (`409 commands_not_applicable` for another provider, or when the role's folder `ask`
+rules name `Bash` or `PowerShell`). An entry allows the whole command exactly, or with a final ` *` also plain
+arguments after it. Entries and arguments hold ASCII letters, digits, space and `_-./:=+` only, so chaining,
+redirection, substitution, quoting, escapes, globs, variables and line breaks never match; a call with
+`dangerouslyDisableSandbox` never matches. Folder and vault `deny` rules are applied by Claude before this and win.
+What the provider runs without asking at all (with `workspace_write`, Claude's file edits and some basic and
+read-only commands, and the vault's own allow rules) is not limited by the list. A listed command runs what the
+files it reads say, and the attempt can edit those files.
+
 `threadId` names an earlier attempt's thread, to carry on in it. The answer is the view below. The same key with
 the same body answers the same attempt; with another body, `409 idempotency_conflict`. The execution is kept with
 the attempt and takes precedence over the thread's and the role's settings. Of a role's published settings only the
@@ -177,7 +191,8 @@ a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`,
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
 
 `GET /a2a/agents` → `{ "managedTasks", "allowFullAccess", "providers": [ { "id", "permissionModes",
-"appliesFolderRules", "models" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
+"appliesFolderRules",
+"allowsCommands", "models" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
 "status", "providerId", "permissionMode", "folderRules": { "deny", "ask" } | null } ] }`. `providerId` and
 `permissionMode` are what the agent's profile holds it to, null without a profile. `models` lists the model names
 published for roles of that provider. A `workingFolder` of `.` is the root itself (refused for a

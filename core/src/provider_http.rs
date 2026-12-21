@@ -565,6 +565,16 @@ impl ProviderSink for CoreProviderSink {
         self.cancel_flag.load(Ordering::Acquire)
     }
 
+    fn unattended(&self) -> Option<Vec<String>> {
+        // A database that cannot be read refuses too: nothing is left waiting or allowed by mistake.
+        self.state
+            .runs
+            .with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((crate::attempts::unattended(tx, &self.run_id)?, Vec::new()))
+            })
+            .unwrap_or_else(|_| Some(Vec::new()))
+    }
+
     fn request_decision(&self, decision: Decision) -> Option<Answer> {
         // A plan is the thing being decided, so it is kept whole where a question is cut short.
         let limit = if decision.kind == "plan" { 64_000 } else { 4000 };

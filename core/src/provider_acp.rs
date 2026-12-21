@@ -423,6 +423,22 @@ fn relay_permission(
     sink: &dyn ProviderSink,
 ) -> Result<(), AcpError> {
     let params = &msg["params"];
+    // Nobody answers in an attempt. A list of commands is not offered for these providers.
+    if sink.unattended().is_some() {
+        let reject = params["options"].as_array().into_iter().flatten().find(|option| {
+            option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"))
+                || matches!(option["optionId"].as_str(), Some("deny" | "reject"))
+        });
+        let outcome = match reject.and_then(|option| option["optionId"].as_str()) {
+            Some(option) => json!({ "outcome": "selected", "optionId": option }),
+            None => json!({ "outcome": "cancelled" }),
+        };
+        return send_json_line(
+            writer,
+            &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "outcome": outcome } }),
+            sink,
+        );
+    }
     let action = params["toolCall"]["title"]
         .as_str()
         .or_else(|| params["toolCall"]["kind"].as_str())

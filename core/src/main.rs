@@ -3,6 +3,7 @@ mod a2a_choice;
 mod a2a_follow;
 mod a2a_handoff;
 mod a2a_http;
+mod unattended;
 mod a2a_inbox;
 mod a2a_service;
 mod a2a_spawn;

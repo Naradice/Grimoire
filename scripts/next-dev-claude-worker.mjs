@@ -104,7 +104,7 @@ async function decide(toolName, toolInput) {
       })),
     });
     if (decision.answers) return { behavior: 'allow', updatedInput: { ...toolInput, answers: decision.answers } };
-    return { behavior: 'deny', message: 'The user did not answer.' };
+    return { behavior: 'deny', message: decision.message ?? 'The user did not answer.' };
   }
   // Every other tool runs unasked here; questions above still reach the person.
   if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
@@ -113,6 +113,8 @@ async function decide(toolName, toolInput) {
   if (permissionMode !== 'read_only' && permissionMode !== 'plan') {
     const decision = await askCore({ type: 'can_use_tool', toolName, input: toolInput });
     if (decision.allow) return { behavior: 'allow', updatedInput: toolInput };
+    // Core refuses on its own where nobody can be asked, and says why.
+    if (decision.message) return { behavior: 'deny', message: decision.message };
   }
   return { behavior: 'deny', message: 'The user did not allow this tool.' };
 }

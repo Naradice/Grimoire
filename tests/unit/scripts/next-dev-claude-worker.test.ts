@@ -38,6 +38,8 @@ const FAKE_SDK = dataUrl(`
           text(JSON.stringify({ servers: options.mcpServers, strict: options.strictMcpConfig }), mine);
         } else if (said === 'sources') {
           text(JSON.stringify({ sources: options.settingSources, strict: options.strictMcpConfig, append: options.systemPrompt.append, tools: options.tools }), mine);
+        } else if (said === 'verdict') {
+          text(JSON.stringify(await options.canUseTool('Bash', { command: 'echo hi' })), mine);
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
@@ -257,6 +259,15 @@ describe('next dev Claude worker', () => {
       expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual(['default', 'plan']);
       await worker.close();
     });
+  });
+
+  it('tells Claude why Core refused a tool that nobody was asked about', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'verdict', 'workspace_write');
+    const frames = await worker.until('can_use_tool');
+    worker.send({ type: 'tool_decision', requestId: frames[frames.length - 1].requestId, allow: false, message: 'No one is here.' });
+    expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual({ behavior: 'deny', message: 'No one is here.' });
+    await worker.close();
   });
 
   it('breaks the prose where Claude used a tool', async () => {
