@@ -329,7 +329,7 @@ and artifact references. Ending a run wakes it once as well.
 not a cumulative cost (unverified whether a provider event could give it). Each attempt stores its Core run ids, provider
 and model, so usage can later be summed per phase, Task and step.
 
-Notifications: one inbox item per step waiting for a person, per `attention`, and per finished phase. No progress or
+Notifications: one inbox item per step waiting for a person, per `attention`, and per finished phase (15.19). No progress or
 start notice.
 
 New tables only: `role_default`, `plan_run` (plan, revision, hash, state, epoch, PM hold), `run_assignment` (immutable),
@@ -483,6 +483,32 @@ and what the vault's own allow rules permit is not restricted by the list; a lis
 reads say, and the step can edit those files. Not yet seen with a real Claude run.
 
 **Shown.** Each choice has a one-line explanation where it is selected. A step stopped while it waited for an approval
-says so on the screen and in its item. No item of a run takes an answer in the inbox: each opens the plan screen,
-where a human step is completed. Only the finished-phase notice has a button that closes it, since nothing else would.
-Deploy the inbox server with the service.
+says so on the screen and in its item. Approval and human-step items open the plan
+screen and take no answer; the finished-phase notice has a button that closes it. What needs attention can be answered
+from the inbox (15.19). Deploy the inbox server with the service.
+
+## 15.19 Answering what needs attention (owner's requests, after the second trial)
+
+**Proposed answers.** `blocked` carries 2 to 4 proposals (`label`, `note`, at most one `recommended`), or it is refused
+with the shape. A proposal is model output: pressing one retries the step with its `note` as the retry note and does
+nothing else, so it cannot change agent, model, permission, commands, folder, limits or criteria. The whole note is
+shown before it is pressed. Typing one's own note stays.
+
+**Inbox.** Attention items are now answered in the inbox, with the buttons of the plan screen's choices:
+
+| What needs attention | Buttons |
+|---|---|
+| Blocked | The proposals, recommended first; or a typed note |
+| Run limit | Raise the limit to a stated number and go on (recommended); end the run, after a confirmation |
+| Round limit | Allow one more send-back |
+| Time limit, interrupted, failed, no result, stopped, refused start, not approved, cannot be done | Retry |
+
+A stopped run's items say that pressing resumes it. Approvals, using a held result, and changing agent, permission or
+folder stay on the plan screen. Only a person can answer an inbox item (the server refuses adapters). The service
+reads the answer and acts only if the run still asks for exactly that item; otherwise nothing happens and the item is
+marked stale with the reason. The confirmation before ending is the web screen's: another client that answers the item
+is not asked, so the option's own label says that the run cannot be started again.
+
+**Finished-phase notice.** Posted only when the agents' work finished the phase. When a person's approval or human
+step was the last thing, they are not told what they have just done; the PM's end report is unchanged.
+
