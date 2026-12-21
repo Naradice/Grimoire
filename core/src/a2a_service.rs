@@ -112,6 +112,9 @@ fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String)
 
 pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
     let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    // A send-back into a resumed session carries its findings in the brief: it is never cut.
+    let attempt = crate::attempts::is_attempt(tx, &request.task_id)?;
+    let whole_brief = whole_brief || attempt;
     let brief: Option<String> = tx
         .query_row(
             "SELECT json_extract(payload_json, '$.message') FROM task_events
@@ -205,6 +208,10 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             out.push_str(&format!(", and {more} more"));
         }
         out.push('\n');
+    }
+    if attempt {
+        out.push_str("Required: do the task. Call submit_step_result as your last action, then end your turn. Do not delegate.");
+        return Ok(out);
     }
     if is_assignee {
         out.push_str("Required: do the task. Report progress and the result with report_task.");
@@ -399,11 +406,19 @@ impl AgentRuntime for CoreRuntime {
             let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, Some(reason));
             StartOutcome::Unavailable(format!("{BLOCKED}{reason}"))
         };
-        let kept = match recall_for(state, &thread, &request.agent_id, &request.task_id) {
-            Ok(Some(Ok(kept))) => Some(kept),
-            Ok(Some(Err(reason))) => return blocked(reason),
-            Ok(None) => None,
+        // An attempt runs with what it was created with, not with what its thread or role says.
+        let assigned = match crate::attempts::execution(state, &request.task_id) {
+            Ok(assigned) => assigned,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        let kept = match assigned {
+            Some(assigned) => Some(assigned),
+            None => match recall_for(state, &thread, &request.agent_id, &request.task_id) {
+                Ok(Some(Ok(kept))) => Some(kept),
+                Ok(Some(Err(reason))) => return blocked(reason),
+                Ok(None) => None,
+                Err(error) => return StartOutcome::Unavailable(error.to_string()),
+            },
         };
         let mut mcp_servers = kept.as_ref().map(|k| k.mcp_servers.clone()).unwrap_or_default();
         match state.inbox_tools.server_for(&state.runs, &thread) {
@@ -776,6 +791,27 @@ fn assignee_turn_ended(
             return Ok(());
         }
     }
+    // An attempt has one turn: however it ended is the outcome, after its background work.
+    if crate::attempts::is_attempt(tx, &task.task_id)? {
+        if !task.state.is_terminal() {
+            if task.state != TaskState::Working {
+                let _ = manager::apply_status(
+                    tx,
+                    ctx,
+                    ApplyStatus {
+                        task_id: &task.task_id,
+                        to: TaskState::Working,
+                        message: task_message(tx, &task.task_id)?,
+                        source: "scheduler",
+                        event_id: Some(format!("attempt-ended:{}:{operation}", task.task_id)),
+                        failure_reason: None,
+                    },
+                );
+            }
+            a2a_spawn::finish_spawned(tx, ctx, &task.task_id, operation, run_status)?;
+        }
+        return Ok(());
+    }
     if task.state == TaskState::Working && task.mechanism == manager::Mechanism::Managed
         && run_status == "completed"
         && (asked_in_turn(tx, operation)? || crate::a2a::human::has_open(tx, &task.task_id)?)
@@ -966,6 +1002,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     state.runs.with_transaction(|tx| {
         let mut ctx = manager::Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         manager::enforce_deadlines(tx, &mut ctx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        crate::attempts::fail_unstarted(tx, &mut ctx)?;
         Ok::<_, rusqlite::Error>(((), ctx.feed))
     })?;
     scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
@@ -975,7 +1012,9 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
-        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)? {
+        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)?
+            || crate::attempts::has_unstarted(tx)?
+        {
             return Ok((true, Vec::new()));
         }
         let found: bool = tx.query_row(
@@ -1021,6 +1060,13 @@ pub(crate) struct Managed {
     /// Record what managed tasks would have decided, while the plugin's own path does the work.
     #[serde(default)]
     pub shadow: bool,
+}
+
+pub(crate) fn managed_tx(tx: &Transaction<'_>) -> rusqlite::Result<Managed> {
+    let text: Option<String> = tx
+        .query_row("SELECT value FROM grimoire_tool_settings WHERE name = ?1", [SETTINGS], |r| r.get(0))
+        .optional()?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
 pub(crate) fn managed(runs: &crate::runs::Runs) -> rusqlite::Result<Managed> {

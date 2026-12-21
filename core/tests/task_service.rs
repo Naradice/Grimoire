@@ -774,3 +774,342 @@ fn the_services_tools_follow_the_permission_mode_and_an_unreachable_service_is_n
     let listed = http(core.address, "GET", "/tools/service/tools", &key, None).1;
     assert_eq!(listed["tools"].as_array().unwrap().len(), 2, "{listed}");
 }
+
+// ---- Attempts (P2a) ----------------------------------------------------------------------------
+
+fn attempt(core: &Core, key: &str, agent: &str, brief: &str, execution: Value, extra: Value) -> (u16, Value) {
+    let mut body = json!({ "key": key, "agentId": agent, "brief": brief, "execution": execution });
+    for (name, value) in extra.as_object().cloned().unwrap_or_default() {
+        body[name] = value;
+    }
+    service(core, "POST", "/a2a/attempts", body)
+}
+
+fn read_only() -> Value {
+    json!({ "providerId": "acp-synthetic", "permissionMode": "read_only" })
+}
+
+fn made(core: &Core, key: &str, agent: &str, brief: &str, execution: Value) -> Value {
+    let (status, answer) = attempt(core, key, agent, brief, execution, json!({}));
+    assert_eq!(status, 200, "{answer}");
+    answer
+}
+
+fn attempt_of(core: &Core, key: &str) -> Value {
+    done(core, "GET", &format!("/a2a/attempts/{key}"), Value::Null)
+}
+
+fn ended(core: &Core, key: &str) -> Value {
+    wait_for(&format!("the attempt {key} to end"), || attempt_of(core, key)["ended"] == true);
+    attempt_of(core, key)
+}
+
+fn output_of(fixture: &Fixture, run: &Value) -> String {
+    let run = run["id"].as_str().unwrap().to_owned();
+    fixture.sql(|db| db.query_row("SELECT output_text FROM runs WHERE id = ?1", [&run], |r| r.get(0)))
+}
+
+fn error_code(answer: &(u16, Value)) -> (u16, String) {
+    (answer.0, answer.1["error"]["code"].as_str().unwrap_or_default().to_owned())
+}
+
+#[test]
+fn an_attempt_is_one_task_and_one_turn_and_its_end_is_the_outcome() {
+    let (fixture, core) = started("attempt-turn");
+    let brief = format!("{} [tokens] the-end-of-the-brief", "a long brief ".repeat(100));
+    let first = made(&core, "run:s1:1:1", "dev-a", &brief, read_only());
+    let again = made(&core, "run:s1:1:1", "dev-a", &brief, read_only());
+    assert_eq!(first["taskId"], again["taskId"]);
+    assert_eq!(
+        error_code(&attempt(&core, "run:s1:1:1", "dev-a", "another brief", read_only(), json!({}))),
+        (409, "idempotency_conflict".to_owned())
+    );
+
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["state"], "TASK_STATE_COMPLETED", "{over}");
+    assert_eq!(over["runs"].as_array().unwrap().len(), 1, "{over}");
+    assert_eq!(over["runs"][0]["usage"],
+        json!({ "inputTokens": 1, "outputTokens": 2, "cacheWriteTokens": 3, "cacheReadTokens": 4 }));
+    assert_eq!((over["interrupted"].clone(), over["waitingForApproval"].clone()), (json!(false), json!(false)));
+    // The whole brief, and the closing instruction of an attempt.
+    let said = output_of(&fixture, &over["runs"][0]);
+    assert!(said.contains("the-end-of-the-brief") && said.contains("Call submit_step_result"), "{said}");
+    assert!(!said.contains("report_task"), "{said}");
+
+    // A send-back in the same thread is resumed, and still gets all of it.
+    let back = format!("{} findings-at-the-end", "x ".repeat(700));
+    let (status, answer) = attempt(&core, "run:s1:2:2", "dev-a", &back, read_only(), json!({ "threadId": over["threadId"] }));
+    assert_eq!(status, 200, "{answer}");
+    let second = ended(&core, "run:s1:2:2");
+    assert_eq!(second["threadId"], over["threadId"]);
+    assert_eq!(second["runs"].as_array().unwrap().len(), 1, "{second}");
+    let said = output_of(&fixture, &second["runs"][0]);
+    assert!(said.starts_with("resumed(") && said.contains("findings-at-the-end"), "{said}");
+
+    // A turn that fails is the outcome too: nothing resumes it and Core tells nobody.
+    made(&core, "run:s2:1:1", "qa-a", "[crash-midstream]", read_only());
+    let failed = ended(&core, "run:s2:1:1");
+    assert_eq!(failed["state"], "TASK_STATE_FAILED", "{failed}");
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 3);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE kind != 'Wake'"), 0);
+}
+
+#[test]
+fn a_cancel_by_key_stops_the_turn_and_also_holds_off_a_create_that_comes_later() {
+    let (fixture, core) = started("attempt-cancel");
+    let early = done(&core, "POST", "/a2a/attempts/run:s1:1:1/cancel", json!({}));
+    assert_eq!((early["cancelled"].clone(), early["ended"].clone(), early["taskId"].clone()),
+        (json!(true), json!(true), Value::Null));
+    let late = made(&core, "run:s1:1:1", "dev-a", "build", read_only());
+    assert_eq!((late["cancelled"].clone(), late["runs"].clone()), (json!(true), json!([])));
+
+    made(&core, "run:s2:1:1", "dev-a", "[slow-cancel]", read_only());
+    wait_for("the turn", || attempt_of(&core, "run:s2:1:1")["runs"][0]["status"] == "running");
+    done(&core, "POST", "/a2a/attempts/run:s2:1:1/cancel", json!({}));
+    let over = ended(&core, "run:s2:1:1");
+    assert_eq!(over["state"], "TASK_STATE_CANCELED", "{over}");
+    assert_eq!(over["runs"][0]["status"], "cancelled", "{over}");
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 1);
+    assert_eq!(error_code(&service(&core, "GET", "/a2a/attempts/unknown", Value::Null)).0, 404);
+}
+
+#[test]
+fn a_restart_leaves_an_attempt_marked_as_interrupted() {
+    let (fixture, core) = started("attempt-restart");
+    made(&core, "run:s1:1:1", "dev-a", "[slow-cancel]", read_only());
+    wait_for("the turn", || attempt_of(&core, "run:s1:1:1")["runs"][0]["status"] == "running");
+    drop(core);
+    let core = fixture.start();
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["interrupted"], true, "{over}");
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 1);
+}
+
+#[test]
+fn an_attempt_runs_with_what_it_was_given_and_is_refused_what_core_will_not_run() {
+    let (fixture, core) = started("attempt-execution");
+    let folder = fixture.root.join("Grimoire-next-dev").join("vault").join("work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(folder.parent().unwrap().join("published")).unwrap();
+    // The role's own settings say another folder, another model, and forbid a command.
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({
+        "providerId": "acp-synthetic", "permissionMode": "read_only", "model": "role-model",
+        "project": { "workingFolder": "published", "deny": ["Bash(rm:*)"], "ask": [] }
+    }));
+    let listed = done(&core, "GET", "/a2a/agents", Value::Null);
+    let dev = listed["agents"].as_array().unwrap().iter().find(|a| a["id"] == "dev-a").unwrap().clone();
+    assert_eq!((dev["providerId"].clone(), dev["permissionMode"].clone(), dev["folderRules"].clone()),
+        (json!("acp-synthetic"), json!("read_only"), json!({ "deny": 1, "ask": 0 })));
+    let session = listed["providers"].as_array().unwrap().iter().find(|p| p["id"] == "session-synthetic").unwrap();
+    assert_eq!(session["appliesFolderRules"], true, "{listed}");
+    let synthetic = listed["providers"].as_array().unwrap().iter().find(|p| p["id"] == "acp-synthetic").unwrap();
+    assert_eq!(synthetic["models"], json!(["role-model"]), "{listed}");
+
+    // An agent made through the service has no role and no profile.
+    let new = service(&core, "POST", "/a2a/agents", json!({ "id": "free", "name": "Free", "projectId": "p1" }));
+    assert_eq!((new.0, new.1["agent"]["roleId"].clone()), (201, Value::Null), "{new:?}");
+
+    let code = |agent: &str, execution: Value| error_code(&attempt(&core, "refused", agent, "x", execution, json!({}))).1;
+    let session = |mode: &str| json!({ "providerId": "session-synthetic", "permissionMode": mode });
+    assert_eq!(code("dev-a", session("workspace_write")), "provider_not_allowed");
+    assert_eq!(code("qa-a", json!({ "providerId": "acp-synthetic", "permissionMode": "workspace_write" })), "mode_not_allowed");
+    assert_eq!(code("free", session("full_access")), "mode_not_allowed");
+    assert_eq!(code("dev-a", read_only()), "folder_rules_not_applicable");
+    assert_eq!(code("nobody", read_only()), "agent_not_available");
+    assert_eq!(
+        code("free", json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "../missing" })),
+        "working_folder_unavailable"
+    );
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_attempts"), 0);
+
+    // Only the folder rules of the role are taken; the folder, model and mode are the attempt's.
+    operator(&core, "POST", "/roles", json!({ "id": "writer", "name": "writer" }));
+    operator(&core, "POST", "/agents", json!({ "id": "wr-a", "name": "wr", "projectId": "p1", "roleId": "writer", "status": "active" }));
+    operator(&core, "PUT", "/a2a/roles/writer/execution", json!({
+        "providerId": "session-synthetic", "permissionMode": "approval_required", "model": "role-model",
+        "project": { "workingFolder": "published", "deny": ["Bash(rm:*)"], "ask": [] }
+    }));
+    made(&core, "run:s1:1:1", "wr-a", "[launch]", json!({
+        "providerId": "session-synthetic", "permissionMode": "workspace_write",
+        "model": "assigned-model", "reasoning": "high", "workingFolder": "work"
+    }));
+    let over = ended(&core, "run:s1:1:1");
+    let said = output_of(&fixture, &over["runs"][0]);
+    for part in ["model=assigned-model", "reasoning=high", "mode=workspace_write", "Bash(rm:*)"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(said.trim_end().ends_with("work"), "{said}");
+    assert_eq!(over["folderRules"], json!({ "deny": 1, "ask": 0 }), "{over}");
+
+    // `.` is the root Core serves.
+    made(&core, "run:s2:1:1", "free", "[launch]", json!({
+        "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "."
+    }));
+    let at_root = ended(&core, "run:s2:1:1");
+    assert_eq!(at_root["state"], "TASK_STATE_COMPLETED", "{at_root}");
+    let refused = attempt(&core, "refused", "wr-a", "x",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "." }), json!({}));
+    assert_eq!(error_code(&refused).1, "working_folder_unavailable");
+}
+
+#[test]
+fn an_attempt_that_may_change_nothing_can_report_and_delegates_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut line, mut length) = (String::new(), String::new(), 0usize);
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let answer = if head.starts_with("GET /core/tools") {
+                json!({ "tools": [
+                    { "name": "submit_step_result", "description": "report", "inputSchema": { "type": "object" },
+                      "readOnly": false, "attemptReport": true },
+                    { "name": "await_review", "description": "wait", "inputSchema": { "type": "object" }, "readOnly": false },
+                ] })
+            } else {
+                json!({ "result": { "kept": true } })
+            }
+            .to_string();
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+        }
+    });
+    let fixture = Fixture::new("attempt-report");
+    configure(&fixture, &format!("http://{address}"));
+    let core = fixture.start();
+    world(&core);
+    let call = |key: &str, name: &str| {
+        http(core.address, "POST", &format!("/tools/service/call/{name}"), key, Some(json!({ "arguments": {} })))
+    };
+
+    // pm-a's role may delegate to developers; in an attempt it does not.
+    made(&core, "run:s1:1:1", "pm-a", "[slow-cancel]", read_only());
+    wait_for("the turn", || attempt_of(&core, "run:s1:1:1")["runs"][0]["status"] == "running");
+    let thread_of_attempt = attempt_of(&core, "run:s1:1:1")["threadId"].as_str().unwrap().to_owned();
+    let key = fixture.key_of(&thread_of_attempt);
+    assert_eq!(http(core.address, "GET", "/tools/service/tools", &key, None).0, 200);
+    let reported = call(&key, "submit_step_result");
+    assert_eq!(reported.0, 200, "{reported:?}");
+    assert_eq!(error_code(&call(&key, "await_review")), (403, "permission_mode".to_owned()));
+    let (status, answer) = tool(&core, &key, "delegate",
+        json!({ "operationId": "d1", "assigneeAgent": "dev-a", "text": "help" }));
+    assert!(status != 200 || answer["task"].is_null(), "{status} {answer}");
+    assert!(answer.to_string().contains("does not delegate"), "{answer}");
+
+    // The mark opens nothing for a thread that is not in an attempt.
+    let plain = talked(&fixture, &core, "dev-a");
+    let key = fixture.key_of(&plain);
+    assert_eq!(error_code(&call(&key, "submit_step_result")), (403, "permission_mode".to_owned()));
+
+    // The service credential reaches no other task.
+    assert_eq!(service(&core, "GET", "/a2a/tasks", Value::Null).0, 401);
+    done(&core, "POST", "/a2a/attempts/run:s1:1:1/cancel", json!({}));
+}
+
+#[test]
+fn an_attempt_is_not_over_while_its_background_work_runs() {
+    let (fixture, core) = started("attempt-background");
+    let execution = json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" });
+    done_created(&core, "free");
+
+    made(&core, "run:s1:1:1", "free", "[task] [wake]", execution.clone());
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["state"], "TASK_STATE_COMPLETED", "{over}");
+    assert_eq!(over["runs"].as_array().unwrap().len(), 2, "{over}");
+
+    made(&core, "run:s2:1:1", "free", "[task] [tokens]", execution);
+    wait_for("the turn to end with work left", || {
+        let now = attempt_of(&core, "run:s2:1:1");
+        now["runs"][0]["status"] == "completed" && now["backgroundRunning"] == 1
+    });
+    let now = attempt_of(&core, "run:s2:1:1");
+    assert_eq!((now["ended"].clone(), now["state"].clone()), (json!(false), json!("TASK_STATE_WORKING")), "{now}");
+    assert_eq!(now["runs"][0]["usage"]["costUsd"], 0.5, "{now}");
+    done(&core, "POST", "/a2a/attempts/run:s2:1:1/cancel", json!({}));
+    let over = ended(&core, "run:s2:1:1");
+    assert_eq!((over["backgroundRunning"].clone(), over["state"].clone()), (json!(0), json!("TASK_STATE_CANCELED")), "{over}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE kind != 'Wake'"), 0);
+}
+
+#[test]
+fn an_attempt_runs_the_listed_commands_and_is_refused_the_rest_without_asking() {
+    let (fixture, core) = started("attempt-commands");
+    done_created(&core, "free");
+    let execution = |mode: &str, commands: Value| {
+        json!({ "providerId": "session-synthetic", "permissionMode": mode, "commands": commands })
+    };
+
+    made(&core, "run:s1:1:1", "free",
+        "[run npm test] [run npm test -- a/b] [run npm test && rm x] [run rm -rf x] [question]",
+        execution("workspace_write", json!(["npm test *"])));
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["state"], "TASK_STATE_COMPLETED", "{over}");
+    let said = output_of(&fixture, &over["runs"][0]);
+    // The brief is echoed after the decisions.
+    assert!(said.starts_with("decision:allow;decision:allow;decision:deny;decision:deny;decision:deny;"), "{said}");
+
+    // Without a list, everything asked is refused.
+    made(&core, "run:s2:1:1", "free", "[run npm test]",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    let over = ended(&core, "run:s2:1:1");
+    assert!(output_of(&fixture, &over["runs"][0]).starts_with("decision:deny;"), "{over}");
+
+    // Another kind of provider: its own request is refused, and nobody is asked.
+    made(&core, "run:s3:1:1", "free", "[request-permission]",
+        json!({ "providerId": "acp-synthetic", "permissionMode": "workspace_write" }));
+    let over = ended(&core, "run:s3:1:1");
+    assert_eq!(over["waitingForApproval"], false, "{over}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox"), 0);
+
+    let code = |execution: Value| error_code(&attempt(&core, "refused", "free", "x", execution, json!({}))).1;
+    for mode in ["plan", "approval_required"] {
+        assert_eq!(code(json!({ "providerId": "session-synthetic", "permissionMode": mode })), "mode_not_allowed");
+    }
+    assert_eq!(code(json!({ "providerId": "acp-synthetic", "permissionMode": "read_only", "commands": ["ls"] })),
+        "commands_not_applicable");
+    assert_eq!(code(json!({ "providerId": "sdk-worker-synthetic", "permissionMode": "read_only", "commands": ["ls"] })),
+        "invalid_request");
+    assert_eq!(code(execution("workspace_write", json!(["a && b"]))), "invalid_request");
+}
+
+#[test]
+fn an_attempt_makes_its_missing_working_folder_unless_it_only_reads() {
+    let (fixture, core) = started("attempt-folder");
+    done_created(&core, "free");
+    let vault = fixture.root.join("Grimoire-next-dev").join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let execution = |mode: &str, folder: &str| {
+        json!({ "providerId": "session-synthetic", "permissionMode": mode, "workingFolder": folder })
+    };
+    let code = |key: &str, execution: Value| error_code(&attempt(&core, key, "free", "x", execution, json!({}))).1;
+
+    let read = json!({ "providerId": "sdk-worker-synthetic", "permissionMode": "read_only", "workingFolder": "h2/read" });
+    assert_eq!(code("read", read), "working_folder_unavailable");
+    assert_eq!(code("out", execution("workspace_write", "h2/../../out")), "working_folder_unavailable");
+    assert_eq!(code("hidden", execution("workspace_write", ".grimoire/x")), "working_folder_unavailable");
+    // An attempt refused for another reason makes nothing either.
+    assert_eq!(code("plan", execution("plan", "h2/plan")), "mode_not_allowed");
+    assert!(!vault.join("h2").exists() && !vault.join(".grimoire").join("x").exists());
+
+    made(&core, "run:s1:1:1", "free", "go", execution("workspace_write", "h2/memo"));
+    assert!(vault.join("h2").join("memo").is_dir());
+    assert_eq!(ended(&core, "run:s1:1:1")["state"], "TASK_STATE_COMPLETED");
+}
+
+/// An agent with no role and no profile, as the service makes one.
+fn done_created(core: &Core, id: &str) {
+    let made = service(core, "POST", "/a2a/agents", json!({ "id": id, "name": id, "projectId": "p1" }));
+    assert_eq!(made.0, 201, "{made:?}");
+}

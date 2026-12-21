@@ -454,7 +454,9 @@ pub(crate) fn answer_codex_request(
         "item/tool/requestUserInput" => {
             let mut answers = serde_json::Map::new();
             let mut delivered = Vec::new();
-            for item in params["questions"].as_array().into_iter().flatten() {
+            // Nobody answers in an attempt.
+            let asked = params["questions"].as_array().filter(|_| sink.unattended().is_none());
+            for item in asked.into_iter().flatten() {
                 let Some(id) = item["id"].as_str() else { continue };
                 let options = item["options"].as_array().into_iter().flatten()
                     .filter_map(|option| option["label"].as_str())
@@ -487,7 +489,7 @@ pub(crate) fn answer_codex_request(
             } else if crate::inbox_tools::is_grimoire_server(&server) || request.permission_mode == PermissionMode::FullAccess {
                 // Grimoire's own tools reach the person through the inbox already.
                 true
-            } else if request.permission_mode == PermissionMode::ReadOnly {
+            } else if request.permission_mode == PermissionMode::ReadOnly || sink.unattended().is_some() {
                 false
             } else {
                 let question = format!("Allow this MCP tool? {server}\n{}", params["message"].as_str().unwrap_or(""));
@@ -524,6 +526,11 @@ pub(crate) fn answer_codex_request(
         return Err(AppServerError::PermissionDenied(format!(
             "Codex asked for '{method}' under read_only permission mode."
         )));
+    }
+    if sink.unattended().is_some() {
+        return send_rpc_line(
+            writer, &json!({ "id": msg["id"], "result": { "decision": "decline" } }), sink,
+        );
     }
     let answer = sink.request_decision(Decision::approval(question))
         .ok_or(AppServerError::Cancelled)?;

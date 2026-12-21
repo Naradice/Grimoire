@@ -3,7 +3,20 @@ use rusqlite::Transaction;
 /// Creates the A2A tables beside Core's others. Idempotent, like every
 /// `initialize` here: a build without this module ignores them, and a build
 /// with it finds them where it left them.
+/// The tasks the Task service made (`crate::attempts`). A row without a task is a key cancelled
+/// before its create.
+const ATTEMPTS: &str = "CREATE TABLE IF NOT EXISTS a2a_attempts (
+    key TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT UNIQUE,
+    request_json TEXT,
+    execution_json TEXT,
+    project_json TEXT,
+    created_ms INTEGER NOT NULL,
+    cancelled_ms INTEGER
+);";
+
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(ATTEMPTS)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS tasks (
             task_id TEXT PRIMARY KEY NOT NULL,

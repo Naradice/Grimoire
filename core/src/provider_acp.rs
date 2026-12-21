@@ -423,6 +423,22 @@ fn relay_permission(
     sink: &dyn ProviderSink,
 ) -> Result<(), AcpError> {
     let params = &msg["params"];
+    // Nobody answers in an attempt. A list of commands is not offered for these providers.
+    if sink.unattended().is_some() {
+        let reject = params["options"].as_array().into_iter().flatten().find(|option| {
+            option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"))
+                || matches!(option["optionId"].as_str(), Some("deny" | "reject"))
+        });
+        let outcome = match reject.and_then(|option| option["optionId"].as_str()) {
+            Some(option) => json!({ "outcome": "selected", "optionId": option }),
+            None => json!({ "outcome": "cancelled" }),
+        };
+        return send_json_line(
+            writer,
+            &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "outcome": outcome } }),
+            sink,
+        );
+    }
     let action = params["toolCall"]["title"]
         .as_str()
         .or_else(|| params["toolCall"]["kind"].as_str())
@@ -700,6 +716,10 @@ fn run_acp_session(
     let prompt_resp = read_rpc_response(3, request, is_real_cli, writer, reader, sink, Some(&mut output))?;
     if prompt_resp.get("error").is_some() {
         return Err(check_rpc_error(&prompt_resp, "ACP prompt failed"));
+    }
+    // Only the synthetic provider reports the tokens a run used.
+    if !is_real_cli && prompt_resp["result"]["usage"].is_object() {
+        sink.on_event(ProviderEvent::Usage { usage: prompt_resp["result"]["usage"].clone() });
     }
     let final_session_id = prompt_resp["result"]["sessionId"]
         .as_str()
@@ -991,13 +1011,14 @@ fn run_synthetic_acp_provider() -> ExitCode {
                 {
                     return ExitCode::FAILURE;
                 }
+                let mut ended = json!({ "sessionId": session_id, "stopReason": "end_turn" });
+                if prompt.contains("[tokens]") {
+                    ended["usage"] = json!({ "inputTokens": 1, "outputTokens": 2,
+                        "cacheWriteTokens": 3, "cacheReadTokens": 4 });
+                }
                 if write_rpc(
                     &mut stdout,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": session_id, "stopReason": "end_turn" }
-                    }),
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": ended }),
                 )
                 .is_err()
                 {

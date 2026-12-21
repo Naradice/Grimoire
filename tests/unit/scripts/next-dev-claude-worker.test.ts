@@ -24,6 +24,7 @@ const FAKE_SDK = dataUrl(`
     const level = (...ids) => emit({ type: 'system', subtype: 'background_tasks_changed',
       tasks: ids.map(id => ({ task_id: id })) });
     (async () => {
+      let spent = 0;
       for await (const message of prompt) {
         const said = message.message.content;
         if (message.shouldQuery === false) { notes.push(said); result({ result: '' }); continue; }
@@ -37,6 +38,8 @@ const FAKE_SDK = dataUrl(`
           text(JSON.stringify({ servers: options.mcpServers, strict: options.strictMcpConfig }), mine);
         } else if (said === 'sources') {
           text(JSON.stringify({ sources: options.settingSources, strict: options.strictMcpConfig, append: options.systemPrompt.append, tools: options.tools }), mine);
+        } else if (said === 'verdict') {
+          text(JSON.stringify(await options.canUseTool('Bash', { command: 'echo hi' })), mine);
         } else if (said === 'tool') {
           const verdict = await options.canUseTool('Bash', { command: 'echo hi' });
           text(verdict.behavior, mine);
@@ -94,6 +97,15 @@ const FAKE_SDK = dataUrl(`
           emit({ type: 'assistant', parent_tool_use_id: 'sub-1',
             message: { usage: { input_tokens: 9000, output_tokens: 1 } } });
           result({ ...mine, modelUsage: { 'claude-opus': { contextWindow: 1000000 } } });
+          continue;
+        } else if (said === 'spent') {
+          // The totals are of the whole query, so they grow from one result to the next.
+          spent += 1;
+          text('ok', mine);
+          result({ ...mine, total_cost_usd: 0.25 * spent,
+            usage: { input_tokens: 2, output_tokens: 3, cache_creation_input_tokens: 4, cache_read_input_tokens: 5 },
+            modelUsage: { 'claude-opus': { inputTokens: 10 * spent, outputTokens: 20 * spent,
+              cacheCreationInputTokens: 30 * spent, cacheReadInputTokens: 40 * spent, contextWindow: 1000000 } } });
           continue;
         } else if (said === 'activity') {
           // Shapes as the SDK emits them: one block per message, results on user messages.
@@ -249,6 +261,15 @@ describe('next dev Claude worker', () => {
     });
   });
 
+  it('tells Claude why Core refused a tool that nobody was asked about', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'verdict', 'workspace_write');
+    const frames = await worker.until('can_use_tool');
+    worker.send({ type: 'tool_decision', requestId: frames[frames.length - 1].requestId, allow: false, message: 'No one is here.' });
+    expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual({ behavior: 'deny', message: 'No one is here.' });
+    await worker.close();
+  });
+
   it('breaks the prose where Claude used a tool', async () => {
     const worker = startWorker();
     worker.turn('r1', 'narrated');
@@ -266,6 +287,18 @@ describe('next dev Claude worker', () => {
       contextTokens: 1305, contextWindow: 1000000,
     });
     expect(usage.every(item => (item as { contextTokens: number }).contextTokens < 9000)).toBe(true);
+    await worker.close();
+  });
+
+  it('reports what each turn used, from the running totals of the query', async () => {
+    const worker = startWorker();
+    worker.turn('r1', 'spent');
+    const first = (await worker.until('turn_complete')).at(-1) as Record<string, any>;
+    const each = { inputTokens: 10, outputTokens: 20, cacheWriteTokens: 30, cacheReadTokens: 40, costUsd: 0.25 };
+    expect(first.usage).toEqual(each);
+    worker.turn('r2', 'spent');
+    const second = (await worker.until('turn_complete')).at(-1) as Record<string, any>;
+    expect(second.usage).toEqual(each);
     await worker.close();
   });
 

@@ -506,7 +506,8 @@ impl ProviderSink for CoreProviderSink {
     }
 
     fn on_event(&self, event: ProviderEvent) {
-        if self.is_cancelled() {
+        // What a stopped run used was still used.
+        if self.is_cancelled() && !matches!(event, ProviderEvent::Usage { .. }) {
             return;
         }
         match event {
@@ -523,6 +524,9 @@ impl ProviderSink for CoreProviderSink {
             }
             ProviderEvent::ContextUsage { usage } => {
                 let _ = self.state.runs.set_run_context_usage(&self.run_id, &usage);
+            }
+            ProviderEvent::Usage { usage } => {
+                let _ = self.state.runs.set_run_usage(&self.run_id, &usage);
             }
             ProviderEvent::Activity { event } => {
                 // What the person's transcript would hold anyway, but never Core's own token.
@@ -559,6 +563,16 @@ impl ProviderSink for CoreProviderSink {
 
     fn is_cancelled(&self) -> bool {
         self.cancel_flag.load(Ordering::Acquire)
+    }
+
+    fn unattended(&self) -> Option<Vec<String>> {
+        // A database that cannot be read refuses too: nothing is left waiting or allowed by mistake.
+        self.state
+            .runs
+            .with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((crate::attempts::unattended(tx, &self.run_id)?, Vec::new()))
+            })
+            .unwrap_or_else(|_| Some(Vec::new()))
     }
 
     fn request_decision(&self, decision: Decision) -> Option<Answer> {

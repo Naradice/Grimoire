@@ -249,6 +249,10 @@ pub(crate) enum ProviderEvent {
     ContextUsage {
         usage: serde_json::Value,
     },
+    /// The tokens the turn used, where the provider reports them.
+    Usage {
+        usage: serde_json::Value,
+    },
     /// Something the provider did besides speak: a tool call, its result, thinking.
     Activity {
         event: serde_json::Value,
@@ -307,6 +311,11 @@ pub(crate) trait ProviderSink: Send + Sync {
     fn on_process_started(&self, control: Arc<OwnedProcessControl>);
     fn on_event(&self, event: ProviderEvent);
     fn is_cancelled(&self) -> bool;
+    /// `Some` for a run of an attempt, where nobody answers: the commands that run unasked. Whatever
+    /// else would be asked is refused, not put to anyone.
+    fn unattended(&self) -> Option<Vec<String>> {
+        None
+    }
     /// Blocks until the person answers. `None` when the run is cancelled or Core is stopping.
     fn request_decision(&self, decision: Decision) -> Option<Answer>;
     /// Records whether the answer reached the live provider session.
@@ -360,6 +369,14 @@ pub(crate) struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// The providers a run can be started on.
+    pub(crate) fn usable(&self) -> impl Iterator<Item = (&str, &ProviderCapabilities)> {
+        self.adapters
+            .iter()
+            .filter(|(id, adapter)| adapter.capabilities().validate_mandatory(id).is_ok())
+            .map(|(id, adapter)| (id.as_str(), adapter.capabilities()))
+    }
+
     pub(crate) fn from_env() -> Result<Self, &'static str> {
         let mut registry = Self::with_defaults();
         let isolated_vault = || {

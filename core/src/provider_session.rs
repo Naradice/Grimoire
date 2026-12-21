@@ -259,6 +259,7 @@ impl ProviderSession {
                 }
                 "ask_user" | "ask_plan" | "can_use_tool" => self.answer_tool(&frame, sink)?,
                 "turn_complete" => {
+                    Self::report_usage(&frame, sink);
                     lock(&self.turns).speaking = None;
                     self.answered.fetch_add(1, Ordering::AcqRel);
                     return Ok(Some(TurnOutcome {
@@ -268,6 +269,7 @@ impl ProviderSession {
                     }));
                 }
                 "worker_error" => {
+                    Self::report_usage(&frame, sink);
                     let message = frame["message"].as_str().unwrap_or_default();
                     let words = message.split_whitespace().collect::<Vec<_>>().join(" ");
                     return Err(match words.chars().take(500).collect::<String>() {
@@ -298,6 +300,13 @@ impl ProviderSession {
             (frame["taskId"].as_str(), frame["status"].as_str())
         {
             host.task_status(task, status);
+        }
+    }
+
+    /// A field of the frame that ends a turn, so a Core that does not read it is not disturbed.
+    fn report_usage(frame: &Value, sink: &dyn ProviderSink) {
+        if frame["usage"].is_object() {
+            sink.on_event(ProviderEvent::Usage { usage: frame["usage"].clone() });
         }
     }
 
@@ -537,9 +546,10 @@ impl ProviderAdapter for SyntheticSessionAdapter {
         &self.capabilities
     }
 
-    fn open_session(&self, _project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
+    fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
+        let folder = project.map(|project| project.working_dir.as_path());
         let spawned = env::current_exe().and_then(|exe| {
-            process_ownership::spawn_owned_stdio_process(&exe, &[SYNTHETIC_SESSION_ARG.to_owned()], None)
+            process_ownership::spawn_owned_stdio_process(&exe, &[SYNTHETIC_SESSION_ARG.to_owned()], folder)
         });
         Some(spawned.map(|process| {
             let session = ProviderSession::new(process.control, process.stdin, process.stdout);
@@ -615,11 +625,45 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                 let images = frame["images"].as_array().map_or(String::new(), |images| format!(
                     " images={}", images.iter()
                         .filter_map(|image| image["mediaType"].as_str()).collect::<Vec<_>>().join(",")));
-                send(json!({ "type": "delta", "text": format!("pid={pid} {prompt}{images}") }));
+                // What the turn was launched with.
+                // Asks to run each command named `[run <command>]`, or a question for `[question]`, and says
+                // what it was told.
+                let asked = prompt.split("[run ").skip(1).filter_map(|part| part.split_once(']')).map(|part| {
+                    json!({ "type": "can_use_tool", "toolName": "Bash", "input": { "command": part.0 } })
+                });
+                let question = prompt.contains("[question]").then(|| json!({ "type": "ask_user",
+                    "questions": [{ "question": "Which?", "options": [{ "label": "a" }] }] }));
+                let asks: Vec<Value> = asked.chain(question).collect();
+                for (number, mut ask) in asks.into_iter().enumerate() {
+                    ask["requestId"] = json!(format!("synthetic-{number}"));
+                    send(ask);
+                    let Some(Ok(reply)) = lines.next() else { return Some(ExitCode::FAILURE) };
+                    let reply = serde_json::from_str::<Value>(&reply).unwrap_or_default();
+                    let chosen = if reply["allow"] == true { "allow" } else { "deny" };
+                    send(json!({ "type": "delta", "text": format!("decision:{chosen};") }));
+                }
+                let launched = if prompt.contains("[launch]") {
+                    format!(
+                        " model={} reasoning={} mode={} rules={} cwd={}",
+                        frame["model"].as_str().unwrap_or("-"),
+                        frame["reasoning"].as_str().unwrap_or("-"),
+                        frame["permissionMode"].as_str().unwrap_or("-"),
+                        frame["permissionRules"],
+                        env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+                    )
+                } else {
+                    String::new()
+                };
+                send(json!({ "type": "delta", "text": format!("pid={pid} {prompt}{images}{launched}") }));
                 if prompt.contains("[slow]") && lines.next().is_none() {
                     break;
                 }
-                send(json!({ "type": "turn_complete", "sessionId": session, "liveTasks": tasks }));
+                let mut completed = json!({ "type": "turn_complete", "sessionId": session, "liveTasks": tasks });
+                if prompt.contains("[tokens]") {
+                    completed["usage"] = json!({ "inputTokens": 11, "outputTokens": 22,
+                        "cacheWriteTokens": 33, "cacheReadTokens": 44, "costUsd": 0.5 });
+                }
+                send(completed);
                 // A task that finishes later: the process then speaks unasked.
                 let wakes = prompt.contains("[wake]") || prompt.contains("[wake-slow]");
                 if wakes || prompt.contains("[quiet]") {

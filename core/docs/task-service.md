@@ -45,6 +45,8 @@ routes under "Core routes"; it opens nothing else, and Core's own token is not g
 - Core offers these tools on threads it runs, under the Grimoire tool server, with the last list it fetched even when
   the service is down.
 - Tools with `readOnly: false` are refused in `plan` and `read_only`, and run without a prompt otherwise.
+- `attemptReport: true` marks the report of an attempt (`submit_step_result`). Core lets it through in `plan` and
+  `read_only` too, and only when it finds itself that the caller's task is an attempt.
 - **The agent must be able to tell the two failures apart.** Not sent (connection refused):
   `task_service_unreachable`, "nothing was registered; you are not waiting". Sent but no usable reply (timeout,
   dropped connection, 5xx without a body): `task_service_unknown`, "the outcome is unknown; call list_waits or repeat
@@ -130,6 +132,80 @@ A wake resumes a thread's last provider session with `text`, outside any task st
 
 `GET /a2a/threads/{threadId}/notify-targets` →
 `{ "targets": [ { "threadId", "relation": "self"|"requester"|"root"|"parent" } ] }`, from Core's own lineage.
+
+### Attempts
+
+An attempt is one managed A2A task with one turn. The service reaches only the attempts it created.
+
+`POST /a2a/attempts`
+
+```json
+{ "key": "run:step:1:1", "agentId": "dev-a", "brief": "... (at most 16000 characters)", "threadId": null,
+  "execution": { "providerId": "claude", "permissionMode": "workspace_write",
+                 "model": null, "reasoning": null, "workingFolder": "path/below/the/root" } }
+```
+
+An attempt runs unattended. `permissionMode` `plan` and `approval_required` are refused (`mode_not_allowed`), and
+whatever a provider would ask a person (a tool approval, a question, a plan) is refused at once, never put to anyone,
+so `waitingForApproval` stays false.
+
+`execution.commands` (optional, at most 20) lists shell commands that run without asking. It goes with
+`workspace_write` on Claude only (`409 commands_not_applicable` for another provider, or when the role's folder `ask`
+rules name `Bash` or `PowerShell`). An entry allows the whole command exactly, or with a final ` *` also plain
+arguments after it. Entries and arguments hold ASCII letters, digits, space and `_-./:=+` only, so chaining,
+redirection, substitution, quoting, escapes, globs, variables and line breaks never match; a call with
+`dangerouslyDisableSandbox` never matches. Folder and vault `deny` rules are applied by Claude before this and win.
+What the provider runs without asking at all (with `workspace_write`, Claude's file edits and some basic and
+read-only commands, and the vault's own allow rules) is not limited by the list. A listed command runs what the
+files it reads say, and the attempt can edit those files.
+
+`threadId` names an earlier attempt's thread, to carry on in it. The answer is the view below. The same key with
+the same body answers the same attempt; with another body, `409 idempotency_conflict`. The execution is kept with
+the attempt and takes precedence over the thread's and the role's settings. Of a role's published settings only the
+folder `deny` and `ask` rules are taken; with no `workingFolder`, those rules keep the folder they were published
+for. Refusals (`409`): `managed_tasks_are_off`, `agent_not_available`, `provider_not_available`,
+`provider_not_allowed`, `mode_not_allowed`, `full_access_not_allowed`, `folder_rules_not_applicable` (deny rules on
+a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`, `task_refused`.
+
+A `workingFolder` (or the folder of the role's rules) that does not exist is made when the attempt is created, after
+every other check: each missing level below the root Core serves, never over a file, through a link that leaves the
+root, or in or below a folder whose name starts with `.`. A `read_only` attempt is accepted only from a provider known to hold a run to it (Claude); others are refused with `read_only_not_enforced`, and `GET /a2a/agents` does not offer the mode for them. A `read_only` attempt makes nothing and is refused with
+`working_folder_unavailable`; so is a folder that cannot be made.
+
+`GET /a2a/attempts/{key}` (`404 attempt_not_found`) and `POST /a2a/attempts/{key}/cancel`:
+
+```json
+{ "key": "...", "taskId": "...", "threadId": "...", "cancelled": false, "ended": false,
+  "state": "TASK_STATE_WORKING",
+  "runs": [ { "id": "...", "status": "completed", "error": null,
+              "usage": { "inputTokens": 1, "outputTokens": 2, "cacheWriteTokens": 3, "cacheReadTokens": 4,
+                         "costUsd": 0.5 } } ],
+  "backgroundRunning": 0, "interrupted": false, "failureReason": null, "blockedReason": null,
+  "lastActivityAt": "...", "waitingForApproval": false,
+  "execution": { }, "folderRules": { "deny": 0, "ask": 0 } }
+```
+
+- `ended`: the task is over, no run of it is queued or running and its thread has no background task. Submitting a
+  result is not ending.
+- `interrupted`: Core restarted during a run. A provider failure is `TASK_STATE_FAILED` without it.
+- `usage`: null where the provider reports none. `mainLoopOnly: true` marks the first turn of a resumed Claude
+  session when it counts the main agent only and no cost.
+- A cancel is remembered by key, also before the create arrives: that create then starts nothing and answers a
+  view with `cancelled: true` and `taskId: null`. Cancel stops the run and the session's background tasks; it does
+  not promise that every process the agent started outside them has ended.
+- For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
+
+`GET /a2a/agents` → `{ "managedTasks", "allowFullAccess", "providers": [ { "id", "permissionModes",
+"appliesFolderRules",
+"allowsCommands", "models" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
+"status", "providerId", "permissionMode", "folderRules": { "deny", "ask" } | null } ] }`. `providerId` and
+`permissionMode` are what the agent's profile holds it to, null without a profile. `models` lists the model names
+published for roles of that provider. A `workingFolder` of `.` is the root itself (refused for a
+role with folder rules).
+
+`POST /a2a/agents` `{ "id"?, "name", "projectId" }` → `201 { "agent": { ... } }`, with no role and no profile.
+
+A Core without these routes answers `404`.
 
 ## Plugin to Core
 

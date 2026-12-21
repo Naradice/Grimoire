@@ -104,7 +104,7 @@ async function decide(toolName, toolInput) {
       })),
     });
     if (decision.answers) return { behavior: 'allow', updatedInput: { ...toolInput, answers: decision.answers } };
-    return { behavior: 'deny', message: 'The user did not answer.' };
+    return { behavior: 'deny', message: decision.message ?? 'The user did not answer.' };
   }
   // Every other tool runs unasked here; questions above still reach the person.
   if (permissionMode === 'full_access') return { behavior: 'allow', updatedInput: toolInput };
@@ -113,6 +113,8 @@ async function decide(toolName, toolInput) {
   if (permissionMode !== 'read_only' && permissionMode !== 'plan') {
     const decision = await askCore({ type: 'can_use_tool', toolName, input: toolInput });
     if (decision.allow) return { behavior: 'allow', updatedInput: toolInput };
+    // Core refuses on its own where nobody can be asked, and says why.
+    if (decision.message) return { behavior: 'deny', message: decision.message };
   }
   return { behavior: 'deny', message: 'The user did not allow this tool.' };
 }
@@ -163,9 +165,9 @@ function awaitAnswers() {
 
 // Core records this as the run's error, so only Claude's own words go in it: a parse error
 // would quote the frame, and with it the prompt.
-function fail(reason) {
+function fail(reason, usage) {
   const said = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
-  send({ type: 'worker_error', code: 'worker_crashed', message: said || 'Claude SDK query failed.' });
+  send({ type: 'worker_error', code: 'worker_crashed', message: said || 'Claude SDK query failed.', ...(usage ? { usage } : {}) });
   process.exit(1);
 }
 
@@ -205,10 +207,10 @@ function handOver() {
   toClaude(person.prompt, { uuid: person.uuid });
 }
 
-function completePerson() {
+function completePerson(usage) {
   finishedTurns.add(person.turnId);
   person = undefined;
-  send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks() });
+  send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks(), ...(usage ? { usage } : {}) });
 }
 
 const answers = message => (message.user_message_uuids ?? [message.user_message_uuid]).includes(person?.uuid);
@@ -310,11 +312,44 @@ function reportContext(contextWindow) {
   });
 }
 
+// `modelUsage` and the cost are running totals of the query, so a turn used what they grew by.
+// A resumed session can start from the totals of its earlier turns: its first turn takes the
+// result's own `usage`, which is per turn but counts the main agent only, and names no cost.
+let totals;
+let resumed = false;
+
+function turnUsage(result) {
+  const models = Object.values(result.modelUsage ?? {});
+  const sum = key => models.reduce((all, entry) => all + (Number(entry?.[key]) || 0), 0);
+  const now = {
+    inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'),
+    cacheWriteTokens: sum('cacheCreationInputTokens'), cacheReadTokens: sum('cacheReadInputTokens'),
+    costUsd: Number(result.total_cost_usd) || 0,
+  };
+  if (!Object.values(now).some(value => value > 0)) return undefined;
+  const before = totals;
+  totals = now;
+  if (!before && resumed) {
+    const own = result.usage;
+    return own && {
+      inputTokens: own.input_tokens ?? 0, outputTokens: own.output_tokens ?? 0,
+      cacheWriteTokens: own.cache_creation_input_tokens ?? 0, cacheReadTokens: own.cache_read_input_tokens ?? 0,
+      mainLoopOnly: true,
+    };
+  }
+  // Totals that shrank were reset on the way (`/clear`): they are this turn's own.
+  const reset = !before || Object.keys(now).some(key => now[key] < before[key]);
+  const used = Object.fromEntries(Object.entries(now).map(([key, value]) => [key, reset ? value : value - before[key]]));
+  if (result.total_cost_usd === undefined) delete used.costUsd;
+  return used;
+}
+
 function endTurn(result) {
   const { woken, streamed, interrupted } = current;
   if (!interrupted && (result.subtype !== 'success' || result.is_error)) {
-    fail(result.result || result.errors?.join(' '));
+    fail(result.result || result.errors?.join(' '), turnUsage(result));
   }
+  const usage = turnUsage(result);
   sessionId = result.session_id ?? sessionId;
   // Only the result knows the model's window; it is told once the turn's usage is final.
   const window = Object.values(result.modelUsage ?? {})
@@ -330,11 +365,11 @@ function endTurn(result) {
       if (task.status && task.status !== 'completed') reportEnded(id);
       else tasks.delete(id);
     }
-    send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks() });
+    send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks(), ...(usage ? { usage } : {}) });
     // Claude can fold a waiting request into the turn it began itself.
     if (person?.pushed && answers(result)) completePerson();
   } else {
-    completePerson();
+    completePerson(usage);
   }
   awaitAnswers();
   handOver();
@@ -497,6 +532,7 @@ function start(turn) {
   permissionMode = turn.permissionMode;
   // Only a project turn names the vault root; any other turn runs in it.
   const chrome = permissionMode !== 'read_only' && chromeEnabled(turn.vaultRoot ?? process.cwd());
+  resumed = Boolean(turn.resumeSessionId);
   sdk = query({
     prompt: userMessages(),
     options: {

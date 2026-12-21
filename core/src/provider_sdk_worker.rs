@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use crate::unattended;
 use crate::provider_session::{LiveSession, ProviderSession};
 use crate::project_launch::ProjectLaunch;
 use crate::process_ownership::{self, TERMINATE_TIMEOUT};
@@ -247,6 +248,21 @@ pub(crate) fn answer_tool_frame(
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
 ) -> Result<(), WorkerError> {
+    let asks = matches!(frame["type"].as_str(), Some("ask_user" | "ask_plan" | "can_use_tool"));
+    if asks && frame["requestId"].is_string()
+        && let Some(commands) = sink.unattended()
+    {
+        let allow = frame["type"] == "can_use_tool"
+            && permission_mode == PermissionMode::WorkspaceWrite
+            && unattended::tool_allowed(&commands, frame["toolName"].as_str().unwrap_or(""), &frame["input"]);
+        let mut reply = json!({ "type": "tool_decision", "requestId": frame["requestId"], "allow": allow });
+        if !allow {
+            reply["message"] = json!(unattended::refusal(&commands));
+            // A plan sent back with words keeps the turn going.
+            reply["feedback"] = reply["message"].clone();
+        }
+        return send_worker_frame(writer, &reply, sink);
+    }
     match frame["type"].as_str() {
             Some("ask_user") => {
                 let request_id = frame["requestId"].clone();
