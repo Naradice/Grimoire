@@ -483,5 +483,6 @@ and what the vault's own allow rules permit is not restricted by the list; a lis
 reads say, and the step can edit those files. Not yet seen with a real Claude run.
 
 **Shown.** Each choice has a one-line explanation where it is selected. A step stopped while it waited for an approval
-says so on the screen and in its item. Attention, limit and finished items are notices: they open the plan screen and
-take no answer. Deploy the inbox server with the service.
+says so on the screen and in its item. No item of a run takes an answer in the inbox: each opens the plan screen,
+where a human step is completed. Only the finished-phase notice has a button that closes it, since nothing else would.
+Deploy the inbox server with the service.
