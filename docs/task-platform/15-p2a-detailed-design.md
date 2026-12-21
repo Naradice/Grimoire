@@ -459,3 +459,29 @@ provider, model, role, step kind and complexity.
 
 **Estimate.** When a model is chosen, the table shows the median of earlier attempts with the same step kind,
 complexity and model, and how many there were; with none it says so. Nothing is converted from one model to another.
+
+## 15.18 Permissions, after the first real trial (owner's requests)
+
+This replaces what 15.4, 15.10, 15.12 and 15.14 say about modes that may wait for a click.
+
+**Modes.** A step is given `read_only`, `workspace_write` or full access. `plan` and `approval_required` are not
+offered and are refused by the service and by Core: they wait for a person who is never shown the request. A stored
+role default with one reads as none chosen; an already approved step with one stops at its next start and says why. An
+agent profile may still limit an agent to one.
+
+**Nothing is asked in an attempt (C10).** Whatever a provider would ask a person (tool approval, question, plan) Core
+refuses at once. An unattended step no longer stalls; it goes on without the tool or reports `blocked`.
+
+**Listed commands.** With `workspace_write`, a step (and a role default) can list shell commands that run without
+asking. They are part of the assignment and its hash and are shown before approval. An entry is the whole command, or
+with a final ` *` allows plain arguments after it. Entries and arguments hold ASCII letters, digits, space and
+`_-./:=+` only, so chaining, redirection, substitution, quoting, variables, globs and line breaks never match. Claude
+only; other providers are refused, as is a role whose folder `ask` rules name a shell tool. Deny rules still win.
+
+Limits of this: what Claude runs without asking in `workspace_write` (file edits, some basic and read-only commands)
+and what the vault's own allow rules permit is not restricted by the list; a listed command runs what the files it
+reads say, and the step can edit those files. Not yet seen with a real Claude run.
+
+**Shown.** Each choice has a one-line explanation where it is selected. A step stopped while it waited for an approval
+says so on the screen and in its item. Attention, limit and finished items are notices: they open the plan screen and
+take no answer. Deploy the inbox server with the service.
