@@ -512,3 +512,5 @@ is not asked, so the option's own label says that the run cannot be started agai
 **Finished-phase notice.** Posted only when the agents' work finished the phase. When a person's approval or human
 step was the last thing, they are not told what they have just done; the PM's end report is unchanged.
 
+
+**読み取り専用の扱い（レビュー指摘、2026-12-22）**: 読み取り専用の attempt は、守れることが分かっている Provider（Claude）だけで受け付ける。ほかの Provider は `read_only_not_enforced` で拒否し、担当の選択肢にも出さない。確認ステップは既定で読み取り専用なので、実証するまで Claude が担当する。

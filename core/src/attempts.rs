@@ -317,6 +317,12 @@ fn folder_unavailable() -> Refused {
     cannot("working_folder_unavailable", "The working folder is not available.")
 }
 
+/// Claude is given only reading tools and every other call is refused by Core. The synthetic ACP fixture refuses
+/// writes itself. The sandbox and approval settings of the other CLIs have not been shown to do the same.
+fn enforces_read_only(provider_id: &str, protocol: ProtocolFamily) -> bool {
+    protocol == ProtocolFamily::SdkStream || provider_id == "acp-synthetic"
+}
+
 /// Whether the values can be run now.
 fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitted, Refused> {
     let settings: a2a_service::Managed = a2a_service::managed_tx(tx)?;
@@ -337,6 +343,11 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitt
     }
     if !adapter.capabilities().allowed_permission_modes.contains(&mode) {
         return Err(cannot("mode_not_allowed", "The provider does not offer this permission mode."));
+    }
+    // A read-only attempt may be repeated by itself and its result used, so only a provider known to refuse
+    // every change in that mode may run one.
+    if mode == PermissionMode::ReadOnly && !enforces_read_only(&wanted.provider_id, adapter.capabilities().protocol) {
+        return Err(cannot("read_only_not_enforced", "The provider is not known to hold a run to read-only."));
     }
     if !wanted.commands.is_empty() {
         if adapter.capabilities().protocol != ProtocolFamily::SdkStream {
@@ -669,7 +680,9 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
             .map(|(id, capabilities)| {
                 json!({
                     "id": id,
-                    "permissionModes": capabilities.allowed_permission_modes.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
+                    "permissionModes": capabilities.allowed_permission_modes.iter()
+                        .filter(|m| **m != PermissionMode::ReadOnly || enforces_read_only(id, capabilities.protocol))
+                        .map(|m| m.as_str()).collect::<Vec<_>>(),
                     "appliesFolderRules": capabilities.protocol == ProtocolFamily::SdkStream,
                     "allowsCommands": capabilities.protocol == ProtocolFamily::SdkStream,
                 })
@@ -745,4 +758,18 @@ async fn create_agent(
     })
     .await?;
     Ok((StatusCode::CREATED, made))
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_attempts_need_a_provider_that_holds_to_it() {
+        assert!(enforces_read_only("claude", ProtocolFamily::SdkStream));
+        assert!(enforces_read_only("acp-synthetic", ProtocolFamily::Acp));
+        for (id, protocol) in [("codex", ProtocolFamily::AppServer), ("opencode", ProtocolFamily::Acp)] {
+            assert!(!enforces_read_only(id, protocol), "{id}");
+        }
+    }
 }

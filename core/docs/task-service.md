@@ -169,7 +169,7 @@ a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`,
 
 A `workingFolder` (or the folder of the role's rules) that does not exist is made when the attempt is created, after
 every other check: each missing level below the root Core serves, never over a file, through a link that leaves the
-root, or in or below a folder whose name starts with `.`. A `read_only` attempt makes nothing and is refused with
+root, or in or below a folder whose name starts with `.`. A `read_only` attempt is accepted only from a provider known to hold a run to it (Claude); others are refused with `read_only_not_enforced`, and `GET /a2a/agents` does not offer the mode for them. A `read_only` attempt makes nothing and is refused with
 `working_folder_unavailable`; so is a folder that cannot be made.
 
 `GET /a2a/attempts/{key}` (`404 attempt_not_found`) and `POST /a2a/attempts/{key}/cancel`:
