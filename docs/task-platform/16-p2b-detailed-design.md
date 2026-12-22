@@ -168,6 +168,13 @@ listing call (`GET /repos/{r}/issues?labels=…&since=…`) on the same loop, no
 | Closed while running | `attention`; the run is not killed |
 | Content | The title and body are **data**. They are quoted in the brief as the request from the issue and cannot change agent, permission, commands, folder or policy |
 
+**Starting by itself (O9).** A rule for issues takes only issues updated after its current version was saved. `start: auto`
+needs a person's recorded confirmation that no agent or automation uses the trusted authors' accounts and that everyone who
+can edit the issues is trusted; changing the repository or the authors needs it again. On an automatic start the service also
+reads who edited the body and the title: an edit by anyone else, an unknown editor or a history too long to read holds the
+Task for a person, and a failed read waits. A person's approval is not affected. The service cannot check that accounts are
+not shared, and reading the edit history with the read-only token is to be confirmed in H1.
+
 ## 16.7 Running a Task
 
 A Task run is a P2a run with the same steps, attempts, results, Stop, Continue, End, limits and recovery.
@@ -401,6 +408,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | O6 | May a Task made by an agent outside a run start automatically under an `agent` rule? | **Allowed** (decided while implementing increment 2). Agents inside a run never |
 | O7 | What does a wait with no `until` wait for? | **The merge, and the default is configurable** (decided while implementing increment 3) |
 | O8 | When does a PM's or agent's own `until` apply? | **Only with a person's approval or a rule that follows the creator**; a stricter value always (16.7) |
+| O9 | When may a Task from a GitHub issue start by itself? | **Only by a rule a person confirmed**, and only when no one else edited the issue (16.6) |
 
 The reviewer recommended `person` for O5; the owner decided to allow it, with the acknowledgement above.
 
