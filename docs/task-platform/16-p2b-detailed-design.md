@@ -1,8 +1,7 @@
 # 16. P2b detailed design: Tasks on their own, waits in a run, and merge policy
 
-Status: **draft, revised after the owner's policy review (R6 to R8); awaiting re-review.** Nothing is implemented.
-Product implementation does not start before the re-review. Paid model runs, replacing the production Core and production
-deployment each need their own approval. The open points for the owner are in 16.14.
+Status: **approved as a design (review of `288191fd`); the owner's decisions are in 16.14.** Nothing is implemented. Paid
+model runs, replacing the production Core and production deployment each need their own approval.
 
 P2a runs an approved phase. Daily work also has requests that belong to no plan, waits for reviews, and merges. P2b makes
 the **Task** the unit the person and the agents manage, lets the runner wait for a review, and lets a person set once when
@@ -273,6 +272,19 @@ the checks, then `attention` `merge_unknown`. A restart reads the same way.
 **By a person** (`person`): an inbox item bound to the approved head asks the person to merge on GitHub; the service
 observes it. Agents never merge in either case.
 
+**Telling the agent about a merge (owner's condition for O2).** The service merges, so the agents must learn of it. Once
+a merge is confirmed, by either route, its facts (pull request, base branch, merge commit, who merged: the service by
+policy, or a person) are recorded on the step and:
+
+- are carried in the brief of every later agent step of the run, and in the PM's end report for a `pm` or plan run;
+- when no later agent step exists, the thread that did the work is woken **once** with a short message saying it was
+  merged, so that it does not act as if it were still open (as P1a does today).
+
+A merge that fails the checks is told in the same way only after a person has resolved it.
+
+**Every route to "merged" is verified alike.** A merge found after an unknown result or a restart goes through the same
+read-back of the base branch and the reviews as a normal one; matching `approved_head` alone never passes the step.
+
 **Changing a policy.** It applies at execution time, and the **stricter of the value when the approval arrived and the
 value now** is used: tightening is immediate; loosening does not merge an item already waiting for a person.
 
@@ -344,7 +356,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | T12 | Send-back with rounds; short review in full, long review as reference only, `get_review` returns all, refused to another run |
 | T13 | Head moved: approval void, merge item withdrawn; merged other head: not passed |
 | T14 | Stopped while approved then pushed: Continue applies nothing old |
-| T15 | Merge policy: unset and `person` open an item; `auto` merges only when all four conditions hold; each condition failing does not merge; `main` set `person` |
+| T15 | Merge policy: unset and `person` open an item; `auto` merges only when all four conditions hold; each condition failing does not merge; `main` set `person`; the agent is told of the merge (later brief, or one wake) by both routes |
 | T16 | Automatic merge: head changes between check and call; base retargeted, review dismissed or changes requested at the same head, Stop or policy tightening before and after the recorded intent; unknown result; restart mid-merge: one merge at most, and a merge outside the conditions does not pass the step |
 | T17 | Policy changed while waiting: tightening immediate, loosening does not merge a waiting item |
 | T18 | The list: unassigned and not-started Tasks, proposals, plan Tasks, links, and agreement with the inbox |
@@ -367,15 +379,17 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 3. The smallest GitHub permissions of the merge credential, and how required checks are read with it.
 4. The table rebuild under `node:sqlite` with foreign keys and triggers.
 
-## 16.14 For the owner
+## 16.14 Decided by the owner
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 |---|---|---|
-| O1 | Should `pm` rules be allowed to start automatically? | Yes, with a rule the person makes for `pm`; agents inside a run never |
-| O2 | Who performs an automatic merge? | The service, with its own write credential, not an agent with `gh` |
-| O3 | Issue ingestion in P2b? | Yes, increment 4 |
-| O4 | Unset merge policy | `person` |
-| O5 | `auto` on a branch without verifiable protection | Allowed only with a recorded acknowledgement of the remaining races |
+| O1 | May `pm` rules start Tasks automatically? | **Yes** (with a rule the person makes for `pm`; agents inside a run never) |
+| O2 | Who performs an automatic merge? | **The service, provided the agent is told about the merge** (16.8) |
+| O3 | Issue ingestion in P2b? | **Yes, increment 4** |
+| O4 | Unset merge policy | **`person`** |
+| O5 | May a branch without verifiable protection be `auto`? | **Allowed.** The person acknowledges the remaining races when setting it, and the acknowledgement is recorded |
+
+The reviewer recommended `person` for O5; the owner decided to allow it, with the acknowledgement above.
 
 ## 16.15 Review history
 
@@ -385,5 +399,6 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | `6245ab5e` | Approved for the design diff (R1 to R5); D1 to D5 left to the owner |
 | Owner's policy review of `6245ab5e` | New requirements R6 (Task-centred, supersedes D1), R7 (merge policy, supersedes D3), R8 (long review text by reference, supersedes D5); R5 updated to a Task list. Reflected in this revision. The owner confirmed reflecting them |
 | `c343df82` | Changes requested: M1 (runs and plan Tasks, migration mapping), M2 (when an automatic start is decided, races), M3 (merge races), M4 (recovery table). The policy of R6 to R8 is accepted. Reflected in 16.4, 16.5, 16.7, 16.8, 16.10, 16.12 |
+| `288191fd` | Approved as a design. To check in implementation: the unknown and restart routes verify base and reviews like a normal merge; every cause of the recovery table; the limits of external observation |
 
 D2 (no `external` wait) and D4 (a Tasks tab) stand.

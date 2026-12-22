@@ -78,4 +78,4 @@ Decided: P1a (waiting for reviews) comes first; a separate GitHub account for th
 | 13 | [P1a detailed design and exit criteria](13-p1a-detailed-design.md) |
 | 14 | [P1b detailed design: see and approve a plan](14-p1b-detailed-design.md) (implemented and accepted, not deployed) |
 | 15 | [P2a detailed design: run an approved phase](15-p2a-detailed-design.md) (approved with corrections; awaiting diff review) |
-| 16 | [P2b detailed design: Tasks on their own, waits in a run, merge policy](16-p2b-detailed-design.md) (revised after the owner's review; awaiting re-review) |
+| 16 | [P2b detailed design: Tasks on their own, waits in a run, merge policy](16-p2b-detailed-design.md) (design approved) |
