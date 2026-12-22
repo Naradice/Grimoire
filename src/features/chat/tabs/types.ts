@@ -244,6 +244,10 @@ export interface TabData {
   coreOwnedTurns?: Set<string>;
   /** Messages of runs Core began that this tab is watching or has watched. */
   coreWatchedTurns?: Set<string>;
+  /** Runs Core began whose drawing is still being sent. */
+  coreSendingTurns?: Set<string>;
+  /** How often drawing each of them has been tried. */
+  coreDrawAttempts?: Map<string, number>;
 
   /** Explicit lifecycle state. */
   lifecycleState: TabLifecycleState;

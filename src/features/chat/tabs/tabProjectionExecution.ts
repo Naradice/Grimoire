@@ -178,6 +178,9 @@ export function createTabProjectionExecution(
   });
 }
 
+/** How often drawing a run is tried before its answer is kept without it. */
+const CORE_DRAW_ATTEMPTS = 3;
+
 /**
  * Draws a run Core began on this tab's thread, and keeps looking until the chat holds it once and
  * whole. The run is Core's: a turn made here only watches it, so showing a thread again never
@@ -195,6 +198,24 @@ export function observeCoreRun(
   if (tab.state.isStreaming || tab.state.isSwitchingConversation || tab.state.isCreatingConversation) return false;
   const messages = tab.state.messages;
   const at = messages.findIndex(message => message.id === id);
+  const sending = tab.coreSendingTurns ??= new Set();
+  const attempts = tab.coreDrawAttempts ??= new Map();
+  // Kept without its question, after drawing it failed: nothing more to do.
+  if (at < 0 && messages.some(message => message.id === `assistant-core-${run.runId}`)) return true;
+  if (at < 0 && watched.has(id)) {
+    if (sending.has(id)) return false;
+    // The send ended and added nothing, so the run is not in the chat.
+    if ((attempts.get(id) ?? 0) < CORE_DRAW_ATTEMPTS) watched.delete(id);
+    else if (!run.running) {
+      if (!run.output) return true;
+      void coordinator.saveBackgroundAnswer(conversationId, {
+        messageId: `assistant-core-${run.runId}`,
+        text: run.output.split('\n\n\u001e\n\n').join('\n\n'),
+        occurredAt: run.createdAtMs,
+      }).catch(() => undefined);
+    }
+    return false;
+  }
   if (!watched.has(id)) {
     // A chat closed part way kept only what it had seen: drawn again from the start.
     if (run.running && at >= 0) {
@@ -206,6 +227,8 @@ export function observeCoreRun(
     if (at < 0) {
       if (!input) return false;
       watched.add(id);
+      sending.add(id);
+      attempts.set(id, (attempts.get(id) ?? 0) + 1);
       const asked = run.display || t('chat.ui.coreTasks.ran');
       void input.sendMessage({
         content: asked,
@@ -216,7 +239,7 @@ export function observeCoreRun(
           observedAskedAtMs: run.createdAtMs,
           ...(run.running ? {} : { observedAnsweredAtMs: run.createdAtMs }),
         },
-      }).catch(() => undefined);
+      }).catch(() => undefined).finally(() => sending.delete(id));
       return false;
     }
   }

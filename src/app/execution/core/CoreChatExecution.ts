@@ -348,7 +348,9 @@ export class CoreChatExecution {
             text: run.output,
             occurredAt: run.createdAtMs,
           });
-          if (done) saved.add(run.id);
+          // Not kept yet: nothing later may get in ahead of it.
+          if (!done) break;
+          saved.add(run.id);
         }
       }
       if (hooks.deliverNotice && client.getThreadNotices) {

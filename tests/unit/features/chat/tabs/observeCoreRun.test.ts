@@ -45,6 +45,37 @@ describe('drawing a run Core began', () => {
     }));
   });
 
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  it('tries again when drawing added nothing, then keeps the answer itself', async () => {
+    const { look, sendMessage, coordinator, tab } = setup();
+    const run = { running: false, output: 'Done.' };
+
+    for (let i = 0; i < 12 && !coordinator.saveBackgroundAnswer.mock.calls.length; i += 1) {
+      expect(look(run)).toBe(false);
+      await settle();
+    }
+
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+    expect(coordinator.saveBackgroundAnswer).toHaveBeenCalledWith('conv-1', {
+      messageId: 'assistant-core-run-1', text: 'Done.', occurredAt: 7,
+    });
+    // Not finished with until the answer is really in the chat.
+    expect(look(run)).toBe(false);
+    tab.state.messages.push({ id: 'assistant-core-run-1', role: 'assistant', content: 'Done.' });
+    expect(look(run)).toBe(true);
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not call a run finished while its drawing is still being sent', () => {
+    const { look, sendMessage } = setup();
+    sendMessage.mockImplementation(() => new Promise<undefined>(() => undefined));
+
+    expect(look({ running: false, output: 'Done.' })).toBe(false);
+    expect(look({ running: false, output: 'Done.' })).toBe(false);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('draws a half-seen run again from the start while it is still running', () => {
     const { look, sendMessage, coordinator } = setup([
       { id: asked, role: 'user', content: 'Build it' },

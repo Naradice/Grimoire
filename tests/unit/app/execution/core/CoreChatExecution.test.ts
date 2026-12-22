@@ -734,6 +734,35 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   });
 
+  it('saves a later answer only once an earlier one has been saved', async () => {
+    const core = fakeCore();
+    core.client.getThreadBackground = async () => background({ runs: [
+      { id: 'run-1', status: 'completed', output: 'Earlier.', createdAtMs: 1 },
+      { id: 'run-2', status: 'completed', output: 'Later.', createdAtMs: 2 },
+    ] });
+    const { host, chat } = await createRuntime(core.client);
+    const asked: string[] = [];
+    const saved: string[] = [];
+    const stop = chat.follow('conv-1', {
+      saveAnswer: async answer => {
+        asked.push(answer.text);
+        if (asked.length < 3) return false;
+        saved.push(answer.text);
+        return true;
+      },
+      showTasks: () => {},
+      showWorking: () => {},
+      callbacks: () => ({}),
+    });
+
+    await until(() => saved.length === 2);
+    expect(saved).toEqual(['Earlier.', 'Later.']);
+    expect(asked).toEqual(['Earlier.', 'Earlier.', 'Earlier.', 'Later.']);
+
+    stop();
+    await host.dispose();
+  });
+
   it('counts a stop as done when ending one task ended them all', async () => {
     const core = fakeCore();
     const tasks = [{ taskId: 'task-1', status: 'running' }, { taskId: 'task-2', status: 'running' }];
