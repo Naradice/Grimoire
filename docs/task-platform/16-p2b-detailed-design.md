@@ -1,344 +1,323 @@
-# 16. P2b detailed design: waits in a run, small work, and the task list
+# 16. P2b detailed design: Tasks on their own, waits in a run, and merge policy
 
-Status: **draft for the owner's review.** Nothing is implemented. Paid model runs, replacing the production Core and
-production deployment each need their own approval. The decisions the owner is asked to make are in 16.12; every one has
-a recommendation, and the text below follows it.
+Status: **draft, revised after the owner's policy review (R6 to R8); awaiting re-review.** Nothing is implemented.
+Product implementation does not start before the re-review. Paid model runs, replacing the production Core and production
+deployment each need their own approval. The open points for the owner are in 16.14.
 
-P2a runs an approved phase one step at a time. Two things stop it from covering daily work: a plan containing a `wait`
-step cannot be approved for running, and every piece of work needs a project and a phase plan. P2b removes both, and gives
-the person one place to see everything that runs or waits.
+P2a runs an approved phase. Daily work also has requests that belong to no plan, waits for reviews, and merges. P2b makes
+the **Task** the unit the person and the agents manage, lets the runner wait for a review, and lets a person set once when
+agents may start and merge by themselves.
 
 ## 16.1 Goal and scope
 
 | In P2b | Not in P2b |
 |---|---|
-| A `wait` step with `source: github_review` runs inside a plan's run: the review is watched without any agent, and its verdict moves the run | `wait` with `source: external` (nothing to observe; see 16.4) |
-| Small work without a project or phase: a plan whose content is one Task, approved and run like a phase | `create_task` by the PM without a person's approval, check flows on dynamic Tasks (P5) |
-| Review outcomes: approved, changes requested (send-back with the review text), closed, stale head, overdue | Attaching an existing Task to a project (a later plan revision; see 16.5) |
-| Merge by a person, observed by the service (`until: merged`) | Agents or the service merging (never) |
-| A task list: every run, standalone or in a phase, with what it needs from a person | Parallel steps, work areas (P3); plan changes while running (P4) |
+| A Task created, registered, assigned and run without any project, phase or plan | Parallel execution, work areas (P3); plan changes while running (P4) |
+| Start rules: work that a rule allows starts with no further action by a person | Automatic sorting of Tasks by size |
+| Registration by a person, by the PM or an agent, and from a GitHub issue | Other external sources; writing back to issues |
+| A `wait` step for a GitHub review inside a run | `wait` with `source: external` (nothing to observe) |
+| Merge policy per repository and branch: `auto` or `person` | Release and deploy execution (kept separate, see 16.8) |
+| A list of Tasks, including unassigned and not started | Automatic sorting by project size |
 
-**Changes from P2a**
+**Changes from earlier versions of this document and from P2a**
 
-- A plan containing a `github_review` wait **can now be approved for running**. A plan containing an `external` wait still
-  cannot, and the screen says why.
-- Plans have a third scope, `task`, beside `overall` and `phase`.
-- Attempts may call `prepare_review_request` and `await_review`; in an attempt the second only records and verifies the
-  post (16.4).
+- A plan approval is **no longer required** for a Task (R6). A plan remains one way to create Tasks.
+- "Only a person merges" is **no longer a fixed rule** (R7). The default is still a person.
+- A long review text is **handed over as a reference**, not cut (R8).
+- A plan with a `github_review` wait can be approved for running; an `external` wait still cannot.
 
-## 16.2 What exists today
+## 16.2 What exists today, and what must change
 
 Read in the code at `origin/main` (wordstation) and `origin/next` (Grimoire), not run.
 
-| Finding | Where | Effect |
+| Finding | Where | Effect on P2b |
 |---|---|---|
-| A review wait is bound to an agent thread: its row names the thread to wake and a registration (`me` or `pm`) | `db.ts` `wait`, `watcher.ts` | The engine already observes, matches and decides; only the delivery target is thread-shaped |
-| The engine's outcomes are `approved`, `changes`, `limit`, `merged`, `rejected`, with stages `review`, `merge_approval`, `merging`, `done` | `watcher.ts` | Reusable as they are; a run needs a different consumer |
-| Observations are keyed by source, subject, event id and state; a consumed review is never used twice | `observation`, `consumed` | Repeats and restarts are already safe |
-| A plan with a `wait` step is stored, shown, and refused for running | `runner.ts` (the refusal at the start check), P2a 15.1 | The refusal is the one thing to lift |
-| A step of kind `wait` already exists in the plan schema: `source`, `awaits`, optional `onChanges {sendBack, maxRounds}`, `expectedBy` | `plan.ts` | The sample plan already has one; no schema break for the common case |
-| `prepare_review_request` and `await_review` are refused for an attempt | P2a 15.5 | They are what a work step needs to hand a review to the next step |
-| Plan scopes are `overall` and `phase`; a phase plan names a parent overall revision, and at most one run per plan exists | `plan.ts`, `planStore.ts`, `planReviews.ts` | A task plan is a phase plan without a parent |
-| One agent attempt runs at a time over all runs; a step waiting for a person does not hold the slot | P2a 15.6 | A watching step needs no slot either |
-| The Plans screen shows a plan's run on its graph; the Waits screen shows thread waits of P1a | `PlansScreen`, `WaitsScreen` | There is no list of runs, only a run reached through its plan |
-| An inbox item carries run, step and round; End withdraws them | P2a 15.7 | Wait items follow the same rule |
+| A run needs a plan, a phase, a parent overall plan and a PM hold: `plan_id`, `parent_plan_id`, `parent_number`, `phase_id`, `hold_id`, `hold_thread_id` are all `NOT NULL` | `db.ts` `plan_run` | A Task without a plan cannot run today. This table must be rebuilt |
+| Steps, attempts, results, person decisions and inbox items are keyed by run | `db.ts` | Reused unchanged once a run can belong to a Task |
+| A table named `task` already exists: the thread-bound review Task of P1a | `db.ts` `task`, `wait` | The new object is `work_task`; P1a's table and waits are not migrated |
+| Core's attempt API takes an agent, a brief, an optional thread and execution values. No PM, plan or project | `core/src/attempts.rs` | **No Core change for running a Task** |
+| Core refuses what exceeds the agent's profile, unattended full access unless allowed, read-only where not enforced | `attempts.rs` `admit` | A start rule cannot grant more than Core accepts |
+| The service already reads GitHub with read-only tokens per repository, with polling, backoff and health; it has no issue listing | `github.ts`, `watcher.ts`, `source_health` | Issue ingestion needs one more read call, not a new watcher |
+| Allowed repositories with developer and reviewer accounts are set by a person | `repository_allowed` | The natural place for merge policy and rule targets |
+| Role defaults hold provider, model, permission, folder, commands | `role_default` | A start rule reuses the same value shape and checks (`problemsOf`) |
+| A review wait is bound to an agent thread (`me` or `pm`); outcomes `approved`, `changes`, `limit`, `merged`, `rejected` | `watcher.ts`, `wait` | The engine is reused with a second consumer, the runner |
+| A plan with a `wait` step is refused for running | `runner.ts` `blockers` | Lifted for `github_review` |
+| Attempts may not call `prepare_review_request` or `await_review` | P2a 15.5 | Allowed, bound to the attempt (16.7) |
+| One agent attempt at a time over all runs | index `attempt_one_open` | Stays. Tasks queue |
+| GitHub tokens are read-only and never given to agents | P1a 12.5 | Automatic merge needs a separate write credential (16.8) |
 
 ## 16.3 Scenarios
 
 | # | Scenario | What happens |
 |---|---|---|
-| S1 | Work, review, next step | The developer attempt opens a pull request, asks for a review, and ends. The wait step watches it with no agent running. On approval the next step starts by itself |
-| S2 | Changes requested | The wait step sends the work step back, with the review's text in the brief, in the developer's own session. After a new commit the request is made again; the round count is on the step |
-| S3 | Merge by a person | `until: merged`: after approval an inbox item asks the person to merge. The service watches the merge and passes the step. Closed without merge asks for attention |
-| S4 | Small work | The person asks the PM for a small fix. The PM proposes a task plan of one Task with a work step and a check step. The person approves it with an assignment; it runs |
-| S5 | Task list | The person opens the list: what needs them first, then what runs, then what finished |
-| S6 | Trouble | The request was never posted, the repository cannot be read, the head moved, the limit was reached, nobody answered for a day: each shows on the step and in the list, and nothing is silent |
-| S7 | Restart and stop | Stop keeps watching but applies nothing; Continue applies what arrived. A restart of Core or the service loses no review and repeats no transition |
+| S1 | A person asks for something directly | They create a Task in the list (or tell the PM). With `approval` they assign and start it; with a matching rule it starts |
+| S2 | A trusted issue is labelled | The service registers one Task, a rule assigns and starts it. No person does anything until it needs one or it is done |
+| S3 | The PM splits work | The PM creates Tasks and assigns them within the limits of a rule; what goes beyond waits for a person |
+| S4 | Review and merge | A work step asks for a review and ends. The wait step watches. Approved: merged by the policy, automatically or by a person |
+| S5 | Changes requested | The work step is sent back in its own session with the review |
+| S6 | Trouble | Refused by policy, head moved, repository unreadable, round limit, unknown merge result: each is shown on the Task |
+| S7 | Stop, restart, duplicates | Nothing starts twice; a stopped Task stays stopped |
 
-## 16.4 A wait step inside a run
+## 16.4 The Task
 
-The step keeps its plan form. `until` is added (optional, default `approved`); `awaits` stays the sentence a person reads.
+A **Task** (`work_task`) is the unit of management. It does not need a plan, project or phase.
 
-```json
-{ "id": "review", "kind": "wait", "needs": ["impl"], "source": "github_review",
-  "awaits": "review of the pull request", "until": "approved",
-  "onChanges": { "sendBack": "api.impl", "maxRounds": 3 }, "expectedBy": "24h" }
-```
+| Field | Meaning |
+|---|---|
+| `id`, `title`, `instructions`, `done_when` | What is asked. `done_when` is optional |
+| `repository`, `folder` | Where. Folder follows Core's rules: inside the vault, never under dot-folders |
+| `source` | `person`, `pm`, `agent`, `github_issue`, `plan` |
+| `source_key` | Unique where the source has one (`github:owner/name#12`, `plan:<id>:<task>`): the guard against duplicates |
+| `shape` | The steps: `work`, `work+check`, or either followed by `wait`. Written by the source or the rule; never chosen by size |
+| `assignment_mode` | `fixed` (from the request or the rule), `pm_assigns`, `person_assigns` |
+| `start_mode` | `auto` or `approval`. Independent of the assignment mode |
+| `state` | `unassigned`, `awaiting_approval`, `queued`, `running`, `watching`, `attention`, `stopped`, `done`, `cancelled` |
+| Links | The plan revision and task it came from, and its runs |
 
-**Who asks for the review.** The step before it, an ordinary work step. Its attempt calls `prepare_review_request`, posts
-the marker block with `gh` (as developers do today; the review bridge picks the post up), and calls `await_review` with
-the post URL. In an attempt `await_review` registers no wait and wakes nobody. It verifies the post (author, marker, head)
-as P1a does and answers `recorded`, or an error, so the agent learns at once that the post is wrong. The attempt then ends
-with `submit_step_result`. The request is bound to the attempt, hence to the run, step and round.
+What is executed is an **immutable revision** of the Task's specification (instructions, shape, repository, folder),
+hashed. A person's approval or a rule's decision is recorded against that hash, as a plan approval is. A change to the
+specification is a new revision and never changes a run that exists.
 
-**Which request a wait uses (explicit link, not "the latest").** A request is bound at `prepare_review_request` to the
-run, the work step, the attempt and the round of the caller (Core fills the caller in; the agent names none of them). The
-plan decides which wait step may use it: the wait step's `needs` name the work step whose request it takes. A wait with
-several work predecessors names one in `requestFrom` (a step reference); a plan where this is ambiguous is refused at
-approval. When the wait step becomes ready the service accepts a request only if **all** of these hold:
+**Tasks of a plan.** When a phase plan is approved, each of its tasks becomes a `work_task` row (`source: plan`) linked to
+the run, so the list and the states are the same for planned and unplanned work. A task of a proposal that is not yet
+approved is shown from the plan's content as "awaiting approval"; no row is created for it.
 
-- it was prepared by the attempt of the named work step, in the current round, and that attempt ended with an accepted
-  (passed) result;
-- its repository is one a person has allowed, and its reviewer is the configured reviewer account (P1a 13.4);
-- it was verified: the post exists, has the marker, and its head is the head the request names;
-- it has not been consumed by another wait.
+## 16.5 Who may start what: start rules
 
-The request id still matches the review (P1a), and a request prepared by an attempt of another step, another run or an
-earlier round is never used. If no request passes, the step goes to `attention` with `request_not_posted`, saying which
-condition failed. Otherwise it is `watching`.
+A **start rule** is a person's approval given in advance. It is made and changed **only by a person, on the web screen**;
+no agent tool reads it for writing or changes it. Each change makes a new version.
 
-**Reusing the engine.** The P1a wait row gains a second kind of registration, `runner` (run, step, round), beside `me` and
-`pm`. Observing, matching, the commit rule, the consumed ledger, polling and backoff are unchanged. Only delivery differs:
-the outcome is written in the **same transaction** that records the observation, and it calls the runner's transition for
-that step. No wake is sent and no thread is involved.
+| Part | Content |
+|---|---|
+| When it applies | Source (`person`, `pm`, `agent`, `github_issue`), repository (must be an allowed one), and for issues: trusted authors and required labels |
+| What it grants | Role and agent, provider, model, reasoning, permission mode, folder, listed commands, step shape |
+| Limits | Runs per Task, minutes per attempt, rounds, Tasks started per day, open Tasks at once |
+| Start | `auto` or `approval` |
+| Merge | Which merge policy applies (16.8) |
 
-| Outcome | Step | Run |
+- **No matching rule: nothing starts.** The Task waits as `unassigned` or `awaiting_approval`. That is the safe default.
+- A rule can **never** grant `full_access`; that needs a person on each Task. It cannot grant more than the agent's
+  profile or Core allows; Core refuses, and the Task shows why (`refused_by_core`).
+- An automatic start is recorded as the decision `rule:<id>@<version>` over the specification hash, with the values used.
+  The list and the Task show which rule started it.
+- A Task that starts keeps a **snapshot** of the rule's values. Changing or disabling a rule affects Tasks that have not
+  started; the screen offers to stop the running ones. One switch pauses all automatic starts.
+- A Task **created by an attempt** (`agent` from within a run) does not start automatically even with a matching rule,
+  so work cannot multiply by itself. A rule for `pm` is explicit (16.14, O1).
+- When a request matches several rules, the first in the person's order applies, and the screen says which.
+
+**Assignment and start are separate.** `pm_assigns`: the PM is woken and calls `assign_task`; its values must lie inside
+the rule's grant, or are refused and the Task waits for a person. `person_assigns`: the list and the inbox show the button.
+
+### Policy violations
+
+A value outside the grant, a source that is not trusted, an unallowed repository, a command not listed, a daily or open
+limit: the request is **refused and recorded** with the reason; nothing is silently narrowed. The Task stays in the list
+as `attention` with what a person can do.
+
+## 16.6 Registration from outside
+
+| Path | How | Start |
 |---|---|---|
-| `approved` on the current head | `passed` (with `until: merged`, a person's item first, see below) | Next steps ready |
-| `changes` | The `sendBack` target and everything depending on it go to `waiting`, one round is added, the review body is stored as the findings | Runs on; limit reached → `attention` |
-| Head moved after approval | The approval is stale; the step stays `watching` | Nothing |
-| Closed without merge, repository unreadable (401, 403, 404), more errors than the limit | `attention` with the cause | `attention` |
-| `expectedBy` reached | One reminder as an inbox notice; `attention` a day later. Time alone never fails the step | Unchanged |
+| Person | A form on the Tasks tab, or telling the PM | As the rule says; a direct form submission with assignment is itself the approval |
+| PM | Tool `create_task` | As a rule for `pm` says; else awaits approval |
+| Agent | Tool `create_task` | Awaits approval |
+| GitHub issue | The service's poller | As the matching rule says |
 
-**Send-back text (D5).** What the developer needs is what the reviewer wrote. The service **keeps the whole review body
-and where it came from** (review URL, reviewer, head, time) and hands the attempt only the first 6,000 characters, saying
-plainly that the text was cut and where the rest is (the review URL, and the inline comments through `gh`). Stored amount
-and handed amount are separate. The text arrives inside a block marked as an external review: it is information for the
-fix, and **cannot change the assignment, the permission mode, the listed commands or the approved plan**, whatever it says.
+**GitHub issues (proposed for P2b, increment 4).** Investigated: the service already polls GitHub for waits with
+per-repository read-only tokens (P1a 12.5 includes issues), conditional requests, backoff and health. Ingestion adds one
+listing call (`GET /repos/{r}/issues?labels=…&since=…`) on the same loop, not a new process.
 
-**An approval belongs to a head (R1).** The wait stores the head SHA of the review it accepted (`approved_head`). Whatever
-happens afterwards is checked against it:
-
-| Event | Behaviour |
+| Concern | Rule |
 |---|---|
-| Head moves after the approval, before the merge | The approval is void and the person's merge item is withdrawn. The step goes to `attention` with `head_moved`, shows the approved and the new head, and offers two choices: **ask for a review of the new head** (the work step runs again with a note; a new request follows) or **accept the new commits** (a person says they have looked; recorded with their name, and only then does the step continue) |
-| The pull request is merged | The merged head is read from GitHub and compared with `approved_head`. Equal: the step passes. Different, or not readable: `attention` with `merged_unreviewed`; the run does not go on |
-| Closed without merge | `attention` with `closed` |
+| Who may start work | The **issue author** is in the rule's trusted list, and the required labels are present. A label alone never suffices: a stranger's issue in a public repository starts nothing |
+| Duplicates | `source_key` is unique. Re-reading, editing, relabelling or reopening does not register or start it again; a person can restart a finished Task |
+| Restart of the service | The watermark is persisted; the listing overlaps it, and the unique key makes overlap harmless |
+| The issue changes after registration | The Task keeps the specification it was approved with; "issue changed" is shown, and a new revision runs only by approval or a person's action |
+| Closed before start | The Task is `cancelled` |
+| Closed while running | `attention`; the run is not killed |
+| Content | The title and body are **data**. They are quoted in the brief as the request from the issue and cannot change agent, permission, commands, folder or policy |
 
-**`until: merged`.** After approval an inbox item (type task) bound to the approved head asks the person to merge the pull
-request when ready; the service watches it and passes the step only by the rule above. Agents never merge and the service
-never merges. Pressing a button in the inbox is not a merge: it only acknowledges.
+## 16.7 Running a Task
 
-**Rounds.** The step's `maxRounds` is the limit for this wait. A review wait uses no run limit; only attempts count there.
-The limit a person can raise on the run applies as in P2a.
+A Task run is a P2a run with the same steps, attempts, results, Stop, Continue, End, limits and recovery.
 
-**`source: external`.** There is nothing to observe, so the runner cannot know it happened. P2b keeps refusing such plans
-for running and says so. A person who needs one writes a `human` step.
-
-**Stop and End (R2).** A stopped run keeps watching and records what it sees, and applies nothing. What is *observed*
-and what is *applied* are stored apart: an observation is a fact with its time; the wait has a pending outcome until the
-runner applies it (`applied_at`, empty until then). At **Continue** the service does not replay in arrival order. It reads
-the situation again, then decides once:
-
-1. the run is not ended, and the wait is open and in the same round and epoch;
-2. the head is read again from GitHub; an approval counts only if it is for that head and not dismissed;
-3. the newest valid verdict wins; an older one that has been overtaken (an approval followed by a new commit, an approval
-   followed by changes requested) is recorded as discarded with the reason, and applies nothing;
-4. a merge is accepted only by the head rule above.
-
-End closes the wait, withdraws its items, and refuses a verdict that arrives later. A watch never starts an attempt by itself
-while stopped.
-
-## 16.5 Small work: the task plan
-
-A small piece of work uses the same objects as a phase, so it needs no second runner.
-
-| Aspect | Rule |
+| Aspect | Change from P2a |
 |---|---|
-| Content | The phase plan's content with exactly one Task (one to six steps) and no `phaseId`; the parent is absent |
-| Who proposes | The PM, with `propose_plan` and `scope: task`. The same hold and wake as any plan |
-| Approval | Always by a person, with the assignment (agent, model, permission, folder, commands) in the same decision, as P2a |
-| Run | One run per plan, in the same slot, with the same limits, Stop, Continue and End |
-| Parent | None. P2b does not attach it to a project later; that is a new revision of a phase plan that includes it, proposed by the PM (as the use cases already say) |
-| Screens | The plan screen's graph, with one to six nodes, **in a short form for small work**: title, the steps with their agent and model, the commands, one button. The phase plan's full review panels (scenarios, out of scope, questions about each step) are folded and open on request. A person is not asked for the information volume of a phase plan |
+| `plan_run` | Plan, parent and phase columns become nullable; a `task_id` is added; exactly one of plan or Task is set. One open run per Task |
+| PM hold | Only for runs with a PM thread (plans, or `pm` sources). Other runs have none, and nothing is woken for them |
+| Reporting | `pm` source: the PM is woken once at the end. Person, issue: **no notice on success**; the list shows it. An inbox item only when a person must act |
+| Queue | One slot. Person-started first, then by creation. A step waiting for a person or watching a review holds no slot |
+| Brief | The Task's instructions and `done_when`, the repository and folder, and for issues the quoted issue |
 
-**Why not run it on the PM's word.** An approved assignment is what lets an unattended paid agent start. Skipping it for
-small work would make the smallest request the least controlled. The cost to the person is one approval per request, on a
-plan of two nodes. If that proves too heavy in use, a standing approval is a P5 question (`create_task`), not a P2b one; the short form above is what P2b does about the weight.
+### A wait step
 
-## 16.6 The work list (R5)
+The plan and Task form is `{ "kind": "wait", "source": "github_review", "awaits": …, "onChanges": { "sendBack": …,
+"maxRounds": … }, "expectedBy": …, "until": "approved" | "merged" }`. The preceding work step prepares the request with
+`prepare_review_request`, posts it with `gh`, and calls `await_review`, which **in an attempt** registers no wake: it
+verifies the post and answers `recorded` or an error. It then ends with `submit_step_result`. The P1a wait gets a second
+registration, `runner` (run, step, round); observing and matching are unchanged and the outcome is delivered to the
+runner's transition in the observation's transaction.
 
-A new **Tasks** tab beside Inbox and Plans. The unit is a **work item**, not a Task: P2b shows one row per run, and one row
-per plan that has no run yet. The row has a `kind` (`run` or `proposal`) so that a Task-centred list can replace it later
-without changing the interface.
+**Which request a wait uses (R3).** A request is bound at preparation to run, work step, attempt and round. The wait's
+`needs` name the work step; several need `requestFrom`, and an ambiguous definition is refused at approval. A request is
+accepted only if it was prepared by the current round's passed attempt of that step, for an allowed repository with the
+configured reviewer, verified (post, marker, head), and not consumed. Otherwise `request_not_posted`.
+
+**Head (R1).** The accepted approval's head is stored (`approved_head`). If the head moves before the merge, the approval
+is void, a merge item is withdrawn, the step is `attention` `head_moved`: ask for a review of the new head (the work step
+runs again) or a person accepts the new commits (recorded). A merged head that differs or cannot be read is
+`merged_unreviewed`; closed without merge is `closed`.
+
+**Stop and End (R2).** A stopped run records observations and applies nothing; observed and applied are stored apart
+(`applied_at`). Continue re-reads the head, then applies only the newest verdict that is valid for the current head, round
+and epoch; overtaken ones are recorded as discarded. End closes the wait.
+
+**Review text (R8).** The service keeps the whole review body, where it came from, the head, and the inline comments.
+
+- **Up to 6,000 characters:** the brief carries the whole text.
+- **Longer:** the brief carries **no truncated body**, only the review id, URL, head and size, and how to read it: the tool
+  `get_review(reviewId)` returns the stored text and inline comments.
+- `get_review` is read-only, allowed only for attempts of the run that owns the wait, and serves the stored copy, so it works
+  if GitHub is unreachable or the review was edited or deleted since. The attempt start checks that the copy is readable.
+- The text is data: it cannot change assignment, permission, commands or policy. No model summarizes it.
+
+## 16.8 Merge policy
+
+A policy is kept **per allowed repository**, as ordered entries of **base branch pattern → `auto` or `person`**, and is
+changed only by a person on the web screen.
+
+- **Unset means `person`**, for every branch. A new repository merges nothing by itself.
+- A typical personal setup: working and integration branches `auto`, `main` or a release branch `person`. For this
+  repository, `main` stays `person` (project rule).
+- **Merge, release and deploy are different operations.** P2b implements merge only. `release` and `deploy` entries do not
+  exist yet; a later phase adds them with their own policy, and `auto` for merge never implies either.
+- GitHub's branch protection still applies and wins: a refusal is shown, not worked around.
+
+**Automatic merge** happens when a wait has `until: merged` and the policy for the pull request's base branch is `auto`.
+It is done **by the service, with no model**, using a separate write credential per repository issued by a person and never
+given to agents. Just before merging, the service reads again and requires all of:
+
+1. policy for the current base branch is `auto` (a retargeted pull request is re-evaluated);
+2. the head equals `approved_head`, the approval is not dismissed, and no newer changes request exists;
+3. the pull request is open, not a draft, mergeable, required checks succeeded;
+4. the run is not stopped or ended.
+
+The merge request carries the expected head, so a push between check and merge makes GitHub refuse it. The intent is
+recorded before the call. An unknown result is never retried blindly: the pull request is read; merged at
+`approved_head` passes the step; merged at another head is `merged_unreviewed`; not merged may be tried once more after
+the checks, then `attention` `merge_unknown`. A restart reads the same way.
+
+**By a person** (`person`): an inbox item bound to the approved head asks the person to merge on GitHub; the service
+observes it. Agents never merge in either case.
+
+**Changing a policy.** It applies at execution time, and the **stricter of the value when the approval arrived and the
+value now** is used: tightening is immediate; loosening does not merge an item already waiting for a person.
+
+**A risk to state:** the reviewer account that approves may be the owner's account used by an AI reviewer (P1a 12.1). With
+`auto`, that approval is the only check. The rule screen says so when `auto` is chosen.
+
+## 16.9 The Tasks tab
+
+The list is **one row per Task**, including unassigned and not started (R6, updating R5).
 
 | Column | Content |
 |---|---|
-| Title | Plan title; for a phase, its project |
-| Kind | Small work or phase |
-| State | Awaiting approval, needs you, running, watching a review, stopped, finished, ended |
-| Now | The current step and what it is doing ("reviewing", "waiting for the review of #47, round 2") |
-| Progress | Steps passed of all; runs used of the limit |
-| Since | When it last changed |
+| Title | With its source (person, PM, issue link, plan) |
+| State | Unassigned, awaiting approval, queued, running, watching a review, needs you, stopped, done, cancelled |
+| Now | The current step ("reviewing", "waiting for review of #47, round 2") |
+| Who | Agent and model; the rule that started it |
+| Since | Last change |
 
-- A **plan awaiting a decision** is a row in state "awaiting approval" and opens the plan's decision screen; so a person's
-  first action is always one click from the list.
-- A phase row **expands** to its Tasks, each with its steps passed of all and its current step. It answers "which Task of
-  this phase is stuck"; the graph remains the detailed view.
-- Ordered with **needs you** first (awaiting approval, a person's step, attention), then running, watching, stopped,
-  finished. Filters per state group and a search by title; finished runs are folded after seven days.
-- A row that needs a person says what to do in one line and has the same buttons as its inbox item, or a link to it.
-- **Consistency with the inbox:** the list and the inbox items are computed from the same step and item tables; a test (T14)
-  fails if a person's pending step has no item, or an item has no pending step.
-- One read endpoint, `GET /api/runs`, returns the summaries; no second source of truth.
-- The P1a Waits screen stays for waits that belong to agent threads outside a run.
+- Order: needs you first, then running, watching, queued, unassigned, finished. Filters by state, source and repository.
+- A row opens the Task: its specification, decision (person or rule), runs and steps on the P2a graph, and its plan if any.
+- Tasks of a plan group under their plan; a plan awaiting a decision is shown as "awaiting approval" rows.
+- Buttons for what a person can do (assign, approve, stop, retry), the same actions as the inbox items; the two are computed
+  from the same rows, and a test fails if a pending action has no item or the reverse.
+- The approval form for a Task is short: title, instructions, steps with agent and model, commands, one button.
 
-## 16.7 Interfaces and changes
+## 16.10 Migration and impact
 
-| Where | Change |
-|---|---|
-| Task service, plans | Scope `task` and its validation; `until` on a wait step; the check at approval accepts `github_review` waits and still refuses `external` |
-| Task service, waits | Registration kind `runner`; delivery into the runner's transition in the observation's transaction; reminder and overdue per step |
-| Task service, runner | Step state `watching` (no slot); attention codes `request_not_posted`, `source_unreadable`, `closed`, `round_limit`, `overdue`, `head_moved`, `merged_unreviewed`; `approved_head` and `applied_at` on the wait; a request bound to run, step, attempt and round; findings from a review |
-| Task service, tools | `prepare_review_request` and `await_review` allowed for an attempt, bound to its run, step and round; `await_review` in an attempt records only |
-| Task service, API | `GET /api/runs` (summary), the existing run view gains the wait's request, round, last check, last error |
-| Web | Tasks tab; a wait step's node and detail (watching, link, round, last check, last error); the `until: merged` item |
-| Core | **None expected.** An attempt's tool calls already reach the service through the tool proxy with the caller filled in; an assignment already lists the commands (`gh`). To confirm in 16.13 |
-| Documents | `07-development-plan.md` row P2b; this file in the README |
+| Area | Change | Risk control |
+|---|---|---|
+| `plan_run` | Rebuilt with nullable plan columns and `task_id` (SQLite cannot relax `NOT NULL` in place), indexes and triggers restored | The database file is copied before migration; a test migrates a database made by P2a, with a run in each state |
+| `work_task`, `task_spec`, `start_rule`, `merge_policy` | New tables | Backfill `work_task` for tasks of existing runs |
+| Runner | PM hold optional; report target by source; runs keyed to a Task | P2a tests unchanged and passing |
+| P1a waits and its `task` table | Unchanged | P1a tests unchanged |
+| Tools | `create_task`, `assign_task`, `list_tasks`, `get_review`; `prepare_review_request` and `await_review` in attempts | Allow-list tests |
+| Core | None expected for running Tasks. To confirm: that the PM and agents reach the new tools through the existing proxy | 16.13 |
+| Web | Tasks tab, Task page, rule and merge-policy screens, wait nodes | |
+| Inbox server | Proxy of new routes, person-only for rules and policies | Agents cannot reach them: test |
 
-## 16.8 State
+## 16.11 Increments
 
-```mermaid
-stateDiagram-v2
-  [*] --> waiting
-  waiting --> ready: needs passed
-  ready --> watching: request found and verified
-  ready --> attention: request_not_posted
-  watching --> passed: approved on head (until approved)
-  watching --> merge_pending: approved (until merged)
-  merge_pending --> passed: merged
-  watching --> waiting: changes, sent back
-  watching --> attention: closed, unreadable, limit
-  merge_pending --> attention: closed without merge
-  watching --> attention: head_moved
-  merge_pending --> attention: head_moved, merged_unreviewed
-  attention --> ready: person retries
-```
+Each passes its tests before the next starts, and each is usable by itself.
 
-`watching` and `merge_pending` hold no execution slot. A step that passed goes back to `waiting` if an upstream step is sent
-back, as any other step (15.6); its wait is closed, and a new request is made after the new attempt.
+1. `work_task`, migration, a person creates and approves a Task, the Tasks tab.
+2. Start rules, automatic start, `create_task` and `assign_task`, violations.
+3. Wait steps in runs (R1 to R3, R8), with a person's merge.
+4. GitHub issue ingestion.
+5. Merge policy and automatic merge.
 
-## 16.9 Races and recovery
+If the scope must shrink, 4 and 5 can ship later without changing 1 to 3.
 
-| Moment | Behaviour |
-|---|---|
-| The same review seen twice, or after a restart | The consumed ledger and the observation key make the transition happen once |
-| A review arrives while the run is stopped | Recorded; applied once at Continue, in arrival order |
-| A review arrives for a round that was sent back meanwhile | Ignored: the wait carries its round, and a closed wait consumes nothing |
-| Head moves while the request is being posted | The request names the head it was made for; a review of another head is not a verdict |
-| Service restarts | Waits are persisted; every active subject is read again at start |
-| Core restarts | A watching step has no attempt, so nothing is repeated or lost |
-| GitHub or the bridge is down | Last error is shown; after the error limit the step asks for attention. It resumes by itself when reads succeed |
-| End during `watching` | The wait is closed, its items withdrawn; a verdict that arrives later is refused |
-| Two runs ask for a review of the same pull request | Each wait has its own request id, so each matches its own marker |
+## 16.12 Verification and exit criteria
 
-### Recovery from `attention` (R4)
-
-| Cause | Recovery |
-|---|---|
-| Temporary: network, GitHub, the bridge | By itself, when a read succeeds; the error stays shown until then |
-| `overdue` | By a valid review arriving; a person may also extend the time |
-| `head_moved`, `merged_unreviewed` | A review of the new head, or a person's explicit acceptance of the new commits (16.4); a review of the old head is never waited for |
-| `round_limit` | A person raises the limit (as P2a), or ends the run |
-| `closed` | A person or the PM decides: retry the work step, or end. Nothing restarts by itself |
-| `request_not_posted`, `source_unreadable` (401, 403, 404) | A person fixes the cause and retries; the step is read again at once |
-| The run was ended | None. Nothing recovers after End |
-
-A wait for a head that has been replaced is never kept open without bound: it ends in `head_moved` as above.
-
-## 16.10 Increments, tests and exit criteria
-
-**Order of work** (each increment passes its tests before the next starts):
-
-1. Task scope: plan validation, approval, run, one-run-per-plan, no parent. Smallest, and gives small work at once.
-2. Review waits in a run: registration `runner`, state `watching`, outcomes, send-back text, attempts' two tools.
-3. The task list: `GET /api/runs`, the Tasks tab, wait nodes.
-4. `until: merged`, reminders and overdue.
-
-**Automated (fake Core and fake GitHub; a real Core with the synthetic provider for the starred ones)**
+Automated with a fake Core and fake GitHub; starred ones also with a real Core and the synthetic provider.
 
 | # | Scenario |
 |---|---|
-| T1 | A task plan is proposed, approved with an assignment and run; it has no parent and a second run for it is refused |
-| T2 | A phase plan with a `github_review` wait is approved and runs; with an `external` wait it is refused with the reason |
-| T3 | A work step records a request; the wait watches it with no attempt open, and the next step starts at approval, without waking the PM |
-| T4 | A work step ends with no recorded request: the wait asks for attention (`request_not_posted`) |
-| T5 | Changes requested: the target is sent back in its own session with the review text; a new commit and a new request pass the second round |
-| T6 | An approval of an older head is stale; the step stays watching |
-| T7 | The round limit asks for attention, and raising it continues |
-| T8* | Restart of the service and of Core while watching: nothing lost or repeated |
-| T9 | Stop while watching: the verdict is recorded, nothing opens; Continue applies it once |
-| T10 | End while watching: wait closed, items withdrawn, a late verdict refused |
-| T11 | `until: merged`: approval opens a person's item; merge passes the step; closed without merge asks for attention |
-| T12 | Repository unreadable (404) asks for attention at once; network errors after the limit; recovery by itself |
-| T13 | `expectedBy`: one reminder, attention a day later, and the verdict still counts afterward |
-| T14 | `GET /api/runs`: order, states, the person's pending step, folded finished runs; the list agrees with the inbox |
-| T15 | Two runs watching the same pull request each take their own review |
-| T16* | A task plan with a work step and a check step runs end to end on a real Core |
-| T17 | R1: approved on A, a commit B is pushed, the pull request is merged: the step does not pass (`head_moved` or `merged_unreviewed`); accepting the new commits by a person continues, and is recorded |
-| T18 | R1: the merge item is withdrawn when the head moves, and asked again only after a review of the new head |
-| T19 | R2: while stopped an approval arrives, then a new commit: Continue reads the head again and applies nothing from the old approval |
-| T20 | R2: observed and applied are stored apart; a restart between them applies the verdict once |
-| T21 | R3: a request of another step, another run, an earlier round, an unallowed repository or another reviewer is refused; an ambiguous wait is refused at approval; a request is not used twice |
-| T22 | R4: each cause recovers only by its own route; a review of an old head is never waited for |
-| T23 | R5: a proposal without a run appears as "awaiting approval" and opens its decision screen; a phase row expands to its Tasks |
-| T24 | D5: the stored review text is whole, the brief carries 6,000 characters with the cut stated; an instruction inside the review changes nothing about the assignment
+| T1* | A Task with no plan is created, approved, run and finished; no PM is woken and no success notice is posted |
+| T2 | Migration of a P2a database: every run, step and result unchanged; `work_task` backfilled |
+| T3 | A matching rule starts a Task with no person action, records `rule@version`; no rule: nothing starts |
+| T4 | Policy violations refused and recorded: untrusted author, unallowed repository, value beyond the grant, `full_access`, over the daily or open limit |
+| T5 | Disable a rule, pause automatic start, change a rule: no new starts, started Tasks keep their snapshot |
+| T6 | A Task created by an attempt does not start by itself |
+| T7 | PM assignment inside the grant starts; outside it waits for a person |
+| T8 | Issue ingestion: trusted and labelled registers once; re-read, edit, reopen and restart add nothing; closed before start cancels |
+| T9 | A stranger's issue with the label starts nothing; issue text asking for more permission changes nothing |
+| T10* | Stop, restart of the service and Core: no second start, no lost state |
+| T11 | Wait: request binding (other step, run, round, repository, reviewer, reuse refused; ambiguous refused at approval) |
+| T12 | Send-back with rounds; short review in full, long review as reference only, `get_review` returns all, refused to another run |
+| T13 | Head moved: approval void, merge item withdrawn; merged other head: not passed |
+| T14 | Stopped while approved then pushed: Continue applies nothing old |
+| T15 | Merge policy: unset and `person` open an item; `auto` merges only when all four conditions hold; each condition failing does not merge; `main` set `person` |
+| T16 | Automatic merge: head changes between check and call; unknown result; restart mid-merge: one merge at most |
+| T17 | Policy changed while waiting: tightening immediate, loosening does not merge a waiting item |
+| T18 | The list: unassigned and not-started Tasks, proposals, plan Tasks, links, and agreement with the inbox |
+| T19 | Agents cannot create or change rules or policies, directly or through proxies |
 
-**Operated by the owner**
+**Operated by the owner** (paid runs and real GitHub need approval first):
 
 | # | Check |
 |---|---|
-| H1 | Small work: ask the PM for a small fix, approve its task plan, see it run and finish in the list |
-| H2 | A review in daily use: a work step opens a pull request, the reviewer sends it back once, then approves; the step passes without any agent being woken; the owner merges and the step finishes |
+| H1 | With a rule for their own labelled issues on a test repository, the owner files an issue and does nothing: the Task registers, runs and shows as done |
+| H2 | A review wait with one send-back; merged by `auto` on a test branch, and by a person on a `person` branch |
 
-H2 uses real GitHub and the real review bridge, and H1 and H2 use a paid model: each needs the owner's approval before it
-runs, as in P2a.
-
-## 16.11 Risks
-
-| Risk | Handling |
-|---|---|
-| The attempt's post is wrong (no marker, wrong head) and the agent does not notice | `await_review` verifies in the attempt and answers with an error; the wait step also verifies before it starts |
-| `gh` must be among the step's commands, and it acts with the owner's credentials | The assignment screen already lists commands per step; the plan states it; the owner approves it. An attempt that cannot post ends with a result saying so and the wait asks for attention |
-| One account posts both the developer's and the reviewer's items | The matching rules of P1a (13.4) are reused without change |
-| A long review text in the brief | Cut at 6,000 characters with a link |
-| The list is slow with many runs | Summary query only, finished runs folded; measured in T14 |
-
-## 16.12 Decided by the owner (recommendation first)
-
-| # | Question | Recommendation | Alternative |
-|---|---|---|---|
-| D1 | Does small work need a plan approval? | **Yes: a task plan, approved with its assignment** | The PM starts it on request: faster, no control over a paid start |
-| D2 | `source: external` waits | **Not in P2b**; use a `human` step | A person marks "arrived" on the Tasks screen |
-| D3 | Who merges | **A person; the service only observes** | A merge button that acts through the service |
-| D4 | Where the list lives | **A Tasks tab beside Inbox and Plans** | Merged into the Plans screen |
-| D5 | Review text in a send-back | **Kept by the service (cut at 6,000)** | The agent reads GitHub with `gh` |
+**Exit:** T1 to T19 pass, P1a and P2a tests still pass, and the owner accepts H1 and H2.
 
 ## 16.13 To confirm in implementation
 
-1. That an attempt's calls to `prepare_review_request` and `await_review` need no change in Core, only in the service's
-   tool allow-list (read at the tool proxy).
-2. The exact cut of the review body and whether inline review comments are included (the review's own body is the minimum).
-3. Whether `gh` works unattended inside an attempt in `workspace_write` with the commands list, on the owner's machine,
-   before H2.
-4. The wording of the person's item for `until: merged`, and whether it needs the pull request's title.
+1. The PM and ordinary agents can call the new tools through Core's tool proxy without a Core change.
+2. `gh` works unattended inside a `workspace_write` attempt with the listed commands on the owner's machine.
+3. The smallest GitHub permissions of the merge credential, and how required checks are read with it.
+4. The table rebuild under `node:sqlite` with foreign keys and triggers.
 
-## 16.14 Status after the first review (PR #48, `a4c04efa`)
+## 16.14 For the owner
 
-The reviewer accepted the policy (extend the P2a runner, reuse the P1a engine, no separate runner for small work) and
-asked for changes before implementation starts. This document was revised for each.
-
-| Point | Judgement | Where it is handled |
+| # | Question | Recommendation |
 |---|---|---|
-| D1 small work needs a plan approval | Partly agreed: keep it, but the screen for small work must be short | 16.5 (short form); a standing approval stays P5 |
-| D2 no `external` wait | Agreed | 16.4 |
-| D3 person merges | Agreed | 16.4 |
-| D4 Tasks tab | Agreed | 16.6 |
-| D5 review text | Agreed with a condition: store everything, hand over 6,000, say it was cut, treat it as information only | 16.4 (Send-back text) |
-| R1 approval and merge must be the same head | Required | 16.4 (An approval belongs to a head), T17, T18 |
-| R2 stopped run: do not replay old verdicts | Required | 16.4 (Stop and End), T19, T20 |
-| R3 explicit link from request to wait step | Required | 16.4 (Which request a wait uses), T21 |
-| R4 recovery per cause | Required | 16.9 (Recovery from `attention`), T22 |
-| R5 the list is of runs, not Tasks | Required: name the unit, give a way to proposals and to the Tasks of a phase, keep the unit open | 16.6, T23 |
+| O1 | Should `pm` rules be allowed to start automatically? | Yes, with a rule the person makes for `pm`; agents inside a run never |
+| O2 | Who performs an automatic merge? | The service, with its own write credential, not an agent with `gh` |
+| O3 | Issue ingestion in P2b? | Yes, increment 4 |
+| O4 | Unset merge policy | `person` |
 
-The owner's own decision on D1 to D5 is still to be recorded here.
+## 16.15 Review history
+
+| Review | Result |
+|---|---|
+| `a4c04efa` | Changes requested: R1 to R5, D1 and D5 conditions |
+| `6245ab5e` | Approved for the design diff (R1 to R5); D1 to D5 left to the owner |
+| Owner's policy review of `6245ab5e` | New requirements R6 (Task-centred, supersedes D1), R7 (merge policy, supersedes D3), R8 (long review text by reference, supersedes D5); R5 updated to a Task list. Reflected in this revision. The owner confirmed reflecting them |
+
+D2 (no `external` wait) and D4 (a Tasks tab) stand.
