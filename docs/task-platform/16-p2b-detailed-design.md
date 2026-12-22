@@ -78,9 +78,22 @@ What is executed is an **immutable revision** of the Task's specification (instr
 hashed. A person's approval or a rule's decision is recorded against that hash, as a plan approval is. A change to the
 specification is a new revision and never changes a run that exists.
 
-**Tasks of a plan.** When a phase plan is approved, each of its tasks becomes a `work_task` row (`source: plan`) linked to
-the run, so the list and the states are the same for planned and unplanned work. A task of a proposal that is not yet
-approved is shown from the plan's content as "awaiting approval"; no row is created for it.
+**Runs and Tasks (M1).** A run is either a **plan run** (the plan columns are all set) or a **Task run** (they are all
+empty); a check constraint enforces this. Neither carries a `task_id`. The link is its own table,
+`run_task(run_id, task_id, task_ref, open)`:
+
+- a Task run has exactly one row; a phase run has one row per task of its plan revision;
+- a step belongs to the Task named by the first part of its ref (`task.step`), and a Task's state is derived from its
+  steps in its latest run;
+- `open` follows the run's state in the same transaction, and a unique index on `task_id` where `open = 1` keeps a Task in
+  one open run at a time;
+- Stop, Continue and End act on the **run**. For a Task of a phase run the screen says that they stop the whole phase; no
+  single Task of a phase is stopped by itself in P2b.
+
+**Tasks of a plan.** When a phase plan is approved, each of its tasks gets a `work_task` row (`source: plan`,
+`source_key: plan:<planId>:<taskRef>`) and a `run_task` row. A later revision of the same plan reuses the row by that key;
+a task that a new revision drops before it finished is `cancelled`. A task of a proposal that is not yet approved is shown
+from the plan's content as "awaiting approval"; no row is created for it.
 
 ## 16.5 Who may start what: start rules
 
@@ -100,20 +113,37 @@ no agent tool reads it for writing or changes it. Each change makes a new versio
   profile or Core allows; Core refuses, and the Task shows why (`refused_by_core`).
 - An automatic start is recorded as the decision `rule:<id>@<version>` over the specification hash, with the values used.
   The list and the Task show which rule started it.
-- A Task that starts keeps a **snapshot** of the rule's values. Changing or disabling a rule affects Tasks that have not
-  started; the screen offers to stop the running ones. One switch pauses all automatic starts.
+- A Task that starts keeps a **snapshot** of the rule's values (see the start point below). One switch pauses all automatic
+  starts.
 - A Task **created by an attempt** (`agent` from within a run) does not start automatically even with a matching rule,
   so work cannot multiply by itself. A rule for `pm` is explicit (16.14, O1).
 - When a request matches several rules, the first in the person's order applies, and the screen says which.
+
+**When an automatic start is decided (M2).** Matching a rule at registration only queues the Task; it grants nothing yet.
+The decision is taken at **one point**: the transaction that creates the run, its first attempt and the outbox row, when
+the slot is free. Inside it the service checks again:
+
+1. the pause switch is off;
+2. the rule is enabled and still matches. It is the **current** version that applies; if it no longer matches, the Task goes
+   to `awaiting_approval` with the reason;
+3. the source is still good: the repository allowed, and for an issue, open, trusted author and labels as last read;
+4. the daily and open limits, counted in this transaction from the start decisions and open runs of the rule, so two
+   starts cannot both take the last place.
+
+`rule:<id>@<version>` is recorded there. Rule changes and the pause are transactions on the same database, so each is
+either before the start (and is obeyed) or after it (and the Task has started: it keeps the snapshot, later steps and
+retries are not re-gated, and the screen offers to stop it). What has to be asked of Core is asked before the transaction;
+if a rule or policy changed meanwhile (a change counter), the check is repeated. A pause pressed after the commit does not
+recall the first attempt; Stop does, and voids an unsent outbox row as in P2a.
 
 **Assignment and start are separate.** `pm_assigns`: the PM is woken and calls `assign_task`; its values must lie inside
 the rule's grant, or are refused and the Task waits for a person. `person_assigns`: the list and the inbox show the button.
 
 ### Policy violations
 
-A value outside the grant, a source that is not trusted, an unallowed repository, a command not listed, a daily or open
-limit: the request is **refused and recorded** with the reason; nothing is silently narrowed. The Task stays in the list
-as `attention` with what a person can do.
+A value outside the grant, a source that is not trusted, an unallowed repository, a command not listed: the request is
+**refused and recorded** with the reason; nothing is silently narrowed. The Task stays in the list as `attention` with what
+a person can do. A daily or open limit is not a violation: the Task stays `queued`, shown as waiting for the limit.
 
 ## 16.6 Registration from outside
 
@@ -144,7 +174,7 @@ A Task run is a P2a run with the same steps, attempts, results, Stop, Continue, 
 
 | Aspect | Change from P2a |
 |---|---|
-| `plan_run` | Plan, parent and phase columns become nullable; a `task_id` is added; exactly one of plan or Task is set. One open run per Task |
+| `plan_run` | Plan, parent and phase columns become nullable, all set or all empty; Tasks are linked through `run_task` (16.4). One open run per Task |
 | PM hold | Only for runs with a PM thread (plans, or `pm` sources). Other runs have none, and nothing is woken for them |
 | Reporting | `pm` source: the PM is woken once at the end. Person, issue: **no notice on success**; the list shows it. An inbox item only when a person must act |
 | Queue | One slot. Person-started first, then by creation. A step waiting for a person or watching a review holds no slot |
@@ -182,6 +212,23 @@ and epoch; overtaken ones are recorded as discarded. End closes the wait.
   if GitHub is unreachable or the review was edited or deleted since. The attempt start checks that the copy is readable.
 - The text is data: it cannot change assignment, permission, commands or policy. No model summarizes it.
 
+### Recovery from `attention` (R4, M4)
+
+| Cause | Recovery |
+|---|---|
+| Temporary: network, GitHub, the bridge | By itself when a read succeeds; the error stays shown until then |
+| `source_unreadable` (401, 403, 404) | A person fixes the credential or access and retries; the step is read again at once |
+| `overdue` (`expectedBy`: one reminder, attention a day later) | A valid review arriving; time alone never fails the step; a person may extend the time |
+| `request_not_posted` | A person retries the work step, which prepares and posts a new request |
+| `head_moved`, `merged_unreviewed` | A review of the new head, or a person's explicit acceptance of the new commits; a review of the old head is never waited for |
+| `round_limit` | A person raises the limit, or ends the run |
+| `closed` | A person or the PM decides: retry the work step or end. Nothing restarts by itself |
+| `refused_by_core` | A person changes the values (agent, mode, folder) or Core's settings, then retries; nothing is substituted |
+| Policy violation | A person assigns values inside a rule, approves the Task by hand, or changes the rule; then retries |
+| `merge_unknown` | The pull request is read again by itself while reads fail; once readable it resolves by the head rule. If it is not merged, a person retries the merge (all conditions checked again) or merges on GitHub |
+| `merged_outside_conditions` | A person looks and either accepts (recorded, the run continues) or ends the run and reverts on GitHub |
+| The run was ended | None. Nothing recovers after End |
+
 ## 16.8 Merge policy
 
 A policy is kept **per allowed repository**, as ordered entries of **base branch pattern → `auto` or `person`**, and is
@@ -203,8 +250,23 @@ given to agents. Just before merging, the service reads again and requires all o
 3. the pull request is open, not a draft, mergeable, required checks succeeded;
 4. the run is not stopped or ended.
 
-The merge request carries the expected head, so a push between check and merge makes GitHub refuse it. The intent is
-recorded before the call. An unknown result is never retried blindly: the pull request is read; merged at
+**What the expected head does not prevent (M3).** The merge request carries the expected head, so a push between check and
+merge makes GitHub refuse it. It does not cover a change of base branch, a review dismissed or a change requested at the
+same head, a Stop, or a tightened policy. These are handled in three layers.
+
+- **Inside the service:** one transaction checks the run state, the policy and what has been observed, and records the merge
+  intent. A Stop, End or policy change committed **before** it wins and nothing is sent. One committed **after** it cannot
+  recall the request; the screen says a merge is already in flight.
+- **On GitHub:** `auto` expects branch protection on the target branch that requires an approving review, blocks on requested
+  changes, dismisses stale approvals and requires the checks, and applies to administrators. The merge credential has no
+  bypass. GitHub then refuses what changed there. A branch whose protection cannot be read or is missing can be set to
+  `auto` only with the person's explicit acknowledgement that these races are not prevented; it is recorded with the entry.
+- **What cannot be excluded:** a retarget to an unprotected branch between the last read and the call, and on an
+  unprotected branch a review change in the same gap. So after every automatic merge the service reads back the base
+  branch and the reviews as of the merge time. If the base is not the one evaluated, or a changes request or dismissal
+  came before the merge, the step does not pass: `attention` `merged_outside_conditions`. Nothing is reverted by itself.
+
+The intent is recorded before the call. An unknown result is never retried blindly: the pull request is read; merged at
 `approved_head` passes the step; merged at another head is `merged_unreviewed`; not merged may be tried once more after
 the checks, then `attention` `merge_unknown`. A restart reads the same way.
 
@@ -240,8 +302,9 @@ The list is **one row per Task**, including unassigned and not started (R6, upda
 
 | Area | Change | Risk control |
 |---|---|---|
-| `plan_run` | Rebuilt with nullable plan columns and `task_id` (SQLite cannot relax `NOT NULL` in place), indexes and triggers restored | The database file is copied before migration; a test migrates a database made by P2a, with a run in each state |
-| `work_task`, `task_spec`, `start_rule`, `merge_policy` | New tables | Backfill `work_task` for tasks of existing runs |
+| `plan_run` | Rebuilt with nullable plan and hold columns and the check constraint (SQLite cannot relax `NOT NULL` in place), indexes and triggers restored | The database file is copied before migration; a test migrates a database made by P2a, with a run in each state |
+| `run_task` | New. **Mapping at migration:** for every existing run, each task of its revision content gets a `work_task` row (found or created by `plan:<planId>:<taskRef>`, so several runs of one plan share it) and a `run_task` row with that ref; `open` is set for runs not `done` or `ended`; a Task's state comes from its latest run. Approved revisions that never ran get no rows | The migration fails, and leaves the old file, if a step ref matches no task of its revision |
+| `work_task`, `task_spec`, `start_rule`, `merge_policy` | New tables | Filled as above |
 | Runner | PM hold optional; report target by source; runs keyed to a Task | P2a tests unchanged and passing |
 | P1a waits and its `task` table | Unchanged | P1a tests unchanged |
 | Tools | `create_task`, `assign_task`, `list_tasks`, `get_review`; `prepare_review_request` and `await_review` in attempts | Allow-list tests |
@@ -268,10 +331,10 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | # | Scenario |
 |---|---|
 | T1* | A Task with no plan is created, approved, run and finished; no PM is woken and no success notice is posted |
-| T2 | Migration of a P2a database: every run, step and result unchanged; `work_task` backfilled |
+| T2 | Migration of a P2a database: every run, step and result unchanged; one `run_task` row per plan task, runs of one plan share the Task, open runs keep the one-open-run rule |
 | T3 | A matching rule starts a Task with no person action, records `rule@version`; no rule: nothing starts |
-| T4 | Policy violations refused and recorded: untrusted author, unallowed repository, value beyond the grant, `full_access`, over the daily or open limit |
-| T5 | Disable a rule, pause automatic start, change a rule: no new starts, started Tasks keep their snapshot |
+| T4 | Policy violations refused and recorded: untrusted author, unallowed repository, value beyond the grant, `full_access`. At the daily or open limit a Task waits queued; two Tasks racing for the last place start only one |
+| T5 | Rule disabled, changed, pause pressed or issue closed **while a Task is queued**, including between the Core question and the start transaction: it does not start. After the start: the snapshot is kept, and Stop voids an unsent attempt |
 | T6 | A Task created by an attempt does not start by itself |
 | T7 | PM assignment inside the grant starts; outside it waits for a person |
 | T8 | Issue ingestion: trusted and labelled registers once; re-read, edit, reopen and restart add nothing; closed before start cancels |
@@ -282,10 +345,11 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | T13 | Head moved: approval void, merge item withdrawn; merged other head: not passed |
 | T14 | Stopped while approved then pushed: Continue applies nothing old |
 | T15 | Merge policy: unset and `person` open an item; `auto` merges only when all four conditions hold; each condition failing does not merge; `main` set `person` |
-| T16 | Automatic merge: head changes between check and call; unknown result; restart mid-merge: one merge at most |
+| T16 | Automatic merge: head changes between check and call; base retargeted, review dismissed or changes requested at the same head, Stop or policy tightening before and after the recorded intent; unknown result; restart mid-merge: one merge at most, and a merge outside the conditions does not pass the step |
 | T17 | Policy changed while waiting: tightening immediate, loosening does not merge a waiting item |
 | T18 | The list: unassigned and not-started Tasks, proposals, plan Tasks, links, and agreement with the inbox |
 | T19 | Agents cannot create or change rules or policies, directly or through proxies |
+| T20 | Each cause of the recovery table recovers only by its route (network, overdue, round limit, closed, missing request, 401/403/404, `refused_by_core`, `merge_unknown`); nothing recovers after End |
 
 **Operated by the owner** (paid runs and real GitHub need approval first):
 
@@ -294,7 +358,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | H1 | With a rule for their own labelled issues on a test repository, the owner files an issue and does nothing: the Task registers, runs and shows as done |
 | H2 | A review wait with one send-back; merged by `auto` on a test branch, and by a person on a `person` branch |
 
-**Exit:** T1 to T19 pass, P1a and P2a tests still pass, and the owner accepts H1 and H2.
+**Exit:** T1 to T20 pass, P1a and P2a tests still pass, and the owner accepts H1 and H2.
 
 ## 16.13 To confirm in implementation
 
@@ -311,6 +375,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | O2 | Who performs an automatic merge? | The service, with its own write credential, not an agent with `gh` |
 | O3 | Issue ingestion in P2b? | Yes, increment 4 |
 | O4 | Unset merge policy | `person` |
+| O5 | `auto` on a branch without verifiable protection | Allowed only with a recorded acknowledgement of the remaining races |
 
 ## 16.15 Review history
 
@@ -319,5 +384,6 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | `a4c04efa` | Changes requested: R1 to R5, D1 and D5 conditions |
 | `6245ab5e` | Approved for the design diff (R1 to R5); D1 to D5 left to the owner |
 | Owner's policy review of `6245ab5e` | New requirements R6 (Task-centred, supersedes D1), R7 (merge policy, supersedes D3), R8 (long review text by reference, supersedes D5); R5 updated to a Task list. Reflected in this revision. The owner confirmed reflecting them |
+| `c343df82` | Changes requested: M1 (runs and plan Tasks, migration mapping), M2 (when an automatic start is decided, races), M3 (merge races), M4 (recovery table). The policy of R6 to R8 is accepted. Reflected in 16.4, 16.5, 16.7, 16.8, 16.10, 16.12 |
 
 D2 (no `external` wait) and D4 (a Tasks tab) stand.
