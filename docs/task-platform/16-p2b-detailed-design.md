@@ -193,6 +193,11 @@ runner's transition in the observation's transaction.
 `until`, then a setting that only a person changes, whose initial value is `merged`. It is fixed when the run starts, so a
 changed setting or rule does not move a running wait.
 
+**Whose `until` counts.** A person's own Task keeps the person's value. For a Task made by the PM or an agent, its value may
+go on at the approval (which ends the watch of the pull request) only when a person approves the Task, having been shown the
+value, or when the start rule says to follow the creator. On any other automatic start the rule's value, else the setting,
+applies; a creator may always ask for the stricter `merged`.
+
 **Which request a wait uses (R3).** A request is bound at preparation to run, work step, attempt and round. The wait's
 `needs` name the work step; several need `requestFrom`, and an ambiguous definition is refused at approval. A request is
 accepted only if it was prepared by the current round's passed attempt of that step, for an allowed repository with the
@@ -395,6 +400,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | O5 | May a branch without verifiable protection be `auto`? | **Allowed.** The person acknowledges the remaining races when setting it, and the acknowledgement is recorded |
 | O6 | May a Task made by an agent outside a run start automatically under an `agent` rule? | **Allowed** (decided while implementing increment 2). Agents inside a run never |
 | O7 | What does a wait with no `until` wait for? | **The merge, and the default is configurable** (decided while implementing increment 3) |
+| O8 | When does a PM's or agent's own `until` apply? | **Only with a person's approval or a rule that follows the creator**; a stricter value always (16.7) |
 
 The reviewer recommended `person` for O5; the owner decided to allow it, with the acknowledgement above.
 
