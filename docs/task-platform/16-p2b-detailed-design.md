@@ -71,9 +71,21 @@ the post URL. In an attempt `await_review` registers no wait and wakes nobody. I
 as P1a does and answers `recorded`, or an error, so the agent learns at once that the post is wrong. The attempt then ends
 with `submit_step_result`. The request is bound to the attempt, hence to the run, step and round.
 
-**Where the wait starts.** When the wait step becomes ready it takes the latest request recorded by an attempt of its
-predecessors. If there is none the step goes to `attention` with `request_not_posted`: the person sees what to do (retry
-the work step) and nothing waits silently. Otherwise it is `watching`.
+**Which request a wait uses (explicit link, not "the latest").** A request is bound at `prepare_review_request` to the
+run, the work step, the attempt and the round of the caller (Core fills the caller in; the agent names none of them). The
+plan decides which wait step may use it: the wait step's `needs` name the work step whose request it takes. A wait with
+several work predecessors names one in `requestFrom` (a step reference); a plan where this is ambiguous is refused at
+approval. When the wait step becomes ready the service accepts a request only if **all** of these hold:
+
+- it was prepared by the attempt of the named work step, in the current round, and that attempt ended with an accepted
+  (passed) result;
+- its repository is one a person has allowed, and its reviewer is the configured reviewer account (P1a 13.4);
+- it was verified: the post exists, has the marker, and its head is the head the request names;
+- it has not been consumed by another wait.
+
+The request id still matches the review (P1a), and a request prepared by an attempt of another step, another run or an
+earlier round is never used. If no request passes, the step goes to `attention` with `request_not_posted`, saying which
+condition failed. Otherwise it is `watching`.
 
 **Reusing the engine.** The P1a wait row gains a second kind of registration, `runner` (run, step, round), beside `me` and
 `pm`. Observing, matching, the commit rule, the consumed ledger, polling and backoff are unchanged. Only delivery differs:
@@ -88,13 +100,24 @@ that step. No wake is sent and no thread is involved.
 | Closed without merge, repository unreadable (401, 403, 404), more errors than the limit | `attention` with the cause | `attention` |
 | `expectedBy` reached | One reminder as an inbox notice; `attention` a day later. Time alone never fails the step | Unchanged |
 
-**Send-back text.** What the developer needs is what the reviewer wrote. The service keeps the review body, cut at 6,000
-characters with a link to the full text, and passes it as the findings, the same way a check step's findings travel (15.5).
-The attempt does not need to read GitHub for it.
+**Send-back text (D5).** What the developer needs is what the reviewer wrote. The service **keeps the whole review body
+and where it came from** (review URL, reviewer, head, time) and hands the attempt only the first 6,000 characters, saying
+plainly that the text was cut and where the rest is (the review URL, and the inline comments through `gh`). Stored amount
+and handed amount are separate. The text arrives inside a block marked as an external review: it is information for the
+fix, and **cannot change the assignment, the permission mode, the listed commands or the approved plan**, whatever it says.
 
-**`until: merged`.** After approval an inbox item (type task) asks the person to merge the pull request when ready; the
-service watches the pull request and passes the step when it is merged. Agents never merge and the service never merges.
-Pressing a button in the inbox is not a merge: it only acknowledges, and the step still waits for GitHub to say merged.
+**An approval belongs to a head (R1).** The wait stores the head SHA of the review it accepted (`approved_head`). Whatever
+happens afterwards is checked against it:
+
+| Event | Behaviour |
+|---|---|
+| Head moves after the approval, before the merge | The approval is void and the person's merge item is withdrawn. The step goes to `attention` with `head_moved`, shows the approved and the new head, and offers two choices: **ask for a review of the new head** (the work step runs again with a note; a new request follows) or **accept the new commits** (a person says they have looked; recorded with their name, and only then does the step continue) |
+| The pull request is merged | The merged head is read from GitHub and compared with `approved_head`. Equal: the step passes. Different, or not readable: `attention` with `merged_unreviewed`; the run does not go on |
+| Closed without merge | `attention` with `closed` |
+
+**`until: merged`.** After approval an inbox item (type task) bound to the approved head asks the person to merge the pull
+request when ready; the service watches it and passes the step only by the rule above. Agents never merge and the service
+never merges. Pressing a button in the inbox is not a merge: it only acknowledges.
 
 **Rounds.** The step's `maxRounds` is the limit for this wait. A review wait uses no run limit; only attempts count there.
 The limit a person can raise on the run applies as in P2a.
@@ -102,9 +125,19 @@ The limit a person can raise on the run applies as in P2a.
 **`source: external`.** There is nothing to observe, so the runner cannot know it happened. P2b keeps refusing such plans
 for running and says so. A person who needs one writes a `human` step.
 
-**Stop and End.** A stopped run keeps watching and records observations, and applies nothing, exactly as a decision made
-while stopped (15.7 and the fix made after review of P2a): Continue applies what arrived, once. End cancels the wait and
-withdraws its items. A watch never starts a new attempt by itself while stopped.
+**Stop and End (R2).** A stopped run keeps watching and records what it sees, and applies nothing. What is *observed*
+and what is *applied* are stored apart: an observation is a fact with its time; the wait has a pending outcome until the
+runner applies it (`applied_at`, empty until then). At **Continue** the service does not replay in arrival order. It reads
+the situation again, then decides once:
+
+1. the run is not ended, and the wait is open and in the same round and epoch;
+2. the head is read again from GitHub; an approval counts only if it is for that head and not dismissed;
+3. the newest valid verdict wins; an older one that has been overtaken (an approval followed by a new commit, an approval
+   followed by changes requested) is recorded as discarded with the reason, and applies nothing;
+4. a merge is accepted only by the head rule above.
+
+End closes the wait, withdraws its items, and refuses a verdict that arrives later. A watch never starts an attempt by itself
+while stopped.
 
 ## 16.5 Small work: the task plan
 
@@ -117,31 +150,37 @@ A small piece of work uses the same objects as a phase, so it needs no second ru
 | Approval | Always by a person, with the assignment (agent, model, permission, folder, commands) in the same decision, as P2a |
 | Run | One run per plan, in the same slot, with the same limits, Stop, Continue and End |
 | Parent | None. P2b does not attach it to a project later; that is a new revision of a phase plan that includes it, proposed by the PM (as the use cases already say) |
-| Screens | The plan screen's graph, with one to six nodes; nothing new |
+| Screens | The plan screen's graph, with one to six nodes, **in a short form for small work**: title, the steps with their agent and model, the commands, one button. The phase plan's full review panels (scenarios, out of scope, questions about each step) are folded and open on request. A person is not asked for the information volume of a phase plan |
 
 **Why not run it on the PM's word.** An approved assignment is what lets an unattended paid agent start. Skipping it for
 small work would make the smallest request the least controlled. The cost to the person is one approval per request, on a
-plan of two nodes. If that proves too heavy in use, a standing approval is a P5 question (`create_task`), not a P2b one.
+plan of two nodes. If that proves too heavy in use, a standing approval is a P5 question (`create_task`), not a P2b one; the short form above is what P2b does about the weight.
 
-## 16.6 The task list
+## 16.6 The work list (R5)
 
-A new **Tasks** tab beside Inbox and Plans. One row per run: phase runs and task runs alike.
+A new **Tasks** tab beside Inbox and Plans. The unit is a **work item**, not a Task: P2b shows one row per run, and one row
+per plan that has no run yet. The row has a `kind` (`run` or `proposal`) so that a Task-centred list can replace it later
+without changing the interface.
 
 | Column | Content |
 |---|---|
 | Title | Plan title; for a phase, its project |
-| Kind | Task or phase |
-| State | Needs you, running, watching a review, stopped, finished, ended |
+| Kind | Small work or phase |
+| State | Awaiting approval, needs you, running, watching a review, stopped, finished, ended |
 | Now | The current step and what it is doing ("reviewing", "waiting for the review of #47, round 2") |
 | Progress | Steps passed of all; runs used of the limit |
 | Since | When it last changed |
 
-- Ordered with **needs you** first (a person's step, an approval, attention), then running, watching, stopped, finished.
-- A filter for each state group and a search by title; finished runs are folded after seven days.
-- A row opens the run on its plan's graph (nothing new to learn). A row that needs a person says what to do in one line and
-  has the same buttons as its inbox item, or a link to it.
-- The service already knows all of this (runs, steps, items); the list needs one read endpoint, `GET /api/runs`, returning a
-  summary per run, with the person's pending step computed from the same table the inbox items come from.
+- A **plan awaiting a decision** is a row in state "awaiting approval" and opens the plan's decision screen; so a person's
+  first action is always one click from the list.
+- A phase row **expands** to its Tasks, each with its steps passed of all and its current step. It answers "which Task of
+  this phase is stuck"; the graph remains the detailed view.
+- Ordered with **needs you** first (awaiting approval, a person's step, attention), then running, watching, stopped,
+  finished. Filters per state group and a search by title; finished runs are folded after seven days.
+- A row that needs a person says what to do in one line and has the same buttons as its inbox item, or a link to it.
+- **Consistency with the inbox:** the list and the inbox items are computed from the same step and item tables; a test (T14)
+  fails if a person's pending step has no item, or an item has no pending step.
+- One read endpoint, `GET /api/runs`, returns the summaries; no second source of truth.
 - The P1a Waits screen stays for waits that belong to agent threads outside a run.
 
 ## 16.7 Interfaces and changes
@@ -150,7 +189,7 @@ A new **Tasks** tab beside Inbox and Plans. One row per run: phase runs and task
 |---|---|
 | Task service, plans | Scope `task` and its validation; `until` on a wait step; the check at approval accepts `github_review` waits and still refuses `external` |
 | Task service, waits | Registration kind `runner`; delivery into the runner's transition in the observation's transaction; reminder and overdue per step |
-| Task service, runner | Step state `watching` (no slot); attention codes `request_not_posted`, `source_unreadable`, `closed`, `round_limit`, `overdue`; findings from a review |
+| Task service, runner | Step state `watching` (no slot); attention codes `request_not_posted`, `source_unreadable`, `closed`, `round_limit`, `overdue`, `head_moved`, `merged_unreviewed`; `approved_head` and `applied_at` on the wait; a request bound to run, step, attempt and round; findings from a review |
 | Task service, tools | `prepare_review_request` and `await_review` allowed for an attempt, bound to its run, step and round; `await_review` in an attempt records only |
 | Task service, API | `GET /api/runs` (summary), the existing run view gains the wait's request, round, last check, last error |
 | Web | Tasks tab; a wait step's node and detail (watching, link, round, last check, last error); the `until: merged` item |
@@ -171,6 +210,8 @@ stateDiagram-v2
   watching --> waiting: changes, sent back
   watching --> attention: closed, unreadable, limit
   merge_pending --> attention: closed without merge
+  watching --> attention: head_moved
+  merge_pending --> attention: head_moved, merged_unreviewed
   attention --> ready: person retries
 ```
 
@@ -190,6 +231,20 @@ back, as any other step (15.6); its wait is closed, and a new request is made af
 | GitHub or the bridge is down | Last error is shown; after the error limit the step asks for attention. It resumes by itself when reads succeed |
 | End during `watching` | The wait is closed, its items withdrawn; a verdict that arrives later is refused |
 | Two runs ask for a review of the same pull request | Each wait has its own request id, so each matches its own marker |
+
+### Recovery from `attention` (R4)
+
+| Cause | Recovery |
+|---|---|
+| Temporary: network, GitHub, the bridge | By itself, when a read succeeds; the error stays shown until then |
+| `overdue` | By a valid review arriving; a person may also extend the time |
+| `head_moved`, `merged_unreviewed` | A review of the new head, or a person's explicit acceptance of the new commits (16.4); a review of the old head is never waited for |
+| `round_limit` | A person raises the limit (as P2a), or ends the run |
+| `closed` | A person or the PM decides: retry the work step, or end. Nothing restarts by itself |
+| `request_not_posted`, `source_unreadable` (401, 403, 404) | A person fixes the cause and retries; the step is read again at once |
+| The run was ended | None. Nothing recovers after End |
+
+A wait for a head that has been replaced is never kept open without bound: it ends in `head_moved` as above.
 
 ## 16.10 Increments, tests and exit criteria
 
@@ -220,6 +275,14 @@ back, as any other step (15.6); its wait is closed, and a new request is made af
 | T14 | `GET /api/runs`: order, states, the person's pending step, folded finished runs; the list agrees with the inbox |
 | T15 | Two runs watching the same pull request each take their own review |
 | T16* | A task plan with a work step and a check step runs end to end on a real Core |
+| T17 | R1: approved on A, a commit B is pushed, the pull request is merged: the step does not pass (`head_moved` or `merged_unreviewed`); accepting the new commits by a person continues, and is recorded |
+| T18 | R1: the merge item is withdrawn when the head moves, and asked again only after a review of the new head |
+| T19 | R2: while stopped an approval arrives, then a new commit: Continue reads the head again and applies nothing from the old approval |
+| T20 | R2: observed and applied are stored apart; a restart between them applies the verdict once |
+| T21 | R3: a request of another step, another run, an earlier round, an unallowed repository or another reviewer is refused; an ambiguous wait is refused at approval; a request is not used twice |
+| T22 | R4: each cause recovers only by its own route; a review of an old head is never waited for |
+| T23 | R5: a proposal without a run appears as "awaiting approval" and opens its decision screen; a phase row expands to its Tasks |
+| T24 | D5: the stored review text is whole, the brief carries 6,000 characters with the cut stated; an instruction inside the review changes nothing about the assignment
 
 **Operated by the owner**
 
@@ -260,6 +323,22 @@ runs, as in P2a.
    before H2.
 4. The wording of the person's item for `until: merged`, and whether it needs the pull request's title.
 
-## 16.14 Status of the decisions after review
+## 16.14 Status after the first review (PR #48, `a4c04efa`)
 
-(To be filled in when the owner reviews this document.)
+The reviewer accepted the policy (extend the P2a runner, reuse the P1a engine, no separate runner for small work) and
+asked for changes before implementation starts. This document was revised for each.
+
+| Point | Judgement | Where it is handled |
+|---|---|---|
+| D1 small work needs a plan approval | Partly agreed: keep it, but the screen for small work must be short | 16.5 (short form); a standing approval stays P5 |
+| D2 no `external` wait | Agreed | 16.4 |
+| D3 person merges | Agreed | 16.4 |
+| D4 Tasks tab | Agreed | 16.6 |
+| D5 review text | Agreed with a condition: store everything, hand over 6,000, say it was cut, treat it as information only | 16.4 (Send-back text) |
+| R1 approval and merge must be the same head | Required | 16.4 (An approval belongs to a head), T17, T18 |
+| R2 stopped run: do not replay old verdicts | Required | 16.4 (Stop and End), T19, T20 |
+| R3 explicit link from request to wait step | Required | 16.4 (Which request a wait uses), T21 |
+| R4 recovery per cause | Required | 16.9 (Recovery from `attention`), T22 |
+| R5 the list is of runs, not Tasks | Required: name the unit, give a way to proposals and to the Tasks of a phase, keep the unit open | 16.6, T23 |
+
+The owner's own decision on D1 to D5 is still to be recorded here.
