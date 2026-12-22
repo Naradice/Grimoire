@@ -545,7 +545,7 @@ export class InputController {
     const { displayContent, turnRequest } = turnSubmission;
     if (preparationCancelled()) { restoreUnsent(); return; }
 
-    const userCompletedAt = Date.now();
+    const userCompletedAt = turnRequest.observedAskedAtMs ?? Date.now();
     // Reassigned on the projection path once the turn is durable, so the block
     // that runs after a turn ends writes to the messages that are on screen and
     // in the vault rather than to the copies this method built.
@@ -666,6 +666,8 @@ export class InputController {
       // *new* provider session and abandons the conversation's thread.
       const submitted = await projection.send(turnRequest, userMsg, {
         queryOptions,
+        ...(turnRequest.observedAnsweredAtMs !== undefined
+          ? { answeredAtMs: turnRequest.observedAnsweredAtMs } : {}),
         ...(nativeSessionRef ? { nativeSessionRef } : {}),
         ...(resumeCheckpoint ? { resumeCheckpoint } : {}),
         // **Built by the tab, written by the barrier.** Three providers resolve

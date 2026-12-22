@@ -167,6 +167,7 @@ export interface CoreObservedRun {
   readonly display: string;
   /** Core tells whoever delegated when this run's task ends. */
   readonly ownsCompletion: boolean;
+  readonly createdAtMs: number;
   readonly running: boolean;
   /** The whole answer, once the run has completed. */
   readonly output?: string;
@@ -327,13 +328,18 @@ export class CoreChatExecution {
       for (const run of state.runs) {
         // A run Core began is drawn as a turn, from its beginning, so there is no answer to add.
         if (run.source === 'a2a' && hooks.observeRun) {
-          if (!saved.has(run.id) && hooks.observeRun({
+          if (saved.has(run.id)) continue;
+          // Runs come oldest first and a chat only appends, so nothing later is
+          // added until this one is in it whole.
+          if (!hooks.observeRun({
             runId: run.id,
             display: run.display ?? '',
             ownsCompletion: run.ownsCompletion === true,
+            createdAtMs: run.createdAtMs,
             running: run.status === 'running',
             ...(run.status === 'completed' && run.output ? { output: run.output } : {}),
-          })) saved.add(run.id);
+          })) break;
+          saved.add(run.id);
           continue;
         }
         if (run.status === 'completed' && !saved.has(run.id) && run.output) {
@@ -342,7 +348,9 @@ export class CoreChatExecution {
             text: run.output,
             occurredAt: run.createdAtMs,
           });
-          if (done) saved.add(run.id);
+          // Not kept yet: nothing later may get in ahead of it.
+          if (!done) break;
+          saved.add(run.id);
         }
       }
       if (hooks.deliverNotice && client.getThreadNotices) {

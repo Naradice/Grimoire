@@ -143,6 +143,7 @@ export class ChatTabExecution {
       readonly queryOptions?: ChatRuntimeQueryOptions;
       readonly nativeSessionRef?: string;
       readonly resumeCheckpoint?: string;
+      readonly answeredAtMs?: number;
       readonly sessionBinding?: () => ChatSessionBinding | null;
     } = {},
   ): Promise<SubmittedChatTurn> {
@@ -169,6 +170,7 @@ export class ChatTabExecution {
       ...(options.queryOptions ? { queryOptions: options.queryOptions } : {}),
       ...(options.nativeSessionRef ? { nativeSessionRef: options.nativeSessionRef } : {}),
       ...(options.resumeCheckpoint ? { resumeCheckpoint: options.resumeCheckpoint } : {}),
+      ...(options.answeredAtMs !== undefined ? { answeredAtMs: options.answeredAtMs } : {}),
       ...(options.sessionBinding ? { sessionBinding: options.sessionBinding } : {}),
       turnMetadata: async () => {
         // Provider content carries native message UUIDs. Finish presenting the

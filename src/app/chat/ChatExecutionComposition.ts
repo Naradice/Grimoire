@@ -155,6 +155,7 @@ export class ChatExecutionComposition {
       userMessage,
       ...(command.nativeSessionRef ? { nativeSessionRef: command.nativeSessionRef } : {}),
       ...(command.resumeCheckpoint ? { resumeCheckpoint: command.resumeCheckpoint } : {}),
+      ...(command.answeredAtMs !== undefined ? { answeredAtMs: command.answeredAtMs } : {}),
       ...(command.sessionBinding ? { sessionBinding: command.sessionBinding } : {}),
       ...(command.turnMetadata ? { turnMetadata: command.turnMetadata } : {}),
       ...(command.isCancelled ? { isCancelled: command.isCancelled } : {}),
@@ -194,6 +195,7 @@ export interface SubmitChatMessageCommand {
   readonly queryOptions?: ChatRuntimeQueryOptions;
   readonly nativeSessionRef?: string;
   readonly resumeCheckpoint?: string;
+  readonly answeredAtMs?: number;
   /** What the conversation's provider binding is once the turn has ended. */
   readonly sessionBinding?: () => ChatSessionBinding | null;
   readonly turnMetadata?: () => Promise<ChatTurnMetadata | null> | ChatTurnMetadata | null;

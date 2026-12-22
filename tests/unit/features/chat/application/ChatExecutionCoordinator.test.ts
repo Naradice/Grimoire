@@ -127,6 +127,19 @@ describe('chat execution coordinator', () => {
     ]);
   });
 
+  it('dates the answer of a replayed turn by when it was first given', async () => {
+    const harness = await createHarness();
+    const ticket = await harness.coordinator.submitTurn({ ...turnCommand(), answeredAtMs: 7 });
+    const started = await ticket.started;
+    harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: 'Done.' });
+    harness.backend.emit(started.runId, { kind: 'terminal', terminal: 'succeeded', reason: 'completed' });
+    await ticket.completion;
+
+    await expect(storedMessages(harness)).resolves.toContainEqual(
+      expect.objectContaining({ role: 'assistant', content: 'Done.', timestamp: 7, completedAt: 7 }),
+    );
+  });
+
   it('tells the host once for an answer given between turns, however often it is reported', async () => {
     const saved: string[] = [];
     const harness = await createHarness({ onBackgroundTurnSaved: id => saved.push(id) });

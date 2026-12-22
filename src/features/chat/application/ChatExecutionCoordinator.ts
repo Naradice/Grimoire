@@ -151,6 +151,8 @@ export interface SubmitChatTurnCommand {
   readonly requestRef: string;
   readonly resultExpectation: ResultExpectation;
   readonly userMessage: ChatMessage;
+  /** When the answer was first given, for a turn that only replays one. */
+  readonly answeredAtMs?: number;
   readonly resumeCheckpoint?: string;
   /** The provider-native session this conversation continues, where it has one. */
   readonly nativeSessionRef?: string;
@@ -1298,7 +1300,7 @@ export class ChatExecutionCoordinator {
         turn?.assistantMessageId ?? this.assistantMessageIdForRun(activeRunId),
         metadata.assistantMessageId,
         streamed,
-        completedAt,
+        active.submitted?.answeredAtMs ?? completedAt,
       );
       // **Read here, and inside the same write as the answer.** The session a
       // turn ends on and the answer it produced are one fact about the
