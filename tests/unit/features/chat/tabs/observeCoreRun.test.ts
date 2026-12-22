@@ -10,9 +10,9 @@ function setup(messages: { id: string; role: string; content: string }[] = []) {
     dropMessages: jest.fn(async () => undefined),
     saveBackgroundAnswer: jest.fn(async () => true),
   };
-  const look = (run: { running: boolean; output?: string }) => observeCoreRun(
+  const look = (run: { running: boolean; output?: string; createdAtMs?: number }) => observeCoreRun(
     tab as never,
-    { runId: 'run-1', display: 'Build it', ownsCompletion: true, ...run },
+    { runId: 'run-1', display: 'Build it', ownsCompletion: true, createdAtMs: 7, ...run },
     coordinator as never,
     'conv-1',
   );
@@ -28,9 +28,21 @@ describe('drawing a run Core began', () => {
 
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
-      turnRequestOverride: { text: 'Build it', observedRunId: 'run-1' },
+      turnRequestOverride: { text: 'Build it', observedRunId: 'run-1', observedAskedAtMs: 7 },
     }));
     expect(coordinator.dropMessages).not.toHaveBeenCalled();
+  });
+
+  it('dates the answer of a run that had already finished by when Core ran it', () => {
+    const { look, sendMessage } = setup();
+
+    look({ running: false, output: 'Done.' });
+
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      turnRequestOverride: {
+        text: 'Build it', observedRunId: 'run-1', observedAskedAtMs: 7, observedAnsweredAtMs: 7,
+      },
+    }));
   });
 
   it('draws a half-seen run again from the start while it is still running', () => {
@@ -56,7 +68,7 @@ describe('drawing a run Core began', () => {
 
     expect(coordinator.dropMessages).toHaveBeenCalledWith('conv-1', ['assistant-run-a']);
     expect(coordinator.saveBackgroundAnswer).toHaveBeenCalledWith('conv-1', expect.objectContaining({
-      messageId: 'assistant-core-run-1', text: 'Step 1. Step 2. Done.',
+      messageId: 'assistant-core-run-1', text: 'Step 1. Step 2. Done.', occurredAt: 7,
     }));
   });
 

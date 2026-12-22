@@ -210,7 +210,12 @@ export function observeCoreRun(
       void input.sendMessage({
         content: asked,
         skipBuiltInCommandDetection: true,
-        turnRequestOverride: { text: asked, observedRunId: run.runId },
+        turnRequestOverride: {
+          text: asked,
+          observedRunId: run.runId,
+          observedAskedAtMs: run.createdAtMs,
+          ...(run.running ? {} : { observedAnsweredAtMs: run.createdAtMs }),
+        },
       }).catch(() => undefined);
       return false;
     }
@@ -229,7 +234,7 @@ export function observeCoreRun(
     .then(() => complete ? true : coordinator.saveBackgroundAnswer(conversationId, {
       messageId: `assistant-core-${run.runId}`,
       text: run.output!.split('\n\n\u001e\n\n').join('\n\n'),
-      occurredAt: Date.now(),
+      occurredAt: run.createdAtMs,
     }))
     .catch(() => undefined);
   return false;

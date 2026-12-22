@@ -704,6 +704,36 @@ describe('following what Grimoire Core does between turns', () => {
     await following.end();
   });
 
+  it('keeps a later answer back until the runs before it are drawn', async () => {
+    const core = fakeCore();
+    let reads = 0;
+    core.client.getThreadBackground = async () => {
+      reads += 1;
+      return background({ runs: [
+        { id: 'run-1', status: 'completed', output: 'Earlier.', createdAtMs: 1, source: 'a2a' },
+        { id: 'run-2', status: 'completed', output: 'Later.', createdAtMs: 2 },
+      ] });
+    };
+    const { host, chat } = await createRuntime(core.client);
+    let drawn = false;
+    const saved: string[] = [];
+    const stop = chat.follow('conv-1', {
+      observeRun: () => drawn,
+      saveAnswer: async answer => { saved.push(answer.text); return true; },
+      showTasks: () => {},
+      showWorking: () => {},
+      callbacks: () => ({}),
+    });
+
+    await until(() => reads > 2);
+    expect(saved).toEqual([]);
+    drawn = true;
+    await until(() => saved.length === 1);
+
+    stop();
+    await host.dispose();
+  });
+
   it('counts a stop as done when ending one task ended them all', async () => {
     const core = fakeCore();
     const tasks = [{ taskId: 'task-1', status: 'running' }, { taskId: 'task-2', status: 'running' }];
@@ -1023,7 +1053,7 @@ describe('a run Core began', () => {
     // Busy the first time, taken the second, and never asked again.
     expect(observeRun).toHaveBeenCalledTimes(2);
     expect(observeRun).toHaveBeenCalledWith({
-      runId: 'core-run-9', display: 'Build it', ownsCompletion: true, running: false, output: 'x',
+      runId: 'core-run-9', display: 'Build it', ownsCompletion: true, createdAtMs: 1, running: false, output: 'x',
     });
     expect(saveAnswer).not.toHaveBeenCalled();
     await runtime.cleanup();

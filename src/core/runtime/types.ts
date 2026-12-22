@@ -78,6 +78,10 @@ export interface ChatTurnRequest {
    * sent to a provider: `text` is what Core asked it.
    */
   observedRunId?: string;
+  /** When Core ran the watched run, which may be long before a chat draws it. */
+  observedAskedAtMs?: number;
+  /** Set only when the watched run had already ended: its answer is not from now. */
+  observedAnsweredAtMs?: number;
 }
 
 export interface PreparedChatTurn {
