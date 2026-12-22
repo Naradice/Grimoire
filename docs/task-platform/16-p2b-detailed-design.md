@@ -150,7 +150,8 @@ a person can do. A daily or open limit is not a violation: the Task stays `queue
 |---|---|---|
 | Person | A form on the Tasks tab, or telling the PM | As the rule says; a direct form submission with assignment is itself the approval |
 | PM | Tool `create_task` | As a rule for `pm` says; else awaits approval |
-| Agent | Tool `create_task` | Awaits approval |
+| Agent, outside a run | Tool `create_task` | As a rule for `agent` says; else awaits approval (O6) |
+| Agent, inside a run | Tool `create_task` | Awaits approval, whatever the rules say |
 | GitHub issue | The service's poller | As the matching rule says |
 
 **GitHub issues (proposed for P2b, increment 4).** Investigated: the service already polls GitHub for waits with
@@ -388,6 +389,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | O3 | Issue ingestion in P2b? | **Yes, increment 4** |
 | O4 | Unset merge policy | **`person`** |
 | O5 | May a branch without verifiable protection be `auto`? | **Allowed.** The person acknowledges the remaining races when setting it, and the acknowledgement is recorded |
+| O6 | May a Task made by an agent outside a run start automatically under an `agent` rule? | **Allowed** (decided while implementing increment 2). Agents inside a run never |
 
 The reviewer recommended `person` for O5; the owner decided to allow it, with the acknowledgement above.
 
