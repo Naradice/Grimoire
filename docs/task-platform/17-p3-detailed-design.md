@@ -41,8 +41,10 @@ the attempt report is already allowed in `read_only`. Both points are to be conf
 - **Order:** as today (runs a person started first, then plan order). A step whose area is held is passed over, and
   the next ready step is taken. To keep a writer from being passed over for ever, once it is the oldest ready step
   of its area, no later step may take that area.
-- **Run limit:** still counted per run at the moment of starting, so parallel starts cannot pass it. One execution
+- **Starting is one transaction:** the free slot, the run limit, the area (17.4), the run's and the step's state are
+  checked, and the attempt and its outbox row written, together. Parallel starts cannot pass a limit. One execution
   stays reserved for the final PM report.
+- **Resumes first:** a step resumed after a person's answer (17.8) takes a free slot before steps not yet started.
 - **Threads:** one per step, as in 15.6. No thread ever has two attempts at once.
 - **Usage limits:** parallel runs use a provider's quota faster. A provider refusal is still `attention` with no
   automatic retry, so a limit that is too high shows as several items at once. The default is low for this reason.
@@ -51,28 +53,60 @@ the attempt report is already allowed in `read_only`. Both points are to be conf
 
 A work area is a **lock kept by the service**, not a sandbox.
 
-| Rule | |
-|---|---|
-| Name | `workArea` of the step, when the plan names one; otherwise the assigned folder |
-| Overlap | Equal names conflict. Folders also conflict when one contains the other; `.` conflicts with every folder |
-| Readers and writers | `read_only` steps share an area with each other. Any other mode holds it alone |
-| Held from | The start of the attempt until the execution is over (15.5), also after Stop, End or a superseding send-back |
-| Kept while | The step waits for a person in the middle of its work (17.8), or is in `attention` after an attempt that could have changed something. It is released when the person acts |
-| Released also | When a send-back resets the step that holds it, once any execution is over |
-| Checks first | A ready check step takes its area before a new writer does, so that it usually reads what it is checking |
-| Shown | A ready step that waits for an area says which step holds it |
+### What a step locks
 
-The approval screen lists each step's area and marks the steps that can never run together.
+Every step locks its **assigned folder**. A step whose plan names a `workArea` locks that **name** as well. A name
+only adds exclusion; it never takes the folder's away.
+
+| Key | Normal form | Two keys conflict |
+|---|---|---|
+| Folder | Relative to Core's root, `/` between parts, no trailing `/`, compared without case; `.` is the root | Equal, or one contains the other; `.` contains every folder |
+| Name | Trimmed, Unicode NFC, compared without case | Equal. A name is never compared with a folder |
+
+So `worktree:core` and `worktree:web` on one folder still run one after the other, and one name on two folders does
+too. Two paths that reach the same files through a link are not recognised.
+
+`read_only` steps share a key with each other. Any other mode holds it alone.
+
+### Who holds it
+
+The holder is the **step** of a run, not an attempt. The hold is a stored record with the step's generation (17.6).
+
+| Moment | Hold |
+|---|---|
+| Start of an attempt | All the step's keys are taken at once, or none; in the start transaction (17.3) |
+| Resume or retry of the holder | Already its own: nothing is taken again, and no waiting writer goes before it |
+| Retry with another folder | Old keys released and new ones taken in one transaction |
+| Waiting for a person's answer (17.8), then for a slot | **Kept** |
+| "Cannot", a failed or interrupted writer, the run limit reached before a resume | Step in `attention`; **kept** until the person retries, uses the result or ends the run |
+| Stop | Kept for every step with unfinished writing, until Continue finishes it or the run is ended |
+| Result final (`pass`, `done`, `changes`) | Released |
+| Send-back or End | Released when every execution of the step is confirmed over |
+| Core cannot say whether an execution is over | Kept, however long |
+
+### No step waits in a circle
+
+A step takes all its keys at once and a holder never asks for more, and a step waiting for a person holds no slot.
+Steps therefore cannot wait for each other. A circle can still pass through a person, who may need the result of a
+step that the held area blocks. The screen shows what every hold blocks, and offers **Release this area** for a step
+with no execution running: the step goes to `attention`, and takes its keys again when the person resumes it, with a
+brief that says the folder may have changed.
+
+- **Checks first:** a ready check step takes its area before a new writer does, so that it usually reads what it is
+  checking.
+- **Shown:** a ready step that waits for an area says which step holds it.
+
+The approval screen lists each step's keys and marks the steps that can never run together.
 
 **What this does not do.** A provider can write outside its folder, above all with shell commands. The lock
-prevents the planned collision, not every possible one. A plan that names two areas for one checkout is trusted as
-approved. Nor does it keep a folder as a step left it: another step may write there between a work step and its check or
-its rework. Results are therefore named by version (a commit), and a brief for check or rework says to verify the
-working copy first.
+prevents the planned collision, not every possible one. Nor does it keep a folder as a step left it: another step may
+write there between a work step and its check or its rework. Results are therefore named by version (a commit), and
+a brief for check or rework says to verify the working copy first.
 
 **Two developers on one repository** (UC-02) need two working copies. P0 found that an attempt's folder must be
-inside Core's provider root, so a Git worktree elsewhere is refused. In P3 such steps share one area and run one
-after the other. See 17.12 Q1.
+inside Core's provider root, so a Git worktree elsewhere is refused. In P3 steps in one folder run one after the
+other, whatever their area names. Separate copies in separate folders below the root, made outside the service, run
+in parallel. See 17.12 Q1.
 
 ## 17.5 Join
 
@@ -86,19 +120,45 @@ leaves it waiting while the others continue.
 - The join is sent back like any step. Its `onChanges` target may be one of the parallel steps; only that step and
   its descendants are redone.
 
-## 17.6 Partial rework and failure
+## 17.6 Partial rework, failure and races
 
-**Send-back.** The target and every step depending on it become `waiting` (as today). In the same transaction every
-open attempt of those steps is cancelled as superseded, unsent creates are voided, held results are discarded and
-their inbox items withdrawn. Steps that do not depend on the target keep running and stay passed (UC-05).
+### One order, and generations
 
-A superseded writer keeps its area until Core confirms that the execution is over, so the rework cannot start on
-top of it.
+Every change below is one transaction of the service's database, and **what commits first wins**. Each step has a
+**generation**, raised by a send-back that resets it, by a retry and by End. An attempt, a held result, a person
+request, an area hold and an inbox item carry the generation they were made under. Anything that arrives with an
+older one is kept as history and changes nothing.
 
-**Failure.** `attention` is a state of a step. Its dependents wait; other steps start and finish as usual. The run
-is shown as needing attention and lists what still runs.
+**Send-back.** In one transaction the target and every step depending on it become `waiting` and get a new
+generation; unsent creates are voided; sent ones are marked to be cancelled by key; held results are discarded;
+person requests and inbox items are withdrawn. Steps that do not depend on the target keep running and stay passed
+(UC-05).
 
-These still stop every new start in the run, as today: the run limit reached, Stop, and End.
+**A create with no reply.** Its attempt stays open, counted against the parallel limit and holding its area, until
+Core confirms the cancel by key (C1: Core remembers the key, so a late create starts nothing). The step's new attempt
+cannot be created before that. After a restart the cancel is sent again.
+
+| Race | Outcome |
+|---|---|
+| Send-back commits, then a superseded result is submitted or final | Refused or discarded: old generation |
+| Result submitted and held, then send-back | The held result is discarded |
+| Two checks of one target both say `changes` | The first to commit resets both. The second's findings stay as history and it checks again after the rework |
+| Stop, then a result | Held, and applied at Continue (15.7); a send-back in it is applied then, not while stopped |
+| Send-back, then Stop | Both hold: the steps are reset, nothing starts until Continue |
+| End against a result, a send-back or an answer | If End commits first, all are refused. It is final |
+| Restart with several attempts open | Each is read by its key; nothing is created again |
+
+**Failure.** `attention` is a state of a step. Its dependents wait; other steps start and finish as usual.
+
+**Shown and allowed are separate.** A run is *shown* as needing attention when any step does. Whether steps *start*
+depends on the run being `running` (not stopping, stopped, ending, ended or done) with no run-wide reason, such as
+the run limit reached. The stored run state `attention` of P2 becomes the step's state at migration, and remains only
+for run-wide reasons.
+
+**Finishing once.** A run becomes `done` only in a transaction where every step has passed, no attempt is open and no
+result is held; `ended` only when every execution is over. The final report to the PM is written in that same
+transaction under one key per run and outcome, so it is recorded once. Delivery of a wake can still repeat around a
+Core restart, as today (13.7). Neither state can be left.
 
 One inbox item per step in `attention`, as today. The PM is not woken by itself; the person can ask it (17.12 Q3).
 
@@ -120,13 +180,20 @@ An agent that needs a person reports it with the tool it already has:
 submit_step_result(outcome: "needs_person", summary, request: { what, doneWhen })
 ```
 
+Each request is a record `{requestId, run, step, generation, round, attempt}` and is `open`, `answered`, `cannot` or
+`withdrawn`.
+
 | Moment | Behaviour |
 |---|---|
 | Submitted | Held like any result, and final when the execution is over |
-| Final | The step waits for a person, with the request; one inbox item; the area stays held (17.4) |
-| Answered ("done", with a note) | A new attempt on the **same thread**; the brief is the request and the answer |
-| "Cannot" | `attention` |
-| Send-back reaches the step while it waits | The item is withdrawn; the answer, if it comes, is refused |
+| Final | The request is `open`; the step waits for a person; one inbox item; the area stays held (17.4) |
+| Answered ("done", with a note) | In one transaction: the request is `answered`, the note stored and the step `ready` to resume. A later start transaction creates the attempt on the **same thread**, with request and answer as its brief. A restart in between loses nothing |
+| "Cannot" | The request is `cannot`; `attention`; the area stays held |
+| Send-back or End | `withdrawn`, with its item |
+
+An answer, from the screen or the inbox, names the `requestId` and generation. It is taken **once**: the same answer
+again is answered `ok` and does nothing; a different one, or one for a request that is no longer `open`, is refused.
+An answer given while the run is stopped is stored and starts nothing until Continue.
 
 - It is neither a round nor the automatic re-run. It counts against the run limit.
 - At most 2 requests per step and round; the next is `attention`.
@@ -152,8 +219,8 @@ none. Whether the inbox server can mark an item this way is to be confirmed (17.
 | Approval screen | Area per step, steps that cannot run together, the limit in use |
 | Settings on the web | Parallel limit, reminder time |
 
-**Data.** `attempt_one_open` is replaced by one open attempt per step. New: the area of each attempt, the held area of
-a waiting step, the person requests, the reminder time. The database is copied before migration, as in P2b, and a
+**Data.** `attempt_one_open` is replaced by one open attempt per step. New: the area holds, the step generation, the
+person requests, the reminder time. The database is copied before migration, as in P2b, and a
 test migrates a P2b database with a run in each state.
 
 | # | Increment | Usable by itself |
@@ -169,20 +236,21 @@ test migrates a P2b database with a run in each state.
 |---|---|
 | T1* | Three independent steps start together up to the limit; the join starts only after all passed |
 | T2 | One fails: the other two finish, the join waits, one item |
-| T3 | Two writers of one area, or of nested folders, never run at once; two readers do |
+| T3 | Two writers of one name, one folder or nested folders never run at once, also when written differently (case, trailing `/`) or given different names; two readers do |
 | T4 | A waiting writer is not passed over for ever by later readers |
-| T5 | Send-back while three attempts run: exactly the dependent ones are cancelled; a late result is refused |
-| T6 | The area is free only when Core says the cancelled execution is over |
+| T5 | Send-back while three attempts run: exactly the dependent ones are cancelled; a late or held result changes nothing; two checks sending back at once reset once; send-back against a result and against Stop, in both orders |
+| T6 | The area is free only when Core says the cancelled execution is over, also for a create with no reply, across a restart; after an answer no other writer takes it while the step waits for a slot; Release this area |
 | T7 | Run limit with parallel starts is never passed |
-| T8 | Stop with several attempts: all cancelled; `stopped` only when all are over |
-| T9* | Restart of the service and of Core with several attempts: nothing started twice |
-| T10* | `needs_person`: held, asked once, answered, resumed on the same thread; a third request is `attention` |
+| T8 | Stop with several attempts: all cancelled; `stopped` only when all are over; End against a result and an answer |
+| T9* | Restart of the service and of Core with several attempts, between an answer and its resume, and before a cancel is confirmed: nothing started twice, nothing lost |
+| T10* | `needs_person`: held, asked once, answered, resumed on the same thread; a third request is `attention`; a repeated, different or outdated answer; an answer against send-back, Stop and End |
 | T11 | A human step done early is asked again when its inputs differ |
 | T12 | One reminder, only for an item that blocks something |
 | T13 | Migration of a P2b database |
 | T14 | With the limit at 1, the P2a and P2b tests pass unchanged except where 17.6 changes them |
+| T15 | The run finishes and reports once, with a late event and a restart around the end |
 
-**To confirm in implementation:** two attempts of one agent can run at once on a real Core; `needs_person` passes
+**To confirm in implementation** (that no Core change is needed rests on these): two attempts of one agent can run at once on a real Core; `needs_person` passes
 Core's attempt report as the other outcomes do; the inbox server can mark an existing item.
 
 **Operated by the owner** (paid runs need approval first):
@@ -192,7 +260,7 @@ Core's attempt report as the other outcomes do; the inbox server can mark an exi
 | H1 | A phase with two independent steps and a join, plus one planned human step: approve, leave, and on return everything not depending on the person is done |
 | H2 | A step that asks a question: answer it and see the same agent finish |
 
-**Exit:** T1 to T14 pass, earlier tests still pass, and the owner accepts H1 and H2.
+**Exit:** T1 to T15 pass, earlier tests still pass, and the owner accepts H1 and H2.
 
 ## 17.12 To be decided by the owner
 
