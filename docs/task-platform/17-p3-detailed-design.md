@@ -70,19 +70,26 @@ too. Two paths that reach the same files through a link are not recognised.
 
 ### Who holds it
 
-The holder is the **step** of a run, not an attempt. The hold is a stored record with the step's generation (17.6).
+The holder is the **step** of a run, not an attempt. The hold is a stored record `{run, step, generation, keys, state}`,
+with the generation of 17.6 and the state `held` or `releasing`. A `releasing` hold still excludes every other step,
+and the next generation of its own.
 
 | Moment | Hold |
 |---|---|
 | Start of an attempt | All the step's keys are taken at once, or none; in the start transaction (17.3) |
-| Resume or retry of the holder | Already its own: nothing is taken again, and no waiting writer goes before it |
-| Retry with another folder | Old keys released and new ones taken in one transaction |
+| Resume of the holder | Already its own: nothing is taken again, and no waiting writer goes before it |
+| Retry | In the transaction that raises the generation, the `held` hold moves to the new generation: it is never released in between. A `releasing` hold stays so |
+| Retry with another folder | Old keys released and new ones taken in one transaction, or neither; refused while an execution of the step is open |
 | Waiting for a person's answer (17.8), then for a slot | **Kept** |
 | "Cannot", a failed or interrupted writer, the run limit reached before a resume | Step in `attention`; **kept** until the person retries, uses the result or ends the run |
 | Stop | Kept for every step with unfinished writing, until Continue finishes it or the run is ended |
-| Result final (`pass`, `done`, `changes`) | Released |
-| Send-back or End | Released when every execution of the step is confirmed over |
+| Result of the current generation final (`pass`, `done`, `changes`) | Released |
+| Send-back or End | `releasing`, in the same transaction; released when no execution of the step is open, of any generation (at once if none is) |
 | Core cannot say whether an execution is over | Kept, however long |
+
+The end of an execution by itself releases nothing that is `held`. It closes its own attempt and frees that
+attempt's slot; the hold is then released only if it is `releasing` and the step has no other open attempt. So a late
+or repeated end notice of an old attempt cannot release what a newer generation holds.
 
 ### No step waits in a circle
 
@@ -126,8 +133,12 @@ leaves it waiting while the others continue.
 
 Every change below is one transaction of the service's database, and **what commits first wins**. Each step has a
 **generation**, raised by a send-back that resets it, by a retry and by End. An attempt, a held result, a person
-request, an area hold and an inbox item carry the generation they were made under. Anything that arrives with an
-older one is kept as history and changes nothing.
+request, an area hold and an inbox item carry the generation they were made under. A result, an answer or a request
+that arrives with an older one is kept as history and changes no step.
+
+**An execution's end is not a result.** That an execution is over is a fact about its attempt, and is applied
+whatever its generation: the attempt is closed, its slot is freed, and a `releasing` hold is checked (17.4). The
+generation discards what the attempt *said*, never that it has *ended*.
 
 **Send-back.** In one transaction the target and every step depending on it become `waiting` and get a new
 generation; unsent creates are voided; sent ones are marked to be cancelled by key; held results are discarded;
@@ -239,10 +250,10 @@ test migrates a P2b database with a run in each state.
 | T3 | Two writers of one name, one folder or nested folders never run at once, also when written differently (case, trailing `/`) or given different names; two readers do |
 | T4 | A waiting writer is not passed over for ever by later readers |
 | T5 | Send-back while three attempts run: exactly the dependent ones are cancelled; a late or held result changes nothing; two checks sending back at once reset once; send-back against a result and against Stop, in both orders |
-| T6 | The area is free only when Core says the cancelled execution is over, also for a create with no reply, across a restart; after an answer no other writer takes it while the step waits for a slot; Release this area |
+| T6 | The area is free only when Core says the cancelled execution is over, also for a create with no reply, across a restart; after an answer no other writer takes it while the step waits for a slot; Release this area; the end of an old-generation execution closes it and frees its slot and `releasing` hold; a late or repeated end notice leaves a newer hold in place; Retry hands the hold over with no writer in between |
 | T7 | Run limit with parallel starts is never passed |
 | T8 | Stop with several attempts: all cancelled; `stopped` only when all are over; End against a result and an answer |
-| T9* | Restart of the service and of Core with several attempts, between an answer and its resume, and before a cancel is confirmed: nothing started twice, nothing lost |
+| T9* | Restart of the service and of Core with several attempts, between an answer and its resume, and before a cancel is confirmed: nothing started twice, nothing lost; holds, their generation and `releasing` state survive, and old executions still close and release afterwards |
 | T10* | `needs_person`: held, asked once, answered, resumed on the same thread; a third request is `attention`; a repeated, different or outdated answer; an answer against send-back, Stop and End |
 | T11 | A human step done early is asked again when its inputs differ |
 | T12 | One reminder, only for an item that blocks something |
