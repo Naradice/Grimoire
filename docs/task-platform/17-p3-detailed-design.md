@@ -1,8 +1,8 @@
 # D17. P3 detailed design: parallel work and people
 
-Status: **draft, awaiting the owner's review. Nothing here is implemented or approved.**
+Status: **approved on 2026-12-23, with the decisions in 17.12. Implementation started with increment 1.**
 
-Written against `next` (Core) and the Task service after P2b. The decisions that need the owner are in 17.12.
+Written against `next` (Core) and the Task service after P2b. The owner's decisions are in 17.12.
 
 ## 17.1 Goal and scope
 
@@ -173,6 +173,11 @@ Core restart, as today (13.7). Neither state can be left.
 
 One inbox item per step in `attention`, as today. The PM is not woken by itself; the person can ask it (17.12 Q3).
 
+**Record of failures.** To judge later whether the PM should be woken by itself, every entry of a step into
+`attention` is kept as a row that is never overwritten: run, step, generation, reason, time, how many other steps
+were running or ready, and how many depended on it; and, when it is left, the time and what the person did (retry,
+use the result, send back, end). No summary or log text of the agent is copied into it.
+
 ## 17.7 Planned human work
 
 - From approval, the run page and the Tasks tab list **every human and approval step** of the run: ready now, or
@@ -231,7 +236,7 @@ none. Whether the inbox server can mark an item this way is to be confirmed (17.
 | Settings on the web | Parallel limit, reminder time |
 
 **Data.** `attempt_one_open` is replaced by one open attempt per step. New: the area holds, the step generation, the
-person requests, the reminder time. The database is copied before migration, as in P2b, and a
+person requests, the reminder time, the record of failures (17.6). The database is copied before migration, as in P2b, and a
 test migrates a P2b database with a run in each state.
 
 | # | Increment | Usable by itself |
@@ -273,12 +278,12 @@ Core's attempt report as the other outcomes do; the inbox server can mark an exi
 
 **Exit:** T1 to T15 pass, earlier tests still pass, and the owner accepts H1 and H2.
 
-## 17.12 To be decided by the owner
+## 17.12 Decisions of the owner (2026-12-23)
 
-| # | Question | Proposal |
+| # | Question | Decision |
 |---|---|---|
-| Q1 | Should two developers work on one repository at once? It needs a Core change (a second allowed root for working copies) and code that creates and removes Git worktrees | **Not in P3.** Separate repositories or folders run in parallel; one repository is serial. Add it later if the waiting is felt |
+| Q1 | Should two developers work on one repository at once? | **Not in P3.** Separate repositories or folders run in parallel; one repository is serial. It is to be built later with the handling of Git worktrees thought through (it needs a second allowed root in Core, and code that creates and removes worktrees) |
 | Q2 | Default parallel limit | **2** |
-| Q3 | Wake the PM by itself when a step fails while others run? (UC-02 said yes) | **No.** One inbox item; "ask the PM" stays a person's action, so no paid turn happens unasked |
-| Q4 | While a writing step waits for a person, keep its area held? | **Yes.** Half-done work is not written over; the screen shows what it blocks |
-| Q5 | External MCP servers for attempts, deferred to this plan by P2a | **Not in P3.** It concerns secrets and is separate from parallel work |
+| Q3 | Wake the PM by itself when a step fails while others run? | **No.** One inbox item; "ask the PM" stays a person's action. **The failures are recorded** (17.6), so that waking the PM can be decided from data later |
+| Q4 | While a writing step waits for a person, keep its area held? | **Yes** |
+| Q5 | External MCP servers for attempts | **Not in P3.** Later, the tools an agent needs should be defined by policy rather than granted one by one |
