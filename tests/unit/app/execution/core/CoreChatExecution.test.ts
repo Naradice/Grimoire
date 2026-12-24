@@ -823,17 +823,20 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   }, 15_000);
 
-  it('says why when running tasks keep a turn from being sent', async () => {
+  it.each([
+    [409, 'session_settings_changed', 'background task'],
+    [403, 'working_folder_invalid', 'project working folder'],
+  ])('explains a Core start refusal (%s, %s)', async (status, code, expected) => {
     const core = fakeCore();
     core.client.startRun = async () => {
-      throw new CoreHttpError('changed', 409, { code: 'session_settings_changed' });
+      throw new CoreHttpError('Core refused the turn', status, { code });
     };
     const { host, runtime } = await createRuntime(core.client);
 
     const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
 
     expect(chunks).toContainEqual(expect.objectContaining({
-      type: 'error', content: expect.stringContaining('background task'),
+      type: 'error', content: expect.stringContaining(expected),
     }));
     await runtime.cleanup();
     await host.dispose();

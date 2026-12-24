@@ -1,9 +1,9 @@
-//! Where a run of a project's thread works, inside the folder Core serves, and
-//! what the vault root still forbids there.
+//! Where a run of a project's thread works, and what the vault root forbids there.
 
 use crate::database_path;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 const MAX_FOLDERS: usize = 32;
 const MAX_RULES: usize = 512;
 const MAX_TEXT: usize = 1024;
+type ExternalFolders = BTreeMap<String, PathBuf>;
 
 /// What a client asks for. Folders are relative to the root, with forward slashes.
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -49,17 +50,29 @@ impl ProjectLaunch {
 /// `None` when anything asked for cannot be given: a run is never moved to the
 /// root in silence.
 pub(crate) fn resolve(input: &ProjectInput, root: &Path) -> Option<ProjectLaunch> {
+    let external = if database_path::operational_vault().as_deref() == Some(root) {
+        std::env::var("GRIMOIRE_CORE_EXTERNAL_PROJECT_FOLDERS").ok()
+            .and_then(|value| serde_json::from_str::<ExternalFolders>(&value).ok())
+            .filter(|folders| folders.len() <= MAX_FOLDERS)
+            .unwrap_or_default()
+    } else {
+        ExternalFolders::new()
+    };
+    resolve_with_external_folders(input, root, &external)
+}
+
+fn resolve_with_external_folders(input: &ProjectInput, root: &Path, external: &ExternalFolders) -> Option<ProjectLaunch> {
     if !usable(input) {
         return None;
     }
     let additional_dirs = input
         .additional_folders
         .iter()
-        .map(|folder| folder_inside(root, folder))
+        .map(|folder| project_folder(root, folder, external))
         .collect::<Option<Vec<_>>>()?;
     Some(ProjectLaunch {
         root: root.to_path_buf(),
-        working_dir: folder_inside(root, &input.working_folder)?,
+        working_dir: project_folder(root, &input.working_folder, external)?,
         additional_dirs,
         deny: input.deny.clone(),
         ask: input.ask.clone(),
@@ -138,6 +151,10 @@ fn missing<'a>(root: &Path, relative: &'a str) -> Option<(PathBuf, Vec<&'a str>)
 /// An existing folder below `root`, also after links are followed. Its attributes
 /// are not inspected: a synchronised folder can hold reparse points.
 fn folder_inside(root: &Path, relative: &str) -> Option<PathBuf> {
+    project_folder(root, relative, &ExternalFolders::new())
+}
+
+fn relative_folder(root: &Path, relative: &str) -> Option<PathBuf> {
     if relative.len() > MAX_TEXT {
         return None;
     }
@@ -148,9 +165,34 @@ fn folder_inside(root: &Path, relative: &str) -> Option<PathBuf> {
         }
         folder.push(component);
     }
+    Some(folder)
+}
+
+fn project_folder(root: &Path, relative: &str, external: &ExternalFolders) -> Option<PathBuf> {
+    let folder = relative_folder(root, relative)?;
     let canonical = fs::canonicalize(&folder).ok()?;
     let canonical_root = fs::canonicalize(root).ok()?;
-    (canonical.is_dir() && canonical.starts_with(&canonical_root)).then_some(folder)
+    if !canonical.is_dir() {
+        return None;
+    }
+    if canonical.starts_with(&canonical_root) {
+        return Some(folder);
+    }
+    for (alias, target) in external {
+        let Some(alias_folder) = relative_folder(root, alias) else { continue };
+        if !folder.starts_with(&alias_folder) || !database_path::matches_canonical_path(target) {
+            continue;
+        }
+        let Ok(approved) = fs::canonicalize(target) else { continue };
+        if canonical.starts_with(&approved) && fs::canonicalize(alias_folder).ok().as_ref() == Some(&approved) {
+            // Start the provider in the approved location even if the vault link changes afterwards.
+            #[cfg(windows)]
+            return canonical.to_str().and_then(|value| value.strip_prefix(r"\\?\")).map(PathBuf::from);
+            #[cfg(not(windows))]
+            return Some(canonical);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -199,6 +241,35 @@ mod tests {
             .success());
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn only_registered_aliases_can_open_approved_external_project_folders() {
+        let base = std::env::temp_dir().join(format!("grimoire-external-project-{}", std::process::id()));
+        let (root, approved, outside) = (base.join("vault"), base.join("approved"), base.join("outside"));
+        for folder in [&root, &approved.join("nested"), &outside] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        link(&root.join("projects"), &approved);
+        link(&root.join("other-alias"), &approved);
+        link(&root.join("unrelated"), &outside);
+        link(&approved.join("escape"), &outside);
+
+        let external = ExternalFolders::from([("projects".to_owned(), approved.clone())]);
+        assert!(resolve_with_external_folders(&input("projects/nested"), &root, &ExternalFolders::new()).is_none());
+        let project = resolve_with_external_folders(&input("projects/nested"), &root, &external).unwrap();
+        assert_eq!(fs::canonicalize(project.working_dir).unwrap(), fs::canonicalize(approved.join("nested")).unwrap());
+        for refused in ["projects/escape", "other-alias/nested", "unrelated", "projects/../unrelated"] {
+            assert!(resolve_with_external_folders(&input(refused), &root, &external).is_none(), "{refused}");
+        }
+        let mut with_reference = input("projects");
+        with_reference.additional_folders.push("unrelated".to_owned());
+        assert!(resolve_with_external_folders(&with_reference, &root, &external).is_none());
+
+        for alias in [root.join("projects"), root.join("other-alias"), root.join("unrelated"), approved.join("escape")] {
+            fs::remove_dir(&alias).or_else(|_| fs::remove_file(&alias)).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

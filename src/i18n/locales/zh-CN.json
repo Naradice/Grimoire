@@ -263,7 +263,8 @@
         "waitingInboxDown": "正在等待你回答，但无法连接收件箱服务器。",
         "cancelTask": "取消任务",
         "stopFailed": "无法停止任务。请在当前回复结束后重试。",
-        "settingsChanged": "有后台任务正在以之前的模型、权限或 MCP 设置运行。请停止任务或恢复设置后重新发送。"
+        "settingsChanged": "有后台任务正在以之前的模型、权限或 MCP 设置运行。请停止任务或恢复设置后重新发送。",
+        "workingFolderInvalid": "Grimoire Core 无法使用项目工作文件夹或其中一个参考文件夹。请确认这些文件夹存在，且实际路径位于仓库或已批准的外部项目文件夹内。"
       },
       "agents": {
         "toolCount": "{count} 次工具调用",

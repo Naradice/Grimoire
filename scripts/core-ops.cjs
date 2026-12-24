@@ -21,12 +21,19 @@ function readConfig(root) {
   if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
     throw new Error('ops.json: port must be an integer from 1 to 65535.');
   }
+  const folders = config.externalProjectFolders;
+  if (folders !== undefined && (!folders || typeof folders !== 'object' || Array.isArray(folders)
+    || Object.keys(folders).length > 32 || Object.entries(folders).some(([alias, target]) =>
+      !alias.split('/').every(part => part && part !== '.' && part !== '..' && !/[\\:]/.test(part))
+      || typeof target !== 'string' || !path.isAbsolute(target) || path.resolve(target) !== target))) {
+    throw new Error('ops.json: externalProjectFolders must map relative vault folders to normalized absolute paths.');
+  }
   return config;
 }
 
 /** What Core is started with: the caller's environment plus Core's own settings. */
 function coreEnv(config, root, inherited, token) {
-  const result = Object.fromEntries(Object.entries(inherited).filter(([name]) => !name.startsWith('GRIMOIRE_CORE_')));
+  const result = Object.fromEntries(Object.entries(inherited).filter(([name]) => !name.toUpperCase().startsWith('GRIMOIRE_CORE_')));
   const key = Object.keys(result).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
   result[key] = [path.dirname(process.execPath), result[key]].filter(Boolean).join(path.delimiter);
   Object.assign(result, {
@@ -35,6 +42,9 @@ function coreEnv(config, root, inherited, token) {
     GRIMOIRE_CORE_OPERATIONAL_VAULT: config.vault,
     GRIMOIRE_CORE_WORK_DIR: config.vault,
   });
+  if (config.externalProjectFolders) {
+    result.GRIMOIRE_CORE_EXTERNAL_PROJECT_FOLDERS = JSON.stringify(config.externalProjectFolders);
+  }
   if (config.wordstationUrl) {
     result.GRIMOIRE_CORE_WORDSTATION_URL = config.wordstationUrl;
     result.GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE = path.join(root, 'wordstation.token');

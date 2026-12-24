@@ -196,7 +196,6 @@ export type CoreChildOutcome =
 export class CoreChatExecution {
   private readonly turns = new Map<string, PendingTurn>();
   private readonly backend: CoreExecutionBackend;
-  private refusal: string | undefined;
   /** What Core said about each thread's failed run, until the chat shows it. */
   private readonly runFailures = new Map<string, string>();
   /** Why the last turn's project folder could not be used, in words for the person. */
@@ -209,7 +208,6 @@ export class CoreChatExecution {
       descriptor: options.descriptor,
       coreProviderId: CORE_PROVIDER_IDS[options.providerId],
       client: () => this.client(),
-      refused: code => { this.refusal = code; },
       failed: (threadId, message) => { this.runFailures.set(threadId, message); },
       detaching: () => options.plugin.isUnloadingPlugin?.() === true,
       ledger: {
@@ -221,7 +219,8 @@ export class CoreChatExecution {
         if (!turn) throw new Error('Unknown Core request reference.');
         this.turns.delete(requestRef);
         // The first turn can be dispatched before the tab has synced the newly created conversation.
-        return this.withTools(owner.kind === 'conversation' ? { ...turn, conversationId: owner.ownerId } : turn);
+        return this.withTools(owner.kind === 'conversation' ? { ...turn, conversationId: owner.ownerId } : turn)
+          .then(prepared => ({ ...prepared, onRefused: turn.onRefused }));
       },
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       interactionIdFactory: () => interactionId(opaqueId('ix')),
@@ -734,6 +733,7 @@ export class CoreChatExecution {
       ? { kind: 'conversation', ownerId: conversation.id }
       : { kind: 'internal-service', ownerId: tabId });
     let sessionId: string | null = null;
+    let refusalCode: string | undefined;
     /** Folds Claude's task calls into the one plan the chat draws, as the local chat does. */
     const taskPlan = createClaudeTaskPlanState();
     /** The model the last turn asked for, which names the window when the provider does not. */
@@ -783,6 +783,7 @@ export class CoreChatExecution {
         const requestRef = opaqueId('corereq');
         const observeRunId = turn.request.observedRunId;
         this.turns.set(requestRef, {
+          onRefused: code => { refusalCode = code; },
           ...(observeRunId ? { observeRunId } : {}),
           byPerson: !observeRunId && !isGrimoireNotice(turn.request.text),
           compact: turn.isCompact,
@@ -835,9 +836,11 @@ export class CoreChatExecution {
           this.projectRefusal = undefined;
           return refusal;
         }
-        if (reason === 'pre-dispatch-rejected' && this.refusal === 'session_settings_changed') {
-          this.refusal = undefined;
-          return t('chat.ui.coreTasks.settingsChanged');
+        if (reason === 'pre-dispatch-rejected') {
+          const code = refusalCode;
+          refusalCode = undefined;
+          if (code === 'session_settings_changed') return t('chat.ui.coreTasks.settingsChanged');
+          if (code === 'working_folder_invalid') return t('chat.ui.coreTasks.workingFolderInvalid');
         }
         return reason === 'spawn-failed' || reason === 'pre-dispatch-rejected'
           ? 'Grimoire Core did not start this turn. Check that the Core launcher is running and '
@@ -911,6 +914,7 @@ class ImagesUnavailableError extends Error {}
 
 interface PendingTurn {
   readonly prompt: string;
+  readonly onRefused?: CoreTurn['onRefused'];
   /** The turn with the earlier conversation in front, for when the resumed session is gone. */
   readonly replayPrompt?: string;
   /** `/compact`: Core's provider compacts the session it resumes, and nothing else rides along. */

@@ -263,7 +263,8 @@
         "waitingInboxDown": "正在等待你回覆，但無法連線到收件匣伺服器。",
         "cancelTask": "取消任務",
         "stopFailed": "無法停止工作。請在目前回覆結束後再試一次。",
-        "settingsChanged": "有背景工作正以先前的模型、權限或 MCP 設定執行。請停止工作或還原設定後重新傳送。"
+        "settingsChanged": "有背景工作正以先前的模型、權限或 MCP 設定執行。請停止工作或還原設定後重新傳送。",
+        "workingFolderInvalid": "Grimoire Core 無法使用專案工作資料夾或其中一個參考資料夾。請確認這些資料夾存在，且實際路徑位於儲存庫或已核准的外部專案資料夾內。"
       },
       "agents": {
         "toolCount": "{count} 次工具呼叫",
