@@ -39,6 +39,8 @@ enum Script {
     LoseCall,
     /// The provider starts and then the call fails: Core cannot tell.
     StartThenLose,
+    /// The agent's thread is in a turn.
+    Busy,
 }
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ impl AgentRuntime for FakeRuntime {
         self.calls.set(self.calls.get() + 1);
         match self.script.borrow_mut().pop_front() {
             Some(Script::Unavailable) => StartOutcome::Unavailable("no capacity".into()),
+            Some(Script::Busy) => StartOutcome::Unavailable(format!("{}thread_busy", dispatch::BUSY)),
             Some(Script::Reject) => StartOutcome::Rejected("agent refused".into()),
             Some(Script::LoseCall) => StartOutcome::Indeterminate("connection reset".into()),
             Some(Script::StartThenLose) => {
@@ -384,6 +387,203 @@ fn overlapping_reasons_for_one_agent_merge_while_pending_and_never_into_a_wake_a
     set(&runs, T0 + 400_000, &id, TaskState::Completed, None);
     tick(&runs, &rt, &sink, T0 + 500_000);
     assert_eq!((rt.started_for("dev-agent"), rt.started_for("pm-agent")), (3, 1));
+}
+
+// ---- Wakes that wait for a busy agent ---------------------------------------------------
+
+/// A job whose assignee has been started once and is working.
+fn working_job(runs: &Runs, rt: &FakeRuntime, sink: &FakeSink) -> String {
+    world(runs);
+    let id = job(runs, T0);
+    tick(runs, rt, sink, T0);
+    set(runs, T0, &id, TaskState::Working, None);
+    id
+}
+
+#[test]
+fn what_is_said_while_the_agent_is_busy_joins_the_wake_already_waiting_for_it() {
+    let db = Db::new("e2e-busy-merge");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+
+    for (n, message_id) in ["q1", "q2", "q3"].into_iter().enumerate() {
+        let now = T0 + 10_000 * (n as i64 + 1);
+        say(&runs, now, &id, "pm-agent", message_id, "question");
+        rt.script(&[Script::Busy]);
+        tick(&runs, &rt, &sink, now);
+    }
+    assert_eq!(dispatches(&runs, &id).len(), 2, "the first turn, and one wake waiting for it to end");
+
+    tick(&runs, &rt, &sink, T0 + 100_000);
+    assert_eq!(rt.started_for("dev-agent"), 2, "three messages, one turn");
+    assert_eq!(rt.reasons("dev-agent").iter().map(Vec::len).max(), Some(3));
+}
+
+#[test]
+fn a_wake_never_starts_before_an_older_one_for_the_same_agent() {
+    let db = Db::new("e2e-busy-order");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+
+    // The older wake is being attempted when the newer one is made, so the two cannot merge.
+    say(&runs, T0 + 1, &id, "pm-agent", "q1", "question");
+    run_actions(&runs, T0 + 1);
+    let older = sql(&runs, |tx| dispatch::begin_attempt(tx, T0 + 1)).expect("the older wake");
+    say(&runs, T0 + 2, &id, "pm-agent", "q2", "question");
+    run_actions(&runs, T0 + 2);
+    let busy = StartOutcome::Unavailable(format!("{}thread_busy", dispatch::BUSY));
+    assert!(sql(&runs, |tx| dispatch::record_start(tx, T0 + 3, &older, busy)));
+
+    // The newer one is due now, the older one in five seconds.
+    assert!(sql(&runs, |tx| dispatch::begin_attempt(tx, T0 + 10)).is_none(), "the newer wake waits its turn");
+    let next = sql(&runs, |tx| dispatch::begin_attempt(tx, T0 + 60_000)).expect("a wake");
+    assert_eq!(next.dispatch_id, older.dispatch_id);
+}
+
+#[test]
+fn a_notice_does_not_join_a_waiting_wake_that_ends_with_the_task() {
+    let db = Db::new("e2e-busy-notice");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+
+    say(&runs, T0 + 1, &id, "dev-agent", "q1", "question");
+    rt.script(&[Script::Busy]);
+    tick(&runs, &rt, &sink, T0 + 1);
+    set(&runs, T0 + 2, &id, TaskState::Completed, None);
+    tick(&runs, &rt, &sink, T0 + 100_000);
+    assert_eq!(rt.reasons("pm-agent"), vec![vec!["completion_notice".to_owned()]]);
+}
+
+#[test]
+fn a_resumed_agent_is_told_what_is_new_first_and_is_not_given_the_task_again() {
+    let db = Db::new("e2e-wake-text");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let long_brief = format!("{}END-OF-BRIEF", "brief ".repeat(80));
+    let long_news = format!("{}END-OF-NEWS", "news ".repeat(200));
+    world(&runs);
+    let id = run(&runs, T0, &PolicyDecider, |tx, ctx| {
+        let mut new = new_task(Mechanism::Managed, None);
+        new.requester_agent = Some("pm-agent".into());
+        new.assignee_agent = Some("dev-agent".into());
+        let mut brief = message("brief", "instruction");
+        brief.parts = vec![Part::text(&long_brief)];
+        new.message = Some(brief);
+        manager::create_task(tx, ctx, new)
+    })
+    .unwrap()
+    .task_id;
+    tick(&runs, &rt, &sink, T0);
+    set(&runs, T0, &id, TaskState::Working, None);
+    run(&runs, T0 + 1, &PolicyDecider, |tx, ctx| {
+        let mut said = message("q1", "question");
+        said.parts = vec![Part::text(&long_news)];
+        manager::send_message(tx, ctx, &id, said, "pm-agent", &Remote::default())
+    })
+    .unwrap();
+    tick(&runs, &rt, &sink, T0 + 2);
+
+    let first = dispatches(&runs, &id).first().unwrap().dispatch_id.clone();
+    ran(&runs, &first, "th-dev", "s1");
+    let request = dispatches(&runs, &id).last().unwrap().request();
+    let told = |session| sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, session));
+    let resumed = told(Some(("th-dev", "s1")));
+    assert!(resumed.contains("END-OF-NEWS"), "a message is not cut at the summary length: {resumed}");
+    assert!(!resumed.contains("END-OF-BRIEF"), "{resumed}");
+    assert!(resumed.find("Message: ").unwrap() < resumed.find("\nTask (given to you before)").unwrap(), "{resumed}");
+    for elsewhere in [None, Some(("th-dev", "s2")), Some(("th-other", "s1"))] {
+        let text = told(elsewhere);
+        assert!(text.contains("END-OF-BRIEF"), "a session that was not given the task is: {elsewhere:?} {text}");
+    }
+}
+
+/// Records that a dispatch ran as a turn of `thread` in the provider session `session`.
+fn ran(runs: &Runs, dispatch_id: &str, thread_id: &str, session: &str) {
+    thread(runs, thread_id);
+    sql(runs, |tx| {
+        let run_id = format!("run-{dispatch_id}");
+        tx.execute(
+            "INSERT INTO runs (id, thread_id, status, session_id) VALUES (?1, ?2, 'completed', ?3)",
+            [run_id.as_str(), thread_id, session],
+        )?;
+        tx.execute(
+            "INSERT INTO workflow_operations (operation_id, action, scope, subject_id) VALUES (?1, 'start_run', ?2, ?3)",
+            [dispatch_id, thread_id, run_id.as_str()],
+        )
+    });
+}
+
+#[test]
+fn a_wake_does_not_join_one_that_is_older_than_a_wake_it_cannot_join() {
+    let db = Db::new("e2e-busy-alternate");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    let keep = |dispatch_id: &str, validity: &str| {
+        sql(&runs, |tx| {
+            tx.execute(
+                "UPDATE scheduler_actions SET validity = ?2
+                  WHERE action_id = (SELECT action_id FROM wake_dispatches WHERE dispatch_id = ?1)",
+                [dispatch_id, validity],
+            )
+        });
+    };
+    let speak = |n: i64, message_id: &str| {
+        say(&runs, T0 + n, &id, "pm-agent", message_id, "question");
+        run_actions(&runs, T0 + n);
+        dispatches(&runs, &id).last().unwrap().dispatch_id.clone()
+    };
+
+    let a = speak(1, "q1");
+    // Made to differ from the next one, then from the one after it: A and C alike, B not.
+    keep(&a, "survives_terminal");
+    let b = speak(2, "q2");
+    assert_ne!(a, b);
+    keep(&a, "obsolete_on_terminal");
+    keep(&b, "survives_terminal");
+    speak(3, "q3");
+
+    assert_eq!(dispatches(&runs, &id).len(), 4, "the first turn, then three wakes in the order said");
+}
+
+#[test]
+fn an_instruction_sent_again_in_the_same_words_is_delivered() {
+    let db = Db::new("e2e-resend");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    // The same words as the brief.
+    say(&runs, T0 + 1, &id, "pm-agent", "again", "question");
+    tick(&runs, &rt, &sink, T0 + 2);
+
+    let request = dispatches(&runs, &id).last().unwrap().request();
+    let text = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    assert!(text.contains("Message: hello"), "{text}");
+}
+
+#[test]
+fn a_wake_with_very_much_to_say_keeps_the_newest_and_says_what_it_left_out() {
+    let db = Db::new("e2e-much-said");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    for n in 0..6 {
+        run(&runs, T0 + 1 + n, &PolicyDecider, |tx, ctx| {
+            let mut said = message(&format!("m{n}"), "question");
+            said.parts = vec![Part::text(&format!("NEWS-{n} {}", "x".repeat(3_900)))];
+            manager::send_message(tx, ctx, &id, said, "pm-agent", &Remote::default())
+        })
+        .unwrap();
+    }
+    tick(&runs, &rt, &sink, T0 + 100);
+
+    let request = dispatches(&runs, &id).last().unwrap().request();
+    let text = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    assert!(text.contains("NEWS-5") && !text.contains("NEWS-0"), "{text}");
+    assert!(text.contains("2 earlier messages are left out"), "{text}");
 }
 
 #[test]
