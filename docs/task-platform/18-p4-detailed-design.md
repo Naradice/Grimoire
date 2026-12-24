@@ -2,7 +2,7 @@
 
 Status: **proposed. Not approved; no implementation.**
 
-Written against `next` (Core) and the Task service after P3. The questions for the owner are in 18.11.
+Written against `next` (Core) and the Task service after P3. The owner's decisions are in 18.11.
 
 ## 18.1 Goal and scope
 
@@ -254,9 +254,9 @@ require the inbox server to be deployed before or with the Task service.
 
 **Exit:** T1 to T12 pass, earlier tests still pass, and the owner accepts H1 and H2.
 
-## 18.11 Questions for the owner
+## 18.11 Decisions of the owner (2026-12-24)
 
-| # | Question | Proposal |
+| # | Question | Decision |
 |---|---|---|
 | Q1 | A running step that a proposed change affects: let it finish, or cancel it at once? | **Let it finish** and hold the result, with a button to stop it. Cancelling wastes the work if the change is withdrawn; finishing wastes tokens if it is approved |
 | Q2 | May a person keep the result of a passed step that depends on a changed one? | **Yes**, only where the step's own definition did not change. Redoing everything downstream costs the most tokens |
