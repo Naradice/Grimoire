@@ -15,7 +15,7 @@ on the vault.
 |---|---|
 | Folders a person has registered, for attempts (plan runs and Tasks) | Any absolute path typed into an assignment |
 | Choosing a registered folder on the assignment table and in start rules | Chat threads and plugin projects outside the vault |
-| Claude | Other providers, until what they load from a folder is confirmed (19.8) |
+| Claude, on Windows | Other providers, until what they load from a folder is confirmed (19.8); other platforms |
 | | Additional folders for one step, creating or cloning repositories |
 
 ## 19.2 What exists today
@@ -41,19 +41,44 @@ A **place** is a name a person gives to a folder outside the vault.
 
 - **Where.** `work-places.json` in Core's data directory, written by the person with an editor and read afresh for each
   use, like `task-service.json`. No file means no places, which is today's behaviour.
-- **Who.** Only the person. No route, no agent tool and no screen of the Task service adds or changes a place: the
-  service's token must not be able to widen the boundary that holds the service's own agents.
 - **Name.** `[a-z0-9][a-z0-9-]{0,31}`, unique.
-- **Path.** An existing directory, stored as the person wrote it and judged after links are followed.
+- **Path.** An existing local directory, written as an absolute path.
+- **Platform.** Places are read on Windows only. Elsewhere `:` is a valid file name character, and the form of 19.4
+  would not be unambiguous.
 
-Core ignores an entry, and reports why, when the folder:
+### What protects the file, and what does not
 
-- is a drive or file system root, or the person's home folder or an ancestor of it;
-- contains, or is inside, Core's data directory, its installation, the Task service's data directory, or the person's
-  application data;
-- contains, or is inside, the vault or another place.
+No route, agent tool or screen of Core, the plugin or the Task service adds or changes a place. The service's token in
+particular cannot widen the boundary that holds the service's own agents.
 
-The last rule keeps every folder in exactly one place, so two names can never mean the same files.
+That is a statement about the interfaces, not about the operating system. **Places are not a sandbox.** Agents run as
+the person's own user. An agent in full access, or one whose allowed command runs code from a repository (tests, a
+build), can write any file the person can, this one included. What holds back the others is the provider's permission
+mode: a file tool outside the working folder needs an approval, which an attempt has nobody to give (checked by T4).
+
+What follows from that:
+
+- A change to an **existing** place stops the work approved for it (19.4), so editing the file cannot redirect or
+  widen an approval already given.
+- A place **added** by such an agent is offered to later approvals; the assignment table shows its full path.
+- The remaining risk is accepted and written in the guide: whoever can write files as the person can widen places, and
+  a link swapped between Core's check and the provider's use of a path is not detected.
+
+### Checks at each use
+
+Every use reads the file and resolves each path to its canonical form; all comparisons use that form, without case.
+An entry is ignored, and reported with its reason, when:
+
+- the path is missing, is not a directory, is not local, or passes through a symbolic link or junction (its canonical
+  form differs from what was written);
+- it is a drive or file system root, or the person's home folder or an ancestor of it;
+- it contains, or is inside, Core's data directory, its installation, the Task service's data directory, the person's
+  application data, or the vault;
+- its name appears more than once, or its folder equals, contains or is inside another entry's. **Every** entry
+  involved is ignored: none wins by its position.
+
+So every folder belongs to at most one place. A file that cannot be parsed, or has an unknown field, gives no places.
+Below a place, the rules of today apply to the rest of the path: no `..`, and no link that leads out.
 
 ## 19.4 How a folder is written
 
@@ -69,8 +94,26 @@ meaning, and a Core without this design refuses the new form instead of putting 
 `resolve` splits off the name, takes that place's path as the root and applies the rules of today to the rest. A missing
 folder below a place is made under the same conditions as below the vault; a place itself is never made.
 
-**A place that moved.** An approval keeps the path each named place had. Before a start or a resume the Task service
-compares it with Core's answer; a difference stops the step with "the place changed", and a person approves again.
+### What an approval binds
+
+A place's **reference** is a digest of its name, its canonical path and `projectSettings`. Core's directory answer
+gives it with each place. A person's decision is bound to the reference, not to the name:
+
+| Decision | Kept with | When the reference differs |
+|---|---|---|
+| Approval of an assignment (run or Task) | the stored assignment | The step stops with "the place changed"; a person approves again |
+| A start rule with a folder in a place | the stored rule | The rule starts nothing by itself until a person saves it again |
+| A role default | nothing: it only fills the table | The approval of the table binds it |
+
+**Core enforces it.** A request for an attempt in a place carries the reference the person approved. Core compares it
+with the current one in the same transaction that admits the attempt, and refuses (`place_changed`) on any difference,
+including a missing reference. The reference is stored with the attempt's thread, and every later start of that thread
+(a wake, a resume, a retry, a continued thread) compares it again. So a change between the Task service's check and the
+start, or between two turns of one run, is caught by Core. The Task service's own comparison only says it early.
+
+A turn already running is not stopped by an edit; the next one is refused. Removing an entry and writing it again with
+the same path and setting gives the same reference: it is the same grant. A new path or a change of `projectSettings`
+under an old name inherits nothing. Another repository put at the same path is not detected.
 
 ## 19.5 What a run in a place may load
 
@@ -80,53 +123,95 @@ content: a merged pull request can add an `allow` rule or a hook that runs a com
 | For a run in a place | `projectSettings: false` (default) | `true` |
 |---|---|---|
 | The folder's `CLAUDE.md` | Read, as text | Read |
-| The folder's `.claude/settings*.json`: `allow` rules, hooks | **Not loaded** | Loaded |
+| Setting sources `project` and `local`: the folder's and its parents' `allow` rules, hooks, plugins | **Not loaded** | Loaded |
 | The folder's skills, commands and agents | Not loaded | Loaded |
-| The folder's `.mcp.json` | Not read | Not read |
-| The person's own Claude settings | As today | As today |
-| The vault's instructions | Not added | Not added |
-| The role's deny and ask rules | Applied; see 19.8 | Applied |
+| MCP servers | **Only those Core passes** (strict). `.mcp.json` and the person's own are not read | The same |
+| The person's own Claude settings (`user`): rules and hooks | As today: they are the person's | As today |
+| The vault's instructions and settings | Not added | Not added |
 
-The step's permission mode and allowed commands apply as they do today.
+In `read_only` and `plan`, `projectSettings` changes nothing that would answer for those modes: no setting source is
+loaded. The step's permission mode and allowed commands apply as they do today.
 
 The assignment table shows, under a step in a place, the place's full path and, when `true`, that the repository's own
 settings are trusted. A folder that a running service is started from should not be registered: an agent would be
 editing the program that runs it. Core cannot know this, so the guide says it.
 
+### Refuse when it cannot be held
+
+A run in a place starts only if every one of these holds. Otherwise it is refused with the reason and creates nothing;
+there is no fallback to a weaker setting or to the vault.
+
+| Condition | Refusal |
+|---|---|
+| The provider is Claude | `place_not_supported` |
+| The worker declared, when it connected, that it applies the column above. An older worker would ignore the request and load project settings | `place_not_supported` |
+| The role has **no** deny or ask rules. Their patterns are published against the vault, and the first version does not translate them | `folder_rules_not_applicable` |
+| The entry is valid (19.3) and its reference is the approved one | `place_changed`, `working_folder_unavailable` |
+
+Lifting the third condition later needs a test showing that each deny and ask rule takes effect in a place.
+
 ## 19.6 Changes
 
 | Part | Change |
 |---|---|
-| Core | Read and check `work-places.json`; `resolve` accepts `name:rest`; the directory answer lists `places` (name, path, `projectSettings`) and the ignored entries; the turn tells the worker whether to load project settings; a provider that is not supported in a place is refused (`place_not_supported`) |
-| Claude worker | For a turn in a place without trust: no `project` or `local` setting source, the folder's instructions added as text |
-| Task service | `isRelativeFolder` accepts a known place's name; unknown names are a problem on the assignment; `workAreas` compares name first, then path, and the vault's `.` covers the vault only; `covers` likewise; the approval keeps the paths |
+| Core | Read and check `work-places.json`; the directory answer lists `places` (name, path, `projectSettings`, reference) and ignored entries; the attempt request carries the reference; the reference is kept with the thread; the refusals of 19.5 |
+| Claude worker | Declares support; for a turn in a place: setting sources as in 19.5, the folder's instructions added as text, MCP strict |
+| Task service | Accepts a place's name only if Core's answer lists it; keeps the reference in the stored assignment and rule; `workAreas` compares name first, then path, and the vault's `.` covers the vault only; `covers` likewise |
 | Web | The folder field offers the vault and the places; the full path is shown. Ignored entries are listed with their reason |
 
-No table changes: the folder stays one string. Stored values keep their meaning.
+No table changes in the Task service: the folder stays one string, and the reference is part of the stored JSON.
+Stored values keep their meaning.
+
+### Which callers may use a place
+
+`resolve` is shared, so the caller says whether a place is allowed. It is refused unless named here.
+
+| Caller | A `name:rest` folder |
+|---|---|
+| Attempt creation (`attempts.rs`), with a matching reference | Allowed |
+| Wake and resume of a thread Core created as an attempt in a place (`a2a_service.rs`, `task_waits.rs`) | Allowed, reference compared |
+| A chat turn or thread from a client (`provider_http.rs`), also on an attempt's thread | Refused |
+| A project sent with a role publication, or a thread spawned by an agent, including from a thread in a place | Refused; the place is not inherited |
+| Any wake of another thread | Refused |
+
+A person can read the thread of an attempt in a place; writing a turn into it from chat is not in this version.
+
+### Mixed versions
+
+- **Older Core, newer Task service.** Its answer lists no places, so the service offers and accepts none. A stored
+  assignment that names one is refused before the start. If a request reaches it anyway, the unknown reference field
+  is refused (`deny_unknown_fields`), and on Windows `:` is not a valid name, so nothing falls back to the vault and
+  nothing is created.
+- **Core downgraded with places in use.** A stored thread's `name:rest` folder is not a valid folder there: the turn
+  is blocked as `working_folder_unavailable`.
+- **Newer Core, older Task service.** It sends no `name:` folder; nothing changes.
 
 ## 19.7 Tests and exit
 
 | # | Check |
 |---|---|
-| T1 | Each refused entry of 19.3 is ignored and reported; an unknown or ignored name refuses the run and creates nothing |
+| T1 | Each ignored entry of 19.3 is reported, including a junction, a duplicate name and overlapping folders (all dropped); an unknown or ignored name refuses the run and creates nothing |
 | T2 | `name:..`, an absolute rest, and a link leading out of the place are refused |
 | T3 | With no file, every existing test passes unchanged |
-| T4 | Without trust, a settings file in the place with an `allow` rule and a hook has no effect |
-| T5 | Locks: two steps in the same place overlap as folders do; the same relative path in two places does not; vault `.` does not hold a place |
-| T6 | A start rule for `name:sub` does not cover `name:.`, another place or the vault |
-| T7 | A changed path stops the step before start and before resume |
+| T4 | Without trust: an `allow` rule and a hook in the place and in its parent have no effect; a server in `.mcp.json` and one of the person's own are not offered; a role with a deny or ask rule is refused; a file tool writing outside the place is refused; `read_only` with `true` loads no setting source |
+| T5 | A changed path or `projectSettings` under the same name refuses the start, the retry, the wake and the resume, also when changed after the Task service's check; a start rule stops starting by itself |
+| T6 | Locks: two steps in the same place overlap as folders do; the same relative path in two places does not; vault `.` does not hold a place. A start rule for `name:sub` does not cover `name:.`, another place or the vault |
+| T7 | Regression: every caller that 19.6 refuses refuses a `name:` folder; an older worker is refused; existing stored values behave as before |
+| T8 | Against an older Core: no place is offered, and a request naming one creates nothing, in the vault either |
 | H1 | The owner registers a test repository, runs one work step and one check step in it, and sees the edits there and nothing in the vault |
 
-Exit: T1 to T7 pass, earlier tests pass, and the owner accepts H1. H1 is a paid run and needs approval first.
+Exit: T1 to T8 pass, earlier tests pass, and the owner accepts H1. H1 is a paid run and needs approval first.
+
+**Gate.** Core allows no run in a place until T1, T2, T4, T5 and T7 pass.
 
 ## 19.8 To confirm in implementation
 
-- Where a role's deny and ask rules with relative patterns point when the working folder is outside the vault. If they
-  cannot be applied as published, a run with such rules in a place is refused.
-- Whether the worker reads a folder's `.mcp.json` when the person's own settings are loaded. If it does, the MCP
-  configuration is strict for runs in a place.
-- What Codex and the ACP providers load from a working folder. Each is allowed in places only after that is known.
-- How the plugin shows an attempt's thread whose folder is in a place, and that it can be opened and resumed.
+None of these decides whether a run is allowed: where one is not confirmed, the refusals of 19.5 and 19.6 stand.
+
+- How the worker declares support, and that the SDK's setting sources and strict MCP configuration behave as T4
+  expects. If they cannot be made to, runs in places stay refused.
+- What Codex and the ACP providers load from a working folder. Each is allowed only after that is known.
+- How the plugin shows an attempt's thread whose folder is in a place.
 
 ## 19.9 Order
 
