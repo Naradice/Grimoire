@@ -3,6 +3,7 @@ import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBacke
 import type {
   CancellationReason,
   ExecutionBackend,
+  ExecutionOwner,
   ExecutionRequest,
   ExecutionRun,
   ExecutionSession,
@@ -78,7 +79,7 @@ export interface CoreExecutionBackendOptions {
   readonly coreProviderId: string;
   /** Read per use, so a restarted Core with a new token is picked up. */
   client(): Promise<CoreBackendClient>;
-  resolveTurn(requestRef: string): Promise<CoreTurn> | CoreTurn;
+  resolveTurn(requestRef: string, owner: ExecutionOwner): Promise<CoreTurn> | CoreTurn;
   sessionInstanceIdFactory(): SessionInstanceId;
   interactionIdFactory(): InteractionId;
   delay(milliseconds: number): Promise<void>;
@@ -326,7 +327,7 @@ class CoreRun implements ExecutionRun {
     let coreRunId: string;
     try {
       client = await this.options.client();
-      const turn = await this.options.resolveTurn(this.request.requestRef);
+      const turn = await this.options.resolveTurn(this.request.requestRef, this.session.config.owner);
       this.compacting = turn.compact === true;
       if (turn.observeRunId) {
         await this.follow(client, turn.observeRunId);

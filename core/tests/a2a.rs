@@ -1467,6 +1467,26 @@ fn node() -> Option<PathBuf> {
 }
 
 #[test]
+fn binding_a_chat_offers_task_tools_without_wordstation() {
+    let Some(node) = node() else { return };
+    let fixture = Fixture::new("bound-chat-tools");
+    let script = fixture.root.join("tools.cjs");
+    fs::write(&script, "").unwrap();
+    let core = fixture.start_with(None, Some((&node, &script)));
+    world(&core);
+    operator(&core, "POST", "/threads", json!({ "threadId": "parent-chat" }));
+    operator(&core, "PUT", "/a2a/threads/parent-chat/agent", json!({ "agentId": "pm-a" }));
+
+    let key: String = fixture.sql(|db| db.query_row(
+        "SELECT key FROM grimoire_tool_threads WHERE thread_id = 'parent-chat'", [], |row| row.get(0),
+    ));
+    let (status, context) = http(core.address, "GET", "/tools/inbox/context", &key, None);
+    assert_eq!(status, 200);
+    assert!(context["tools"].as_array().unwrap().contains(&json!("delegate_task")), "{context}");
+    assert!(!context["tools"].as_array().unwrap().contains(&json!("ask_human")), "{context}");
+}
+
+#[test]
 fn core_says_whether_its_tool_server_offers_every_task_tool() {
     let Some(node) = node() else { return };
     let fixture = Fixture::new("toolserver");

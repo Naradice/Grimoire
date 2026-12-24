@@ -780,8 +780,8 @@ struct Binding {
 async fn bind_agent(State(state): State<Arc<AppState>>, Path(id): Path<String>, Json(body): Json<Binding>) -> Result<Json<Value>, Response> {
     blocking(move || {
         state.runs.bind_thread_agent(&id, &body.agent_id)?;
-        // Ready before the thread's next turn asks for its tools.
-        if state.inbox_tools.configured() {
+        // A local inbox still uses Core's script for task tools.
+        if state.inbox_tools.has_tool_script() {
             inbox_tools::describe_a2a_thread(&state.runs, &id, &id).map_err(A2aError::from)?;
         }
         Ok(Json(json!({ "threadId": id, "agentId": body.agent_id })))

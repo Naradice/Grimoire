@@ -208,6 +208,10 @@ impl InboxTools {
         self.current().is_some()
     }
 
+    pub(crate) fn has_tool_script(&self) -> bool {
+        self.script.is_some()
+    }
+
     fn current(&self) -> Option<Server> {
         self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }

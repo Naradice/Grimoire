@@ -216,11 +216,12 @@ export class CoreChatExecution {
         started: (threadId, id) => this.savePendingRuns([...this.pendingRuns(), { threadId, runId: id, startedAtMs: Date.now() }]),
         ended: id => this.savePendingRuns(this.pendingRuns().filter(run => run.runId !== id)),
       },
-      resolveTurn: requestRef => {
+      resolveTurn: (requestRef, owner) => {
         const turn = this.turns.get(requestRef);
         if (!turn) throw new Error('Unknown Core request reference.');
         this.turns.delete(requestRef);
-        return this.withTools(turn);
+        // The first turn can be dispatched before the tab has synced the newly created conversation.
+        return this.withTools(owner.kind === 'conversation' ? { ...turn, conversationId: owner.ownerId } : turn);
       },
       sessionInstanceIdFactory: () => sessionInstanceId(opaqueId('si')),
       interactionIdFactory: () => interactionId(opaqueId('ix')),
