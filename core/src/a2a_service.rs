@@ -32,6 +32,8 @@ const ASKED_CHARS: usize = 160;
 /// How much of a report its requester is given in the wake itself, as the plugin's own notice gives.
 const RESULT_CHARS: usize = 4_000;
 const ARTIFACTS_NAMED: usize = 10;
+/// All the messages of one wake together.
+const MESSAGES_CHARS: usize = 16_000;
 
 fn clip(text: &str, max: usize) -> String {
     let mut clipped: String = text.chars().take(max).collect();
@@ -48,7 +50,8 @@ fn text_of(message: &crate::a2a::model::Message) -> String {
 /// The compact context a woken agent gets: state, what was said, what is asked of it, and references.
 /// Never the child's transcript. A requester gets the report itself, so that it need not read the
 /// task again, and is told when something was left out.
-/// `whole_brief` for a session that has not read the task: a first message is given as it was written.
+/// `session` is the thread and provider session this turn goes on with, if it goes on with one. One
+/// that starts afresh has read nothing, so the brief is given as it was written.
 /// The other work this wake is about: a group that finished, notices merged into one, or what a task
 /// that starts now was waiting for.
 fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String) -> rusqlite::Result<()> {
@@ -110,22 +113,25 @@ fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String)
     Ok(())
 }
 
-pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whole_brief: bool) -> rusqlite::Result<String> {
+pub(crate) fn wake_context(
+    tx: &Transaction<'_>, request: &DispatchRequest, session: Option<(&str, &str)>,
+) -> rusqlite::Result<String> {
     let task = manager::read_task(tx, &request.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
     // A send-back into a resumed session carries its findings in the brief: it is never cut.
     let attempt = crate::attempts::is_attempt(tx, &request.task_id)?;
-    let whole_brief = whole_brief || attempt;
-    let brief: Option<String> = tx
+    let whole_brief = session.is_none() || attempt;
+    let brief: Option<(String, String)> = tx
         .query_row(
-            "SELECT json_extract(payload_json, '$.message') FROM task_events
+            "SELECT event_id, json_extract(payload_json, '$.message') FROM task_events
               WHERE task_id = ?1 AND kind IN ('task_created', 'message') AND json_extract(payload_json, '$.message') IS NOT NULL
               ORDER BY rowid LIMIT 1",
             [&request.task_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    let brief_event = brief.as_ref().map(|(event, _)| event.clone());
     let brief = brief
-        .and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok())
+        .and_then(|(_, text)| serde_json::from_str::<crate::a2a::model::Message>(&text).ok())
         .map(|m| text_of(&m));
     let latest = task.status_message.as_ref().map(text_of);
     let artifacts: Vec<(String, Option<String>)> = tx
@@ -141,14 +147,19 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             why.push(purpose);
         }
     }
-    // An agent that goes on with its session has read the brief of a task it was woken for before.
-    let given = !whole_brief
-        && tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id = ?1 AND agent_id = ?2
-                AND dispatch_id != ?3 AND started_ms IS NOT NULL)",
-            [&request.task_id, &request.agent_id, &request.dispatch_id],
+    // A session has read the brief where it is the one an earlier wake for this task ran in.
+    let given = match session.filter(|_| !whole_brief) {
+        Some((thread, session)) => tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM wake_dispatches d
+                JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                JOIN runs r ON r.id = o.subject_id
+              WHERE d.task_id = ?1 AND d.agent_id = ?2 AND d.dispatch_id != ?3
+                AND r.thread_id = ?4 AND r.session_id = ?5)",
+            [&request.task_id, &request.agent_id, &request.dispatch_id, thread, session],
             |r| r.get::<_, bool>(0),
-        )?;
+        )?,
+        None => false,
+    };
     let mut out = format!(
         "[Grimoire task {}] You were woken: {}.\nState: {}.\n",
         request.task_id,
@@ -168,8 +179,14 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
     };
     // What somebody else said that caused this wake comes first: it is what is new, and without it
     // an answer would arrive unseen.
+    let mut news = Vec::new();
+    let mut heard = std::collections::BTreeSet::new();
     for reason in &request.reasons {
         let Some(event) = reason["event"].as_str() else { continue };
+        // The brief itself is given below. Told apart by its event: the same words sent again are news.
+        if brief_event.as_deref() == Some(event) || !heard.insert(event) {
+            continue;
+        }
         let said: Option<String> = tx
             .query_row(
                 "SELECT json_extract(payload_json, '$.message') FROM task_events
@@ -180,12 +197,28 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             .optional()?
             .flatten();
         if let Some(message) = said.and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok()) {
-            // The brief itself is given below.
-            let text = text_of(&message);
-            if brief.as_deref() != Some(text.as_str()) {
-                said_part("Message", RESULT_CHARS, &text, &mut out);
-            }
+            news.push(text_of(&message));
         }
+    }
+    // However many messages one wake gathered, it stays of a size: the newest are kept.
+    let mut room = MESSAGES_CHARS;
+    let kept = news
+        .iter()
+        .rev()
+        .take_while(|text| match room.checked_sub(text.chars().count().min(RESULT_CHARS)) {
+            Some(left) => {
+                room = left;
+                true
+            }
+            None => false,
+        })
+        .count();
+    let older = news.len() - kept;
+    if older > 0 {
+        out.push_str(&format!("{older} earlier messages are left out; call get_task to read them.\n"));
+    }
+    for text in &news[older..] {
+        said_part("Message", RESULT_CHARS, text, &mut out);
     }
     // The requester is reminded of what it asked, in short; the assignee needs the whole brief until
     // it has had it.
@@ -504,7 +537,8 @@ impl AgentRuntime for CoreRuntime {
             (None, true) => "replaced",
         };
         let context = match state.runs.with_transaction(|tx| {
-            Ok::<_, rusqlite::Error>((wake_context(tx, request, session_mode != "resumed")?, Vec::new()))
+            let session = resume_session_id.as_deref().map(|session| (thread.as_str(), session));
+            Ok::<_, rusqlite::Error>((wake_context(tx, request, session)?, Vec::new()))
         }) {
             Ok(context) => context,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),

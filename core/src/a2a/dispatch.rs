@@ -241,21 +241,25 @@ impl outbox::Executor for WakeExecutor {
             "reasons": kept,
         });
         // A busy agent has read nothing of a wake that has not started, so what comes next joins it:
-        // one turn hears all of it, in the order it was said. Only where both are dropped or kept by
-        // the same rule, or the end of the task would take a notice with it.
-        let waiting: Option<(String, String)> = tx
+        // one turn hears all of it, in the order it was said. Only the last wake still to start is
+        // looked at, so nothing is heard ahead of a wake in between; and only where both are dropped
+        // or kept by the same rule, or the end of the task would take a notice with it.
+        let last: Option<(String, String, String, i64, String)> = tx
             .query_row(
-                "SELECT d.dispatch_id, d.request_json FROM wake_dispatches d
+                "SELECT d.dispatch_id, d.request_json, d.status, a.epoch, a.validity FROM wake_dispatches d
                    JOIN scheduler_actions a ON a.action_id = d.action_id
-                  WHERE d.status = 'created' AND d.task_id = ?1 AND d.agent_id = ?2 AND d.thread_id IS ?3
-                    AND a.epoch = ?4 AND a.validity = ?5
+                  WHERE d.status IN ('created', 'attempted') AND d.task_id = ?1 AND d.agent_id = ?2
+                    AND d.thread_id IS ?3
                   ORDER BY d.rowid DESC LIMIT 1",
-                params![action.task_id, agent, thread, action.epoch, action.validity],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                params![action.task_id, agent, thread],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(db)?;
-        if let Some((waiting_id, stored)) = waiting {
+        let waiting = last.filter(|(_, _, status, epoch, validity)| {
+            status == "created" && *epoch == action.epoch && *validity == action.validity
+        });
+        if let Some((waiting_id, stored, ..)) = waiting {
             let mut stored: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
             if let Some(all) = stored.get_mut("reasons").and_then(Value::as_array_mut) {
                 all.extend(kept);

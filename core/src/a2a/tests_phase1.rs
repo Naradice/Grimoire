@@ -486,13 +486,104 @@ fn a_resumed_agent_is_told_what_is_new_first_and_is_not_given_the_task_again() {
     .unwrap();
     tick(&runs, &rt, &sink, T0 + 2);
 
+    let first = dispatches(&runs, &id).first().unwrap().dispatch_id.clone();
+    ran(&runs, &first, "th-dev", "s1");
     let request = dispatches(&runs, &id).last().unwrap().request();
-    let resumed = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, false));
+    let told = |session| sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, session));
+    let resumed = told(Some(("th-dev", "s1")));
     assert!(resumed.contains("END-OF-NEWS"), "a message is not cut at the summary length: {resumed}");
     assert!(!resumed.contains("END-OF-BRIEF"), "{resumed}");
     assert!(resumed.find("Message: ").unwrap() < resumed.find("\nTask (given to you before)").unwrap(), "{resumed}");
-    let fresh = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, true));
-    assert!(fresh.contains("END-OF-BRIEF"), "a new session is given the task: {fresh}");
+    for elsewhere in [None, Some(("th-dev", "s2")), Some(("th-other", "s1"))] {
+        let text = told(elsewhere);
+        assert!(text.contains("END-OF-BRIEF"), "a session that was not given the task is: {elsewhere:?} {text}");
+    }
+}
+
+/// Records that a dispatch ran as a turn of `thread` in the provider session `session`.
+fn ran(runs: &Runs, dispatch_id: &str, thread_id: &str, session: &str) {
+    thread(runs, thread_id);
+    sql(runs, |tx| {
+        let run_id = format!("run-{dispatch_id}");
+        tx.execute(
+            "INSERT INTO runs (id, thread_id, status, session_id) VALUES (?1, ?2, 'completed', ?3)",
+            [run_id.as_str(), thread_id, session],
+        )?;
+        tx.execute(
+            "INSERT INTO workflow_operations (operation_id, action, scope, subject_id) VALUES (?1, 'start_run', ?2, ?3)",
+            [dispatch_id, thread_id, run_id.as_str()],
+        )
+    });
+}
+
+#[test]
+fn a_wake_does_not_join_one_that_is_older_than_a_wake_it_cannot_join() {
+    let db = Db::new("e2e-busy-alternate");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    let keep = |dispatch_id: &str, validity: &str| {
+        sql(&runs, |tx| {
+            tx.execute(
+                "UPDATE scheduler_actions SET validity = ?2
+                  WHERE action_id = (SELECT action_id FROM wake_dispatches WHERE dispatch_id = ?1)",
+                [dispatch_id, validity],
+            )
+        });
+    };
+    let speak = |n: i64, message_id: &str| {
+        say(&runs, T0 + n, &id, "pm-agent", message_id, "question");
+        run_actions(&runs, T0 + n);
+        dispatches(&runs, &id).last().unwrap().dispatch_id.clone()
+    };
+
+    let a = speak(1, "q1");
+    // Made to differ from the next one, then from the one after it: A and C alike, B not.
+    keep(&a, "survives_terminal");
+    let b = speak(2, "q2");
+    assert_ne!(a, b);
+    keep(&a, "obsolete_on_terminal");
+    keep(&b, "survives_terminal");
+    speak(3, "q3");
+
+    assert_eq!(dispatches(&runs, &id).len(), 4, "the first turn, then three wakes in the order said");
+}
+
+#[test]
+fn an_instruction_sent_again_in_the_same_words_is_delivered() {
+    let db = Db::new("e2e-resend");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    // The same words as the brief.
+    say(&runs, T0 + 1, &id, "pm-agent", "again", "question");
+    tick(&runs, &rt, &sink, T0 + 2);
+
+    let request = dispatches(&runs, &id).last().unwrap().request();
+    let text = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    assert!(text.contains("Message: hello"), "{text}");
+}
+
+#[test]
+fn a_wake_with_very_much_to_say_keeps_the_newest_and_says_what_it_left_out() {
+    let db = Db::new("e2e-much-said");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    for n in 0..6 {
+        run(&runs, T0 + 1 + n, &PolicyDecider, |tx, ctx| {
+            let mut said = message(&format!("m{n}"), "question");
+            said.parts = vec![Part::text(&format!("NEWS-{n} {}", "x".repeat(3_900)))];
+            manager::send_message(tx, ctx, &id, said, "pm-agent", &Remote::default())
+        })
+        .unwrap();
+    }
+    tick(&runs, &rt, &sink, T0 + 100);
+
+    let request = dispatches(&runs, &id).last().unwrap().request();
+    let text = sql(&runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    assert!(text.contains("NEWS-5") && !text.contains("NEWS-0"), "{text}");
+    assert!(text.contains("2 earlier messages are left out"), "{text}");
 }
 
 #[test]
