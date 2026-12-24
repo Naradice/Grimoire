@@ -44,8 +44,19 @@ Pause means **nothing new starts**. It is a flag beside the state, not a state.
 | Phase run | That run | The run page |
 | Task in a run | The steps of that Task | The task on the graph |
 
-A step starts only when none of its three flags is set. Each flag is cleared only where it was set; resuming a project
-does not resume a run the person paused.
+Each of these is its own stored flag, set by the person. Two more things block a start and are not these flags: the
+pause of 18.7 (the overall plan changed) and the holds of a proposal (18.5). Each is cleared only by what set it:
+resuming a project does not resume a run the person paused, and replacing or withdrawing a proposal clears no pause.
+
+**One start condition.** A step starts only if, read in the transaction that writes the attempt: the run is `running`
+with no run-wide reason, no pause flag of any of these applies, no proposal holds the step, and its state, area and
+slot allow it (17.3). Stop, pause, resume and holds are each one transaction; **what commits first wins**.
+
+**Actions outside the service** (creating an attempt, asking for a review, merging) are written as an intent and sent
+later. The same condition is checked when the intent is written **and again when it is sent**. An unsent intent of a
+blocked step is voided and written again, if still wanted, when nothing blocks it. A sent one cannot be taken back: an
+attempt counts as running, and a sent review request or merge is followed to its outcome, which is recorded and applied
+under the rules below.
 
 While paused:
 
@@ -59,7 +70,8 @@ While paused:
 | Reminders | Off |
 | Automatic start of standalone Tasks from issues | Unaffected: they belong to no project |
 
-Stop (15.7) stays the way to cancel what is running. The two are independent: Continue after Stop leaves a pause set.
+Stop (15.7) stays the way to cancel what is running. The two are independent: Continue after Stop leaves every pause
+and hold set, and resuming a pause does not continue a stopped run.
 
 ## 18.4 Cancel
 
@@ -69,8 +81,10 @@ Cancel is final. History, results and artifacts stay.
   the Task **with those steps**, or does not cancel. Running attempts of the listed steps are cancelled, their requests
   and inbox items withdrawn, their areas released when the executions are over (17.4). The other steps go on. A run
   whose remaining steps have all passed ends as `ended`, not `done`.
-- **A project.** Every unfinished run of the overall plan is ended (15.7), its open proposals are closed, and no
-  phase can be started or approved after it.
+- **A project.** In one transaction the project is marked cancelled, every unfinished run of the overall plan is
+  ended (15.7) and every open proposal of the overall and phase plans is closed. From that commit on, proposing,
+  approving, starting and queueing anything of the project is refused, each checked in its own transaction, so a request
+  made before the cancel and arriving after it does nothing.
 - A standalone Task and a whole run are cancelled as today.
 
 To remove a Task and replace what depended on it, the person asks for a plan change instead.
@@ -87,6 +101,11 @@ To remove a Task and replace what depended on it, the person asks for a plan cha
 In every case the PM calls `propose_plan` with the plan's id and latest revision. Only the newest proposal is open;
 an earlier one is `replaced`.
 
+**Who and what may be proposed.** The checks of today apply to a running plan and are not loosened: only the thread
+that owns the plan may propose (`pm_thread_id`; attempt threads never do, and a person can move the plan to another
+thread as today), and `baseRevision` must be the latest revision. A change of a running phase plan must also keep its
+`phaseId` and name the approved overall revision as its parent. A proposal for a cancelled project is refused.
+
 ### What is affected
 
 A step is **affected** by a proposal against the revision its run is bound to when:
@@ -100,7 +119,8 @@ Added steps are new; steps that depend on them are affected. A change of titles 
 
 ### While the proposal is open
 
-The holds are written with the revision, in the same transaction.
+The holds are written with the revision, in the same transaction, one row per proposal and step. Replacing a proposal
+writes the new holds and removes the old proposal's in one transaction; it touches no pause and no Stop.
 
 | Affected step | Behaviour |
 |---|---|
@@ -110,7 +130,12 @@ The holds are written with the revision, in the same transaction.
 | Watching or merging | Watching continues; no request is sent and nothing is merged |
 | Passed | Unchanged |
 
-Unaffected steps run as before. A replaced proposal recomputes the holds.
+Unaffected steps run as before.
+
+A held result stays with its generation and, for a review verdict, with the commit it was given for. It is consumed
+**once**, in the same transaction that applies it, and only if then: nothing else blocks the step, its generation is
+still the step's, and a review verdict's commit is still the head of the pull request (otherwise it is asked again, as
+today). A result that fails this stays as history.
 
 ### The person's answer
 
@@ -118,32 +143,49 @@ Unaffected steps run as before. A replaced proposal recomputes the holds.
 |---|---|
 | Approve | The change is applied (18.6) |
 | Send back with a comment | Holds stay; the PM proposes again |
-| Withdraw the change | Holds are released; held results are applied in the order they arrived |
+| Withdraw the change | This proposal's holds are released; held results that nothing else blocks are applied in the order they arrived, by the rule above |
 
 The screen shows the diff (as in P1b) and, for a running plan, **what happens to each affected step**: will not run,
 will be redone, will be removed, new. It shows the assignment for added and changed agent steps, the run limit after
 the change, and a warning for every redone or removed step that already did something outside the service (a merge, a
 pull request).
 
+**What an approval binds.** The screen shows a proposal against the run as it is at that moment. The approval names
+the proposal's revision and hash, the run's epoch, the assignment chosen, the results marked to keep, and a **digest of
+the effect shown**: for every affected step its effect, state, generation, open attempt and actions already taken
+outside the service. The service computes the digest again in the applying transaction. If anything differs (the
+proposal was replaced, a step finished or started, a merge was sent), the approval is refused and the screen reloads
+and shows what changed. Nothing is applied partly.
+
 ## 18.6 Applying an approved change
 
-One transaction, refused if the run's revision is no longer the proposal's base, the run has ended, or the run's
-epoch is stale:
+One transaction, refused if the proposal is not the latest one of the plan, its hash differs, the run's revision is no
+longer the proposal's base, the run has ended, the run's epoch is stale, or the effect digest differs:
 
 1. The run is bound to the new revision and hash. The earlier binding is kept with the time and person.
-2. Every affected step gets a new generation (17.6). Held results of the old generation are kept as history.
-3. An affected step that remains becomes `waiting`. A passed one is redone.
-4. A removed step becomes `dropped`: its attempts are marked to be cancelled, its requests and items withdrawn, its
-   hold set to `releasing`.
-5. Added steps are inserted. Their assignment, and that of changed steps, is recorded as run changes (as a retry with
+2. Every affected step, **whether it remains or is removed**, gets a new generation (17.6). Everything belonging to
+   the old generation is superseded, as in a send-back:
+   - open attempts are marked to be cancelled, unsent creates are voided;
+   - the area hold becomes `releasing` and is released only when Core has confirmed that every execution of the step is
+     over. Until then **the new generation of the same step cannot start**, nor can another writer of that area;
+   - person requests, inbox items and review waits are withdrawn, their pending wakes invalidated and unsent intents
+     voided. A review request or merge already sent is followed to its outcome and recorded as history of the old
+     generation; it passes no step of the new one;
+   - held results are kept as history.
+3. An affected step that remains becomes `waiting`; a removed one becomes `dropped`.
+4. Added steps are inserted. Their assignment, and that of changed steps, is recorded as run changes (as a retry with
    other values does today).
-6. The holds of the proposal are released.
+5. The holds of this proposal are removed.
 
 Each attempt records the revision it ran under.
 
-**Keeping a passed result.** A passed step that is affected only because something it depends on changed, not by its
-own definition, is offered on the screen with **keep this result**. Kept, it stays `passed`; its inputs are recorded as
-changed. A human step kept this way follows the existing rule for changed inputs (15.6). Approval steps cannot be kept.
+**Keeping a passed result.** Offered only for a passed **work or human** step whose own definition and incoming edges
+did not change, and which is affected only through what it depends on. **Check, approval and review-wait steps are never
+kept**: a verdict or approval given for the old inputs is not carried over. The kept result is not applied at once. The
+step is `waiting` like the others, and when everything it needs has passed again, its new inputs are compared with the
+recorded ones: equal, it passes with the old result and no new attempt; different, the person is shown both and chooses
+keep or redo (the rule of a human step done early, 15.6). A step kept despite different inputs is recorded as such, and
+the briefs of the steps after it say so.
 
 **Approvals.** A new phase revision must be bound to the approved overall revision, as today. An approval step that is
 affected is asked again.
@@ -152,9 +194,11 @@ affected is asked again.
 
 While an overall proposal is open, running phases continue: nothing they were approved against has changed yet.
 
-On approval, a running phase whose phase element (other than title) changed or was removed is **paused** with the
-reason "the overall plan changed", and one inbox item is made. The person resumes it as it is, asks for a change of the
-phase plan, or ends it. Other phases are unaffected.
+On approval, a running phase whose phase element (other than title) changed or was removed gets the **overall-changed
+pause** and one inbox item. It is a flag of its own: it neither sets nor clears the person's pauses. It is cleared by
+an explicit **Continue on the older plan**, which records the overall revision the run is bound to, the current one,
+the person and the time; by applying a change of the phase plan bound to the current overall revision; or ends with the
+run. A later overall approval sets it again. A removed phase offers only continue or end. Other phases are unaffected.
 
 ## 18.8 Screens
 
@@ -169,7 +213,8 @@ phase plan, or ends it. Other phases are unaffected.
 ## 18.9 Data and increments
 
 **Data.** New: pause flags (project, run, Task in a run), the project's cancelled mark, the bindings of a run over
-time, the revision of an attempt, the holds of a proposal, the step state `dropped`. The database is copied before
+time, the revision of an attempt, the holds of a proposal, the overall-changed pause and its acknowledgments, the kept
+results awaiting their inputs, the step state `dropped`. The database is copied before
 migration, as before, and a test migrates a P3 database with a run in each state. New inbox item fields, if any,
 require the inbox server to be deployed before or with the Task service.
 
@@ -185,15 +230,15 @@ require the inbox server to be deployed before or with the Task service.
 | # | Scenario (fake Core unless starred) |
 |---|---|
 | T1 | Pause at each level: the running attempt finishes and is applied, nothing new starts; resume of one level leaves another set; no merge and no review request while paused |
-| T2 | Pause, Stop and Continue in every order; Pause against the start of an attempt |
+| T2 | Pause, Stop, hold and Continue in every order; each against writing and against sending a create, a review request and a merge; a restart between the two |
 | T3* | Restart of the service and of Core while paused: nothing is sent again; an attempt of unknown outcome is shown, not re-run |
 | T4 | Cancel a Task with dependents, with one running and one waiting for a person; a late result changes nothing |
-| T5 | Cancel a project with two runs and an open proposal |
+| T5 | Cancel a project with two runs and an open proposal; a proposal, approval and start that arrive afterwards are refused |
 | T6 | Affected set: each field kind, added, removed, rewired; a title-only change affects nothing |
-| T7 | Holds: not started, running (result held), waiting, merging; replaced and withdrawn proposals release correctly and held results are applied once |
-| T8* | Approve: unaffected steps keep running through it; passed affected steps redone; removed ones dropped; kept results stay; a stale base, a stale epoch, End, Stop and a second approval against it |
-| T9 | A new step's assignment is validated; an invalid one refuses the approval and leaves the holds |
-| T10 | A new overall revision pauses exactly the changed and removed phases |
+| T7 | Holds: not started, running (result held), waiting, merging; replaced and withdrawn proposals release only their own holds, with a pause and a Stop in place; a held result is applied once across a restart, and not after its generation or head moved |
+| T8* | Approve: unaffected steps keep running through it; removed steps dropped; a redone step with a running attempt, a person request, a review wait and unsent intents: all superseded, its area held until Core confirms the end, no overlap of generations, a late answer or verdict changes nothing, also across a restart. A replaced proposal, a stale base or epoch, a changed effect digest, End, Stop and a second approval are refused |
+| T9 | A new step's assignment is validated; an invalid one refuses the approval and leaves the holds. Keep: not offered for check, approval or wait; with equal inputs passes without an attempt; with different inputs asks; downstream checks are redone |
+| T10 | A new overall revision pauses exactly the changed and removed phases; the person's pauses are unaffected in both directions; Continue on the older plan is recorded; a second overall approval pauses again; an attempt thread cannot propose |
 | T11 | Migration of a P3 database |
 | T12 | With no pause and no proposal, the P2 and P3 tests pass unchanged except where 18.6 changes them |
 
