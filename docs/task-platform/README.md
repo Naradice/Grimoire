@@ -80,4 +80,4 @@ Decided: P1a (waiting for reviews) comes first; a separate GitHub account for th
 | 15 | [P2a detailed design: run an approved phase](15-p2a-detailed-design.md) (approved with corrections; awaiting diff review) |
 | 16 | [P2b detailed design: Tasks on their own, waits in a run, merge policy](16-p2b-detailed-design.md) (design approved) |
 | 17 | [P3 detailed design: parallel work and people](17-p3-detailed-design.md) (approved; implemented, real-machine checks pending) |
-| 18 | [P4 detailed design: change and control](18-p4-detailed-design.md) (proposed) |
+| 18 | [P4 detailed design: change and control](18-p4-detailed-design.md) (approved, being implemented) |

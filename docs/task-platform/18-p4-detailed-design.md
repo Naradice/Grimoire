@@ -1,6 +1,6 @@
 # D18. P4 detailed design: change and control
 
-Status: **proposed. Not approved; no implementation.**
+Status: **approved on 2026-12-24, with the decisions in 18.11. Implementation started with increment 1.**
 
 Written against `next` (Core) and the Task service after P3. The owner's decisions are in 18.11.
 
