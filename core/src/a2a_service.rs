@@ -623,6 +623,7 @@ impl AgentRuntime for CoreRuntime {
                         resume_session_id,
                         permission_mode: resolved.permission_mode,
                         mcp_servers,
+                        desktop_browser_lease: false,
                         model,
                         reasoning,
                         auto_compact_tokens,

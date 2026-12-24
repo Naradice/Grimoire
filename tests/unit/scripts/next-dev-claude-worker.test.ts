@@ -38,6 +38,12 @@ const FAKE_SDK = dataUrl(`
           text(JSON.stringify({ servers: options.mcpServers, strict: options.strictMcpConfig }), mine);
         } else if (said === 'sources') {
           text(JSON.stringify({ sources: options.settingSources, strict: options.strictMcpConfig, append: options.systemPrompt.append, tools: options.tools }), mine);
+        } else if (said === 'browser-verdict') {
+          const names = ['browser_inspect', 'browser_click', 'browser_fill', 'browser_scroll', 'browser_capture', 'arbitrary'];
+          const verdicts = [];
+          for (const name of names) verdicts.push((await options.canUseTool('mcp__grimoire-browser-read__'+name, {})).behavior);
+          verdicts.push((await options.canUseTool('Bash', { command: 'echo hi' })).behavior);
+          text(JSON.stringify(verdicts), mine);
         } else if (said === 'verdict') {
           text(JSON.stringify(await options.canUseTool('Bash', { command: 'echo hi' })), mine);
         } else if (said === 'tool') {
@@ -357,6 +363,24 @@ describe('next dev Claude worker', () => {
     };
     worker.send({ type: 'turn', turnId: 'r1', prompt: 'mcp', permissionMode: 'workspace_write', mcpServers });
     expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string).servers).toEqual(mcpServers);
+    await worker.close();
+  });
+
+  it('allows only the reserved Browser tools for the Core-admitted human turn in read_only', async () => {
+    const worker = startWorker();
+    const mcpServers = { 'grimoire-browser-read': { type: 'http', url: 'http://127.0.0.1:12345/mcp', headers: { Authorization: 'Bearer '+ 'a'.repeat(64) } } };
+    worker.send({ type:'turn', turnId:'r1', prompt:'browser-verdict', permissionMode:'read_only', desktopBrowserLease:true, mcpServers });
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string)).toEqual(['allow','allow','allow','allow','allow','deny','deny']);
+    // Changed launch settings must reopen a provider session, not silently
+    // use old credentials. Real Core fingerprints settings at admission.
+    worker.send({ type:'turn', turnId:'r2', prompt:'browser-verdict', permissionMode:'read_only', mcpServers:{} });
+    expect((await worker.until('worker_error')).at(-1)).toMatchObject({type:'worker_error',message:'Desktop Browser lease changed; provider session must reopen.'});
+  });
+
+  it('denies the reserved Browser tools without a Core-admitted lease', async () => {
+    const worker = startWorker();
+    worker.turn('r1','browser-verdict','read_only');
+    expect(JSON.parse(said(await worker.until('turn_complete'))[0] as string)).toEqual(['deny','deny','deny','deny','deny','deny','deny']);
     await worker.close();
   });
 

@@ -195,6 +195,15 @@ async fn start_run(
     {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
+    let desktop_browser_lease = req.mcp_servers.iter().any(|s| s.name == crate::provider::DESKTOP_BROWSER_SERVER);
+    if desktop_browser_lease && (!crate::provider::desktop_browser_lease_enabled()
+        || req.mcp_servers.len() != 1 || !req.mcp_servers[0].is_desktop_browser_lease()
+        || req.provider_id.as_deref() != Some("claude") || req.permission_mode.as_deref() != Some("read_only")
+        || !thread_id.starts_with("alpha-") || req.project_id.is_some() || req.agent_id.is_some()
+        || req.role_id.is_some() || req.profile_id.is_some() || req.project.is_some()
+        || req.spawn_source.is_some() || !memory_refs.is_empty()) {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
     if let Some(ref model) = req.model {
         // Reaches CLI arguments and protocol fields, so it must not read as a flag.
         if model.is_empty()
@@ -307,7 +316,7 @@ async fn start_run(
     let db_spawn_source = req.spawn_source.clone();
     // Kept, before the fields are moved on, so that a wake can run this thread the same way.
     let execution_input = (
-        req.mcp_servers.iter().filter(|server| !crate::inbox_tools::is_grimoire_server(&server.name)).cloned().collect::<Vec<_>>(),
+        req.mcp_servers.iter().filter(|server| !crate::inbox_tools::is_grimoire_server(&server.name) && server.name != crate::provider::DESKTOP_BROWSER_SERVER).cloned().collect::<Vec<_>>(),
         req.project.clone(),
     );
     let db_settings = launch_fingerprint(
@@ -329,12 +338,24 @@ async fn start_run(
             spawn_source: db_spawn_source.as_deref(),
         };
         sessions_http::reap_exited(&db_state);
-        db_state.runs.create_resolved_provider_run(
-            &db_state.providers,
-            &db_operation_id,
-            &resolve_input,
-            &db_settings,
-        )
+        if desktop_browser_lease {
+            // Validate the resolved thread's independence within the actual
+            // admission transaction, not a stale frontend projection.
+            db_state.runs.create_provider_run_admitted(
+                &db_state.providers, &db_operation_id, &resolve_input, &db_settings,
+                &|tx| {
+                    let standalone: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND parent_thread_id IS NULL AND project_id IS NULL AND agent_id IS NULL)",
+                        [&db_thread_id], |row| row.get(0),
+                    )?;
+                    Ok((!standalone).then_some("desktop_browser_lease_requires_independent_thread"))
+                },
+            )
+        } else {
+            db_state.runs.create_resolved_provider_run(
+                &db_state.providers, &db_operation_id, &resolve_input, &db_settings,
+            )
+        }
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
@@ -390,6 +411,7 @@ async fn start_run(
         resume_session_id: req.resume_session_id,
         permission_mode: resolved.permission_mode,
         mcp_servers: req.mcp_servers,
+        desktop_browser_lease,
         model: req.model,
         reasoning: req.reasoning,
         auto_compact_tokens: req.auto_compact_tokens,

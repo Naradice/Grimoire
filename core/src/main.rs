@@ -89,6 +89,7 @@ struct AppState {
 const API_VERSION: u32 = 1;
 /// Collaboration between agents' tasks: groups, dependencies, routing and budgets (Phase 3).
 const CAPABILITIES: &[&str] = &["tasks.v3"];
+const CAPABILITIES_BROWSER: &[&str] = &["tasks.v3", "desktop-browser-lease.v1"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,12 +232,13 @@ async fn serve() -> Result<(), &'static str> {
         .route(
             "/version",
             get(|State(state): State<Arc<AppState>>| async move {
+                let capabilities = if provider::desktop_browser_lease_enabled() && state.providers.get_adapter("claude").is_some() { CAPABILITIES_BROWSER } else { CAPABILITIES };
                 let tool_server = tokio::task::spawn_blocking(move || state.inbox_tools.tool_server()).await;
                 tool_server.map(|tool_server| {
                     Json(Version {
                         api_version: API_VERSION,
                         version: env!("CARGO_PKG_VERSION"),
-                        capabilities: CAPABILITIES,
+                        capabilities,
                         tool_server,
                     })
                 })

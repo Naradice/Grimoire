@@ -394,6 +394,9 @@ impl LiveSession for ProviderSession {
                     .map(|server| (server.name.clone(), server.sdk_config()))
                     .collect::<serde_json::Map<String, Value>>(),
             });
+            if request.desktop_browser_lease {
+                frame["desktopBrowserLease"] = json!(true);
+            }
             if let Some(project) = &request.project {
                 project.add_to_frame(&mut frame);
             }
