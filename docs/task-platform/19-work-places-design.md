@@ -1,6 +1,7 @@
 # D19. Work places outside the vault
 
-Status: **draft, waiting for the owner's approval.** Nothing here is implemented.
+Status: **draft. The owner decided the questions of 19.10 on 2026-12-24; approval of the design waits for its review.**
+Nothing here is implemented.
 
 Written against `next` (Core) and the Task service after P4.
 
@@ -132,9 +133,9 @@ Exit: T1 to T7 pass, earlier tests pass, and the owner accepts H1. H1 is a paid 
 1. Core: places, resolution, directory answer, refusals, the worker's setting sources.
 2. Task service and web.
 
-## 19.10 Decisions for the owner
+## 19.10 The owner's decisions (2026-12-24)
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 |---|---|---|
 | W1 | Load a place's project settings by default? | No; per place, by the person |
 | W2 | How are places registered: a file, or a screen? | The file first. A screen in the plugin can follow; not in the Task service |
