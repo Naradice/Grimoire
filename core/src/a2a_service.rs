@@ -135,25 +135,30 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
     let failure: Option<String> =
         tx.query_row("SELECT failure_reason FROM tasks WHERE task_id = ?1", [&request.task_id], |r| r.get(0))?;
     let is_assignee = task.assignee_agent.as_deref() == Some(request.agent_id.as_str());
-    let why: Vec<&str> = request.reasons.iter().filter_map(|r| r["purpose"].as_str()).collect();
+    let mut why: Vec<&str> = Vec::new();
+    for purpose in request.reasons.iter().filter_map(|r| r["purpose"].as_str()) {
+        if !why.contains(&purpose) {
+            why.push(purpose);
+        }
+    }
+    // An agent that goes on with its session has read the brief of a task it was woken for before.
+    let given = !whole_brief
+        && tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id = ?1 AND agent_id = ?2
+                AND dispatch_id != ?3 AND started_ms IS NOT NULL)",
+            [&request.task_id, &request.agent_id, &request.dispatch_id],
+            |r| r.get::<_, bool>(0),
+        )?;
     let mut out = format!(
         "[Grimoire task {}] You were woken: {}.\nState: {}.\n",
         request.task_id,
         if why.is_empty() { "work".to_owned() } else { why.join(", ") },
         task.state.as_str(),
     );
-    // The requester is reminded of what it asked, in short; the assignee needs the whole brief.
-    if let Some(brief) = brief.filter(|b| !b.is_empty()) {
-        if is_assignee {
-            out.push_str(&format!("Task: {}\n", clip(&brief, if whole_brief { 16_000 } else { SUMMARY_CHARS })));
-        } else {
-            out.push_str(&format!("You asked: {}\n", clip(&brief, ASKED_CHARS)));
-        }
-    }
     // Whether anything the requester might want is not in this message.
     let mut omitted = false;
-    let mut said_part = |label: &str, text: &str, out: &mut String| {
-        let (max, total) = (if is_assignee { SUMMARY_CHARS } else { RESULT_CHARS }, text.chars().count());
+    let mut said_part = |label: &str, max: usize, text: &str, out: &mut String| {
+        let total = text.chars().count();
         if total > max {
             omitted = true;
             out.push_str(&format!("{label} (first {max} of {total} characters): {}\n", clip(text, max)));
@@ -161,23 +166,8 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             out.push_str(&format!("{label}: {text}\n"));
         }
     };
-    let latest = latest.filter(|l| !l.is_empty());
-    let reports = !is_assignee && task.state.is_terminal();
-    match &latest {
-        Some(latest) => said_part(if reports { "Result" } else { "Latest" }, latest, &mut out),
-        None if reports => out.push_str("Result: nothing was written.\n"),
-        None => {}
-    }
-    if let Some(failure) = failure.filter(|_| reports) {
-        out.push_str(&format!("Failure: {failure}.\n"));
-    }
-    if let Some(found) = chains::outcome(tx, &request.task_id)?.filter(|_| reports) {
-        if let Some(why) = found.reason.filter(|why| found.tail == request.task_id && why.starts_with("routing:")) {
-            out.push_str(&format!("This stage succeeded, but the work was not handed on. {why}.\n"));
-        }
-    }
-    also_ended(tx, request, &mut out)?;
-    // What somebody else said that caused this wake: without it an answer would arrive unseen.
+    // What somebody else said that caused this wake comes first: it is what is new, and without it
+    // an answer would arrive unseen.
     for reason in &request.reasons {
         let Some(event) = reason["event"].as_str() else { continue };
         let said: Option<String> = tx
@@ -190,9 +180,43 @@ pub(crate) fn wake_context(tx: &Transaction<'_>, request: &DispatchRequest, whol
             .optional()?
             .flatten();
         if let Some(message) = said.and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok()) {
-            said_part("Message", &text_of(&message), &mut out);
+            // The brief itself is given below.
+            let text = text_of(&message);
+            if brief.as_deref() != Some(text.as_str()) {
+                said_part("Message", RESULT_CHARS, &text, &mut out);
+            }
         }
     }
+    // The requester is reminded of what it asked, in short; the assignee needs the whole brief until
+    // it has had it.
+    if let Some(brief) = brief.as_deref().filter(|b| !b.is_empty()) {
+        if !is_assignee {
+            out.push_str(&format!("You asked: {}\n", clip(brief, ASKED_CHARS)));
+        } else if given {
+            out.push_str(&format!("Task (given to you before): {}\n", clip(brief, ASKED_CHARS)));
+        } else {
+            out.push_str(&format!("Task: {}\n", clip(brief, if whole_brief { 16_000 } else { SUMMARY_CHARS })));
+        }
+    }
+    let latest = latest.filter(|l| !l.is_empty());
+    let reports = !is_assignee && task.state.is_terminal();
+    match &latest {
+        Some(latest) => {
+            let max = if is_assignee { SUMMARY_CHARS } else { RESULT_CHARS };
+            said_part(if reports { "Result" } else { "Latest" }, max, latest, &mut out);
+        }
+        None if reports => out.push_str("Result: nothing was written.\n"),
+        None => {}
+    }
+    if let Some(failure) = failure.filter(|_| reports) {
+        out.push_str(&format!("Failure: {failure}.\n"));
+    }
+    if let Some(found) = chains::outcome(tx, &request.task_id)?.filter(|_| reports) {
+        if let Some(why) = found.reason.filter(|why| found.tail == request.task_id && why.starts_with("routing:")) {
+            out.push_str(&format!("This stage succeeded, but the work was not handed on. {why}.\n"));
+        }
+    }
+    also_ended(tx, request, &mut out)?;
     if !artifacts.is_empty() {
         let named: Vec<String> = artifacts
             .iter()
