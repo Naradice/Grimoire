@@ -122,11 +122,29 @@ pub(crate) struct McpServer {
 }
 
 pub(crate) const MAX_MCP_SERVERS: usize = 32;
+pub(crate) const DESKTOP_BROWSER_SERVER: &str = "grimoire-browser-read";
+/// Explicit process-local opt-in: the operator must use the matching updated
+/// worker. Never inferred from ordinary settings or a provider name alone.
+pub(crate) fn desktop_browser_lease_enabled() -> bool {
+    std::env::var("GRIMOIRE_CORE_DESKTOP_BROWSER_LEASE").ok().as_deref() == Some("1")
+}
 const MAX_MCP_URL_BYTES: usize = 2048;
 const MAX_MCP_HEADERS: usize = 32;
 const MAX_MCP_HEADER_VALUE_BYTES: usize = 8192;
 
 impl McpServer {
+    pub(crate) fn is_desktop_browser_lease(&self) -> bool {
+        let Some(url) = self.url.as_deref() else { return false; };
+        let port = url.strip_prefix("http://127.0.0.1:").and_then(|s| s.strip_suffix("/mcp")).and_then(|s| s.parse::<u16>().ok());
+        self.name == DESKTOP_BROWSER_SERVER
+            && self.transport.as_deref() == Some("http")
+            && self.command.is_empty() && self.args.is_empty() && self.env.is_empty()
+            && port.is_some_and(|p| p != 0 && url == format!("http://127.0.0.1:{p}/mcp"))
+            && self.headers.len() == 1
+            && self.headers.get("Authorization").and_then(|s| s.strip_prefix("Bearer "))
+                 .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
     pub(crate) fn is_remote(&self) -> bool {
         self.url.is_some()
     }
@@ -191,6 +209,8 @@ pub(crate) struct ProviderRunRequest {
     pub resume_session_id: Option<String>,
     pub permission_mode: PermissionMode,
     pub mcp_servers: Vec<McpServer>,
+    /// Only the human-owner start-run path may set this validated, ephemeral capability.
+    pub desktop_browser_lease: bool,
     /// The model the person picked; `None` leaves the CLI's own default.
     pub model: Option<String>,
     /// A reasoning level for this thread; `None` leaves the CLI's own default.
@@ -577,6 +597,7 @@ impl ProviderRunRequest {
             resume_session_id: None,
             permission_mode: PermissionMode::FullAccess,
             mcp_servers: Vec::new(),
+            desktop_browser_lease: false,
             model: None,
             reasoning: None,
             auto_compact_tokens: None,
@@ -623,6 +644,19 @@ mod message_break_tests {
 #[cfg(test)]
 mod mcp_server_tests {
     use super::*;
+
+    #[test]
+    fn desktop_browser_lease_is_exact_and_bounded() {
+        let key = format!("Bearer {}", "a".repeat(64));
+        let server = parse(json!({"name":DESKTOP_BROWSER_SERVER,"type":"http","url":"http://127.0.0.1:1234/mcp","headers":{"Authorization":key}}));
+        assert!(server.is_desktop_browser_lease());
+        for url in ["http://localhost:1234/mcp","https://127.0.0.1:1234/mcp","http://127.0.0.1:0/mcp","http://127.0.0.1:1234/other","http://127.0.0.1:1234/mcp?x=1"] {
+            let invalid = McpServer { url: Some(url.to_owned()), ..server.clone() };
+            assert!(!invalid.is_desktop_browser_lease());
+        }
+        let invalid = McpServer { name: "other".to_owned(), ..server.clone() };
+        assert!(!invalid.is_desktop_browser_lease());
+    }
 
     fn parse(value: Value) -> McpServer {
         serde_json::from_value(value).expect("a server")

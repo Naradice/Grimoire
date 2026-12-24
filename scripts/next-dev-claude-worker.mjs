@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { browserLease, sameBrowserLease, isBrowserTool, allowBrowserTool, redactBrowserDiagnostic } from './desktop-browser-lease.mjs';
 
 const send = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
 
@@ -26,6 +27,8 @@ const WAKEUP_MIN_S = Number(process.env.GRIMOIRE_CLAUDE_WAKEUP_MIN_S) || 60;
 let sdk;
 let sessionId;
 let permissionMode;
+let activeBrowserLease = null;
+let sdkBrowserLease = null;
 /** The person's turn Core is waiting for. */
 let person;
 /** The turn Claude is working on: the person's, or one it began itself. */
@@ -94,6 +97,14 @@ async function decidePlan(toolInput) {
 }
 
 async function decide(toolName, toolInput) {
+  if (isBrowserTool(toolName)) {
+    // Only a Core-admitted, currently speaking human turn gets this narrow
+    // exception. Even full_access does not authorize a stale reserved server.
+    if (!current && person?.pushed && !person.cancelled) beginTurn(true);
+    if (allowBrowserTool(toolName, activeBrowserLease, !!(person?.pushed && !person.cancelled && current && !current.woken), permissionMode))
+      return { behavior: 'allow', updatedInput: toolInput };
+    return { behavior: 'deny', message: 'Desktop Browser lease is not available for this turn.' };
+  }
   if (toolName === 'ExitPlanMode' && permissionMode === 'plan') return decidePlan(toolInput);
   if (toolName === 'AskUserQuestion') {
     const decision = await askCore({
@@ -166,6 +177,7 @@ function awaitAnswers() {
 // Core records this as the run's error, so only Claude's own words go in it: a parse error
 // would quote the frame, and with it the prompt.
 function fail(reason, usage) {
+  reason = redactBrowserDiagnostic(reason, activeBrowserLease, sdkBrowserLease);
   const said = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim().slice(0, 500) : '';
   send({ type: 'worker_error', code: 'worker_crashed', message: said || 'Claude SDK query failed.', ...(usage ? { usage } : {}) });
   process.exit(1);
@@ -210,6 +222,7 @@ function handOver() {
 function completePerson(usage) {
   finishedTurns.add(person.turnId);
   person = undefined;
+  activeBrowserLease = null;
   send({ type: 'turn_complete', sessionId: sessionId ?? '', liveTasks: liveTasks(), ...(usage ? { usage } : {}) });
 }
 
@@ -579,6 +592,13 @@ function start(turn) {
 async function onFrame(frame) {
   if (frame.type === 'turn') {
     if (person || typeof frame.prompt !== 'string' || !Object.hasOwn(SDK_MODES, frame.permissionMode)) fail();
+    const incomingBrowserLease = browserLease(frame);
+    // Core fingerprints the complete launch settings; if a live session
+    // nevertheless receives a rotated/removed lease, do not query with stale
+    // MCP configuration. Reopen the independent provider session instead.
+    if (sdk && !sameBrowserLease(sdkBrowserLease, incomingBrowserLease)) return fail('Desktop Browser lease changed; provider session must reopen.');
+    activeBrowserLease = incomingBrowserLease;
+    if (!sdk) sdkBrowserLease = incomingBrowserLease;
     person = { turnId: frame.turnId, prompt: turnContent(frame), uuid: randomUUID(), pushed: false, cancelled: false };
     sessionId ??= frame.resumeSessionId ?? undefined;
     if (!sdk) start(frame);
