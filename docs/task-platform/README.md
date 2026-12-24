@@ -81,3 +81,4 @@ Decided: P1a (waiting for reviews) comes first; a separate GitHub account for th
 | 16 | [P2b detailed design: Tasks on their own, waits in a run, merge policy](16-p2b-detailed-design.md) (design approved) |
 | 17 | [P3 detailed design: parallel work and people](17-p3-detailed-design.md) (approved; implemented, real-machine checks pending) |
 | 18 | [P4 detailed design: change and control](18-p4-detailed-design.md) (approved, being implemented) |
+| 19 | [Work places outside the vault](19-work-places-design.md) (draft) |
