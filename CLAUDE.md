@@ -8,4 +8,4 @@ Nested `CLAUDE.md` files should follow the same pattern: import the nearest path
 
 ### Pull request reviews
 
-Post review request and re-review request comments on this project's pull requests without asking first, in every repository the project uses. This covers those comments only; merging, deploying and paid agent runs still need a person's approval.
+A new pull request is reviewed as it is opened: post no review request comment for it, or it is reviewed twice. Put what to check in its description. After pushing changes, post a re-review request comment without asking first. This applies in every repository the project uses, and covers that comment only; merging, deploying and paid agent runs still need a person's approval.
