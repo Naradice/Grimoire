@@ -53,10 +53,19 @@ with no run-wide reason, no pause flag of any of these applies, no proposal hold
 slot allow it (17.3). Stop, pause, resume and holds are each one transaction; **what commits first wins**.
 
 **Actions outside the service** (creating an attempt, asking for a review, merging) are written as an intent and sent
-later. The same condition is checked when the intent is written **and again when it is sent**. An unsent intent of a
-blocked step is voided and written again, if still wanted, when nothing blocks it. A sent one cannot be taken back: an
-attempt counts as running, and a sent review request or merge is followed to its outcome, which is recorded and applied
-under the rules below.
+later. The condition is checked when the intent is written. Before sending, the sender **checks it again and claims the
+send in one transaction**, which moves the intent from unsent to sending; only a claimed intent is sent. That commit is
+the boundary:
+
+- a pause, Stop or hold committed **before** the claim wins: the claim fails, the unsent intent is voided and written
+  again, if still wanted, when nothing blocks it;
+- one committed **after** the claim does not take the action back. It counts as in progress from the claim on, also
+  when the call has not left yet, its reply is unknown, or the service restarts in between. It is found again and
+  followed by the existing recovery rules of P2 and P3 (by key for an attempt, by reading GitHub for a request or a
+  merge), and its outcome is recorded and applied under the rules below. An attempt in progress is cancelled where Stop
+  or an applied change says so.
+
+No atomicity with Core or GitHub is assumed.
 
 While paused:
 
@@ -230,7 +239,7 @@ require the inbox server to be deployed before or with the Task service.
 | # | Scenario (fake Core unless starred) |
 |---|---|
 | T1 | Pause at each level: the running attempt finishes and is applied, nothing new starts; resume of one level leaves another set; no merge and no review request while paused |
-| T2 | Pause, Stop, hold and Continue in every order; each against writing and against sending a create, a review request and a merge; a restart between the two |
+| T2 | Pause, Stop, hold and Continue in every order; each against writing, claiming and sending a create, a review request and a merge: before the claim nothing is sent, after it the action is tracked, also with an unknown reply and a restart between claim and reply |
 | T3* | Restart of the service and of Core while paused: nothing is sent again; an attempt of unknown outcome is shown, not re-run |
 | T4 | Cancel a Task with dependents, with one running and one waiting for a person; a late result changes nothing |
 | T5 | Cancel a project with two runs and an open proposal; a proposal, approval and start that arrive afterwards are refused |
