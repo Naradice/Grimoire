@@ -243,6 +243,7 @@ mod platform {
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io::{self, BufRead, BufReader};
+    use std::marker::PhantomData;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
@@ -252,7 +253,7 @@ mod platform {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HANDLE_FLAG_INHERIT,
+        CloseHandle, ERROR_ACCESS_DENIED, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
         INVALID_HANDLE_VALUE, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -273,7 +274,8 @@ mod platform {
         GetCurrentProcess, GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes,
         InitializeProcThreadAttributeList, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        PROCESS_INFORMATION,
         ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
@@ -319,16 +321,26 @@ mod platform {
         }
     }
 
-    struct ProcThreadAttrList {
+    struct ProcThreadAttrList<'a> {
         _storage: Vec<usize>,
         ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+        // The list points at these until the process is created.
+        _values: PhantomData<&'a [HANDLE]>,
     }
 
-    impl ProcThreadAttrList {
-        fn with_handle_list(handles: &[HANDLE]) -> io::Result<Self> {
+    impl<'a> ProcThreadAttrList<'a> {
+        /// The handles the child inherits and the jobs it is a member of from its first
+        /// instant. Assigning a job after creation instead would leave a suspended process
+        /// behind for good if Core died in between.
+        fn new(handles: &'a [HANDLE], jobs: &'a [HANDLE]) -> io::Result<Self> {
+            let attributes = [
+                (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles),
+                (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs),
+            ];
+            let count = attributes.iter().filter(|(_, values)| !values.is_empty()).count() as u32;
             let mut size = 0usize;
             unsafe {
-                InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
             }
             if size == 0 {
                 return Err(io::Error::last_os_error());
@@ -336,27 +348,33 @@ mod platform {
             let word_len = size.div_ceil(size_of::<usize>());
             let mut storage = vec![0usize; word_len];
             let ptr = storage.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-            let ok = unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &mut size) };
+            let ok = unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut size) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
             let list = Self {
                 _storage: storage,
                 ptr,
+                _values: PhantomData,
             };
-            let updated = unsafe {
-                UpdateProcThreadAttribute(
-                    list.ptr,
-                    0,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    handles.as_ptr().cast(),
-                    handles.len() * size_of::<HANDLE>(),
-                    null_mut(),
-                    null_mut(),
-                )
-            };
-            if updated == 0 {
-                return Err(io::Error::last_os_error());
+            for (attribute, values) in attributes {
+                if values.is_empty() {
+                    continue;
+                }
+                let updated = unsafe {
+                    UpdateProcThreadAttribute(
+                        list.ptr,
+                        0,
+                        attribute as usize,
+                        values.as_ptr().cast(),
+                        std::mem::size_of_val(values),
+                        null_mut(),
+                        null_mut(),
+                    )
+                };
+                if updated == 0 {
+                    return Err(io::Error::last_os_error());
+                }
             }
             Ok(list)
         }
@@ -366,7 +384,7 @@ mod platform {
         }
     }
 
-    impl Drop for ProcThreadAttrList {
+    impl Drop for ProcThreadAttrList<'_> {
         fn drop(&mut self) {
             unsafe {
                 DeleteProcThreadAttributeList(self.ptr);
@@ -575,7 +593,7 @@ mod platform {
             None => None,
         };
 
-        let job = OwnedJob::new()?;
+        let mut job = OwnedJob::new()?;
         let (stdin_read, stdin_write) = create_pipe_child_reads()?;
         let (stdout_read, stdout_write) = create_pipe_child_writes()?;
         let stderr_nul = open_inheritable_nul_write()?;
@@ -588,48 +606,64 @@ mod platform {
             .map_or(null(), |wide| wide.as_ptr());
 
         let inherit_handles = [stdin_read.raw(), stdout_write.raw(), stderr_nul.raw()];
-        let attr_list = ProcThreadAttrList::with_handle_list(&inherit_handles)?;
-
-        let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
-        startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup_ex.StartupInfo.hStdInput = stdin_read.raw();
-        startup_ex.StartupInfo.hStdOutput = stdout_write.raw();
-        startup_ex.StartupInfo.hStdError = stderr_nul.raw();
-        startup_ex.lpAttributeList = attr_list.as_ptr();
-
+        let jobs = [job.handle.raw()];
         let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let created = unsafe {
-            CreateProcessW(
-                exe_wide.as_ptr(),
-                cmdline_wide.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | EXTENDED_STARTUPINFO_PRESENT,
-                env_block.as_ptr().cast(),
-                current_dir_ptr,
-                &startup_ex.StartupInfo,
-                &mut proc_info,
-            )
-        };
-        drop(attr_list);
+        let mut born_in_job = true;
+        // Windows answers access denied to creating a packaged (Store) executable inside a job.
+        // The answer does not say that this is why, so any such refusal is retried without the
+        // job and assigned afterwards. A process made that way is left suspended for good if Core
+        // dies before the assignment.
+        loop {
+            let jobs: &[HANDLE] = if born_in_job { &jobs } else { &[] };
+            let attr_list = ProcThreadAttrList::new(&inherit_handles, jobs)?;
+
+            let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
+            startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup_ex.StartupInfo.hStdInput = stdin_read.raw();
+            startup_ex.StartupInfo.hStdOutput = stdout_write.raw();
+            startup_ex.StartupInfo.hStdError = stderr_nul.raw();
+            startup_ex.lpAttributeList = attr_list.as_ptr();
+
+            let created = unsafe {
+                CreateProcessW(
+                    exe_wide.as_ptr(),
+                    cmdline_wide.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    CREATE_SUSPENDED
+                        | CREATE_NO_WINDOW
+                        | CREATE_UNICODE_ENVIRONMENT
+                        | EXTENDED_STARTUPINFO_PRESENT,
+                    env_block.as_ptr().cast(),
+                    current_dir_ptr,
+                    &startup_ex.StartupInfo,
+                    &mut proc_info,
+                )
+            };
+            if created != 0 {
+                break;
+            }
+            // Read before anything else can overwrite it.
+            let error = unsafe { GetLastError() };
+            if !born_in_job || error != ERROR_ACCESS_DENIED {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+            born_in_job = false;
+            // The refused attempt leaves its job unable to take the process. Its replacement is
+            // made now, while there is no process that a failure here would strand.
+            job = OwnedJob::new()?;
+        }
         // Close child-side stdio handles in parent immediately so EOF is observed and no handle leaks.
         drop(stdin_read);
         drop(stdout_write);
         drop(stderr_nul);
-        if created == 0 {
-            return Err(io::Error::last_os_error());
-        }
-
         let process = OwnedHandle::new(proc_info.hProcess)?;
         let thread = OwnedHandle::new(proc_info.hThread)?;
         let child_pid = proc_info.dwProcessId;
 
-        if let Err(err) = job.assign_process(&process) {
+        if !born_in_job && let Err(err) = job.assign_process(&process) {
             unsafe {
                 TerminateProcess(process.raw(), 1);
                 WaitForSingleObject(process.raw(), 2000);
@@ -713,7 +747,7 @@ mod platform {
         open_inheritable(&stdin)?;
         open_inheritable(&output)?;
         let inherited = [stdin.as_raw_handle().cast(), output.as_raw_handle().cast()];
-        let attr_list = ProcThreadAttrList::with_handle_list(&inherited)?;
+        let attr_list = ProcThreadAttrList::new(&inherited, &[])?;
 
         let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
         startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -738,7 +772,7 @@ mod platform {
                     env_block.as_ptr().cast(), cwd.as_ptr(), &startup_ex.StartupInfo, &mut proc_info,
                 )
             };
-            if created != 0 || unsafe { windows_sys::Win32::Foundation::GetLastError() } != ERROR_ACCESS_DENIED {
+            if created != 0 || unsafe { GetLastError() } != ERROR_ACCESS_DENIED {
                 break;
             }
         }
@@ -842,7 +876,8 @@ mod platform {
             let env_block = build_sanitized_env_block();
 
             let inherit_handles = [write_pipe.raw()];
-            let attr_list = ProcThreadAttrList::with_handle_list(&inherit_handles)?;
+            let jobs = [job.handle.raw()];
+            let attr_list = ProcThreadAttrList::new(&inherit_handles, &jobs)?;
 
             let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
             startup_ex.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -880,14 +915,6 @@ mod platform {
             let process = OwnedHandle::new(proc_info.hProcess)?;
             let thread = OwnedHandle::new(proc_info.hThread)?;
             let child_pid = proc_info.dwProcessId;
-
-            if let Err(err) = job.assign_process(&process) {
-                unsafe {
-                    TerminateProcess(process.raw(), 1);
-                    WaitForSingleObject(process.raw(), 2000);
-                }
-                return Err(err);
-            }
 
             let prev_suspend = unsafe { ResumeThread(thread.raw()) };
             // Primary thread handle is no longer needed once resumed.
@@ -1321,5 +1348,25 @@ mod tests {
 
         assert_exits(escaped);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_packaged_executable_can_be_a_run() {
+        let Some(pwsh) = store_pwsh() else {
+            eprintln!("skipped: the Store PowerShell is not installed");
+            return;
+        };
+        let args = ["-NoProfile".to_owned(), "-Command".to_owned(), "'ok'".to_owned()];
+        let mut run = spawn_owned_stdio_process(&pwsh, &args, None).unwrap();
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut run.stdout, &mut out).unwrap();
+        assert_eq!(out.trim(), "ok");
+    }
+
+    #[test]
+    fn a_refusal_that_is_not_about_packaging_is_still_an_error() {
+        // A directory is refused with access denied, with a job and without.
+        let error = spawn_owned_stdio_process(&env::temp_dir(), &[], None).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{error}");
     }
 }
