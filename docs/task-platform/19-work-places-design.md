@@ -277,7 +277,7 @@ passes a path.
 | Settings and instructions | As 19.5, read from the worktree |
 
 **A Task that needs another Task's change** in the same repository starts from the default branch where that change was
-merged before it starts, and from that Task's branch otherwise (Q2). The base is recorded as a commit, not a branch
+merged before it starts, and from that Task's branch otherwise (19.14). It gets a worktree of its own. The base is recorded as a commit, not a branch
 name. Before the Task starts, Core confirms that this commit contains the final commit of every predecessor (or its
 recorded merge commit). If it does not, or that cannot be told (a squash merge without a record, uncommitted work, two
 unmerged predecessors on different branches), the Task stops for a person. Nothing is merged for them.
@@ -337,7 +337,7 @@ command and use the network. What Git does not hold may not be recoverable. The 
 Whether Claude's deny rules hold in full access is to be confirmed before it is stated to a person.
 
 **Not changed: start rules.** A rule can still never grant full access (16.6). A rule can start work from a GitHub issue,
-whose text others may write, with no person looking. See Q1.
+whose text others may write, with no person looking. See Q1 in 19.14.
 
 ## 19.13 What the trial asks of the screens
 
@@ -348,11 +348,12 @@ whose text others may write, with no person looking. See Q1.
   for permission are not shown as retries, because a note grants nothing.
 - A retry or resume on the same thread sends what changed, not the whole brief again.
 
-## 19.14 Open questions
+## 19.14 The owner's decisions on 19.11 and 19.12 (2026-12-25)
 
-| # | Question | Proposed |
+| # | Question | Decision |
 |---|---|---|
-| Q1 | May an automatic start rule run in full access? | No: the ceiling of 19.12. It holds until the owner decides otherwise, because the input can come from others |
+| Q1 | May an automatic start rule run in full access? | Not for now: the ceiling of 19.12 holds. To be looked at again when the start of work can be verified, for example by a temporary token issued for it |
 | Q2 | Should a Task start from an unmerged predecessor's branch, or wait for the merge? | From the branch, unless the plan already waits for the merge |
+| Q3 | May a following Task take over its predecessor's worktree? | No. Each Task has its own, because a plan change can add or remove the Tasks that follow |
 
 The tests for 19.11 and 19.12 are T9 to T15 in 19.7.
