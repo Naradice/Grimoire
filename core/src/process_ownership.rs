@@ -608,12 +608,13 @@ mod platform {
         let inherit_handles = [stdin_read.raw(), stdout_write.raw(), stderr_nul.raw()];
         let jobs = [job.handle.raw()];
         let mut proc_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let mut created = 0;
         let mut born_in_job = true;
-        // Windows refuses to create a packaged executable inside a job, so that one alone is
-        // assigned afterwards.
-        for jobs in [&jobs[..], &[]] {
-            born_in_job = !jobs.is_empty();
+        // Windows answers access denied to creating a packaged (Store) executable inside a job.
+        // The answer does not say that this is why, so any such refusal is retried without the
+        // job and assigned afterwards. A process made that way is left suspended for good if Core
+        // dies before the assignment.
+        loop {
+            let jobs: &[HANDLE] = if born_in_job { &jobs } else { &[] };
             let attr_list = ProcThreadAttrList::new(&inherit_handles, jobs)?;
 
             let mut startup_ex: STARTUPINFOEXW = unsafe { zeroed() };
@@ -624,7 +625,7 @@ mod platform {
             startup_ex.StartupInfo.hStdError = stderr_nul.raw();
             startup_ex.lpAttributeList = attr_list.as_ptr();
 
-            created = unsafe {
+            let created = unsafe {
                 CreateProcessW(
                     exe_wide.as_ptr(),
                     cmdline_wide.as_mut_ptr(),
@@ -641,32 +642,33 @@ mod platform {
                     &mut proc_info,
                 )
             };
-            if created != 0 || unsafe { GetLastError() } != ERROR_ACCESS_DENIED {
+            if created != 0 {
                 break;
             }
+            // Read before anything else can overwrite it.
+            let error = unsafe { GetLastError() };
+            if !born_in_job || error != ERROR_ACCESS_DENIED {
+                return Err(io::Error::from_raw_os_error(error as i32));
+            }
+            born_in_job = false;
+            // The refused attempt leaves its job unable to take the process. Its replacement is
+            // made now, while there is no process that a failure here would strand.
+            job = OwnedJob::new()?;
         }
         // Close child-side stdio handles in parent immediately so EOF is observed and no handle leaks.
         drop(stdin_read);
         drop(stdout_write);
         drop(stderr_nul);
-        if created == 0 {
-            return Err(io::Error::last_os_error());
-        }
-
         let process = OwnedHandle::new(proc_info.hProcess)?;
         let thread = OwnedHandle::new(proc_info.hThread)?;
         let child_pid = proc_info.dwProcessId;
 
-        if !born_in_job {
-            // The refused attempt leaves its job unable to take the process.
-            job = OwnedJob::new()?;
-            if let Err(err) = job.assign_process(&process) {
-                unsafe {
-                    TerminateProcess(process.raw(), 1);
-                    WaitForSingleObject(process.raw(), 2000);
-                }
-                return Err(err);
+        if !born_in_job && let Err(err) = job.assign_process(&process) {
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+                WaitForSingleObject(process.raw(), 2000);
             }
+            return Err(err);
         }
 
         let watch = Arc::new(Watch {
@@ -1359,5 +1361,12 @@ mod tests {
         let mut out = String::new();
         std::io::Read::read_to_string(&mut run.stdout, &mut out).unwrap();
         assert_eq!(out.trim(), "ok");
+    }
+
+    #[test]
+    fn a_refusal_that_is_not_about_packaging_is_still_an_error() {
+        // A directory is refused with access denied, with a job and without.
+        let error = spawn_owned_stdio_process(&env::temp_dir(), &[], None).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{error}");
     }
 }
