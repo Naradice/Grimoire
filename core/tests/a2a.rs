@@ -1770,7 +1770,8 @@ fn interop_agent(fixture: &Fixture, args: &[&str]) -> Option<Agent> {
         .spawn()
         .unwrap();
     let mut agent = Agent { child, url: String::new() };
-    let deadline = Instant::now() + TIMEOUT;
+    // Loading the SDK takes many seconds while the other tests run beside it.
+    let deadline = Instant::now() + 3 * TIMEOUT;
     let port = loop {
         if let Some(port) = fs::read_to_string(&port_file).ok().and_then(|text| text.parse::<u16>().ok())
             && TcpStream::connect(("127.0.0.1", port)).is_ok()

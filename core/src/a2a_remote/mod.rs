@@ -58,6 +58,11 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             failing_since_ms INTEGER,
             alerted INTEGER NOT NULL DEFAULT 0,
             cancel_attempts INTEGER NOT NULL DEFAULT 0,
+            -- Where the task was given, and with what credential. Calls for it go nowhere else.
+            peer_json TEXT NOT NULL,
+            -- Why the registration it was given under no longer stands.
+            detached TEXT,
+            winding INTEGER NOT NULL DEFAULT 0,
             closed INTEGER NOT NULL DEFAULT 0,
             created_ms INTEGER NOT NULL
         );
@@ -70,6 +75,9 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             attempts INTEGER NOT NULL DEFAULT 0,
             next_attempt_ms INTEGER NOT NULL,
             last_error TEXT,
+            -- The context the last attempt named and when it began: what an unknown fate is read by.
+            context_id TEXT,
+            started_ms INTEGER,
             created_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS remote_sends_by_task ON remote_sends (task_id, state);",
@@ -82,6 +90,15 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 pub(crate) enum Auth {
     Bearer { secret: String },
     Header { header: String, secret: String },
+}
+
+/// The part of a registration that says who is on the other end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Peer {
+    pub endpoint_url: String,
+    pub tenant: Option<String>,
+    pub auth: Option<Auth>,
+    pub allow_http: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +138,35 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteAgent> {
     })
 }
 
+impl RemoteAgent {
+    pub(crate) fn peer(&self) -> Peer {
+        Peer {
+            endpoint_url: self.endpoint_url.clone(),
+            tenant: self.tenant.clone(),
+            auth: self.auth.clone(),
+            allow_http: self.allow_http,
+        }
+    }
+
+    /// The agent as a task given to `peer` calls it, whatever is registered now.
+    pub(crate) fn at(mut self, peer: Peer) -> Self {
+        self.endpoint_url = peer.endpoint_url;
+        self.tenant = peer.tenant;
+        self.auth = peer.auth;
+        self.allow_http = peer.allow_http;
+        self
+    }
+}
+
+/// Ends the hold of a registration on the tasks given under it: nothing more is sent for them.
+pub(crate) fn detach(tx: &Transaction<'_>, agent: &str, reason: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE remote_tasks SET detached = ?2, next_poll_ms = 0 WHERE agent_id = ?1 AND closed = 0 AND detached IS NULL",
+        [agent, reason],
+    )
+    .map(drop)
+}
+
 pub(crate) fn read(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<Option<RemoteAgent>> {
     tx.query_row(&format!("SELECT {COLUMNS} FROM remote_agents WHERE agent_id = ?1"), [agent], row).optional()
 }
@@ -139,10 +185,12 @@ pub(crate) fn is_remote(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<b
 /// yet is queued, in the order it was said. Called inside the wake action's own transaction, so a
 /// message is queued once.
 pub(crate) fn queue(tx: &Transaction<'_>, task_id: &str, agent: &str, now: i64) -> rusqlite::Result<()> {
+    let registered = read(tx, agent)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let peer = serde_json::to_string(&registered.peer()).map_err(|_| rusqlite::Error::InvalidQuery)?;
     tx.execute(
-        "INSERT OR IGNORE INTO remote_tasks (task_id, agent_id, next_poll_ms, interval_ms, created_ms)
-         VALUES (?1, ?2, ?3, ?4, ?3)",
-        params![task_id, agent, now, sync::FIRST_INTERVAL_MS],
+        "INSERT OR IGNORE INTO remote_tasks (task_id, agent_id, next_poll_ms, interval_ms, created_ms, peer_json)
+         VALUES (?1, ?2, ?3, ?4, ?3, ?5)",
+        params![task_id, agent, now, sync::FIRST_INTERVAL_MS, peer],
     )?;
     let unsent: Vec<(String, String)> = tx
         .prepare(

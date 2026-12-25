@@ -6,7 +6,7 @@
 //! the ones a local agent's reports get.
 
 use super::client::{CallError, HttpRemote, Remote};
-use super::{RemoteAgent, read};
+use super::{Peer, RemoteAgent, read};
 use crate::a2a::decider::PolicyDecider;
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, ApplyStatus, Ctx, TaskRow};
@@ -55,6 +55,15 @@ struct Row {
     alerted: bool,
     cancel_attempts: i64,
     created_ms: i64,
+    peer_json: String,
+    detached: Option<String>,
+}
+
+impl Row {
+    /// Whom the task was given to.
+    fn peer(&self) -> Result<Peer, A2aError> {
+        serde_json::from_str(&self.peer_json).map_err(|_| A2aError::Invalid("peer"))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +74,8 @@ struct Send {
     attempts: i64,
     next_attempt_ms: i64,
     created_ms: i64,
+    context_id: Option<String>,
+    started_ms: Option<i64>,
 }
 
 fn tx<T>(runs: &Runs, change: impl FnOnce(&Transaction<'_>, &mut Ctx<'_>) -> Result<T, A2aError>) -> Result<T, A2aError> {
@@ -78,7 +89,7 @@ fn tx<T>(runs: &Runs, change: impl FnOnce(&Transaction<'_>, &mut Ctx<'_>) -> Res
 fn row_of(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<Row>> {
     tx.query_row(
         "SELECT task_id, agent_id, remote_task_id, context_id, remote_state, status_key, interval_ms,
-                next_poll_ms, failing_since_ms, alerted, cancel_attempts, created_ms
+                next_poll_ms, failing_since_ms, alerted, cancel_attempts, created_ms, peer_json, detached
            FROM remote_tasks WHERE task_id = ?1 AND closed = 0",
         [task],
         |r| {
@@ -95,6 +106,8 @@ fn row_of(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<Row>> {
                 alerted: r.get(9)?,
                 cancel_attempts: r.get(10)?,
                 created_ms: r.get(11)?,
+                peer_json: r.get(12)?,
+                detached: r.get(13)?,
             })
         },
     )
@@ -104,7 +117,8 @@ fn row_of(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<Row>> {
 /// The sends not finished with, oldest first.
 fn open_sends(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Vec<Send>> {
     tx.prepare(
-        "SELECT event_id, message_id, state, attempts, next_attempt_ms, created_ms FROM remote_sends
+        "SELECT event_id, message_id, state, attempts, next_attempt_ms, created_ms, context_id, started_ms
+           FROM remote_sends
           WHERE task_id = ?1 AND state IN ('pending', 'sending', 'unknown') ORDER BY rowid",
     )?
     .query_map([task], |r| {
@@ -115,6 +129,8 @@ fn open_sends(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Vec<Send>> {
             attempts: r.get(3)?,
             next_attempt_ms: r.get(4)?,
             created_ms: r.get(5)?,
+            context_id: r.get(6)?,
+            started_ms: r.get(7)?,
         })
     })?
     .collect()
@@ -126,9 +142,10 @@ pub(crate) fn due(runs: &Runs, now: i64) -> rusqlite::Result<Vec<String>> {
             .prepare(
                 "SELECT t.task_id FROM remote_tasks t WHERE t.closed = 0 AND (t.next_poll_ms <= ?1 OR EXISTS
                    (SELECT 1 FROM remote_sends s WHERE s.task_id = t.task_id AND s.state = 'pending' AND s.next_attempt_ms <= ?1)
-                   -- Ended here and not yet told over there: at once.
-                   OR (t.cancel_attempts = 0 AND EXISTS (SELECT 1 FROM tasks k WHERE k.task_id = t.task_id AND k.state IN
-                       ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))))
+                   -- Ended or detached here and not yet dealt with over there: at once.
+                   OR (t.winding = 0 AND (t.detached IS NOT NULL OR EXISTS
+                       (SELECT 1 FROM tasks k WHERE k.task_id = t.task_id AND k.state IN
+                       ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')))))
                   ORDER BY t.next_poll_ms LIMIT 64",
             )?
             .query_map([now], |r| r.get(0))?
@@ -424,8 +441,10 @@ fn outgoing(tx: &Transaction<'_>, row: &Row, send: &Send) -> Result<Value, A2aEr
     for local in &kept.reference_task_ids {
         let found: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT remote_task_id, context_id FROM remote_tasks WHERE task_id = ?1 AND agent_id = ?2 AND remote_task_id IS NOT NULL",
-                [local, &row.agent_id],
+                // The same peer only: another's task ids mean nothing to this one.
+                "SELECT remote_task_id, context_id FROM remote_tasks
+                  WHERE task_id = ?1 AND agent_id = ?2 AND peer_json = ?3 AND remote_task_id IS NOT NULL",
+                [local, &row.agent_id, &row.peer_json],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -461,13 +480,24 @@ fn outgoing(tx: &Transaction<'_>, row: &Row, send: &Send) -> Result<Value, A2aEr
 fn send_next(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, send: &Send) -> Result<(), A2aError> {
     // Committed before the call, so a stop during it leaves the fate to be read, not guessed.
     let message = tx(runs, |tx, _| {
+        // Removed or registered again since the row was read: nothing leaves.
+        let held: bool = tx.query_row(
+            "SELECT detached IS NULL FROM remote_tasks WHERE task_id = ?1",
+            [&row.task_id],
+            |r| r.get(0),
+        )?;
+        if !held {
+            return Ok(None);
+        }
         let message = outgoing(tx, row, send)?;
         tx.execute(
-            "UPDATE remote_sends SET state = 'sending', attempts = attempts + 1 WHERE event_id = ?1",
-            [&send.event_id],
+            "UPDATE remote_sends SET state = 'sending', attempts = attempts + 1, context_id = ?2, started_ms = ?3
+              WHERE event_id = ?1",
+            params![send.event_id, message["contextId"].as_str(), now_ms()],
         )?;
-        Ok(message)
+        Ok(Some(message))
     })?;
+    let Some(message) = message else { return Ok(()) };
     let answer = remote.send(agent, &message);
     tx(runs, |tx, ctx| {
         let task = manager::read_task(tx, &row.task_id)?;
@@ -525,20 +555,33 @@ fn has_message(task: &Value, message_id: &str) -> bool {
         || task["status"]["message"]["messageId"].as_str() == Some(message_id)
 }
 
-/// A send whose fate is unknown is settled by what the agent has, and never by sending it again.
-fn reconcile(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, send: &Send) -> Result<(), A2aError> {
-    let found = match &row.remote_task_id {
+/// The agent's record of the task a send belongs to, if it holds the message.
+fn holding(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, send: &Send) -> Result<Result<Option<Value>, CallError>, A2aError> {
+    Ok(match &row.remote_task_id {
         Some(id) => remote.get(agent, id).map(|task| has_message(&task, &send.message_id).then_some(task)),
         None => {
-            let context = tx(runs, |tx, _| Ok(manager::read_task(tx, &row.task_id)?.context_id))?;
+            // Listed by the context the send named, which is not always this task's own.
+            let context = match &send.context_id {
+                Some(context) => context.clone(),
+                None => tx(runs, |tx, _| Ok(manager::read_task(tx, &row.task_id)?.context_id))?,
+            };
             remote.list(agent, &context).map(|page| {
                 page["tasks"].as_array().into_iter().flatten().find(|t| has_message(t, &send.message_id)).cloned()
             })
         }
-    };
+    })
+}
+
+/// A request that timed out may still be on its way: not having it means something only later,
+/// counted from when the send began and not from when it was queued.
+fn settled(send: &Send) -> bool {
+    now_ms() - send.started_ms.unwrap_or(send.created_ms) >= UNKNOWN_GRACE_MS
+}
+
+/// A send whose fate is unknown is settled by what the agent has, and never by sending it again.
+fn reconcile(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, send: &Send) -> Result<(), A2aError> {
+    let found = holding(runs, remote, agent, row, send)?;
     let now = now_ms();
-    // A request that timed out may still be on its way.
-    let settled = now - send.created_ms >= UNKNOWN_GRACE_MS;
     match found {
         Ok(Some(task)) => tx(runs, |tx, ctx| {
             set_send(tx, &send.event_id, "sent", None)?;
@@ -546,7 +589,7 @@ fn reconcile(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, s
             later(tx, &row.task_id, ctx.now + FIRST_INTERVAL_MS)?;
             Ok(())
         }),
-        Ok(None) if !settled => tx(runs, |tx, _| Ok(later(tx, &row.task_id, now + UNKNOWN_GRACE_MS)?)),
+        Ok(None) if !settled(send) => tx(runs, |tx, _| Ok(later(tx, &row.task_id, now + UNKNOWN_GRACE_MS)?)),
         Ok(None) | Err(CallError::Refused { .. }) => tx(runs, |tx, ctx| {
             set_send(tx, &send.event_id, "failed", Some("delivery unknown"))?;
             let task = manager::read_task(tx, &row.task_id)?;
@@ -562,43 +605,83 @@ fn reconcile(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, s
     }
 }
 
-/// Ends the task over there after it ended here.
-fn cancel_remote(runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, local: TaskState) -> Result<(), A2aError> {
-    let ended_there = row.remote_state.as_deref().and_then(TaskState::parse).is_some_and(TaskState::is_terminal);
-    let wanted = matches!(local, TaskState::Canceled | TaskState::Failed) && !ended_there;
-    let Some(id) = row.remote_task_id.clone().filter(|_| wanted) else {
-        return tx(runs, |tx, ctx| {
-            // Sent, perhaps, and never answered: there is nothing to name in a cancel.
-            if wanted && open_sends(tx, &row.task_id)?.iter().any(|s| s.state != "pending") {
-                alert(tx, ctx.now, &row.task_id, "remote_cancel_unknown", "The external agent may still be working on a canceled task.")?;
-            }
-            Ok(close(tx, &row.task_id)?)
-        });
-    };
-    let outcome = remote.cancel(agent, &id);
+/// Closed with the person told that the work may still be going on over there.
+fn give_up(runs: &Runs, row: &Row, reason: &str, detail: &str) -> Result<(), A2aError> {
     tx(runs, |tx, ctx| {
-        match outcome {
-            Ok(_) => close(tx, &row.task_id)?,
-            Err(error @ CallError::Refused { .. }) => {
-                // Already ended, or will not be canceled: nothing more can be asked.
-                if !error.not_found() {
-                    alert(tx, ctx.now, &row.task_id, "remote_cancel_refused", &error.text())?;
-                }
-                close(tx, &row.task_id)?;
-            }
-            Err(error) if row.cancel_attempts + 1 >= MAX_CANCEL_ATTEMPTS => {
-                alert(tx, ctx.now, &row.task_id, "remote_cancel_unknown", &error.text())?;
-                close(tx, &row.task_id)?;
-            }
-            Err(_) => {
-                tx.execute(
-                    "UPDATE remote_tasks SET cancel_attempts = cancel_attempts + 1, next_poll_ms = ?2 WHERE task_id = ?1",
-                    params![row.task_id, ctx.now + outbox::backoff_ms(row.cancel_attempts + 1)],
-                )?;
-            }
-        }
+        alert(tx, ctx.now, &row.task_id, reason, detail)?;
+        Ok(close(tx, &row.task_id)?)
+    })
+}
+
+/// Another try later, or, after enough of them, the person is told.
+fn again(runs: &Runs, row: &Row, detail: &str) -> Result<(), A2aError> {
+    if row.cancel_attempts + 1 >= MAX_CANCEL_ATTEMPTS {
+        return give_up(runs, row, "remote_cancel_unknown", detail);
+    }
+    tx(runs, |tx, ctx| {
+        tx.execute(
+            "UPDATE remote_tasks SET cancel_attempts = cancel_attempts + 1, next_poll_ms = ?2 WHERE task_id = ?1",
+            params![row.task_id, ctx.now + outbox::backoff_ms(row.cancel_attempts + 1)],
+        )?;
         Ok(())
     })
+}
+
+fn state_in(task: &Value) -> Option<TaskState> {
+    task["status"]["state"].as_str().and_then(TaskState::parse)
+}
+
+/// What is left to do over there after the task ended here: find it if a send's fate is unknown,
+/// cancel it, and be told it ended. Nothing is sent again, and what cannot be confirmed is said.
+fn wind_down(
+    runs: &Runs, remote: &dyn Remote, agent: &RemoteAgent, row: &Row, sends: &[Send], local: TaskState,
+) -> Result<(), A2aError> {
+    tx(runs, |tx, _| {
+        tx.execute("UPDATE remote_tasks SET winding = 1 WHERE task_id = ?1", [&row.task_id])?;
+        Ok(())
+    })?;
+    let ended_there = row.remote_state.as_deref().and_then(TaskState::parse).is_some_and(TaskState::is_terminal);
+    if !matches!(local, TaskState::Canceled | TaskState::Failed) || ended_there {
+        return tx(runs, |tx, _| Ok(close(tx, &row.task_id)?));
+    }
+    let Some(id) = row.remote_task_id.clone() else {
+        // Sent, perhaps, and never answered: looked for, so that there is something to cancel.
+        let Some(send) = sends.iter().find(|s| s.state != "pending") else {
+            return tx(runs, |tx, _| Ok(close(tx, &row.task_id)?));
+        };
+        return match holding(runs, remote, agent, row, send)? {
+            Ok(Some(found)) => tx(runs, |tx, ctx| {
+                set_send(tx, &send.event_id, "sent", None)?;
+                apply(tx, ctx, row, &found)?;
+                Ok(later(tx, &row.task_id, ctx.now)?)
+            }),
+            Ok(None) if !settled(send) => tx(runs, |tx, ctx| Ok(later(tx, &row.task_id, ctx.now + UNKNOWN_GRACE_MS)?)),
+            Ok(None) => give_up(runs, row, "remote_cancel_unknown", "The external agent may still be working on a canceled task."),
+            Err(error) => again(runs, row, &error.text()),
+        };
+    };
+    // After a try that was not confirmed, what the agent says comes before another cancel.
+    if row.cancel_attempts > 0
+        && let Ok(found) = remote.get(agent, &id)
+        && state_in(&found).is_some_and(TaskState::is_terminal)
+    {
+        return tx(runs, |tx, _| Ok(close(tx, &row.task_id)?));
+    }
+    match remote.cancel(agent, &id) {
+        Ok(found) if state_in(&found).is_some_and(TaskState::is_terminal) => {
+            tx(runs, |tx, _| Ok(close(tx, &row.task_id)?))
+        }
+        // Taken, and not ended yet.
+        Ok(_) => again(runs, row, "The external agent took the cancel and has not said the task ended."),
+        Err(error @ CallError::Refused { .. }) => match remote.get(agent, &id) {
+            Ok(found) if state_in(&found).is_some_and(TaskState::is_terminal) => {
+                tx(runs, |tx, _| Ok(close(tx, &row.task_id)?))
+            }
+            Err(read) if read.not_found() => tx(runs, |tx, _| Ok(close(tx, &row.task_id)?)),
+            _ => give_up(runs, row, "remote_cancel_refused", &error.text()),
+        },
+        Err(error) => again(runs, row, &error.text()),
+    }
 }
 
 /// One step for one task.
@@ -610,14 +693,24 @@ pub(crate) fn step(runs: &Runs, remote: &dyn Remote, task_id: &str, paused: bool
         Ok(Some((read(tx, &row.agent_id)?, row, task, sends)))
     })?;
     let Some((agent, row, task, sends)) = found else { return Ok(()) };
-    let Some(agent) = agent.filter(|a| a.status == "active") else {
-        return tx(runs, |tx, ctx| {
-            fail(tx, ctx, &task, "remote_removed", "The external agent was removed from Core.")?;
-            Ok(close(tx, task_id)?)
-        });
-    };
-    if task.state.is_terminal() {
-        return cancel_remote(runs, remote, &agent, &row, task.state);
+    let Some(agent) = agent else { return Err(A2aError::NotFound) };
+    let removed = (agent.status != "active").then(|| "remote_removed".to_owned());
+    // Every call for this task goes to whom it was given, whatever is registered now.
+    let agent = agent.at(row.peer()?);
+    let detached = row.detached.clone().or(removed);
+    if let Some(reason) = &detached
+        && !task.state.is_terminal()
+    {
+        let detail = if reason == "remote_removed" {
+            "The external agent was removed from Core."
+        } else {
+            "The external agent was registered again with another address or credential."
+        };
+        tx(runs, |tx, ctx| fail(tx, ctx, &task, reason, detail))?;
+    }
+    if detached.is_some() || task.state.is_terminal() {
+        let local = tx(runs, |tx, _| Ok(manager::read_task(tx, task_id)?.state))?;
+        return wind_down(runs, remote, &agent, &row, &sends, local);
     }
     let now = now_ms();
     if now - row.created_ms >= MAX_AGE_MS {
@@ -671,7 +764,7 @@ fn streamable(runs: &Runs) -> rusqlite::Result<Vec<(String, String, String)>> {
             .prepare(
                 "SELECT r.task_id, r.agent_id, r.remote_task_id FROM remote_tasks r
                    JOIN remote_agents a ON a.agent_id = r.agent_id AND a.status = 'active' AND a.streaming = 1
-                  WHERE r.closed = 0 AND r.remote_task_id IS NOT NULL
+                  WHERE r.closed = 0 AND r.detached IS NULL AND r.remote_task_id IS NOT NULL
                     AND r.remote_state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -681,8 +774,15 @@ fn streamable(runs: &Runs) -> rusqlite::Result<Vec<(String, String, String)>> {
 }
 
 fn follow(state: Arc<AppState>, remote: Arc<HttpRemote>, task: String, agent: String, id: String) {
-    let found = state.runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((read(tx, &agent)?, Vec::new())));
-    let Ok(Some(agent)) = found else { return };
+    let found = state.runs.with_transaction(|tx| {
+        let peer: Option<String> = tx
+            .query_row("SELECT peer_json FROM remote_tasks WHERE task_id = ?1 AND detached IS NULL", [&task], |r| r.get(0))
+            .optional()?;
+        Ok::<_, rusqlite::Error>(((read(tx, &agent)?, peer), Vec::new()))
+    });
+    let Ok((Some(agent), Some(peer))) = found else { return };
+    let Ok(peer) = serde_json::from_str::<Peer>(&peer) else { return };
+    let agent = agent.at(peer);
     // What fails here is only the hint: the task is read on its own schedule all the same.
     let _ = remote.subscribe(&agent, &id, &mut || {
         let _ = state.runs.with_transaction(|tx| {
