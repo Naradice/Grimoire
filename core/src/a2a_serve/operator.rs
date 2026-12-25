@@ -1,0 +1,273 @@
+//! What a person publishes and to whom. Behind Core's token only.
+
+use super::{client_agent, PROJECT};
+use crate::a2a::manager::{self, Ctx};
+use crate::events::DurableEvent;
+use crate::provider::PermissionMode;
+use crate::{AppState, ceiling};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get};
+use axum::{Json, Router};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/a2a/publications", get(publications).post(publish))
+        .route("/a2a/publications/{name}", delete(unpublish))
+        .route("/a2a/clients", get(clients).post(admit))
+        .route("/a2a/clients/{name}", delete(revoke))
+}
+
+fn refused(status: StatusCode, code: &str) -> Response {
+    (status, Json(json!({ "error": code }))).into_response()
+}
+
+fn bad(code: &str) -> Response {
+    refused(StatusCode::BAD_REQUEST, code)
+}
+
+fn name_of(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub(crate) fn token_hash(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Publish {
+    name: String,
+    description: String,
+    role_id: String,
+    provider_id: String,
+    permission_mode: String,
+    model: Option<String>,
+    reasoning: Option<String>,
+    working_folder: Option<String>,
+    max_open_tasks: Option<i64>,
+    max_tasks_per_day: Option<i64>,
+    deadline_seconds: Option<i64>,
+}
+
+/// The modes work from outside may have. `full_access` is not one of them.
+fn mode_of(text: &str) -> Option<PermissionMode> {
+    match text {
+        "read_only" => Some(PermissionMode::ReadOnly),
+        "workspace_write" => Some(PermissionMode::WorkspaceWrite),
+        "approval_required" => Some(PermissionMode::ApprovalRequired),
+        _ => None,
+    }
+}
+
+async fn run<T: Send + 'static>(
+    state: Arc<AppState>,
+    work: impl FnOnce(&Transaction<'_>, &mut Vec<DurableEvent>) -> Result<Result<T, Response>, rusqlite::Error> + Send + 'static,
+) -> Result<T, Response> {
+    tokio::task::spawn_blocking(move || {
+        state.runs.with_transaction(|tx| {
+            let mut feed = Vec::new();
+            let answer = work(tx, &mut feed)?;
+            Ok::<_, rusqlite::Error>((answer, feed))
+        })
+    })
+    .await
+    .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "failed"))?
+    .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))?
+}
+
+async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -> Result<Json<Value>, Response> {
+    if !name_of(&req.name) {
+        return Err(bad("name"));
+    }
+    if req.description.trim().is_empty() || req.description.len() > 1024 || req.description.contains(&state.token) {
+        return Err(bad("description"));
+    }
+    let mode = mode_of(&req.permission_mode).ok_or_else(|| bad("permission_mode"))?;
+    let Some(adapter) = state.providers.get_adapter(&req.provider_id) else { return Err(bad("unknown_provider")) };
+    let capabilities = adapter.capabilities();
+    // Work from outside runs only where the ceiling is enforced, not merely asked for.
+    if !ceiling::holds(&req.provider_id, capabilities.protocol)
+        || !capabilities.allowed_permission_modes.contains(&ceiling::lower(mode))
+    {
+        return Err(bad("provider_cannot_be_held"));
+    }
+    if let Some(folder) = &req.working_folder
+        && (crate::work_places::is_place_folder(folder) || folder.is_empty())
+    {
+        return Err(bad("working_folder"));
+    }
+    let max_open = req.max_open_tasks.unwrap_or(2);
+    let per_day = req.max_tasks_per_day.unwrap_or(50);
+    let deadline = req.deadline_seconds.unwrap_or(30 * 60);
+    if !(1..=16).contains(&max_open) || !(1..=10_000).contains(&per_day) || !(10..=86_400).contains(&deadline) {
+        return Err(bad("budget"));
+    }
+    run(state, move |tx, _| {
+        let role: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM roles WHERE id = ?1)", [&req.role_id], |r| r.get(0))?;
+        if !role {
+            return Ok(Err(bad("unknown_role")));
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO served_publications
+               (name, description, role_id, provider_id, permission_mode, model, reasoning, working_folder,
+                max_open, max_per_day, deadline_ms, status, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12)",
+            params![
+                req.name, req.description, req.role_id, req.provider_id, req.permission_mode, req.model,
+                req.reasoning, req.working_folder, max_open, per_day, deadline * 1000,
+                crate::a2a::endpoint::now_ms(),
+            ],
+        )?;
+        Ok(Ok(Json(json!({ "name": req.name }))))
+    })
+    .await
+}
+
+async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    run(state, |tx, _| {
+        let found: Vec<Value> = tx
+            .prepare(
+                "SELECT name, description, role_id, provider_id, permission_mode, max_open, max_per_day, deadline_ms
+                   FROM served_publications WHERE status = 'active' ORDER BY name",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "name": r.get::<_, String>(0)?,
+                    "description": r.get::<_, String>(1)?,
+                    "roleId": r.get::<_, String>(2)?,
+                    "providerId": r.get::<_, String>(3)?,
+                    "permissionMode": r.get::<_, String>(4)?,
+                    "maxOpenTasks": r.get::<_, i64>(5)?,
+                    "maxTasksPerDay": r.get::<_, i64>(6)?,
+                    "deadlineSeconds": r.get::<_, i64>(7)? / 1000,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Ok(Json(json!({ "publications": found }))))
+    })
+    .await
+}
+
+/// Cancels what is still open among the served agents the condition picks.
+fn cancel_open(tx: &Transaction<'_>, feed: &mut Vec<DurableEvent>, column: &str, value: &str) -> rusqlite::Result<()> {
+    let agents: Vec<String> = tx
+        .prepare(&format!("SELECT agent_id FROM served_agents WHERE {column} = ?1"))?
+        .query_map([value], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+    for agent in agents {
+        // Every open one, however long the history before it: a page of the list is not all of them.
+        let open: Vec<String> = tx
+            .prepare(
+                "SELECT task_id FROM tasks WHERE assignee_agent = ?1 AND state NOT IN
+                   ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+            )?
+            .query_map([&agent], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for task in open {
+            manager::cancel_task(tx, &mut ctx, &task, "human").map_err(|_| rusqlite::Error::InvalidQuery)?;
+        }
+    }
+    feed.append(&mut ctx.feed);
+    Ok(())
+}
+
+async fn unpublish(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, Response> {
+    run(state, move |tx, feed| {
+        let changed = tx.execute(
+            "UPDATE served_publications SET status = 'removed' WHERE name = ?1 AND status = 'active'",
+            [&name],
+        )?;
+        if changed == 0 {
+            return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
+        }
+        cancel_open(tx, feed, "publication", &name)?;
+        Ok(Ok(Json(json!({ "removed": name }))))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Admit {
+    name: String,
+    /// The publications this client may call.
+    publications: Vec<String>,
+}
+
+/// Gives a client a token. It is answered once and only its hash is kept; asking again for the same
+/// name replaces it.
+async fn admit(State(state): State<Arc<AppState>>, Json(req): Json<Admit>) -> Result<Json<Value>, Response> {
+    if !name_of(&req.name) {
+        return Err(bad("name"));
+    }
+    let token = crate::inbox_tools::random_hex(32).map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "random"))?;
+    run(state, move |tx, _| {
+        for wanted in &req.publications {
+            if super::publication(tx, wanted)?.is_none() {
+                return Ok(Err(bad("unknown_publication")));
+            }
+        }
+        let now = crate::a2a::endpoint::now_ms();
+        let agent = client_agent(&req.name);
+        tx.execute(
+            "INSERT OR IGNORE INTO projects (id, name, isolation_mode, updated_at_ms)
+             VALUES (?1, 'External clients', 'logical_only', ?2)",
+            params![PROJECT, now],
+        )?;
+        tx.execute(
+            "INSERT INTO agents (id, name, project_id, role_id, status, updated_at_ms) VALUES (?1, ?2, ?3, NULL, 'active', ?4)
+             ON CONFLICT (id) DO UPDATE SET status = 'active', updated_at_ms = ?4",
+            params![agent, format!("External client {}", req.name), PROJECT, now],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO served_clients (name, agent_id, token_hash, publications_json, status, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
+            params![req.name, agent, token_hash(&token), json!(req.publications).to_string(), now],
+        )?;
+        Ok(Ok(Json(json!({ "name": req.name, "token": token }))))
+    })
+    .await
+}
+
+async fn clients(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
+    run(state, |tx, _| {
+        let found: Vec<Value> = tx
+            .prepare("SELECT name, publications_json FROM served_clients WHERE status = 'active' ORDER BY name")?
+            .query_map([], |r| {
+                let publications: String = r.get(1)?;
+                Ok(json!({
+                    "name": r.get::<_, String>(0)?,
+                    "publications": serde_json::from_str::<Value>(&publications).unwrap_or_default(),
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Ok(Json(json!({ "clients": found }))))
+    })
+    .await
+}
+
+async fn revoke(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, Response> {
+    run(state, move |tx, feed| {
+        let found: Option<String> = tx
+            .query_row("SELECT agent_id FROM served_clients WHERE name = ?1 AND status = 'active'", [&name], |r| r.get(0))
+            .optional()?;
+        if found.is_none() {
+            return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
+        }
+        tx.execute("UPDATE served_clients SET status = 'removed', token_hash = '' WHERE name = ?1", [&name])?;
+        cancel_open(tx, feed, "client", &name)?;
+        Ok(Ok(Json(json!({ "removed": name }))))
+    })
+    .await
+}

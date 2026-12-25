@@ -1,0 +1,742 @@
+//! The A2A 1.0 HTTP+JSON binding, on its own listener. Core's own API is not on it, and Core's token
+//! and thread keys open nothing here. What leaves through it is built field by field: nothing of a
+//! task's metadata, of the person's messages or of another client's work is in it.
+
+use super::operator::token_hash;
+use super::{Publication, agent_for, client_agent, publication, served_agent};
+use crate::AppState;
+use crate::a2a::ids::stable_id;
+use crate::a2a::manager::{self, A2aError, Ctx, Mechanism, NewTask, Remote, TaskFilter};
+use crate::a2a::model::{Message, rfc3339};
+use crate::events::DurableEvent;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const MAX_BODY: usize = 256 * 1024;
+const MAX_TEXT: usize = 32 * 1024;
+/// Requests that stay open (blocking sends and streams) at once.
+const MAX_WAITING: usize = 32;
+const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// `base` is the address clients reach the listener at, as published in the cards.
+pub(crate) fn router(state: Arc<AppState>, base: String) -> Router {
+    let base: Arc<str> = base.trim_end_matches('/').into();
+    Router::new()
+        .route(
+            "/agents/{name}/.well-known/agent-card.json",
+            get(move |State(state): State<Arc<AppState>>, Path(name): Path<String>| card(state, name, base.clone())),
+        )
+        .route("/agents/{name}/message:send", post(send))
+        .route("/agents/{name}/message:stream", post(stream))
+        .route("/agents/{name}/tasks", get(list))
+        .route("/agents/{name}/tasks/{id}", get(read).post(act))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(state)
+}
+
+// ---- Errors -------------------------------------------------------------------------------
+
+struct Refusal {
+    status: StatusCode,
+    reason: &'static str,
+    message: String,
+}
+
+fn refusal(status: StatusCode, reason: &'static str, message: &str) -> Refusal {
+    Refusal { status, reason, message: message.to_owned() }
+}
+
+fn invalid(message: &str) -> Refusal {
+    refusal(StatusCode::BAD_REQUEST, "INVALID_PARAMS", message)
+}
+
+fn missing() -> Refusal {
+    refusal(StatusCode::NOT_FOUND, "TASK_NOT_FOUND", "There is no such task.")
+}
+
+fn broken() -> Refusal {
+    refusal(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "The request could not be handled.")
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let status = match self.status {
+            StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
+            StatusCode::NOT_FOUND => "NOT_FOUND",
+            StatusCode::TOO_MANY_REQUESTS => "RESOURCE_EXHAUSTED",
+            StatusCode::SERVICE_UNAVAILABLE => "UNAVAILABLE",
+            StatusCode::INTERNAL_SERVER_ERROR => "INTERNAL",
+            _ => "FAILED_PRECONDITION",
+        };
+        let body = json!({ "error": {
+            "code": self.status.as_u16(),
+            "status": status,
+            "message": self.message,
+            "details": [{
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": self.reason,
+                "domain": "a2a-protocol.org",
+            }],
+        }});
+        let mut response = a2a_json(&body);
+        *response.status_mut() = self.status;
+        if self.status == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(header::WWW_AUTHENTICATE, header::HeaderValue::from_static("Bearer"));
+        }
+        response
+    }
+}
+
+fn a2a_json(body: &Value) -> Response {
+    ([(header::CONTENT_TYPE, "application/a2a+json")], body.to_string()).into_response()
+}
+
+// ---- Who is calling -------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Caller {
+    client: String,
+    publication: String,
+    /// Of the token the request came with: a token replaced since is no longer this caller.
+    token: String,
+}
+
+impl Caller {
+    fn requester(&self) -> String {
+        client_agent(&self.client)
+    }
+
+    fn assignee(&self) -> String {
+        served_agent(&self.client, &self.publication)
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    state: &Arc<AppState>,
+    work: impl FnOnce(&AppState) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || work(&state)).await.map_err(|_| broken())?
+}
+
+fn with<T>(
+    state: &AppState,
+    work: impl FnOnce(&Transaction<'_>, &mut Vec<DurableEvent>) -> Result<Result<T, Refusal>, A2aError>,
+) -> Result<T, Refusal> {
+    state
+        .runs
+        .with_transaction(|tx| {
+            let mut feed = Vec::new();
+            let answer = work(tx, &mut feed)?;
+            Ok::<_, A2aError>((answer, feed))
+        })
+        .map_err(|error| match error {
+            A2aError::NotFound | A2aError::Denied => missing(),
+            A2aError::NotCancelable => {
+                refusal(StatusCode::BAD_REQUEST, "TASK_NOT_CANCELABLE", "The task has already ended.")
+            }
+            A2aError::Unsupported(_) => refusal(StatusCode::BAD_REQUEST, "UNSUPPORTED_OPERATION", "The task has ended."),
+            A2aError::Invalid(_) => invalid("The request was not accepted."),
+            _ => broken(),
+        })?
+}
+
+/// Why the caller may not, as things are now, or nothing. Asked in the transaction that does what was
+/// asked, so that a token replaced or revoked, or a publication withdrawn, stops it there. An agent
+/// that is not published and one this client may not call look the same.
+fn refused_now(tx: &Transaction<'_>, caller: &Caller) -> rusqlite::Result<Option<Refusal>> {
+    let allowed: Option<String> = tx
+        .query_row(
+            "SELECT publications_json FROM served_clients WHERE name = ?1 AND token_hash = ?2 AND status = 'active'",
+            [&caller.client, &caller.token],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(allowed) = allowed else { return Ok(Some(unauthenticated())) };
+    let allowed: Vec<String> = serde_json::from_str(&allowed).unwrap_or_default();
+    if !allowed.contains(&caller.publication) || publication(tx, &caller.publication)?.is_none() {
+        return Ok(Some(refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such agent.")));
+    }
+    Ok(None)
+}
+
+/// `with`, for what a client asked: nothing is done for one that may no longer ask.
+fn with_caller<T>(
+    state: &AppState, caller: &Caller,
+    work: impl FnOnce(&Transaction<'_>, &mut Vec<DurableEvent>) -> Result<Result<T, Refusal>, A2aError>,
+) -> Result<T, Refusal> {
+    with(state, |tx, feed| match refused_now(tx, caller)? {
+        Some(refused) => Ok(Err(refused)),
+        None => work(tx, feed),
+    })
+}
+
+fn unauthenticated() -> Refusal {
+    refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.")
+}
+
+/// The client of the request's token, where it may call this agent.
+async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty() && token.len() <= 128)
+        .map(|(_, token)| token_hash(token))
+        .ok_or_else(unauthenticated)?;
+    let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3").to_owned();
+    blocking(state, move |state| {
+        with(state, |tx, _| {
+            let found: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM served_clients WHERE token_hash = ?1 AND status = 'active'",
+                    [&token],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(client) = found else { return Ok(Err(unauthenticated())) };
+            if !version.starts_with("1.") {
+                return Ok(Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0.")));
+            }
+            let caller = Caller { client, publication: name, token };
+            Ok(match refused_now(tx, &caller)? {
+                Some(refused) => Err(refused),
+                None => Ok(caller),
+            })
+        })
+    })
+    .await
+}
+
+// ---- What a client is shown -----------------------------------------------------------------
+
+/// Core's own credential is never in an answer, whatever an agent wrote.
+fn scrubbed(value: Value, secret: &str) -> Value {
+    match value {
+        Value::String(text) if !secret.is_empty() && text.contains(secret) => {
+            Value::String(text.replace(secret, "[removed]"))
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(|v| scrubbed(v, secret)).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, scrubbed(v, secret))).collect()),
+        other => other,
+    }
+}
+
+fn parts_of(parts: &[crate::a2a::model::Part]) -> Vec<Value> {
+    parts
+        .iter()
+        .map(|part| {
+            let mut part = part.clone();
+            part.metadata = None;
+            json!(part)
+        })
+        .collect()
+}
+
+fn message_view(message: &Message, task: &str, context: &str, from_client: bool) -> Value {
+    json!({
+        "messageId": message.message_id,
+        "taskId": task,
+        "contextId": context,
+        "role": if from_client { "ROLE_USER" } else { "ROLE_AGENT" },
+        "parts": parts_of(&message.parts),
+    })
+}
+
+/// The task as its client sees it, or nothing where it is not this client's task with this agent.
+fn view(
+    tx: &Transaction<'_>, caller: &Caller, id: &str, history: Option<i64>, artifacts: bool,
+) -> Result<Option<Value>, A2aError> {
+    let row = match manager::read_task(tx, id) {
+        Ok(row) => row,
+        Err(A2aError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (requester, assignee) = (caller.requester(), caller.assignee());
+    if row.requester_agent.as_deref() != Some(&requester) || row.assignee_agent.as_deref() != Some(&assignee) {
+        return Ok(None);
+    }
+    let task = manager::get_task(tx, id, Some(0), artifacts)?;
+    let mut status = json!({ "state": row.state.as_str(), "timestamp": rfc3339(row.state_changed_ms) });
+    // Only what the agent itself said with its latest report. Core's and the person's notes stay here.
+    let said: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT source, json_extract(payload_json, '$.message') FROM task_events
+              WHERE task_id = ?1 AND kind = 'status_update' ORDER BY rowid DESC LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((source, Some(text))) = said
+        && source == assignee
+        && let Ok(message) = serde_json::from_str::<Message>(&text)
+    {
+        status["message"] = message_view(&message, id, &row.context_id, false);
+    }
+    let mut out = json!({ "id": id, "contextId": row.context_id, "status": status });
+    if !task.artifacts.is_empty() {
+        out["artifacts"] = task
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                let mut shown = json!({ "artifactId": artifact.artifact_id, "parts": parts_of(&artifact.parts) });
+                if let Some(name) = &artifact.name {
+                    shown["name"] = json!(name);
+                }
+                if let Some(description) = &artifact.description {
+                    shown["description"] = json!(description);
+                }
+                shown
+            })
+            .collect();
+    }
+    if history != Some(0) {
+        let mut said: Vec<Value> = tx
+            .prepare(
+                "SELECT source, json_extract(payload_json, '$.message') FROM task_events
+                  WHERE task_id = ?1 AND kind IN ('message', 'status_update') AND source IN (?2, ?3)
+                    AND json_extract(payload_json, '$.message') IS NOT NULL
+                  ORDER BY rowid",
+            )?
+            .query_map(params![id, requester, assignee], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(source, text)| {
+                let message = serde_json::from_str::<Message>(&text).ok()?;
+                Some(message_view(&message, id, &row.context_id, source == requester))
+            })
+            .collect();
+        if let Some(limit) = history.and_then(|n| usize::try_from(n).ok()) {
+            said.drain(..said.len().saturating_sub(limit));
+        }
+        out["history"] = Value::Array(said);
+    }
+    Ok(Some(out))
+}
+
+async fn shown(state: &Arc<AppState>, caller: &Caller, id: String, history: Option<i64>) -> Result<Value, Refusal> {
+    let caller = caller.clone();
+    blocking(state, move |state| {
+        let found = with_caller(state, &caller, |tx, _| Ok(view(tx, &caller, &id, history, true)?.ok_or_else(missing)))?;
+        Ok(scrubbed(found, &state.token))
+    })
+    .await
+}
+
+// ---- Taking a message -----------------------------------------------------------------------
+
+struct Sent {
+    task_id: String,
+    wait: bool,
+    history: Option<i64>,
+}
+
+/// An id of the client's, as Core will take it.
+fn safe(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+fn read_message(body: &[u8]) -> Result<(Value, Value), Refusal> {
+    let request: Value = serde_json::from_slice(body).map_err(|_| invalid("The body is not JSON."))?;
+    let message = request["message"].clone();
+    let parts = message["parts"].as_array().ok_or_else(|| invalid("A message needs parts."))?;
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for part in parts {
+        let taken = if let Some(text) = part["text"].as_str() {
+            json!({ "text": text })
+        } else if !part["data"].is_null() {
+            json!({ "data": part["data"] })
+        } else {
+            return Err(refusal(StatusCode::BAD_REQUEST, "CONTENT_TYPE_NOT_SUPPORTED", "Only text and data parts are taken."));
+        };
+        size += taken.to_string().len();
+        kept.push(taken);
+    }
+    if kept.is_empty() || size > MAX_TEXT {
+        return Err(invalid("A message holds 1 byte to 32 KiB."));
+    }
+    let id = message["messageId"].as_str().filter(|id| safe(id)).ok_or_else(|| invalid("messageId"))?;
+    let mut clean = json!({ "messageId": id, "role": "ROLE_USER", "parts": kept });
+    for key in ["taskId", "contextId"] {
+        match message[key].as_str() {
+            None | Some("") => {}
+            Some(value) if safe(value) => clean[key] = json!(value),
+            Some(_) => return Err(invalid(key)),
+        }
+    }
+    let configuration = request["configuration"].clone();
+    if !configuration["taskPushNotificationConfig"].is_null() {
+        return Err(refusal(
+            StatusCode::BAD_REQUEST, "PUSH_NOTIFICATION_NOT_SUPPORTED", "Push notifications are not supported.",
+        ));
+    }
+    Ok((clean, configuration))
+}
+
+/// Starts a task, or says more to one. The same `messageId` from the same client makes one task.
+fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value) -> Result<Result<String, Refusal>, A2aError> {
+    let requester = caller.requester();
+    let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
+    let existing = said["taskId"].as_str().map(str::to_owned);
+    said["metadata"] = json!({ "grimoire.intent": "instruction" });
+    let message: Message = serde_json::from_value(said.clone()).map_err(|_| A2aError::Invalid("message"))?;
+    if let Some(id) = existing {
+        if view(tx, caller, &id, Some(0), false)?.is_none() {
+            return Ok(Err(missing()));
+        }
+        manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
+        return Ok(Ok(id));
+    }
+    let id = stable_id("task", &["a2a-serve", &caller.client, &caller.publication, &message_id]);
+    if view(tx, caller, &id, Some(0), false)?.is_some() {
+        return Ok(Ok(id));
+    }
+    let Some(published) = publication(tx, &caller.publication)? else { return Ok(Err(missing())) };
+    if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
+        return Ok(Err(refused));
+    }
+    // A context is continued only where it is this client's with this agent.
+    if let Some(context) = message.context_id.as_deref() {
+        let theirs: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE context_id = ?1 AND requester_agent = ?2 AND assignee_agent = ?3)",
+            params![context, requester, caller.assignee()],
+            |r| r.get(0),
+        )?;
+        if !theirs {
+            return Ok(Err(invalid("There is no such context.")));
+        }
+    }
+    let assignee = agent_for(tx, &caller.client, &published, ctx.now)?;
+    let mut new = NewTask::new(Mechanism::Managed);
+    new.task_id = Some(id.clone());
+    new.requester_agent = Some(requester);
+    new.assignee_agent = Some(assignee);
+    new.deadline_at_ms = Some(ctx.now + published.deadline_ms);
+    new.message = Some(message);
+    manager::create_task(tx, ctx, new)?;
+    Ok(Ok(id))
+}
+
+fn over_budget(tx: &Transaction<'_>, caller: &Caller, published: &Publication, now: i64) -> rusqlite::Result<Option<Refusal>> {
+    let (open, today): (i64, i64) = tx.query_row(
+        "SELECT COALESCE(SUM(state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED',
+                                            'TASK_STATE_REJECTED')), 0),
+                COALESCE(SUM(created_ms > ?2), 0)
+           FROM tasks WHERE assignee_agent = ?1",
+        params![caller.assignee(), now - 86_400_000],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let message = if open >= published.max_open {
+        "Too many tasks are open. Wait for one to end."
+    } else if today >= published.max_per_day {
+        "The day's budget of tasks is used up."
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(refusal(StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", message)))
+}
+
+async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<Sent, Refusal> {
+    let (message, configuration) = read_message(&body)?;
+    let caller = caller.clone();
+    let history = configuration["historyLength"].as_i64();
+    let wait = !configuration["returnImmediately"].as_bool().unwrap_or(false);
+    blocking(state, move |state| {
+        if message.to_string().contains(&state.token) {
+            return Err(invalid("The message was not accepted."));
+        }
+        if !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
+            return Err(refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken."));
+        }
+        let task_id = with_caller(state, &caller, |tx, feed| {
+            let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            let taken = take(tx, &mut ctx, &caller, message)?;
+            // A refusal made nothing: the budget and the context are asked before anything is written.
+            feed.append(&mut ctx.feed);
+            Ok(taken)
+        })?;
+        Ok(Sent { task_id, wait, history })
+    })
+    .await
+}
+
+/// A place among the requests that stay open, given back when dropped.
+struct Waiting;
+
+impl Waiting {
+    fn take() -> Result<Self, Refusal> {
+        if WAITING.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+            return Err(refusal(StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", "Too many requests are waiting."));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Ended, or waiting for the client: nothing more happens without one of them.
+fn settled(task: &Value) -> bool {
+    matches!(
+        task["status"]["state"].as_str(),
+        Some(
+            "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED" | "TASK_STATE_REJECTED"
+                | "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED"
+        )
+    )
+}
+
+async fn send(
+    State(state): State<Arc<AppState>>, Path(name): Path<String>, headers: HeaderMap, body: Bytes,
+) -> Result<Response, Refusal> {
+    let caller = caller(&state, &headers, name).await?;
+    let sent = accept(&state, &caller, body).await?;
+    let mut task = shown(&state, &caller, sent.task_id.clone(), sent.history).await?;
+    if sent.wait {
+        let _place = Waiting::take()?;
+        let mut stopping = state.shutdown.subscribe();
+        let until = Instant::now() + LONGEST_WAIT;
+        while !settled(&task) && Instant::now() < until {
+            tokio::select! {
+                _ = stopping.wait_for(|stopping| *stopping) => break,
+                () = tokio::time::sleep(LOOK_EVERY) => {}
+            }
+            task = shown(&state, &caller, sent.task_id.clone(), sent.history).await?;
+        }
+    }
+    Ok(a2a_json(&json!({ "task": task })))
+}
+
+// ---- Streaming -----------------------------------------------------------------------------
+
+/// What changed from `before` to `now`, as the stream's events.
+fn changes(before: &Value, now: &Value) -> Vec<Value> {
+    let mut events = Vec::new();
+    let (task, context) = (&now["id"], &now["contextId"]);
+    let empty = Vec::new();
+    let old = before["artifacts"].as_array().unwrap_or(&empty);
+    for artifact in now["artifacts"].as_array().unwrap_or(&empty) {
+        if !old.contains(artifact) {
+            // The whole artifact each time it changes: it replaces what was sent before.
+            events.push(json!({ "artifactUpdate": {
+                "taskId": task, "contextId": context, "artifact": artifact, "lastChunk": true,
+            }}));
+        }
+    }
+    if now["status"] != before["status"] {
+        events.push(json!({ "statusUpdate": { "taskId": task, "contextId": context, "status": now["status"] } }));
+    }
+    events
+}
+
+struct Following {
+    state: Arc<AppState>,
+    caller: Caller,
+    task: Value,
+    pending: std::collections::VecDeque<Value>,
+    until: Instant,
+    _place: Waiting,
+}
+
+fn follow(following: Following) -> Response {
+    let events = futures_util::stream::unfold(following, |mut following| async move {
+        let mut stopping = following.state.shutdown.subscribe();
+        loop {
+            if let Some(event) = following.pending.pop_front() {
+                // Asked at each delivery: a caller that may no longer read hears nothing more.
+                if !still_admitted(&following.state, &following.caller).await {
+                    return None;
+                }
+                let frame = Event::default().data(event.to_string());
+                return Some((Ok::<_, std::convert::Infallible>(frame), following));
+            }
+            if settled(&following.task) || Instant::now() >= following.until {
+                return None;
+            }
+            tokio::select! {
+                _ = stopping.wait_for(|stopping| *stopping) => return None,
+                () = tokio::time::sleep(LOOK_EVERY) => {}
+            }
+            let id = following.task["id"].as_str()?.to_owned();
+            let now = shown(&following.state, &following.caller, id, Some(0)).await.ok()?;
+            following.pending.extend(changes(&following.task, &now));
+            following.task = now;
+        }
+    });
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+}
+
+async fn still_admitted(state: &Arc<AppState>, caller: &Caller) -> bool {
+    let caller = caller.clone();
+    blocking(state, move |state| with_caller(state, &caller, |_, _| Ok(Ok(())))).await.is_ok()
+}
+
+fn following(state: Arc<AppState>, caller: Caller, task: Value, place: Waiting) -> Response {
+    follow(Following {
+        state,
+        caller,
+        pending: [json!({ "task": task.clone() })].into(),
+        task,
+        until: Instant::now() + LONGEST_WAIT,
+        _place: place,
+    })
+}
+
+async fn stream(
+    State(state): State<Arc<AppState>>, Path(name): Path<String>, headers: HeaderMap, body: Bytes,
+) -> Result<Response, Refusal> {
+    let caller = caller(&state, &headers, name).await?;
+    let place = Waiting::take()?;
+    let sent = accept(&state, &caller, body).await?;
+    let task = shown(&state, &caller, sent.task_id, sent.history).await?;
+    Ok(following(state, caller, task, place))
+}
+
+// ---- Reading and cancelling ------------------------------------------------------------------
+
+fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+/// `tasks/{id}` and `tasks/{id}:subscribe`.
+async fn read(
+    State(state): State<Arc<AppState>>, Path((name, id)): Path<(String, String)>, RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let caller = caller(&state, &headers, name).await?;
+    if let Some(id) = id.strip_suffix(":subscribe") {
+        return subscribe(state, caller, id.to_owned()).await;
+    }
+    let history = query.as_deref().and_then(|q| query_value(q, "historyLength")).and_then(|v| v.parse().ok());
+    Ok(a2a_json(&shown(&state, &caller, id, history).await?))
+}
+
+async fn subscribe(state: Arc<AppState>, caller: Caller, id: String) -> Result<Response, Refusal> {
+    let place = Waiting::take()?;
+    let task = shown(&state, &caller, id, Some(0)).await?;
+    if matches!(
+        task["status"]["state"].as_str(),
+        Some("TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED" | "TASK_STATE_REJECTED")
+    ) {
+        return Err(refusal(StatusCode::BAD_REQUEST, "UNSUPPORTED_OPERATION", "The task has ended."));
+    }
+    Ok(following(state, caller, task, place))
+}
+
+/// `tasks/{id}:cancel` and `tasks/{id}:subscribe`.
+async fn act(
+    State(state): State<Arc<AppState>>, Path((name, id)): Path<(String, String)>, headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let caller = caller(&state, &headers, name).await?;
+    if let Some(id) = id.strip_suffix(":subscribe") {
+        return subscribe(state, caller, id.to_owned()).await;
+    }
+    let Some(id) = id.strip_suffix(":cancel").map(str::to_owned) else {
+        return Err(refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such operation."));
+    };
+    let cancelling = caller.clone();
+    let task_id = id.clone();
+    blocking(&state, move |state| {
+        with_caller(state, &cancelling, |tx, feed| {
+            if view(tx, &cancelling, &task_id, Some(0), false)?.is_none() {
+                return Ok(Err(missing()));
+            }
+            let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            manager::cancel_task(tx, &mut ctx, &task_id, &cancelling.requester())?;
+            feed.append(&mut ctx.feed);
+            Ok(Ok(()))
+        })
+    })
+    .await?;
+    Ok(a2a_json(&shown(&state, &caller, id, Some(0)).await?))
+}
+
+async fn list(
+    State(state): State<Arc<AppState>>, Path(name): Path<String>, RawQuery(query): RawQuery, headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let caller = caller(&state, &headers, name).await?;
+    let query = query.unwrap_or_default();
+    let filter = TaskFilter {
+        context_id: query_value(&query, "contextId").map(str::to_owned),
+        requester_agent: Some(caller.requester()),
+        assignee_agent: Some(caller.assignee()),
+        page_size: query_value(&query, "pageSize").and_then(|v| v.parse().ok()),
+        page_token: query_value(&query, "pageToken").map(|v| v.replace("%3A", ":").replace("%3a", ":")),
+        ..Default::default()
+    };
+    let history = query_value(&query, "historyLength").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let artifacts = query_value(&query, "includeArtifacts") == Some("true");
+    let answer = blocking(&state, move |state| {
+        let answer = with_caller(state, &caller, |tx, _| {
+            let page = manager::list_tasks(tx, &filter, false)?;
+            let mut tasks = Vec::new();
+            for task in &page.tasks {
+                tasks.extend(view(tx, &caller, &task.id, Some(history), artifacts)?);
+            }
+            let total: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE requester_agent = ?1 AND assignee_agent = ?2
+                    AND (?3 IS NULL OR context_id = ?3)",
+                params![caller.requester(), caller.assignee(), filter.context_id],
+                |r| r.get(0),
+            )?;
+            Ok(Ok(json!({
+                "tasks": tasks,
+                "nextPageToken": page.next_page_token,
+                "pageSize": filter.page_size.unwrap_or(50).clamp(1, 100),
+                "totalSize": total,
+            })))
+        })?;
+        Ok(scrubbed(answer, &state.token))
+    })
+    .await?;
+    Ok(a2a_json(&answer))
+}
+
+// ---- The card -------------------------------------------------------------------------------
+
+async fn card(state: Arc<AppState>, name: String, base: Arc<str>) -> Result<Response, Refusal> {
+    let published = blocking(&state, move |state| {
+        with(state, |tx, _| Ok(publication(tx, &name)?.ok_or_else(missing)))
+    })
+    .await?;
+    let text = json!(["text/plain", "application/json"]);
+    Ok(a2a_json(&json!({
+        "name": published.name,
+        "description": published.description,
+        "version": "1.0.0",
+        "supportedInterfaces": [{
+            "url": format!("{base}/agents/{}", published.name),
+            "protocolBinding": "HTTP+JSON",
+            "protocolVersion": "1.0",
+        }],
+        "capabilities": { "streaming": true, "pushNotifications": false },
+        "securitySchemes": { "bearer": { "httpAuthSecurityScheme": { "scheme": "Bearer" } } },
+        "securityRequirements": [{ "schemes": { "bearer": { "list": [] } } }],
+        "defaultInputModes": text,
+        "defaultOutputModes": text,
+        "skills": [{
+            "id": published.name,
+            "name": published.name,
+            "description": published.description,
+            "tags": ["grimoire"],
+        }],
+    })))
+}

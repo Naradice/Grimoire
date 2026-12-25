@@ -235,6 +235,10 @@ impl outbox::Executor for WakeExecutor {
         if kept.is_empty() && !reasons.is_empty() {
             return Err(ExecError::Permanent(format!("waking {agent} is no longer permitted by policy")));
         }
+        // An external client is told nothing from here: it reads its task.
+        if crate::a2a_serve::is_client(tx, &agent).map_err(db)? {
+            return Ok(Applied { result_ref: None });
+        }
         // An external agent is not run here: what was said to the task is queued for it.
         if crate::a2a_remote::is_remote(tx, &agent).map_err(db)? {
             if task.assignee_agent.as_deref() == Some(agent.as_str()) {
