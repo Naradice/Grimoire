@@ -39,13 +39,30 @@ A definition holds no folder.
 `role_choice` is written when a person approves; nobody edits it. It also keeps the folder approved for that role name,
 which prefills the folder field, as the folder of a role default does today.
 
+**A candidate that cannot be used.** A remembered or default definition that was deleted, or that could not be approved
+for this step (20.4), is skipped and the next candidate is taken; the row says which was skipped and why. Deleting a
+definition also removes the `role_choice` rows and the default that point to it. A remembered folder is checked like a
+typed one and is shown as a problem where it is no longer usable.
+
 ## 20.3 What is approved
 
-Unchanged. Picking a definition copies its values into the step's values, and the approval stores those values as now.
-Editing or deleting a definition changes no approved run, start rule or change already proposed.
+Unchanged. Picking a definition copies its values into the step's values, the screen shows those concrete values (the
+model chosen included), and the approval sends and stores exactly them, not the definition's id. A definition edited or
+deleted after the screen was shown does not replace them: the person approves what was shown, or picks again. Editing or
+deleting a definition changes no approved run, start rule or change already proposed.
 
-The limits of D19 19.12 apply to the copied values: a run no person started is lowered to `workspace_write`, and an agent
-with folder rules is never given full access. Where a value is lowered or refused, the row says which and why.
+At approval the service checks the sent values again, as now: that the agent, provider and model can take them, the
+folder, and the limits below. It refuses; it does not adjust.
+
+**A definition never widens.** What a step is given is the strictest of the definition's restriction and every limit that
+already applies: the agent profile's maximum, the role's folder rules, the ceiling of a run no person started (D19
+19.12), and, for an automatic start, what the start rule grants.
+
+- Modes are only lowered. The ceiling takes the stricter of the definition and `workspace_write`: a `read_only`
+  definition stays `read_only`.
+- Allowed commands are only narrowed: a definition adds no command that a limit does not already allow.
+- Retry, resume and plan change keep the limits of the run. Picking another definition cannot lift them.
+- Where it cannot be told that the provider holds a limit, the start is refused.
 
 ## 20.4 Screens
 
@@ -69,13 +86,21 @@ beside its values.
 
 ## 20.6 Migration
 
-In one transaction, when the database is opened:
+Once, in one transaction, when the database is opened. The same transaction records that the migration was done, so
+opening the database again does nothing. If any part fails, nothing is written and the service does not start:
 
 - Each distinct combination of agent, provider, models, reasoning, restriction and commands in `role_default` becomes a
   definition named after the first of its roles; a number is added where a name is taken.
 - Each old role writes a `role_choice` with its definition and folder.
 - The roles `worker` and `reviewer`, where present, set the defaults for work and check.
 - `role_default` is left in place and no longer read, so that the previous build still starts after a rollback.
+
+**Rollback and upgrade again.** There is no synchronisation in either direction.
+
+- The previous build reads `role_default` as it was at the migration: definitions made or edited since are not there.
+- What is changed in `role_default` while rolled back is not imported on the next upgrade: the definitions stay the
+  source, and the migration does not run again.
+- Approved runs, start rules and proposed changes hold their own values and limits, which both builds read as before.
 
 A restriction that is no longer offered stays as stored, and the definition cannot be picked until a person fixes it: it
 must not read as no restriction.
@@ -91,6 +116,10 @@ must not read as no restriction.
 | A5 | An agent with folder rules is never offered full access through a definition |
 | A6 | Migration: duplicates merge, choices and defaults are kept, an unoffered restriction stays refused |
 | A7 | The table cannot be approved while a row has a problem, and the problem is in the row |
+| A8 | A deleted or unfit remembered or default definition is skipped, and the row says why |
+| A9 | A definition edited or deleted after the screen was shown does not change what is approved; an unfit value or folder is refused at approval |
+| A10 | A definition widens nothing: `read_only` stays under a ceiling, no command is added, and retry, resume and change keep the limits |
+| A11 | Opening again does not migrate twice; a failed migration writes nothing; `role_default` changed after a rollback is not imported; approved values stay |
 
 ## 20.8 Open for review
 
