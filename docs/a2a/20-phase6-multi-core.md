@@ -38,7 +38,21 @@ A's tree, groups or people.
 
 ## 3. Performance
 
-PERFORMANCE_PLACEHOLDER
+Measured on 2026-12-25 with `scripts/a2a-core-baseline.ps1 -Runs 8 -IdleSeconds 15` (machine of
+[baseline](baseline-2026-12.md)), against `next` at `8ceb351f`, both release builds. Limits: idle working set +10 %,
+start +100 ms.
+
+| Build | Start to live, median | Idle working set | Private |
+|---|---|---|---|
+| `next` before | 537–574 ms | 9.6 MiB | 2.6 MiB |
+| Phases 4–6, HTTP client made at start | 538 ms | 11.8 MiB (+23 %) | 3.3 MiB |
+| Client made when first needed | 536 ms | 10.9 MiB (+14 %) | 3.1 MiB |
+| The same with link-time optimization (shipped) | 572 ms (`next`: 574 in the same pass) | 10.2 MiB (+6 %) | 3.0 MiB |
+
+Both limits are met with the last build. It costs build time: one measured release build took 21 minutes while other
+builds and tests were running on the machine. Listening for external clients did not change the idle figure
+(10.8 MiB with the listener, 10.9 without, before the optimization). Memory and throughput **with many external tasks
+open were not measured.**
 
 ## 4. Optimization and legacy cleanup: what was not changed
 

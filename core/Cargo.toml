@@ -25,3 +25,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+# The TLS client for external agents grows the binary; without this an idle Core is more than 10 %
+# larger in memory than the baseline allows (docs/a2a/20-phase6-multi-core.md §3).
+[profile.release]
+lto = "fat"
+codegen-units = 1
