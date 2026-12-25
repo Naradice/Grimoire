@@ -25,13 +25,13 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Register {
-    name: String,
-    card_url: String,
-    auth: Option<Auth>,
+pub(super) struct Register {
+    pub(super) name: String,
+    pub(super) card_url: String,
+    pub(super) auth: Option<Auth>,
     /// Plain `http` to a machine other than this one, for a network the person trusts.
     #[serde(default)]
-    allow_http: bool,
+    pub(super) allow_http: bool,
 }
 
 fn refused(status: StatusCode, code: &str) -> Response {
@@ -128,7 +128,19 @@ fn reference(auth: &Auth) -> &str {
 }
 
 /// The rows that make a remote agent an assignee like any other.
-fn keep(tx: &Transaction<'_>, name: &str, req: &Register, card_url: &str, value: &Value, card: &client::Card) -> rusqlite::Result<()> {
+pub(super) fn keep(
+    tx: &Transaction<'_>, name: &str, req: &Register, card_url: &str, value: &Value, card: &client::Card,
+) -> rusqlite::Result<()> {
+    // Registered again as somebody else: what was given to the one before is not the new one's.
+    let next = super::Peer {
+        endpoint_url: card.endpoint.clone(),
+        tenant: card.tenant.clone(),
+        auth: req.auth.clone(),
+        allow_http: req.allow_http,
+    };
+    if read(tx, &agent_id(name))?.is_some_and(|before| before.peer() != next) {
+        super::detach(tx, &agent_id(name), "remote_replaced")?;
+    }
     let now = crate::a2a::endpoint::now_ms();
     let (agent, role) = (agent_id(name), role_id(name));
     tx.execute(
@@ -168,15 +180,31 @@ fn keep(tx: &Transaction<'_>, name: &str, req: &Register, card_url: &str, value:
     Ok(())
 }
 
-fn store(state: &AppState, req: &Register, card_url: &str, value: &Value, card: &client::Card) -> Result<Value, Response> {
+/// Whether the registration is still the one a refresh read before it went to fetch the card.
+pub(super) fn unchanged(tx: &Transaction<'_>, was: &RemoteAgent) -> rusqlite::Result<bool> {
+    Ok(read(tx, &was.agent_id)?.is_some_and(|now| {
+        now.status == "active" && now.card_url == was.card_url && now.card_json == was.card_json && now.peer() == was.peer()
+    }))
+}
+
+fn store(
+    state: &AppState, req: &Register, card_url: &str, value: &Value, card: &client::Card, was: Option<&RemoteAgent>,
+) -> Result<Value, Response> {
     state
         .runs
         .with_transaction(|tx| {
+            // Removed or registered again meanwhile: a refresh does not bring the old one back.
+            if let Some(was) = was
+                && !unchanged(tx, was)?
+            {
+                return Ok((None, Vec::<DurableEvent>::new()));
+            }
             keep(tx, &req.name, req, card_url, value, card)?;
             let found = read(tx, &agent_id(&req.name))?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            Ok::<_, rusqlite::Error>((shown(&found), Vec::<DurableEvent>::new()))
+            Ok::<_, rusqlite::Error>((Some(shown(&found)), Vec::new()))
         })
-        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))
+        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))?
+        .ok_or_else(|| refused(StatusCode::CONFLICT, "registration_changed"))
 }
 
 async fn blocking(call: impl FnOnce() -> Result<Value, Response> + std::marker::Send + 'static) -> Result<Json<Value>, Response> {
@@ -199,7 +227,7 @@ async fn register(State(state): State<Arc<AppState>>, Json(req): Json<Register>)
             client::secret(secret).map_err(bad)?;
         }
         let (card_url, value, card) = fetch(&req.card_url, req.auth.as_ref(), req.allow_http)?;
-        store(&state, &req, &card_url, &value, &card)
+        store(&state, &req, &card_url, &value, &card, None)
     })
     .await
 }
@@ -234,13 +262,15 @@ async fn refresh(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> 
         if found.auth.is_some() && origin(&card.endpoint) != origin(&found.endpoint_url) {
             return Err(bad("endpoint_moved_register_again"));
         }
+        let was = found.clone();
         let req = Register { name: found.name, card_url: card_url.clone(), auth: found.auth, allow_http: found.allow_http };
-        store(&state, &req, &card_url, &value, &card)
+        store(&state, &req, &card_url, &value, &card, Some(&was))
     })
     .await
 }
 
-/// Removes an agent: no more work is given to it, and what is open fails.
+/// Removes an agent: no more work is given to it, what is open fails here, and it is asked to stop
+/// that work with the credential it was given it under.
 async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Result<StatusCode, Response> {
     tokio::task::spawn_blocking(move || {
         existing(&state, &id)?;
@@ -253,7 +283,7 @@ async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
                     "UPDATE agents SET status = 'archived', version = version + 1, updated_at_ms = ?2 WHERE id = ?1",
                     params![id, now],
                 )?;
-                tx.execute("UPDATE remote_tasks SET next_poll_ms = ?2 WHERE agent_id = ?1", params![id, now])?;
+                super::detach(tx, &id, "remote_removed")?;
                 Ok::<_, rusqlite::Error>(((), Vec::<DurableEvent>::new()))
             })
             .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))?;
