@@ -854,11 +854,18 @@ fn delete_file(path: &Path, found: &fs::Metadata) -> io::Result<()> {
 /// Deletes what was looked at and nothing else: each file as it was seen, each folder once it is empty.
 /// What is ignored goes first, while the files that say so are still there, and the `.git` file last, so
 /// that a later look at what is left can still ask Git about it.
+///
+/// The folder holding each entry is checked just before the entry goes: a link or junction put in place of
+/// the worktree, or of a folder above the entry, would otherwise lead the deletion outside.
 fn delete_worktree(root: &Path, seen: &Seen, ignored: &[String]) -> Result<(), Stopped> {
     let present = |path: &Path| match fs::symlink_metadata(path) {
         Ok(found) => Ok(Some(found)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(Stopped::Failed),
+    };
+    let unlinked = |folder: Option<&Path>| match folder {
+        Some(folder) if work_places::is_unlinked_folder(folder) => Ok(()),
+        _ => Err(Stopped::Changed),
     };
     let is_ignored = |path: &Path| ignored.iter().any(|ignored| path.starts_with(ignored.trim_end_matches('/')));
     let mut files: Vec<_> = seen.iter().filter(|(_, was)| **was != Entry::Folder).collect();
@@ -869,6 +876,7 @@ fn delete_worktree(root: &Path, seen: &Seen, ignored: &[String]) -> Result<(), S
         if entry(&found) != *was {
             return Err(Stopped::Changed);
         }
+        unlinked(path.parent())?;
         delete_file(&path, &found).map_err(|_| Stopped::Failed)?;
     }
     // Backwards, so that what is inside a folder comes before it. Never a recursive deletion.
@@ -878,11 +886,13 @@ fn delete_worktree(root: &Path, seen: &Seen, ignored: &[String]) -> Result<(), S
         if entry(&found) != Entry::Folder {
             return Err(Stopped::Changed);
         }
+        unlinked(path.parent())?;
         if fs::remove_dir(&path).is_err() {
             let filled = fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some());
             return Err(if filled { Stopped::Changed } else { Stopped::Failed });
         }
     }
+    unlinked(Some(root))?;
     if !unfilled(root) {
         return Err(Stopped::Changed);
     }

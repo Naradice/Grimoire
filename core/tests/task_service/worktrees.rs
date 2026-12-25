@@ -857,6 +857,35 @@ fn what_appears_or_changes_after_the_look_is_not_deleted() {
 }
 
 #[test]
+fn a_folder_replaced_by_a_junction_during_removal_is_not_followed() {
+    // A folder inside the worktree, and the worktree itself.
+    for (label, replaced) in [("wt-junction-parent", "kept.local"), ("wt-junction-root", "")] {
+        let (placed, pause, worktree) = held(label);
+        let path = path_of(&worktree);
+        fs::create_dir_all(path.join("kept.local")).unwrap();
+        fs::write(path.join("kept.local/same"), "s").unwrap();
+        let folder = if replaced.is_empty() { path.clone() } else { path.join(replaced) };
+        let file = if replaced.is_empty() { "kept.local/same" } else { "same" };
+        // Outside, a file that looks exactly like the one that was examined.
+        let outside = placed.outside.0.join("elsewhere-kept");
+        let twin = outside.join(file);
+        fs::create_dir_all(twin.parent().unwrap()).unwrap();
+        fs::write(&twin, "s").unwrap();
+        let modified = fs::metadata(folder.join(file)).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(&twin).unwrap().set_modified(modified).unwrap();
+
+        let answer = while_removing(&placed, &pause, &worktree, "hold-deleting", || {
+            fs::rename(&folder, placed.outside.0.join("moved-away")).unwrap();
+            junction(&folder, &outside);
+        });
+        assert_eq!(ended_as(&answer), ("pending", "changed_during_removal"), "{label}: {answer}");
+        assert!(twin.is_file(), "{label}");
+        fs::remove_dir(&folder).unwrap();
+        let _ = fs::remove_dir_all(&pause);
+    }
+}
+
+#[test]
 fn what_is_written_before_the_checkout_is_not_written_over() {
     let (placed, pause, _) = held("wt-before-reset");
     let body = ensure_body(&placed, "r1", "t2", json!([]));
