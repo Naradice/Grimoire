@@ -31,6 +31,9 @@ through the same Task Manager, so notification, wake, groups, dependencies, rout
 | 8 | A send that certainly did not leave is retried with back-off; unreachable for 1 h alerts a person, for 24 h fails `remote_unreachable`. No external task stays open beyond 7 days | No task is left open forever |
 | 9 | External content is data: the requester's wake context and `get_task` say so. Parts are bounded and stripped of metadata; `url` parts are kept as references and never fetched by Core | Prompt injection, SSRF |
 | 10 | No provider, model or reasoning choice for an external delegation, and the "without approvals" check does not apply: nothing runs on this computer | |
+| 11 | A task keeps the address and credential it was given under. Removing the agent, or registering it again with another of them, fails its open tasks here; they are only read and canceled, over there, with what they were given | A registration change must not send work or a credential to somebody else |
+| 12 | After a task ends here: find it if a send's fate is unknown, cancel, and wait to be told it ended. What cannot be confirmed is said to a person | A cancel that was only accepted is not a stop |
+| 13 | HTTP 408, 425, 429 and 5xx leave a send's fate unknown | None of them proves the request was not taken |
 
 ## 3. Not done
 

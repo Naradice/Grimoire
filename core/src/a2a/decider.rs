@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 
 /// Failure reasons that mean the agent never reported anything: nobody told the requester, so a
 /// person is told as well.
-const SYSTEM_FAILURES: [&str; 11] = [
+const SYSTEM_FAILURES: [&str; 12] = [
     "stalled", "recovery_budget", "root_budget", "deadline", "wait_expired",
     // What Core decided about an external agent's task, which the agent never said.
-    "remote_unreachable", "remote_auth", "remote_refused", "remote_task_lost", "remote_removed", "delivery_unknown",
+    "remote_unreachable", "remote_auth", "remote_refused", "remote_task_lost", "remote_removed", "remote_replaced", "delivery_unknown",
 ];
 
 pub(crate) struct PolicyDecider;

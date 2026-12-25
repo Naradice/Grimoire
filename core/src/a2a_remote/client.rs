@@ -289,8 +289,14 @@ fn refused(response: Response) -> CallError {
         .unwrap_or_default();
     // Bounded and plain: it is another system's text and ends up in a task.
     let reason: String = reason.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
+    of_status(status, reason)
+}
+
+/// What an error status says about the request. A time-out, too early or too many requests may come
+/// from anything on the way and do not prove the request was not taken.
+pub(crate) fn of_status(status: u16, reason: String) -> CallError {
     match status {
-        429 => CallError::NotSent("too_many_requests".to_owned()),
+        408 | 425 | 429 => CallError::Unknown(format!("HTTP {status}")),
         // A server, or a proxy before it, that failed says nothing about what was done.
         500.. => CallError::Unknown(format!("HTTP {status}")),
         _ => CallError::Refused { status, reason },
