@@ -673,11 +673,12 @@ fn wind_down(
         }
         // Taken, and not ended yet.
         Ok(_) => again(runs, row, "The external agent took the cancel and has not said the task ended."),
+        // Only the agent's record of an ended task confirms it. "Not found" does not: it is also what a
+        // changed permission or a lost record answers.
         Err(error @ CallError::Refused { .. }) => match remote.get(agent, &id) {
             Ok(found) if state_in(&found).is_some_and(TaskState::is_terminal) => {
                 tx(runs, |tx, _| Ok(close(tx, &row.task_id)?))
             }
-            Err(read) if read.not_found() => tx(runs, |tx, _| Ok(close(tx, &row.task_id)?)),
             _ => give_up(runs, row, "remote_cancel_refused", &error.text()),
         },
         Err(error) => again(runs, row, &error.text()),
