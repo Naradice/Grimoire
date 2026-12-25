@@ -171,7 +171,7 @@ pub(crate) fn is_safe_file(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn is_local_absolute(path: &Path) -> bool {
+pub(crate) fn is_local_absolute(path: &Path) -> bool {
     let Some(path) = path.to_str() else {
         return false;
     };
@@ -204,7 +204,7 @@ fn is_windows_component(component: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn is_local_absolute(path: &Path) -> bool {
+pub(crate) fn is_local_absolute(path: &Path) -> bool {
     path.is_absolute() && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
 }
 

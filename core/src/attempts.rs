@@ -13,8 +13,9 @@ use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, ApplyStatus, Ctx, Mechanism, NewTask};
 use crate::a2a::model::{Message, Part, Role, TaskState, rfc3339};
 use crate::project_launch::ProjectInput;
-use crate::provider::{PermissionMode, ProtocolFamily};
+use crate::provider::{PermissionMode, ProtocolFamily, ProviderAdapter};
 use crate::thread_execution::Execution;
+use crate::work_places::{self, Refusal};
 use crate::{AppState, a2a_service, a2a_spawn, agents, profiles, provider_http, sessions_http, unattended};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -94,8 +95,11 @@ struct Wanted {
     permission_mode: String,
     model: Option<String>,
     reasoning: Option<String>,
-    /// Relative to the root Core serves, with forward slashes.
+    /// Relative to the root Core serves, with forward slashes; `name:rest` below a work place.
     working_folder: Option<String>,
+    /// What the person approved of the work place. Left out for any other folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place_reference: Option<String>,
     /// Shell commands that run without asking (`unattended`). Left out when empty, so that the request
     /// of an attempt made before reads as the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -129,6 +133,24 @@ pub(crate) fn execution(state: &AppState, task_id: &str) -> rusqlite::Result<Opt
         project,
         mcp_servers: Vec::new(),
     }))
+}
+
+/// The reference of the work place the attempt was approved for.
+pub(crate) fn place_reference(state: &AppState, task_id: &str) -> rusqlite::Result<Option<String>> {
+    let text: Option<String> = state.runs.with_transaction(|tx| {
+        let text = tx
+            .query_row("SELECT execution_json FROM a2a_attempts WHERE task_id = ?1", [task_id], |r| r.get(0))
+            .optional()?;
+        Ok::<_, rusqlite::Error>((text, Vec::new()))
+    })?;
+    Ok(text.and_then(|text| serde_json::from_str::<Wanted>(&text).ok()).and_then(|wanted| wanted.place_reference))
+}
+
+/// Whether the agent's role has deny or ask rules, which are written against the vault.
+pub(crate) fn has_folder_rules(tx: &Transaction<'_>, agent_id: &str) -> rusqlite::Result<bool> {
+    let role: Option<Option<String>> =
+        tx.query_row("SELECT role_id FROM agents WHERE id = ?1", [agent_id], |r| r.get(0)).optional()?;
+    Ok(role_rules(tx, role.flatten().as_deref())?.is_some())
 }
 
 /// An attempt whose turn could not be started is over: nothing else would end it.
@@ -223,6 +245,12 @@ impl From<profiles::ProfileError> for Refused {
     }
 }
 
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        cannot(refusal.code, refusal.message)
+    }
+}
+
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         (self.status, Json(json!({ "error": { "code": self.code, "message": self.message } }))).into_response()
@@ -309,8 +337,8 @@ fn plain(text: &str) -> bool {
 /// What an attempt that may be run has: its folder and rules, and what is to be made for it.
 struct Admitted {
     project: Option<ProjectInput>,
-    /// The root under which the working folder is missing and is to be made.
-    make_below: Option<std::path::PathBuf>,
+    /// The missing working folder to make, and the root or work place it is made below.
+    make: Option<(ProjectInput, std::path::PathBuf)>,
 }
 
 fn folder_unavailable() -> Refused {
@@ -324,7 +352,7 @@ fn enforces_read_only(provider_id: &str, protocol: ProtocolFamily) -> bool {
 }
 
 /// Whether the values can be run now.
-fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitted, Refused> {
+fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared: bool) -> Result<Admitted, Refused> {
     let settings: a2a_service::Managed = a2a_service::managed_tx(tx)?;
     if !settings.enabled {
         return Err(cannot("managed_tasks_are_off", "Managed tasks are off."));
@@ -390,6 +418,19 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitt
     }
     // `.` is the root Core serves, where a run without a folder works. Folder rules are kept for a folder
     // below it, so they cannot go there.
+    // A thread that worked in a place is carried on only in that place: what it read there goes nowhere else.
+    if let Some(thread) = &body.thread_id
+        && let Some(bound) = work_places::binding(tx, thread)?
+        && wanted.working_folder.as_deref().and_then(work_places::name_of) != Some(bound.place.as_str())
+    {
+        return Err(work_places::CHANGED.into());
+    }
+    if let Some(folder) = wanted.working_folder.as_deref().filter(|folder| work_places::is_place_folder(folder)) {
+        return admit_place(state, body, folder, mode, adapter.as_ref(), rules.is_some(), worker_declared);
+    }
+    if wanted.place_reference.is_some() {
+        return Err(invalid("A place reference goes with a folder in a place only."));
+    }
     let at_root = wanted.working_folder.as_deref() == Some(".");
     if at_root && rules.is_some() {
         return Err(cannot("working_folder_unavailable", "With the role's folder rules, name a folder below the root."));
@@ -413,7 +454,7 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitt
             })
         }
     };
-    let mut make_below = None;
+    let mut make = None;
     if let Some(project) = &project {
         let root = crate::database_path::resolve_provider_root().ok_or_else(folder_unavailable)?;
         if crate::project_launch::resolve(project, &root).is_none() {
@@ -426,10 +467,44 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create) -> Result<Admitt
                     "The working folder does not exist, and a read-only attempt creates nothing.",
                 ));
             }
-            make_below = Some(root);
+            make = Some((project.clone(), root));
         }
     }
-    Ok(Admitted { project, make_below })
+    Ok(Admitted { project, make })
+}
+
+/// The part of `admit` for a folder in a work place. The reference is compared here, in the
+/// transaction that admits the attempt.
+fn admit_place(
+    state: &AppState, body: &Create, folder: &str, mode: PermissionMode,
+    adapter: &dyn ProviderAdapter, has_rules: bool, worker_declared: bool,
+) -> Result<Admitted, Refused> {
+    let found = state.places.find(folder, Some(adapter), has_rules)?;
+    if body.execution.place_reference.as_deref() != Some(found.place.reference.as_str()) {
+        return Err(work_places::CHANGED.into());
+    }
+    if !worker_declared {
+        return Err(work_places::OLD_WORKER.into());
+    }
+    let mut make = None;
+    if found.launch().is_none() {
+        let missing = found.missing().ok_or_else(folder_unavailable)?;
+        if mode == PermissionMode::ReadOnly {
+            return Err(cannot(
+                "working_folder_unavailable",
+                "The working folder does not exist, and a read-only attempt creates nothing.",
+            ));
+        }
+        make = Some((missing, found.place.path.clone()));
+    }
+    let project = ProjectInput {
+        working_folder: folder.to_owned(),
+        additional_folders: Vec::new(),
+        deny: Vec::new(),
+        ask: Vec::new(),
+        root_marker: None,
+    };
+    Ok(Admitted { project: Some(project), make })
 }
 
 fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
@@ -440,6 +515,14 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
         return Err(invalid("The brief is empty or too long."));
     }
     let request = serde_json::to_string(&body).map_err(|_| invalid("The attempt is not readable."))?;
+    // Asked of a worker process before the transaction, which starts none.
+    let worker_declared = body.execution.working_folder.as_deref().is_some_and(work_places::is_place_folder)
+        && work_places::runs_enabled()
+        && state
+            .providers
+            .get_adapter(&body.execution.provider_id)
+            .filter(|adapter| adapter.runs_in_places())
+            .is_some_and(|adapter| work_places::worker_declares(adapter.as_ref()));
     state.runs.with_transaction(|tx| {
         let known: Option<(Option<String>, Option<i64>)> = tx
             .query_row("SELECT request_json, cancelled_ms FROM a2a_attempts WHERE key = ?1", [&body.key], |r| {
@@ -456,7 +539,7 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
                 _ => Ok((view(tx, &body.key)?, Vec::new())),
             };
         }
-        let Admitted { project: folder, make_below } = admit(state, tx, &body)?;
+        let Admitted { project: folder, make } = admit(state, tx, &body, worker_declared)?;
         let task_id = stable_id("attempt", &[&body.key]);
         let execution = serde_json::to_string(&body.execution).map_err(|_| invalid("The execution is not readable."))?;
         let project = folder
@@ -488,7 +571,7 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
         let mut ctx = Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         manager::create_task(tx, &mut ctx, new)?;
         // Last, so that a refused attempt leaves nothing behind.
-        if let (Some(folder), Some(root)) = (&folder, &make_below)
+        if let Some((folder, root)) = &make
             && !crate::project_launch::create_working_folder(folder, root)
         {
             return Err(folder_unavailable());
@@ -674,6 +757,7 @@ fn agent_view(tx: &Transaction<'_>, agent: &agents::Agent) -> Result<Value, Refu
 async fn list_agents(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Refused> {
     run(move || {
         let listed = state.runs.list_agents(None)?;
+        let places = state.places.read();
         let providers: Vec<Value> = state
             .providers
             .usable()
@@ -719,6 +803,8 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Result<Json<Value>, 
                     "providers": providers,
                     "projects": projects,
                     "agents": agents,
+                    "places": places.places,
+                    "ignoredPlaces": places.ignored,
                 }),
                 Vec::new(),
             ))

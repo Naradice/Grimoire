@@ -14,6 +14,7 @@ use crate::profiles::{ProfileError, ResolveRunInput};
 use crate::provider::ProviderRunRequest;
 use crate::runs::Runs;
 use crate::thread_execution::{self, Execution};
+use crate::work_places;
 use crate::{AppState, a2a_service, a2a_spawn, inbox_tools, provider_http, sessions_http};
 use axum::extract::rejection::JsonRejection;
 use axum::body::Bytes;
@@ -247,6 +248,11 @@ async fn place_hold(
 
 /// The settings a wake of the thread would run with, where there are any.
 fn settings_of(state: &AppState, thread: &str) -> rusqlite::Result<Option<Result<Execution, &'static str>>> {
+    // A thread that worked in a place is woken as the attempt there ran, whatever else it has.
+    let bound = state.runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((work_places::binding(tx, thread)?, Vec::new())))?;
+    if let Some(bound) = bound {
+        return Ok(crate::attempts::execution(state, &bound.task_id)?.map(Ok));
+    }
     let Some(agent) = state.runs.thread_agent(thread)? else {
         return state.launch_secrets.recall(&state.runs, thread);
     };
@@ -1024,7 +1030,26 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         mcp_servers.retain(|server| server.name != grimoire.name);
         mcp_servers.push(grimoire);
     }
+    // The reference the person approved, for a folder in a place.
+    let mut approved = None;
     let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
+        Some(input) if work_places::is_place_folder(&input.working_folder) => {
+            let bound = state.runs.with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((work_places::binding(tx, thread)?, Vec::new()))
+            })?;
+            if let Some(bound) = bound {
+                approved = crate::attempts::place_reference(state, &bound.task_id)?;
+            }
+            let agent = agent_id.as_deref().unwrap_or_default();
+            match work_places::start(state, &provider_id, &input.working_folder, agent)? {
+                Ok(launch) => Some(launch),
+                // The folder may come back, as one in the vault may; anything else does not.
+                Err(refused) if refused == work_places::UNAVAILABLE => {
+                    return put_off(&state.runs, wake, Some(refused.code), BLOCKED_RETRY_MS);
+                }
+                Err(refused) => return end(&state.runs, wake, "failed", refused.code),
+            }
+        }
         Some(input) => {
             let folder = crate::database_path::resolve_provider_root()
                 .and_then(|root| crate::project_launch::resolve(input, &root));
@@ -1092,6 +1117,12 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         if retired(tx, thread)?.is_some() {
             return Ok(Some("retired"));
         }
+        // Compared in the transaction that creates the run.
+        if let Some(launch) = &project
+            && !state.places.unchanged(launch, approved.as_deref())
+        {
+            return Ok(Some(work_places::CHANGED.code));
+        }
         let taken = tx.execute(
             "UPDATE thread_wakes SET state = 'starting', reason = NULL, started_ms = COALESCE(started_ms, ?3),
                     operation_id = ?4
@@ -1130,7 +1161,7 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
                     model,
                     reasoning,
                     auto_compact_tokens,
-                    project,
+                    project: project.clone(),
                     images: Vec::new(),
                 },
             );
@@ -1142,6 +1173,9 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
             if code == "session_busy" || code == "session_lease_conflict" =>
         {
             put_off(&state.runs, wake, None, BUSY_RETRY_MS)
+        }
+        Err(ProfileError::Conflict("dispatch_not_admitted", reason)) if reason == work_places::CHANGED.code => {
+            end(&state.runs, wake, "failed", work_places::CHANGED.code)
         }
         // Invalidated or retired meanwhile: the next pass sees which.
         Err(ProfileError::Conflict(code, _)) if code == "dispatch_not_admitted" => Ok(()),

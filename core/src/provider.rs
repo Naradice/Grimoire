@@ -327,6 +327,10 @@ pub(crate) trait ProviderAdapter: Send + Sync {
     fn capabilities(&self) -> &ProviderCapabilities;
     fn execute(&self, request: ProviderRunRequest, sink: &dyn ProviderSink);
     /// A process that takes several turns. `None` for one process per run.
+    /// Whether a run of this provider may be in a work place: what it loads from a folder is known.
+    fn runs_in_places(&self) -> bool {
+        false
+    }
     fn open_session(&self, _project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         None
     }

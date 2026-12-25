@@ -88,6 +88,10 @@ impl ProviderAdapter for SdkWorkerAdapter {
         &self.capabilities
     }
 
+    fn runs_in_places(&self) -> bool {
+        self.id == "claude"
+    }
+
     /// Claude's worker keeps its session; the synthetic one runs once per run.
     fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let node = self.executable.as_ref()?;

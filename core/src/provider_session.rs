@@ -99,6 +99,10 @@ pub(crate) trait LiveSession: Send + Sync {
     fn has_sent_turn(&self) -> bool;
     /// Whether the process is still working on the run.
     fn is_working_on(&self, run_id: &str) -> bool;
+    /// Whether the process says that it applies the settings of a work place.
+    fn declares_places(&self) -> bool {
+        false
+    }
     /// Runs one person's turn; `None` when the run was cancelled before it could be
     /// sent. An error means the process can no longer be used.
     fn turn(
@@ -282,6 +286,15 @@ impl ProviderSession {
         }
     }
 
+    /// Asks the worker whether it applies the settings of a work place. An older one ends on the
+    /// question, so anything but the answer is a no.
+    fn ask_declaration(&self, frames: &Receiver<Value>) -> bool {
+        self.watch_answer();
+        let answer = self.send(&json!({ "type": "declare" })).and_then(|()| Self::receive(frames));
+        self.answered.fetch_add(1, Ordering::AcqRel);
+        answer.is_ok_and(|frame| frame["type"] == "declared" && frame["places"] == 1)
+    }
+
     fn answer_tool(&self, frame: &Value, sink: &dyn ProviderSink) -> io::Result<()> {
         let mode = *lock(&self.permission_mode);
         let mut writer = FrameWriter::new(&self.writer);
@@ -342,6 +355,10 @@ impl LiveSession for ProviderSession {
         self.control.pid()
     }
 
+    fn declares_places(&self) -> bool {
+        self.ask_declaration(&lock(&self.frames))
+    }
+
     fn exited(&self) -> bool {
         matches!(self.control.wait_for_exit(Duration::ZERO), Ok(Some(_)))
     }
@@ -378,6 +395,17 @@ impl LiveSession for ProviderSession {
             let mut turns = lock(&self.turns);
             if sink.is_cancelled() {
                 return Ok(None);
+            }
+            // A worker that does not know places would load the folder's settings: it is asked before
+            // it is given the turn, whatever an earlier process of it said.
+            if request.project.as_ref().is_some_and(|project| project.place.is_some())
+                && !self.ask_declaration(&frames)
+            {
+                return Err(io::Error::other(ProviderReason(format!(
+                    "{}: {}",
+                    crate::work_places::OLD_WORKER.code,
+                    crate::work_places::OLD_WORKER.message
+                ))));
             }
             *lock(&self.permission_mode) = request.permission_mode;
             let mut frame = json!({
@@ -546,6 +574,11 @@ impl ProviderAdapter for SyntheticSessionAdapter {
         &self.capabilities
     }
 
+    /// Stands in for Claude only for the tests of work places.
+    fn runs_in_places(&self) -> bool {
+        crate::work_places::test_switch()
+    }
+
     fn open_session(&self, project: Option<&ProjectLaunch>) -> Option<io::Result<Arc<dyn LiveSession>>> {
         let folder = project.map(|project| project.working_dir.as_path());
         let spawned = env::current_exe().and_then(|exe| {
@@ -578,11 +611,19 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
         let _ = writeln!(stdout, "{frame}");
         let _ = stdout.flush();
     };
+    // Stand-ins for a worker that predates work places: for good, or from its third process on, each
+    // earlier one leaving a mark in the folder named.
+    let older = env::var_os("GRIMOIRE_TEST_OLD_WORKER").is_some()
+        || env::var_os("GRIMOIRE_TEST_WORKER_DECLARES_TWICE").map(std::path::PathBuf::from).is_some_and(|marks| {
+            let _ = std::fs::create_dir(&marks);
+            std::fs::create_dir(marks.join("first")).is_err() && std::fs::create_dir(marks.join("second")).is_err()
+        });
     while let Some(Ok(line)) = lines.next() {
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
             return Some(ExitCode::FAILURE);
         };
         match frame["type"].as_str() {
+            Some("declare") if !older => send(json!({ "type": "declared", "places": 1 })),
             Some("turn") => {
                 let prompt = frame["prompt"].as_str().unwrap_or_default();
                 let session = frame["resumeSessionId"]
@@ -644,11 +685,12 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
                 }
                 let launched = if prompt.contains("[launch]") {
                     format!(
-                        " model={} reasoning={} mode={} rules={} cwd={}",
+                        " model={} reasoning={} mode={} rules={} place={} cwd={}",
                         frame["model"].as_str().unwrap_or("-"),
                         frame["reasoning"].as_str().unwrap_or("-"),
                         frame["permissionMode"].as_str().unwrap_or("-"),
                         frame["permissionRules"],
+                        frame["place"],
                         env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
                     )
                 } else {

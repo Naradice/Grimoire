@@ -36,6 +36,7 @@ mod provider_usage;
 mod sessions;
 mod thread_execution;
 mod turn_images;
+mod work_places;
 mod services;
 mod services_http;
 mod task_service;
@@ -82,6 +83,7 @@ struct AppState {
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
     task_service: task_service::TaskService,
+    places: work_places::Places,
     shutdown: watch::Sender<bool>,
 }
 
@@ -198,6 +200,7 @@ async fn serve() -> Result<(), &'static str> {
     inbox_tools.restore(&runs);
     task_waits::recover_at_startup(&runs).map_err(|_| "Could not recover queued wakes.")?;
     let task_service = task_service::TaskService::new(db_path.parent().unwrap_or(std::path::Path::new("")));
+    let places = work_places::Places::new(db_path.parent().unwrap_or(std::path::Path::new("")));
     let services = services::Services::new(
         db_path.parent().map_or_else(|| "services".into(), |dir| dir.join("services")),
     );
@@ -217,6 +220,7 @@ async fn serve() -> Result<(), &'static str> {
         inbox_tools,
         services,
         task_service,
+        places,
         shutdown: shutdown_signal,
     });
     let app = Router::new()

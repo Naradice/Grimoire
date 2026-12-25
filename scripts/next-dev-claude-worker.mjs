@@ -26,6 +26,8 @@ const WAKEUP_MIN_S = Number(process.env.GRIMOIRE_CLAUDE_WAKEUP_MIN_S) || 60;
 let sdk;
 let sessionId;
 let permissionMode;
+/** Set for a run in a work place outside the vault: `{ projectSettings }`, as Core sends it. */
+let place;
 /** The person's turn Core is waiting for. */
 let person;
 /** The turn Claude is working on: the person's, or one it began itself. */
@@ -485,7 +487,24 @@ function vaultSettings() {
   return !ownSettings() && process.env.GRIMOIRE_CLAUDE_PROJECT_SETTINGS !== '0';
 }
 
+// A work place is a repository, whose settings and hooks are its content. They are loaded only where
+// the person said the place is trusted, and never for a mode they would answer for. The person's own
+// settings stay as they are everywhere else.
+function placeSettingSources() {
+  if (permissionMode === 'read_only' || permissionMode === 'plan') return [];
+  const own = ownSettings() ? ['user'] : [];
+  return place.projectSettings === true ? [...own, 'project', 'local'] : own;
+}
+
+// Nothing of the vault. Where the folder's settings are not loaded, its CLAUDE.md is given as text:
+// with the `project` source Claude reads it itself.
+function placeSystemPrompt() {
+  const append = placeSettingSources().includes('project') ? '' : projectInstructions(process.cwd());
+  return { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) };
+}
+
 function settingSources() {
+  if (place) return placeSettingSources();
   if (ownSettings()) return ['user', 'project', 'local'];
   return vaultSettings() ? ['project'] : [];
 }
@@ -530,8 +549,10 @@ function runtimeSettings(turn) {
 
 function start(turn) {
   permissionMode = turn.permissionMode;
-  // Only a project turn names the vault root; any other turn runs in it.
-  const chrome = permissionMode !== 'read_only' && chromeEnabled(turn.vaultRoot ?? process.cwd());
+  place = turn.place;
+  // Only a project turn names the vault root; any other turn runs in it. A work place is not the
+  // vault, so a Grimoire settings file in it turns nothing on.
+  const chrome = !place && permissionMode !== 'read_only' && chromeEnabled(turn.vaultRoot ?? process.cwd());
   resumed = Boolean(turn.resumeSessionId);
   sdk = query({
     prompt: userMessages(),
@@ -545,7 +566,7 @@ function start(turn) {
       settingSources: settingSources(),
       // Loaded settings bring the working folder's CLAUDE.md with them, so only the vault's
       // own (when the turn runs below it) or, with nothing loaded, both are added by hand.
-      systemPrompt: ownSettings()
+      systemPrompt: place ? placeSystemPrompt() : ownSettings()
         ? { type: 'preset', preset: 'claude_code', ...(chrome ? { append: CHROME_GUIDANCE } : {}) }
         : {
           type: 'preset', preset: 'claude_code',
@@ -560,7 +581,8 @@ function start(turn) {
         ? [...READ_ONLY_TOOLS, 'AskUserQuestion']
         : { type: 'preset', preset: 'claude_code' },
       mcpServers: turn.mcpServers ?? {},
-      strictMcpConfig: !ownSettings(),
+      // In a work place only the servers Core passes: neither its `.mcp.json` nor the person's own.
+      strictMcpConfig: Boolean(place) || !ownSettings(),
       // A project turn runs below the vault root, whose rules Claude would not read there.
       ...(runtimeSettings(turn) ? { settings: runtimeSettings(turn) } : {}),
       ...(turn.additionalDirectories?.length ? { additionalDirectories: turn.additionalDirectories } : {}),
@@ -577,7 +599,11 @@ function start(turn) {
 }
 
 async function onFrame(frame) {
-  if (frame.type === 'turn') {
+  // Core asks before it gives a turn in a work place; a worker that does not know the question ends
+  // on it, so it is never given one.
+  if (frame.type === 'declare') {
+    send({ type: 'declared', places: 1 });
+  } else if (frame.type === 'turn') {
     if (person || typeof frame.prompt !== 'string' || !Object.hasOwn(SDK_MODES, frame.permissionMode)) fail();
     person = { turnId: frame.turnId, prompt: turnContent(frame), uuid: randomUUID(), pushed: false, cancelled: false };
     sessionId ??= frame.resumeSessionId ?? undefined;

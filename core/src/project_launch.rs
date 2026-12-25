@@ -35,11 +35,26 @@ pub(crate) struct ProjectLaunch {
     pub deny: Vec<String>,
     pub ask: Vec<String>,
     pub root_marker: Option<String>,
+    /// Set for a run in a work place, whose `root` is the place (`work_places`).
+    pub place: Option<PlaceRun>,
+}
+
+/// The work place a run is in, and what the person approved of it.
+#[derive(Clone, Debug, Hash)]
+pub(crate) struct PlaceRun {
+    pub name: String,
+    pub reference: String,
+    pub project_settings: bool,
 }
 
 impl ProjectLaunch {
     /// The fields the Claude worker reads from a turn.
     pub(crate) fn add_to_frame(&self, frame: &mut Value) {
+        // A place adds nothing of the vault: no root to read instructions from and no rules.
+        if let Some(place) = &self.place {
+            frame["place"] = json!({ "projectSettings": place.project_settings });
+            return;
+        }
         frame["vaultRoot"] = json!(self.root);
         frame["additionalDirectories"] = json!(self.additional_dirs);
         frame["permissionRules"] = json!({ "deny": self.deny, "ask": self.ask });
@@ -64,6 +79,7 @@ pub(crate) fn resolve(input: &ProjectInput, root: &Path) -> Option<ProjectLaunch
         deny: input.deny.clone(),
         ask: input.ask.clone(),
         root_marker: input.root_marker.clone(),
+        place: None,
     })
 }
 

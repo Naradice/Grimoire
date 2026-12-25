@@ -3,6 +3,7 @@ use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::profiles::{self, ResolveRunInput};
 use crate::profiles_http::map_profile_error;
 use crate::project_launch::{self, ProjectInput, ProjectLaunch};
+use crate::work_places;
 use crate::database_path;
 use crate::turn_images;
 use crate::provider::{Answer, Decision, McpServer, ProviderAdapter, ProtocolFamily, ProviderDescriptor, ProviderEvent, ProviderRunRequest, ProviderSink};
@@ -157,6 +158,9 @@ async fn create_thread(
     .map_err(map_profile_error)?;
     Ok((StatusCode::CREATED, Json(thread)))
 }
+
+/// Why `start_run` creates no run on a thread held to a work place.
+const IN_A_PLACE: &str = "thread_in_a_place";
 
 async fn start_run(
     State(state): State<Arc<AppState>>,
@@ -329,16 +333,29 @@ async fn start_run(
             spawn_source: db_spawn_source.as_deref(),
         };
         sessions_http::reap_exited(&db_state);
-        db_state.runs.create_resolved_provider_run(
+        // A thread that works in a place takes no turn from a client, also one that names no folder.
+        let admit = |tx: &rusqlite::Transaction<'_>| {
+            Ok(work_places::binding(tx, &db_thread_id)?.map(|_| IN_A_PLACE))
+        };
+        db_state.runs.create_provider_run_admitted(
             &db_state.providers,
             &db_operation_id,
             &resolve_input,
             &db_settings,
+            &admit,
         )
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
-    .map_err(map_profile_error)?;
+    .map_err(|error| match error {
+        profiles::ProfileError::Conflict("dispatch_not_admitted", reason) if reason == IN_A_PLACE => {
+            map_profile_error(profiles::ProfileError::Forbidden(
+                "place_not_supported",
+                "This thread works in a work place; only attempts and their wakes run in it.".to_owned(),
+            ))
+        }
+        error => map_profile_error(error),
+    })?;
 
     if !created {
         return Ok((StatusCode::OK, Json(thread_run)));
