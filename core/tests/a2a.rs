@@ -94,6 +94,11 @@ impl Fixture {
 
     /// As `start`, also serving external clients at `address`.
     fn start_listening(&self, address: SocketAddr) -> Core {
+        self.try_listening(address).expect("Core did not start")
+    }
+
+    /// Nothing where Core could not start: another test may have taken the port since it was picked.
+    fn try_listening(&self, address: SocketAddr) -> Option<Core> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -110,14 +115,24 @@ impl Fixture {
             .env_remove("GRIMOIRE_CORE_TOOLS_SCRIPT")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        Self::spawned(command)
+        Self::try_spawned(command)
     }
 
-    fn spawned(mut command: Command) -> Core {
+    fn spawned(command: Command) -> Core {
+        Self::try_spawned(command).expect("Core did not start")
+    }
+
+    fn try_spawned(mut command: Command) -> Option<Core> {
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        Core { address: line.trim().parse().unwrap(), child }
+        match line.trim().parse() {
+            Ok(address) => Some(Core { address, child }),
+            Err(_) => {
+                let _ = child.wait();
+                None
+            }
+        }
     }
 
     fn sql<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> T {
@@ -1927,9 +1942,13 @@ fn an_external_task_is_followed_across_a_restart_and_needs_the_registered_creden
 
 /// A Core that also listens for external clients, and the address it serves them at.
 fn start_serving(fixture: &Fixture) -> (Core, SocketAddr) {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let core = fixture.start_listening(free);
-    (core, free)
+    for _ in 0..5 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        if let Some(core) = fixture.try_listening(free) {
+            return (core, free);
+        }
+    }
+    panic!("no port could be listened on");
 }
 
 /// Publishes the developer as `helper` and admits a client to it.
@@ -2094,4 +2113,100 @@ fn the_official_sdk_client_discovers_streams_and_reads_a_served_task() {
     assert_eq!(seen["states"].as_array().unwrap().last().unwrap(), "TASK_STATE_COMPLETED", "{seen}");
     assert_eq!(seen["text"], "it is built", "{seen}");
     assert_eq!(seen["task"]["status"]["state"], "TASK_STATE_COMPLETED", "{seen}");
+}
+
+/// Starts a send that waits for the task to end, on a thread of its own.
+fn waiting_send(at: SocketAddr, token: &str, operation: &str) -> std::thread::JoinHandle<(u16, Value)> {
+    let (token, mut body) = (token.to_owned(), send_now("w1", "[slow-cancel] wait for it"));
+    body["configuration"]["returnImmediately"] = json!(false);
+    let path = format!("helper/{operation}");
+    std::thread::spawn(move || external(at, "POST", &path, &token, Some(body)))
+}
+
+#[test]
+fn a_replaced_token_and_a_withdrawn_publication_end_what_was_already_waiting() {
+    let fixture = Fixture::new("serve-withdrawn");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    let waiting = waiting_send(at, &token, "message:send");
+    wait_for("the served agent to be working", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'running'") == 1);
+    let task: String = fixture.sql(|db| db.query_row("SELECT task_id FROM tasks", [], |r| r.get(0)));
+    let renewed = admit(&core, "acme");
+    let (status, answer) = waiting.join().unwrap();
+    assert_eq!(status, 401, "the replaced token is told nothing more: {answer}");
+    assert!(answer.get("task").is_none(), "{answer}");
+    for (method, path) in [("GET", format!("helper/tasks/{task}")), ("GET", "helper/tasks".to_owned()),
+        ("POST", format!("helper/tasks/{task}:cancel"))]
+    {
+        assert_eq!(external(at, method, &path, &token, None).0, 401, "{path}");
+    }
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+
+    // Withdrawn while the new token waits: it is not handed the task that the withdrawal canceled.
+    let waiting = waiting_send(at, &renewed, "message:send");
+    std::thread::sleep(Duration::from_secs(1));
+    operator(&core, "DELETE", "/a2a/publications/helper", Value::Null);
+    let (status, answer) = waiting.join().unwrap();
+    assert_eq!(status, 404, "{answer}");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+}
+
+#[test]
+fn a_stream_ends_without_the_result_once_the_token_is_replaced() {
+    let fixture = Fixture::new("serve-stream-revoked");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    let (sender, frames) = std::sync::mpsc::channel();
+    let streaming = token.clone();
+    std::thread::spawn(move || {
+        let body = send_now("s1", "[slow-cancel] stream it").to_string();
+        let mut stream = TcpStream::connect_timeout(&at, TIMEOUT).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        write!(stream, "POST /agents/helper/message:stream HTTP/1.0\r\nHost: {at}\r\nAuthorization: Bearer {streaming}\r\n\
+             A2A-Version: 1.0\r\nContent-Type: application/a2a+json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { break };
+            if line.starts_with("data:") {
+                sender.send(line).unwrap();
+            }
+        }
+    });
+    assert!(frames.recv_timeout(TIMEOUT).unwrap().contains("\"task\""));
+    wait_for("the served agent to be working", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'running'") == 1);
+    admit(&core, "acme");
+    let (task, thread): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT t.task_id, r.thread_id FROM tasks t JOIN runs r ON r.agent_id = t.assignee_agent", [], |r| Ok((r.get(0)?, r.get(1)?))));
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "the secret result" });
+    assert_eq!(tool(&core, &fixture.key_of(&thread), "report", report).0, 200);
+    // The stream closes, and nothing it sends on the way says the result.
+    loop {
+        match frames.recv_timeout(TIMEOUT) {
+            Ok(frame) => assert!(!frame.contains("the secret result"), "{frame}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error) => panic!("the stream stayed open: {error}"),
+        }
+    }
+}
+
+#[test]
+fn withdrawing_cancels_an_open_task_behind_more_than_a_page_of_ended_ones() {
+    let fixture = Fixture::new("serve-history");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    let (_, sent) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "[slow-cancel] open")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the served agent to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    // Ended tasks that changed later, so they come first in any list of this agent's tasks.
+    fixture.sql(|db| db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150)
+         INSERT INTO tasks (task_id, context_id, root_task_id, requester_agent, assignee_agent, state,
+                            state_changed_ms, mechanism, depth, created_ms, updated_ms)
+         SELECT 'old-' || i, 'ctx-' || i, 'old-' || i, t.requester_agent, t.assignee_agent, 'TASK_STATE_COMPLETED',
+                t.state_changed_ms + 1000000 + i, t.mechanism, 0, 1, 1
+           FROM n, tasks t WHERE t.task_id = ?1", [&task]));
+    operator(&core, "DELETE", "/a2a/clients/acme", Value::Null);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
 }

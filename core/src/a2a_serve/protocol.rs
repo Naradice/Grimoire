@@ -110,6 +110,8 @@ fn a2a_json(body: &Value) -> Response {
 struct Caller {
     client: String,
     publication: String,
+    /// Of the token the request came with: a token replaced since is no longer this caller.
+    token: String,
 }
 
 impl Caller {
@@ -152,10 +154,42 @@ fn with<T>(
         })?
 }
 
-/// The client of the request's token, where it may call this agent. Everything else is one answer:
-/// an agent that is not published and one this client may not call look the same.
+/// Why the caller may not, as things are now, or nothing. Asked in the transaction that does what was
+/// asked, so that a token replaced or revoked, or a publication withdrawn, stops it there. An agent
+/// that is not published and one this client may not call look the same.
+fn refused_now(tx: &Transaction<'_>, caller: &Caller) -> rusqlite::Result<Option<Refusal>> {
+    let allowed: Option<String> = tx
+        .query_row(
+            "SELECT publications_json FROM served_clients WHERE name = ?1 AND token_hash = ?2 AND status = 'active'",
+            [&caller.client, &caller.token],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(allowed) = allowed else { return Ok(Some(unauthenticated())) };
+    let allowed: Vec<String> = serde_json::from_str(&allowed).unwrap_or_default();
+    if !allowed.contains(&caller.publication) || publication(tx, &caller.publication)?.is_none() {
+        return Ok(Some(refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such agent.")));
+    }
+    Ok(None)
+}
+
+/// `with`, for what a client asked: nothing is done for one that may no longer ask.
+fn with_caller<T>(
+    state: &AppState, caller: &Caller,
+    work: impl FnOnce(&Transaction<'_>, &mut Vec<DurableEvent>) -> Result<Result<T, Refusal>, A2aError>,
+) -> Result<T, Refusal> {
+    with(state, |tx, feed| match refused_now(tx, caller)? {
+        Some(refused) => Ok(Err(refused)),
+        None => work(tx, feed),
+    })
+}
+
+fn unauthenticated() -> Refusal {
+    refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.")
+}
+
+/// The client of the request's token, where it may call this agent.
 async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
-    let unauthenticated = || refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.");
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -166,22 +200,22 @@ async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Res
     let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3").to_owned();
     blocking(state, move |state| {
         with(state, |tx, _| {
-            let found: Option<(String, String)> = tx
+            let found: Option<String> = tx
                 .query_row(
-                    "SELECT name, publications_json FROM served_clients WHERE token_hash = ?1 AND status = 'active'",
+                    "SELECT name FROM served_clients WHERE token_hash = ?1 AND status = 'active'",
                     [&token],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| r.get(0),
                 )
                 .optional()?;
-            let Some((client, allowed)) = found else { return Ok(Err(unauthenticated())) };
+            let Some(client) = found else { return Ok(Err(unauthenticated())) };
             if !version.starts_with("1.") {
                 return Ok(Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0.")));
             }
-            let allowed: Vec<String> = serde_json::from_str(&allowed).unwrap_or_default();
-            if !allowed.contains(&name) || publication(tx, &name)?.is_none() {
-                return Ok(Err(refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such agent.")));
-            }
-            Ok(Ok(Caller { client, publication: name }))
+            let caller = Caller { client, publication: name, token };
+            Ok(match refused_now(tx, &caller)? {
+                Some(refused) => Err(refused),
+                None => Ok(caller),
+            })
         })
     })
     .await
@@ -296,7 +330,7 @@ fn view(
 async fn shown(state: &Arc<AppState>, caller: &Caller, id: String, history: Option<i64>) -> Result<Value, Refusal> {
     let caller = caller.clone();
     blocking(state, move |state| {
-        let found = with(state, |tx, _| Ok(view(tx, &caller, &id, history, true)?.ok_or_else(missing)))?;
+        let found = with_caller(state, &caller, |tx, _| Ok(view(tx, &caller, &id, history, true)?.ok_or_else(missing)))?;
         Ok(scrubbed(found, &state.token))
     })
     .await
@@ -428,7 +462,7 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
         if !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
             return Err(refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken."));
         }
-        let task_id = with(state, |tx, feed| {
+        let task_id = with_caller(state, &caller, |tx, feed| {
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
             let taken = take(tx, &mut ctx, &caller, message)?;
             // A refusal made nothing: the budget and the context are asked before anything is written.
@@ -527,6 +561,10 @@ fn follow(following: Following) -> Response {
         let mut stopping = following.state.shutdown.subscribe();
         loop {
             if let Some(event) = following.pending.pop_front() {
+                // Asked at each delivery: a caller that may no longer read hears nothing more.
+                if !still_admitted(&following.state, &following.caller).await {
+                    return None;
+                }
                 let frame = Event::default().data(event.to_string());
                 return Some((Ok::<_, std::convert::Infallible>(frame), following));
             }
@@ -538,11 +576,6 @@ fn follow(following: Following) -> Response {
                 () = tokio::time::sleep(LOOK_EVERY) => {}
             }
             let id = following.task["id"].as_str()?.to_owned();
-            // Asked again each time, so a client that was revoked hears nothing more.
-            let still = still_admitted(&following.state, &following.caller).await;
-            if !still {
-                return None;
-            }
             let now = shown(&following.state, &following.caller, id, Some(0)).await.ok()?;
             following.pending.extend(changes(&following.task, &now));
             following.task = now;
@@ -552,19 +585,8 @@ fn follow(following: Following) -> Response {
 }
 
 async fn still_admitted(state: &Arc<AppState>, caller: &Caller) -> bool {
-    let client = caller.client.clone();
-    blocking(state, move |state| {
-        with(state, |tx, _| {
-            let found: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM served_clients WHERE name = ?1 AND status = 'active')",
-                [&client],
-                |r| r.get(0),
-            )?;
-            Ok(Ok(found))
-        })
-    })
-    .await
-    .unwrap_or(false)
+    let caller = caller.clone();
+    blocking(state, move |state| with_caller(state, &caller, |_, _| Ok(Ok(())))).await.is_ok()
 }
 
 fn following(state: Arc<AppState>, caller: Caller, task: Value, place: Waiting) -> Response {
@@ -633,7 +655,7 @@ async fn act(
     let cancelling = caller.clone();
     let task_id = id.clone();
     blocking(&state, move |state| {
-        with(state, |tx, feed| {
+        with_caller(state, &cancelling, |tx, feed| {
             if view(tx, &cancelling, &task_id, Some(0), false)?.is_none() {
                 return Ok(Err(missing()));
             }
@@ -663,7 +685,7 @@ async fn list(
     let history = query_value(&query, "historyLength").and_then(|v| v.parse().ok()).unwrap_or(0);
     let artifacts = query_value(&query, "includeArtifacts") == Some("true");
     let answer = blocking(&state, move |state| {
-        let answer = with(state, |tx, _| {
+        let answer = with_caller(state, &caller, |tx, _| {
             let page = manager::list_tasks(tx, &filter, false)?;
             let mut tasks = Vec::new();
             for task in &page.tasks {
