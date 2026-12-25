@@ -1898,7 +1898,21 @@
       },
       "confirm": "Confirmer",
       "failed": "Core n’a pas modifié le réglage : {error}",
-      "unavailable": "Grimoire Core ne répond pas, le mode d’exécution ne peut donc être ni lu ni modifié."
+      "unavailable": "Grimoire Core ne répond pas, le mode d’exécution ne peut donc être ni lu ni modifié.",
+      "external": {
+        "heading": "Agents externes",
+        "desc": "Agents A2A extérieurs à ce Core, auxquels des tâches gérées peuvent être déléguées. Une note de rôle en autorise un avec une règle spawn comme role: a2a:nom.",
+        "name": "Nom",
+        "url": "Adresse de la carte d’agent",
+        "secret": "Identifiant (facultatif)",
+        "secretDesc": "L’emplacement du secret, pas le secret : file: suivi d’un chemin complet, ou env:GRIMOIRE_CORE_A2A_… définie pour Core.",
+        "header": "En-tête (vide : jeton bearer)",
+        "add": "Ajouter l’agent",
+        "remove": "Retirer",
+        "confirmAdd": "Envoyer le texte des tâches déléguées à {url} ? N’ajoutez que des serveurs de confiance.",
+        "confirmRemove": "Retirer a2a:{name} ? Ses tâches en cours échoueront.",
+        "failed": "Core n’a pas modifié les agents externes : {error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core et ce serveur",

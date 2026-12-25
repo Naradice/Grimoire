@@ -435,6 +435,12 @@ fn role_of(state: &AppState, agent: &str) -> Result<Option<String>, A2aError> {
     })?)
 }
 
+fn is_external(state: &AppState, agent: &str) -> Result<bool, A2aError> {
+    Ok(state.runs.with_transaction(|tx| {
+        Ok::<_, rusqlite::Error>((crate::a2a_remote::is_remote(tx, agent)?, Vec::<DurableEvent>::new()))
+    })?)
+}
+
 /// Whether a task given to `assignee` would run without approvals: with its role's settings, else
 /// with those of the thread asking.
 fn runs_without_approvals(state: &AppState, assignee: &str, thread: &str) -> Result<bool, A2aError> {
@@ -474,6 +480,16 @@ fn delegate(
     let mut picked = std::collections::HashMap::new();
     let mut followed = std::collections::HashMap::new();
     for one in &mut wanted {
+        // Run by somebody else, with its own settings: nothing of ours to choose or to approve.
+        let external = is_external(state, &one.assignee)?;
+        if external && one.asked.any() {
+            let refused = a2a_spawn::Refusal {
+                code: "unavailable",
+                message: "An external agent runs with its own settings. Leave provider, model and reasoning out.".to_owned(),
+            };
+            a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+            return Ok(Err(refused));
+        }
         // Carried on in the thread that did the first one, so as that thread is run.
         let mut runs_on = None;
         if let Some(before) = &one.follows {
@@ -509,7 +525,7 @@ fn delegate(
         } else {
             None
         };
-        if !settings.allow_full_access {
+        if !settings.allow_full_access && !external {
             let unasked = match &chosen {
                 Some(chosen) => chosen.permission_mode == "full_access",
                 None => match runs_on.map(|on| state.launch_secrets.recall(&state.runs, &on)).transpose()?.flatten() {
@@ -742,7 +758,20 @@ struct OfTask {
 
 async fn tool_get(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<OfTask>) -> Result<Json<Value>, Response> {
     as_agent(state, headers, move |state, caller, _| {
-        Ok(json!({ "task": LocalEndpoint::new(&state.runs).get_task(&caller, &req.task_id, Some(20))? }))
+        let task = LocalEndpoint::new(&state.runs).get_task(&caller, &req.task_id, Some(20))?;
+        let external = state.runs.with_transaction(|tx| {
+            let assignee = manager::read_task(tx, &req.task_id)?.assignee_agent;
+            let found = match assignee {
+                Some(assignee) => crate::a2a_remote::is_remote(tx, &assignee)?,
+                None => false,
+            };
+            Ok::<_, A2aError>((found, Vec::<DurableEvent>::new()))
+        })?;
+        let mut answer = json!({ "task": task });
+        if external {
+            answer["notice"] = json!(crate::a2a_remote::UNTRUSTED);
+        }
+        Ok(answer)
     })
     .await
 }

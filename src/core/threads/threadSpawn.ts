@@ -69,7 +69,16 @@ export interface ThreadSpawner {
   readonly listModels?: () => string | Promise<string>;
 }
 
+/**
+ * The name of an external A2A agent, where a `spawn` rule or `handoff_to` names one instead of a role note:
+ * `a2a:<name>`, as the person registered it in Settings. Managed tasks only.
+ */
+export function externalAgentName(role: string): string | null {
+  return /^a2a:([A-Za-z0-9._-]{1,64})$/.exec(role.trim())?.[1] ?? null;
+}
+
 export function normalizeRolePath(path: string): string {
+  if (externalAgentName(path) !== null) return path.trim();
   const flat = path.trim().replace(/\\/g, '/').replace(/^\/+/, '');
   return /\.md$/i.test(flat) ? flat : `${flat}.md`;
 }

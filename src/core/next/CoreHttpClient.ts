@@ -466,6 +466,25 @@ export interface CoreWokenRun {
   readonly ownsCompletion?: boolean;
 }
 
+/** An external agent as Core shows it. The credential itself is never in it. */
+export interface CoreRemoteAgent {
+  name: string;
+  agentId: string;
+  roleId: string;
+  cardUrl: string;
+  endpointUrl: string;
+  description?: string | null;
+}
+
+export interface CoreRemoteAgentInput {
+  /** What a role note calls it, as `a2a:<name>`. */
+  name: string;
+  cardUrl: string;
+  /** How Core proves who it is: `secret` names where the secret is (`file:<path>` or `env:GRIMOIRE_CORE_A2A_…`). */
+  auth?: { type: 'bearer'; secret: string } | { type: 'header'; header: string; secret: string };
+  allowHttp?: boolean;
+}
+
 export interface CoreA2aSettings {
   readonly enabled: boolean;
   readonly allowFullAccess: boolean;
@@ -944,6 +963,19 @@ export class CoreHttpClient {
     return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
   }
 
+  /** External A2A agents Core can delegate to. An older Core has no such route. */
+  async getRemoteAgents(): Promise<CoreRemoteAgent[]> {
+    return (await this.requestJson<{ agents: CoreRemoteAgent[] }>('GET', '/a2a/remote-agents')).agents;
+  }
+
+  async registerRemoteAgent(agent: CoreRemoteAgentInput): Promise<CoreRemoteAgent> {
+    return this.requestJson('POST', '/a2a/remote-agents', agent);
+  }
+
+  async removeRemoteAgent(agentId: string): Promise<void> {
+    await this.requestJson('DELETE', `/a2a/remote-agents/${encodeURIComponent(agentId)}`);
+  }
+
   /** Whether Core may run agents on its own, and whether that includes `full_access` threads. */
   async getA2aSettings(): Promise<CoreA2aSettings> {
     return this.requestJson('GET', '/a2a/settings');
@@ -1408,7 +1440,7 @@ export class CoreHttpClient {
   }
 
   private async requestJson<T>(
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     route: string,
     body?: unknown,
     extraHeaders?: Record<string, string>,

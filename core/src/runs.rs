@@ -169,6 +169,7 @@ impl Runs {
         delivery::initialize(&transaction)?;
         events::initialize(&transaction)?;
         crate::a2a::store::initialize(&transaction)?;
+        crate::a2a_remote::initialize(&transaction)?;
         crate::thread_execution::initialize(&transaction)?;
         crate::work_places::initialize(&transaction)?;
         crate::worktrees::initialize(&transaction)?;

@@ -1898,7 +1898,21 @@
       },
       "confirm": "확인",
       "failed": "Core가 설정을 변경하지 못했습니다: {error}",
-      "unavailable": "Grimoire Core가 응답하지 않아 실행 방식을 읽거나 변경할 수 없습니다."
+      "unavailable": "Grimoire Core가 응답하지 않아 실행 방식을 읽거나 변경할 수 없습니다.",
+      "external": {
+        "heading": "외부 에이전트",
+        "desc": "관리 작업을 위임할 수 있는, 이 Core 밖의 A2A 에이전트입니다. 역할 노트의 spawn에 role: a2a:이름 처럼 쓰면 허용됩니다.",
+        "name": "이름",
+        "url": "에이전트 카드 주소",
+        "secret": "인증 정보(선택)",
+        "secretDesc": "비밀 값이 아니라 위치를 적습니다. file: 뒤에 전체 경로, 또는 Core에 설정한 env:GRIMOIRE_CORE_A2A_… 입니다.",
+        "header": "헤더(비우면 Bearer 토큰)",
+        "add": "에이전트 추가",
+        "remove": "삭제",
+        "confirmAdd": "위임한 작업 내용을 {url}(으)로 보냅니다. 신뢰하는 서버만 추가하세요. 추가할까요?",
+        "confirmRemove": "a2a:{name}을(를) 삭제할까요? 진행 중인 작업은 실패합니다.",
+        "failed": "Core가 외부 에이전트를 변경하지 않았습니다: {error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core와 이 서버",

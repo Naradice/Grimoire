@@ -3,6 +3,7 @@ mod a2a_choice;
 mod a2a_follow;
 mod a2a_handoff;
 mod a2a_http;
+mod a2a_remote;
 mod unattended;
 mod a2a_inbox;
 mod a2a_service;
@@ -278,6 +279,7 @@ async fn serve() -> Result<(), &'static str> {
         .merge(inbox_tools::routes())
         .merge(services_http::routes())
         .merge(a2a_http::routes())
+        .merge(a2a_remote::http::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
@@ -299,6 +301,7 @@ async fn serve() -> Result<(), &'static str> {
     let scheduling = (env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"))
         .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let waking = scheduling.is_some().then(|| tokio::spawn(task_waits::run_worker(state.clone())));
+    let external = scheduling.is_some().then(|| tokio::spawn(a2a_remote::sync::run_worker(state.clone())));
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -313,6 +316,9 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(waking) = waking {
         let _ = waking.await;
+    }
+    if let Some(external) = external {
+        let _ = external.await;
     }
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {

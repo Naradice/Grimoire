@@ -68,6 +68,25 @@ describe('registerManagedThread', () => {
     expect(isRegisteredManagedThread('conv-1')).toBe(true);
   });
 
+  it('allows delegating to a registered external agent the note names, and no other', async () => {
+    NOTES['roles/outward.md'] = '---\nspawn:\n  - role: a2a:helper\n    max: 3\n  - role: a2a:unknown\n---\nYou ask around.';
+    const client = fakeClient(true);
+    (client as CoreManagedClient).getRemoteAgents = jest.fn(async () => [
+      { name: 'helper', agentId: 'agent-a2a-remote-1', roleId: 'role-a2a-remote-1', cardUrl: '', endpointUrl: '' },
+    ]);
+
+    const note = await registerManagedThread(client, vault, { ...thread, conversationId: 'conv-3', rolePath: 'roles/outward.md' });
+
+    const [, policy] = client.publishRolePolicy.mock.calls[0] as unknown as [string, {
+      document: { delegation: { allowed_roles: unknown[] } };
+    }];
+    expect(policy.document.delegation.allowed_roles).toEqual([{ role: 'role-a2a-remote-1', max: 3 }]);
+    expect(note).toContain('agent-a2a-remote-1 (helper, external agent)');
+    expect(note).not.toContain('unknown');
+    // Core made the agent and its role when the person registered it.
+    expect(client.createAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('gives the same conversation and role the same identities every time', async () => {
     const first = fakeClient(true);
     const second = fakeClient(true);

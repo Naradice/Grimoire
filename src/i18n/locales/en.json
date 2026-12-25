@@ -1247,7 +1247,21 @@
       },
       "confirm": "Confirm",
       "failed": "Core did not change the setting: {error}",
-      "unavailable": "Grimoire Core is not answering, so how delegated work runs cannot be read or changed."
+      "unavailable": "Grimoire Core is not answering, so how delegated work runs cannot be read or changed.",
+      "external": {
+        "heading": "External agents",
+        "desc": "A2A agents outside this computer or Core that managed tasks can be delegated to. A role note allows one with a spawn rule such as role: a2a:name.",
+        "name": "Name",
+        "url": "Address of the agent card",
+        "secret": "Credential (optional)",
+        "secretDesc": "Where the secret is, not the secret itself: file: followed by a full path, or env:GRIMOIRE_CORE_A2A_… set for Core.",
+        "header": "Header (empty: bearer token)",
+        "add": "Add agent",
+        "remove": "Remove",
+        "confirmAdd": "Send delegated task text to {url}? Only add a server you trust.",
+        "confirmRemove": "Remove a2a:{name}? Its open tasks fail.",
+        "failed": "Core did not change the external agents: {error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core and this server",
