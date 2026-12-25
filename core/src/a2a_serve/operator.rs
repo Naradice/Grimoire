@@ -1,7 +1,7 @@
 //! What a person publishes and to whom. Behind Core's token only.
 
 use super::{client_agent, PROJECT};
-use crate::a2a::manager::{self, Ctx, TaskFilter};
+use crate::a2a::manager::{self, Ctx};
 use crate::events::DurableEvent;
 use crate::provider::PermissionMode;
 use crate::{AppState, ceiling};
@@ -166,10 +166,16 @@ fn cancel_open(tx: &Transaction<'_>, feed: &mut Vec<DurableEvent>, column: &str,
         .collect::<rusqlite::Result<_>>()?;
     let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
     for agent in agents {
-        let filter = TaskFilter { assignee_agent: Some(agent), page_size: Some(100), ..Default::default() };
-        let page = manager::list_tasks(tx, &filter, false).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        for task in page.tasks.iter().filter(|task| !task.status.state.is_terminal()) {
-            manager::cancel_task(tx, &mut ctx, &task.id, "human").map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // Every open one, however long the history before it: a page of the list is not all of them.
+        let open: Vec<String> = tx
+            .prepare(
+                "SELECT task_id FROM tasks WHERE assignee_agent = ?1 AND state NOT IN
+                   ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+            )?
+            .query_map([&agent], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for task in open {
+            manager::cancel_task(tx, &mut ctx, &task, "human").map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
     }
     feed.append(&mut ctx.feed);
