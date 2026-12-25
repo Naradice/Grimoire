@@ -59,6 +59,11 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             agent_id TEXT PRIMARY KEY NOT NULL,
             client TEXT NOT NULL,
             publication TEXT NOT NULL
+        );
+        -- A client's own name for a context, and the one Core keeps it under.
+        CREATE TABLE IF NOT EXISTS served_contexts (
+            context_id TEXT PRIMARY KEY NOT NULL,
+            external TEXT NOT NULL
         );",
     )
 }

@@ -53,6 +53,8 @@ or after 10 minutes. A stream sends the task, then changes, and closes on the sa
 from the same client makes one task.
 
 Not supported: push notifications, extended card, signed cards, file parts from a client, `referenceTaskIds`. A new
+`contextId` is a name of the client's own, per client and publication: the same name used by another is another
+context, and no answer depends on it. Core keeps it under an id of its own. A new
 task in an existing `contextId` is grouped with it but does not continue the earlier agent's session.
 
 ## 5. Checks

@@ -130,6 +130,20 @@ impl Caller {
     fn assignee(&self) -> String {
         served_agent(&self.client, &self.publication)
     }
+
+    /// The context Core keeps for this client's name for one. Each client and publication has names
+    /// of its own, so that no answer depends on what another of them uses.
+    fn context(&self, external: &str) -> String {
+        stable_id("ctx", &["a2a-serve", &self.client, &self.publication, external])
+    }
+}
+
+/// The name its client knows a task's context by.
+fn external_context(tx: &Transaction<'_>, context: &str) -> rusqlite::Result<String> {
+    let found: Option<String> = tx
+        .query_row("SELECT external FROM served_contexts WHERE context_id = ?1", [context], |r| r.get(0))
+        .optional()?;
+    Ok(found.unwrap_or_else(|| context.to_owned()))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -317,6 +331,7 @@ fn view(
         return Ok(None);
     }
     let task = manager::get_task(tx, id, Some(0), artifacts)?;
+    let context = external_context(tx, &row.context_id)?;
     let mut status = json!({ "state": row.state.as_str(), "timestamp": rfc3339(row.state_changed_ms) });
     // Only what the agent itself said with its latest report. Core's and the person's notes stay here.
     let said: Option<(String, Option<String>)> = tx
@@ -331,9 +346,9 @@ fn view(
         && source == assignee
         && let Ok(message) = serde_json::from_str::<Message>(&text)
     {
-        status["message"] = message_view(&message, id, &row.context_id, false);
+        status["message"] = message_view(&message, id, &context, false);
     }
-    let mut out = json!({ "id": id, "contextId": row.context_id, "status": status });
+    let mut out = json!({ "id": id, "contextId": context, "status": status });
     if !task.artifacts.is_empty() {
         out["artifacts"] = task
             .artifacts
@@ -363,7 +378,7 @@ fn view(
             .into_iter()
             .filter_map(|(source, text)| {
                 let message = serde_json::from_str::<Message>(&text).ok()?;
-                Some(message_view(&message, id, &row.context_id, source == requester))
+                Some(message_view(&message, id, &context, source == requester))
             })
             .collect();
         if let Some(limit) = history.and_then(|n| usize::try_from(n).ok()) {
@@ -440,6 +455,10 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
     let existing = said["taskId"].as_str().map(str::to_owned);
     said["metadata"] = json!({ "grimoire.intent": "instruction" });
+    let external = said["contextId"].as_str().map(str::to_owned);
+    if let Some(external) = &external {
+        said["contextId"] = json!(caller.context(external));
+    }
     let message: Message = serde_json::from_value(said.clone()).map_err(|_| A2aError::Invalid("message"))?;
     if let Some(id) = existing {
         if view(tx, caller, &id, Some(0), false)?.is_none() {
@@ -467,21 +486,14 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
         return Ok(Err(refused));
     }
-    // A context may be the client's own name for it, but never one that holds anybody else's task.
-    if let Some(context) = message.context_id.as_deref() {
-        let others: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tasks WHERE context_id = ?1
-                AND (requester_agent IS NOT ?2 OR assignee_agent IS NOT ?3))",
-            params![context, requester, caller.assignee()],
-            |r| r.get(0),
-        )?;
-        if others {
-            return Ok(Err(invalid("That context cannot be used.")));
-        }
-    }
+    // Without a name from the client, one is made for it, and can be used again like its own.
+    let external = external.unwrap_or_else(|| stable_id("ctx", &["a2a-serve-new", &id]));
+    let context = caller.context(&external);
+    tx.execute("INSERT OR IGNORE INTO served_contexts (context_id, external) VALUES (?1, ?2)", [&context, &external])?;
     let assignee = agent_for(tx, &caller.client, &published, ctx.now)?;
     let mut new = NewTask::new(Mechanism::Managed);
     new.task_id = Some(id.clone());
+    new.context_id = Some(context);
     new.requester_agent = Some(requester);
     new.assignee_agent = Some(assignee);
     new.deadline_at_ms = Some(ctx.now + published.deadline_ms);
@@ -734,7 +746,7 @@ async fn list(
     let caller = caller(&state, &headers, name).await?;
     let query = query.unwrap_or_default();
     let filter = TaskFilter {
-        context_id: query_value(&query, "contextId").map(str::to_owned),
+        context_id: query_value(&query, "contextId").map(|external| caller.context(external)),
         requester_agent: Some(caller.requester()),
         assignee_agent: Some(caller.assignee()),
         page_size: query_value(&query, "pageSize").and_then(|v| v.parse().ok()),

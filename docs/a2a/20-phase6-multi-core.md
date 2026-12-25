@@ -67,3 +67,7 @@ open were not measured.**
 `cargo test --test a2a`: two Cores with discovery, a remote task and a local task depending on it; and a remote task
 across a restart of each Core. The provider is the synthetic fixture, and both Cores were on one machine over
 loopback: **neither a second machine nor a TLS proxy has been tried.**
+
+Results on the head of this phase, with the review fixes merged: `cargo test --bins` 209 passed, 1 ignored;
+`cargo test --test a2a -- --test-threads=4` 66 passed; `cargo test --test contract -- --test-threads=4` 99 passed.
+The A2A and contract tests are run with four threads: with full parallelism some exceed their time limits.

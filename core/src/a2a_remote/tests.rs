@@ -2,7 +2,7 @@
 //! are in `tests/a2a.rs`.
 
 use super::client::{self, CallError, Remote};
-use super::http::{Register, keep, unchanged};
+use super::http::{Register, keep, offered, unchanged};
 use super::sync::step;
 use super::{RemoteAgent, queue};
 use crate::a2a::decider::PolicyDecider;
@@ -384,4 +384,17 @@ fn a_cancel_that_cannot_be_confirmed_is_said_to_a_person() {
     world.step(&remote);
     assert_eq!(world.count("SELECT closed FROM remote_tasks"), 1);
     assert_eq!(world.alerts("remote_cancel_unknown"), 1);
+}
+
+#[test]
+fn a_directory_offers_nothing_at_another_origin() {
+    let at = client::checked_url("https://core.example/agents", false).unwrap();
+    let listed = json!({ "agents": [
+        { "name": "here", "cardUrl": "https://core.example/agents/here/.well-known/agent-card.json" },
+        { "name": "host", "cardUrl": "https://other.example/card.json" },
+        { "name": "port", "cardUrl": "https://core.example:8443/card.json" },
+        { "name": "plain", "cardUrl": "http://core.example/card.json" },
+    ] });
+    let names: Vec<Value> = offered(&listed, &at, false).iter().map(|agent| agent["name"].clone()).collect();
+    assert_eq!(names, [json!("here")]);
 }

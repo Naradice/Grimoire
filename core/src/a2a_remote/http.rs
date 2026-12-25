@@ -103,22 +103,27 @@ async fn discover(Json(req): Json<Discover>) -> Result<Json<Value>, Response> {
             CallError::Refused { status: 401 | 403, .. } => refused(StatusCode::BAD_GATEWAY, "directory_unauthorized"),
             _ => refused(StatusCode::BAD_GATEWAY, "directory_unavailable"),
         })?;
-        let agents: Vec<Value> = listed["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|agent| {
-                let card = client::checked_url(agent["cardUrl"].as_str()?, req.allow_http).ok()?;
-                (card.origin() == url.origin()).then(|| json!({
-                    "name": agent["name"], "description": agent["description"], "cardUrl": card.as_str(),
-                }))
-            })
-            .take(64)
-            .collect();
+        let agents = offered(&listed, &url, req.allow_http);
         Ok(Json(json!({ "agents": agents })))
     })
     .await
     .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "failed"))?
+}
+
+/// What a directory lists that is at the directory's own origin: the credential goes nowhere else.
+pub(super) fn offered(listed: &Value, directory: &reqwest::Url, allow_http: bool) -> Vec<Value> {
+    listed["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| {
+            let card = client::checked_url(agent["cardUrl"].as_str()?, allow_http).ok()?;
+            (card.origin() == directory.origin()).then(|| json!({
+                "name": agent["name"], "description": agent["description"], "cardUrl": card.as_str(),
+            }))
+        })
+        .take(64)
+        .collect()
 }
 
 fn reference(auth: &Auth) -> &str {

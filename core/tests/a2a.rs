@@ -2215,9 +2215,11 @@ fn a_task_on_another_core_survives_either_core_stopping() {
         std::thread::sleep(Duration::from_millis(500));
     }
     done_on(&there, &other, "long job", "finished after the restart");
-    wait_for("the first Core to hear the end", || {
-        matches!(state_of(&core, &task).as_str(), "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED")
-    });
+    wait_for("the first Core to hear the end", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    let heard = here.count(&format!(
+        "SELECT COUNT(*) FROM task_events WHERE task_id = '{task}' AND payload_json LIKE '%finished after the restart%'"
+    ));
+    assert!(heard > 0, "what the other Core reported is kept here");
     assert_eq!(there.count("SELECT COUNT(*) FROM tasks"), 1, "the work was never asked for a second time");
     assert_eq!(here.count("SELECT COUNT(*) FROM remote_sends"), 1);
 }
@@ -2316,4 +2318,71 @@ fn withdrawing_cancels_an_open_task_behind_more_than_a_page_of_ended_ones() {
            FROM n, tasks t WHERE t.task_id = ?1", [&task]));
     operator(&core, "DELETE", "/a2a/clients/acme", Value::Null);
     assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+}
+
+/// `GET /agents`, the directory: what a token is offered.
+fn directory_of(address: SocketAddr, token: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(stream, "GET /agents HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+#[test]
+fn the_directory_lists_nothing_for_a_replaced_token_and_only_a_clients_own_agents() {
+    let fixture = Fixture::new("serve-directory");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    // Published, and not for this client.
+    operator(&core, "POST", "/a2a/publications", json!({ "name": "hidden", "description": "Not for acme",
+        "roleId": "developer", "providerId": "acp-synthetic", "permissionMode": "read_only" }));
+    let (status, listed) = directory_of(at, &token);
+    assert_eq!(status, 200, "{listed}");
+    let names: Vec<&str> = listed["agents"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
+    assert_eq!(names, ["helper"]);
+    let renewed = admit(&core, "acme");
+    assert_eq!(directory_of(at, &token).0, 401);
+    assert_eq!(directory_of(at, &renewed).0, 200);
+}
+
+#[test]
+fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
+    let fixture = Fixture::new("serve-context");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({ "maxOpenTasks": 8 }));
+    let rival = admit(&core, "rival");
+    let named = |id: &str| {
+        let mut body = send_now(id, "[slow-cancel] job");
+        body["message"]["contextId"] = json!("project-1");
+        body
+    };
+    let mut tasks = Vec::new();
+    for token in [&token, &rival] {
+        let (status, sent) = external(at, "POST", "helper/message:send", token, Some(named("m1")));
+        assert_eq!(status, 200, "{sent}");
+        assert_eq!(sent["task"]["contextId"], "project-1", "{sent}");
+        tasks.push(sent["task"]["id"].as_str().unwrap().to_owned());
+    }
+    for (token, task) in [(&token, &tasks[0]), (&rival, &tasks[1])] {
+        let (_, page) = external(at, "GET", "helper/tasks?contextId=project-1", token, None);
+        assert_eq!((page["totalSize"].as_i64(), page["tasks"][0]["id"].as_str()), (Some(1), Some(task.as_str())), "{page}");
+        // A follow-up names the context the same way.
+        let mut more = named("m2");
+        more["message"]["taskId"] = json!(task);
+        let (status, said) = external(at, "POST", "helper/message:send", token, Some(more));
+        assert_eq!(status, 200, "{said}");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(DISTINCT context_id) FROM tasks"), 2);
+    // One that Core named is the client's to use again.
+    let (_, first) = external(at, "POST", "helper/message:send", &token, Some(send_now("m3", "hi")));
+    let mut next = send_now("m4", "hi again");
+    next["message"]["contextId"] = first["task"]["contextId"].clone();
+    let (_, second) = external(at, "POST", "helper/message:send", &token, Some(next));
+    assert_eq!(second["task"]["contextId"], first["task"]["contextId"], "{second}");
 }
