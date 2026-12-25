@@ -398,3 +398,30 @@ fn a_directory_offers_nothing_at_another_origin() {
     let names: Vec<Value> = offered(&listed, &at, false).iter().map(|agent| agent["name"].clone()).collect();
     assert_eq!(names, [json!("here")]);
 }
+
+#[test]
+fn a_refresh_is_stale_after_a_removal_and_the_same_registration_again() {
+    let world = World::new("aba");
+    world.register_again("https://agent.example");
+    let id = super::agent_id("ext");
+    let was = world.sql(|tx| super::read(tx, &id)).unwrap();
+    assert!(world.sql(|tx| unchanged(tx, &was)));
+    world.sql(|tx| tx.execute("UPDATE remote_agents SET status = 'removed', generation = generation + 1", []).map(drop));
+    world.register_again("https://agent.example");
+    assert!(!world.sql(|tx| unchanged(tx, &was)), "the same values, another registration");
+}
+
+#[test]
+fn a_refused_cancel_and_a_task_that_is_not_found_are_not_a_confirmed_end() {
+    let world = World::new("cancel-404");
+    let remote = Fake::default();
+    remote.sends.borrow_mut().push_back(answer("TASK_STATE_WORKING"));
+    world.step(&remote);
+    world.cancel_here();
+    let gone = || CallError::Refused { status: 404, reason: "TASK_NOT_FOUND".into() };
+    remote.cancels.borrow_mut().push_back(Err(gone()));
+    remote.gets.borrow_mut().push_back(Err(gone()));
+    world.step(&remote);
+    assert_eq!(world.count("SELECT closed FROM remote_tasks"), 1);
+    assert_eq!(world.alerts("remote_cancel_refused"), 1);
+}

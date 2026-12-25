@@ -167,7 +167,8 @@ pub(super) fn keep(
             status, created_ms, updated_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'active', ?11, ?11)
          ON CONFLICT (agent_id) DO UPDATE SET card_url = ?4, card_json = ?5, endpoint_url = ?6, tenant = ?7,
-           streaming = ?8, auth_json = ?9, allow_http = ?10, status = 'active', updated_ms = ?11",
+           streaming = ?8, auth_json = ?9, allow_http = ?10, status = 'active', updated_ms = ?11,
+           generation = generation + 1",
         params![
             agent,
             name,
@@ -187,9 +188,7 @@ pub(super) fn keep(
 
 /// Whether the registration is still the one a refresh read before it went to fetch the card.
 pub(super) fn unchanged(tx: &Transaction<'_>, was: &RemoteAgent) -> rusqlite::Result<bool> {
-    Ok(read(tx, &was.agent_id)?.is_some_and(|now| {
-        now.status == "active" && now.card_url == was.card_url && now.card_json == was.card_json && now.peer() == was.peer()
-    }))
+    Ok(read(tx, &was.agent_id)?.is_some_and(|now| now.status == "active" && now.generation == was.generation))
 }
 
 fn store(
@@ -283,7 +282,7 @@ async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
             .runs
             .with_transaction(|tx| {
                 let now = crate::a2a::endpoint::now_ms();
-                tx.execute("UPDATE remote_agents SET status = 'removed', updated_ms = ?2 WHERE agent_id = ?1", params![id, now])?;
+                tx.execute("UPDATE remote_agents SET status = 'removed', generation = generation + 1, updated_ms = ?2 WHERE agent_id = ?1", params![id, now])?;
                 tx.execute(
                     "UPDATE agents SET status = 'archived', version = version + 1, updated_at_ms = ?2 WHERE id = ?1",
                     params![id, now],

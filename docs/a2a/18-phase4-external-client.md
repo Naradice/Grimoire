@@ -35,6 +35,11 @@ through the same Task Manager, so notification, wake, groups, dependencies, rout
 | 12 | After a task ends here: find it if a send's fate is unknown, cancel, and wait to be told it ended. What cannot be confirmed is said to a person | A cancel that was only accepted is not a stop |
 | 13 | HTTP 408, 425, 429 and 5xx leave a send's fate unknown | None of them proves the request was not taken |
 
+**Removing an agent.** What was given to it is still looked up and canceled, at the address and with the credential it
+was given under. Where the credential has leaked and must not be used again, first make it unreadable (delete the file
+or unset the variable) and revoke it at the agent, then remove: no request is made with it, and after the retries a
+person is told that the end is not confirmed. A send already under way when the agent is removed cannot be taken back.
+
 ## 3. Not done
 
 * OAuth 2, OpenID Connect and mTLS. Bearer tokens and API-key headers only.

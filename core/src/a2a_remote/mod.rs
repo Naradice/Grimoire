@@ -41,6 +41,9 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             streaming INTEGER NOT NULL DEFAULT 0,
             auth_json TEXT,
             allow_http INTEGER NOT NULL DEFAULT 0,
+            -- Raised by every registration and removal: what was read before one is stale after it,
+            -- even where the same values were written again.
+            generation INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL CHECK (status IN ('active', 'removed')),
             created_ms INTEGER NOT NULL,
             updated_ms INTEGER NOT NULL
@@ -114,10 +117,11 @@ pub(crate) struct RemoteAgent {
     pub auth: Option<Auth>,
     pub allow_http: bool,
     pub status: String,
+    pub generation: i64,
 }
 
 const COLUMNS: &str =
-    "agent_id, name, role_id, card_url, card_json, endpoint_url, tenant, streaming, auth_json, allow_http, status";
+    "agent_id, name, role_id, card_url, card_json, endpoint_url, tenant, streaming, auth_json, allow_http, status, generation";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteAgent> {
     let auth: Option<String> = r.get(8)?;
@@ -135,6 +139,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteAgent> {
         auth,
         allow_http: r.get(9)?,
         status: r.get(10)?,
+        generation: r.get(11)?,
     })
 }
 
