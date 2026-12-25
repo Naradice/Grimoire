@@ -314,6 +314,9 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
     if exec(runs, |tx| crate::attempts::thread_in_attempt(tx, &request.parent_thread_id))? {
         return Ok(Err(refusal("not-allowed", "A step of a plan does not delegate. Do it yourself, or report it blocked.")));
     }
+    if exec(runs, |tx| Ok(crate::ceiling::of(tx, &request.parent_thread_id)?.is_some()))? {
+        return Ok(Err(refusal("not-allowed", crate::ceiling::NO_DELEGATION)));
+    }
     let task_id = stable_id("task", &[&parent, &request.operation_id]);
     let answer = |child: &str| json!({ "taskId": task_id, "threadId": request.child_thread_id, "agentId": child });
     if exec(runs, |tx| Ok(manager::get_task(tx, &task_id, Some(0), false).is_ok()))? {
@@ -380,6 +383,10 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
     let caller = Caller::agent(parent.clone());
     let mut limited = None;
     let made = runs.with_transaction(|tx| {
+        if crate::ceiling::of(tx, &request.parent_thread_id)?.is_some() {
+            limited = Some(refusal("not-allowed", crate::ceiling::NO_DELEGATION));
+            return Err(manager::A2aError::Denied);
+        }
         if let Err(refused) = admit_in(tx, &parent, &request.child_role_id, true)? {
             limited = Some(refused);
             return Err(manager::A2aError::Denied);

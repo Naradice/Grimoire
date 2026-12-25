@@ -175,6 +175,7 @@ impl Runs {
         crate::a2a_handoff::initialize(&transaction)?;
         crate::a2a_spawn::initialize(&transaction)?;
         crate::task_waits::initialize(&transaction)?;
+        crate::ceiling::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
@@ -665,7 +666,11 @@ impl Runs {
                 "The thread is running a turn.".to_owned(),
             ));
         }
-        let resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
+        let mut resolved = profiles::resolve_execution_tx(&transaction, providers, input)?;
+        // What the thread's ceiling and rules allow, whoever asks for the run.
+        if let Some(reason) = crate::ceiling::admit_run(&transaction, input.thread_id, operation_id, &mut resolved)? {
+            return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+        }
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
         let resolved_agent_id = resolved.agent.as_ref().map(|a| a.id.as_str());

@@ -1670,3 +1670,6 @@ fn a_wake_for_no_attempt_runs_on_a_bound_thread_as_the_attempt_did() {
 
 #[path = "task_service/worktrees.rs"]
 mod worktrees;
+
+#[path = "task_service/ceiling.rs"]
+mod ceiling;

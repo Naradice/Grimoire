@@ -91,7 +91,8 @@ pub(crate) const UNAVAILABLE: Refusal = refusal("working_folder_unavailable", "T
 
 /// A refusal at admission that trying again would not change.
 pub(crate) fn ends_a_start(code: &str) -> bool {
-    [CHANGED.code, HAS_RULES.code, worktrees::OTHER_TASK.code, worktrees::REMOVING.code].contains(&code)
+    [CHANGED.code, HAS_RULES.code, worktrees::OTHER_TASK.code, worktrees::REMOVING.code, crate::ceiling::NOT_ENFORCED]
+        .contains(&code)
 }
 
 /// Whether a folder is written in the form of a place. `:` is a valid file name character elsewhere,

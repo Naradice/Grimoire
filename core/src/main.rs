@@ -10,6 +10,7 @@ mod a2a_spawn;
 mod agents;
 mod agents_http;
 mod attempts;
+mod ceiling;
 mod database_path;
 mod delivery;
 mod events;

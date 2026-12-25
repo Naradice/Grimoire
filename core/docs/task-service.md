@@ -164,8 +164,9 @@ the same body answers the same attempt; with another body, `409 idempotency_conf
 the attempt and takes precedence over the thread's and the role's settings. Of a role's published settings only the
 folder `deny` and `ask` rules are taken; with no `workingFolder`, those rules keep the folder they were published
 for. Refusals (`409`): `managed_tasks_are_off`, `agent_not_available`, `provider_not_available`,
-`provider_not_allowed`, `mode_not_allowed`, `full_access_not_allowed`, `folder_rules_not_applicable` (deny rules on
-a provider other than Claude), `working_folder_unavailable`, `thread_not_bound`, `task_refused`.
+`provider_not_allowed`, `mode_not_allowed`, `full_access_not_allowed`, `folder_rules_not_applicable` (deny or ask
+rules on a provider other than Claude, or on a run that would have full access), `ceiling_not_enforced`,
+`working_folder_unavailable`, `thread_not_bound`, `task_refused`.
 
 A `workingFolder` (or the folder of the role's rules) that does not exist is made when the attempt is created, after
 every other check: each missing level below the root Core serves, never over a file, through a link that leaves the
@@ -194,6 +195,40 @@ root, or in or below a folder whose name starts with `.`. A `read_only` attempt 
   view with `cancelled: true` and `taskId: null`. Cancel stops the run and the session's background tasks; it does
   not promise that every process the agent started outside them has ended.
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
+
+#### Permission ceiling (19.12)
+
+`permissionCeiling` is an optional field of the request, beside `execution`; its only value is `"workspace_write"`.
+The service sends it for every run or Task that no person approved. A Core without it refuses the request.
+
+- A higher `permissionMode` is lowered to `workspace_write`, not refused: the attempt's `execution` in the view says
+  what it runs with. `commands` are checked against that mode.
+- Core gives a ceiling to a new thread only, at its first run: no earlier run, background work, child thread,
+  delegated task or managed service (`ceiling_not_enforced`). A request with the field whose `threadId` has no
+  ceiling yet is refused the same way; send it without `threadId`.
+- Core keeps the ceiling and the request's `commands` with the thread. Every later run there, and on a thread made
+  below it, is held to them: a later attempt (with or without the field), a wake, a turn a client starts. Nothing
+  raises or removes it, and a later request adds no command. An approval to go above it needs a new thread.
+- On such a run nobody is asked anything: what is not a listed command is refused, also in a client's turn.
+- Such a thread delegates nothing, starts no child thread and no managed service.
+- Only Claude can be held to it. Any other provider is refused with `ceiling_not_enforced`, at creation (403 for a
+  client's turn, `failed` for a wake).
+- A role with deny or ask rules is not given full access on an attempt's thread, also when the rules are published
+  after the attempt: the start is refused with `folder_rules_not_applicable`.
+- What the provider runs without asking in `workspace_write` (above) is not limited by the ceiling.
+
+**Conditions before the ceiling is relied on in operation.** None of these is met yet:
+
+- What the real Claude SDK allows without asking in `workspace_write` is confirmed (tested against a stand-in only),
+  including what the vault's and the person's own allow rules and hooks add.
+- What a work place with `projectSettings: true` may add under a ceiling (the repository's allow rules and hooks)
+  is decided.
+- The Task service applies the ceiling to what a thread under one proposes: Core does not tell it which threads are.
+- The Task service does not start automatically against an older Core: that Core refuses the field, and leaving it
+  out would run with no ceiling.
+
+The closed gate of work places (below) does not by itself stop automatic starts in the vault, so enabling them in the
+Task service must not depend on that gate.
 
 #### Work places outside the vault
 
