@@ -406,30 +406,21 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
     if mode == PermissionMode::ReadOnly && !enforces_read_only(&wanted.provider_id, adapter.capabilities().protocol) {
         return Err(cannot("read_only_not_enforced", "The provider is not known to hold a run to read-only."));
     }
-    // A thread once held to a ceiling stays held, whatever this request says.
-    let ceiled = body.permission_ceiling.is_some()
-        || match &body.thread_id {
-            Some(thread) => ceiling::of(tx, thread)?.is_some(),
-            None => false,
-        };
-    let mode = if ceiled {
+    // A thread once held to a ceiling stays held, whatever this request says. A thread named by a
+    // request gets none it does not have: what ran there before may still be running with more.
+    let kept = match &body.thread_id {
+        Some(thread) => Some(ceiling::of(tx, thread)?.is_some()),
+        None => None,
+    };
+    if body.permission_ceiling.is_some() && kept == Some(false) {
+        return Err(cannot(ceiling::NOT_ENFORCED, "The ceiling is given to a new thread only."));
+    }
+    let mode = if body.permission_ceiling.is_some() || kept == Some(true) {
         let mode = ceiling::lower(mode);
         if !ceiling::holds(&wanted.provider_id, adapter.capabilities().protocol)
             || !adapter.capabilities().allowed_permission_modes.contains(&mode)
         {
             return Err(cannot(ceiling::NOT_ENFORCED, "The provider cannot be held to the permission ceiling."));
-        }
-        // Work a fuller turn left running there would go on above the ceiling.
-        if let Some(thread) = &body.thread_id
-            && tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM background_tasks b JOIN provider_sessions s ON s.id = b.session_id
-                   JOIN runs r ON r.id = s.last_run_id
-                  WHERE s.thread_id = ?1 AND b.status = 'running' AND r.permission_mode = 'full_access')",
-                [thread],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(cannot(ceiling::NOT_ENFORCED, "The thread has background work with full access."));
         }
         mode
     } else {
@@ -648,12 +639,6 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
         });
         let mut ctx = Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         manager::create_task(tx, &mut ctx, new)?;
-        // A thread of its own is held from its first run; a continued one from now.
-        if body.permission_ceiling.is_some()
-            && let Some(thread) = &body.thread_id
-        {
-            ceiling::bind(tx, thread, &body.execution.commands)?;
-        }
         // Last, so that a refused attempt leaves nothing behind.
         if let Some((folder, root)) = &make
             && !crate::project_launch::create_working_folder(folder, root)

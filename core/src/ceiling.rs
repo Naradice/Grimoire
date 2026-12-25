@@ -48,7 +48,7 @@ pub(crate) fn lower(mode: PermissionMode) -> PermissionMode {
 pub(crate) const NO_DELEGATION: &str = "This thread runs under a permission ceiling, so it starts no other thread or task.";
 
 /// Holds the thread to the ceiling. The first commands kept stay: a later request cannot add to them.
-pub(crate) fn bind(tx: &Transaction<'_>, thread: &str, commands: &[String]) -> rusqlite::Result<()> {
+fn bind(tx: &Transaction<'_>, thread: &str, commands: &[String]) -> rusqlite::Result<()> {
     let commands = serde_json::to_string(commands).map_err(|_| rusqlite::Error::InvalidQuery)?;
     tx.execute(
         "INSERT OR IGNORE INTO thread_ceilings (thread_id, commands_json) VALUES (?1, ?2)",
@@ -84,8 +84,25 @@ pub(crate) fn of(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Option<
     Ok(allowed)
 }
 
-/// The first run of an attempt that came with a ceiling gives it to the thread it runs on.
-fn bind_dispatch(tx: &Transaction<'_>, thread: &str, operation: &str) -> rusqlite::Result<()> {
+/// Whether nothing was ever run or started from the thread. Only such a thread is given a ceiling for
+/// the first time: what an earlier turn left (background work, a child thread, a delegated task, a
+/// service) may still be running with more, and Core cannot tell that it is not.
+fn is_new(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM provider_sessions WHERE thread_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM threads WHERE parent_thread_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM tasks WHERE requester_thread = ?1)
+            AND NOT EXISTS (SELECT 1 FROM managed_services WHERE thread_id = ?1)",
+        [thread],
+        |r| r.get(0),
+    )
+}
+
+/// The first run of an attempt that came with a ceiling gives it to the thread it runs on. `false`
+/// where that thread has none yet and is not new.
+fn bind_dispatch(tx: &Transaction<'_>, thread: &str, operation: &str) -> rusqlite::Result<bool> {
     let request: Option<Option<String>> = tx
         .query_row(
             "SELECT a.request_json FROM a2a_attempts a JOIN wake_dispatches d ON d.task_id = a.task_id
@@ -94,16 +111,19 @@ fn bind_dispatch(tx: &Transaction<'_>, thread: &str, operation: &str) -> rusqlit
             |r| r.get(0),
         )
         .optional()?;
-    let Some(request) = request.flatten() else { return Ok(()) };
+    let Some(request) = request.flatten() else { return Ok(true) };
     let request: Value = serde_json::from_str(&request).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    if request["permissionCeiling"].is_null() {
-        return Ok(());
+    if request["permissionCeiling"].is_null() || of(tx, thread)?.is_some() {
+        return Ok(true);
+    }
+    if !is_new(tx, thread)? {
+        return Ok(false);
     }
     let commands: Vec<String> = match &request["execution"]["commands"] {
         Value::Null => Vec::new(),
         listed => serde_json::from_value(listed.clone()).map_err(|_| rusqlite::Error::InvalidQuery)?,
     };
-    bind(tx, thread, &commands)
+    bind(tx, thread, &commands).map(|()| true)
 }
 
 /// Whether the thread is one an attempt works in and deny or ask rules apply to it: the role's now, or
@@ -142,7 +162,9 @@ fn attempt_with_rules(tx: &Transaction<'_>, thread: &str, operation: &str) -> ru
 pub(crate) fn admit_run(
     tx: &Transaction<'_>, thread: &str, operation: &str, resolved: &mut ResolvedExecution,
 ) -> rusqlite::Result<Option<&'static str>> {
-    bind_dispatch(tx, thread, operation)?;
+    if !bind_dispatch(tx, thread, operation)? {
+        return Ok(Some(NOT_ENFORCED));
+    }
     if of(tx, thread)?.is_some() {
         let capabilities = resolved.adapter.capabilities();
         let mode = lower(resolved.permission_mode);

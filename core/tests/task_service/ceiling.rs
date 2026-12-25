@@ -195,17 +195,6 @@ fn a_ceiling_that_cannot_be_applied_refuses_the_start() {
     assert_eq!(error_code(&answer), (409, "ceiling_not_enforced".to_owned()), "{answer:?}");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_attempts"), 0);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
-
-    // Work a full-access turn left running on the thread would go on above it.
-    let (_, thread) = ran(&core, "run:s0:1:1", "free", "[launch]", full(json!([])), json!({}));
-    let answer = turn(&core, &thread, "c1", "[task] [quiet-never]",
-        json!({ "providerId": CLAUDE, "permissionMode": "full_access" }));
-    assert_eq!(answer.0, 201, "{answer:?}");
-    finished(&fixture, &thread, 2);
-    let mut both = under();
-    both["threadId"] = json!(thread);
-    let answer = attempt(&core, "refused", "free", "x", full(json!([])), both);
-    assert_eq!(error_code(&answer), (409, "ceiling_not_enforced".to_owned()), "{answer:?}");
 }
 
 #[test]
@@ -249,4 +238,111 @@ fn a_role_with_deny_or_ask_rules_is_not_given_full_access() {
         (Some("failed"), Some("folder_rules_not_applicable")), "{wake}");
     let answer = turn(&core, &thread, "c1", "go", json!({ "providerId": CLAUDE, "permissionMode": "full_access" }));
     assert_eq!((answer.0, answer.1["error"].as_str()), (403, Some("folder_rules_not_applicable")), "{answer:?}");
+}
+
+/// A request with a ceiling that names a thread, which Core refuses and makes nothing for.
+fn not_given(core: &Core, fixture: &Fixture, thread: &str, what: &str) {
+    let before = fixture.count("SELECT COUNT(*) FROM a2a_attempts");
+    let mut both = under();
+    both["threadId"] = json!(thread);
+    let answer = attempt(core, what, "wk-a", "x", full(json!([])), both);
+    assert_eq!(error_code(&answer), (409, "ceiling_not_enforced".to_owned()), "{what}: {answer:?}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_attempts"), before, "{what}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_ceilings"), 0, "{what}");
+}
+
+#[test]
+fn a_thread_that_is_not_new_is_given_no_ceiling() {
+    let (fixture, core) = begun("ceiling-first");
+    publisher(&core);
+    let own = || thread(&core, "wk-a");
+
+    // Work a full-access turn left running, where the session's last run no longer says so.
+    let left = own();
+    let answer = turn(&core, &left, "f1", "[task]", json!({ "providerId": CLAUDE, "permissionMode": "full_access" }));
+    assert_eq!(answer.0, 201, "{answer:?}");
+    finished(&fixture, &left, 1);
+    fixture.sql(|db| db.execute("UPDATE runs SET permission_mode = 'workspace_write' WHERE thread_id = ?1", [&left]));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM background_tasks WHERE status = 'running'"), 1);
+    not_given(&core, &fixture, &left, "background");
+
+    // Any earlier run, of any provider.
+    let talked = own();
+    assert_eq!(turn(&core, &talked, "a1", "hello", json!({})).0, 201);
+    finished(&fixture, &talked, 1);
+    not_given(&core, &fixture, &talked, "run");
+
+    let parent = own();
+    fixture.sql(|db| db.execute("UPDATE threads SET parent_thread_id = ?1 WHERE id = ?2", [&parent, &own()]));
+    not_given(&core, &fixture, &parent, "child");
+
+    // Nothing Core knows of it: what a surface ran there itself is not recorded.
+    not_given(&core, &fixture, &own(), "unknown");
+}
+
+/// An attempt with a ceiling, held between what its start read and its admission.
+fn started_held(label: &str) -> (Fixture, Core, PathBuf, String) {
+    let mut fixture = Fixture::new(label);
+    let pause = fixture.root.join("pause");
+    fs::create_dir_all(&pause).unwrap();
+    fixture.env.push(("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1".to_owned()));
+    fixture.env.push(("GRIMOIRE_CORE_TEST_PAUSE", pause.to_string_lossy().into_owned()));
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    world(&core);
+    done_created(&core, "free");
+    fs::write(pause.join("hold"), "").unwrap();
+    assert_eq!(attempt(&core, "run:s1:1:1", "free", "go", full(json!([])), under()).0, 200);
+    wait_for("the start to be held", || pause.join("reached").exists());
+    let thread: String = fixture.sql(|db| db.query_row(
+        "SELECT id FROM threads WHERE agent_id = 'free'", [], |r| r.get(0)));
+    (fixture, core, pause, thread)
+}
+
+fn service_row(fixture: &Fixture, thread: &str) {
+    fixture.sql(|db| db.execute(
+        "INSERT INTO managed_services (id, project, name, thread_id, executable, state, started_at)
+         VALUES ('s1', 'p1', 's', ?1, 'x', 'stopped', 0)",
+        [thread]));
+}
+
+#[test]
+fn what_a_thread_gains_before_admission_keeps_the_ceiling_from_it() {
+    // A service recorded while the start is under way: admission sees it, and there is no run.
+    let (fixture, core, pause, thread) = started_held("ceiling-race");
+    service_row(&fixture, &thread);
+    fs::remove_file(pause.join("hold")).unwrap();
+    let over = ended(&core, "run:s1:1:1");
+    assert_eq!(over["failureReason"], "ceiling_not_enforced", "{over}");
+    assert_eq!(all_runs(&fixture, &thread), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_ceilings"), 0);
+}
+
+#[test]
+fn a_ceiling_given_while_a_service_starts_stops_that_start() {
+    let mut fixture = Fixture::new("ceiling-service");
+    let pause = fixture.root.join("pause");
+    fs::create_dir_all(&pause).unwrap();
+    fixture.env.push(("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1".to_owned()));
+    fixture.env.push(("GRIMOIRE_CORE_TEST_PAUSE", pause.to_string_lossy().into_owned()));
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+    world(&core);
+    let thread = thread(&core, "dev-a");
+    let key = fixture.key_of(&thread);
+    fixture.sql(|db| db.execute(
+        "UPDATE grimoire_tool_threads SET context = json_set(context, '$.origin.projectId', 'p1') WHERE thread_id = ?1",
+        [&thread]));
+    fs::write(pause.join("hold-service"), "").unwrap();
+    let (address, body) = (core.address, json!({
+        "name": "s", "executable": "cmd", "args": ["/c", "echo"], "cwd": fixture.root,
+    }));
+    let asked = std::thread::spawn(move || http(address, "POST", "/tools/services/start", &key, Some(body)));
+    wait_for("the service start to be held", || pause.join("hold-service-reached").exists());
+    // As the admission of a first run would, the thread having nothing yet.
+    fixture.sql(|db| db.execute("INSERT INTO thread_ceilings VALUES (?1, '[]')", [&thread]));
+    fs::remove_file(pause.join("hold-service")).unwrap();
+    let (status, answer) = asked.join().unwrap();
+    assert_eq!((status, answer["status"].as_str()), (200, Some("refused")), "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM managed_services"), 0);
 }

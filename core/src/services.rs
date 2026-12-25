@@ -297,6 +297,14 @@ impl Services {
             return refuse("ports must be at most 8 numbers between 1 and 65535.");
         }
 
+        // A service is any command, run by Core with nobody asked: above a ceiling. Asked here so that
+        // nothing is stopped for a `replace`, and again in the transaction that records the service.
+        const CEILED: &str = "This thread runs under a permission ceiling, so it starts no service.";
+        let ceiled = |tx: &rusqlite::Transaction<'_>| crate::ceiling::of(tx, thread).map(|found| found.is_some());
+        if runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((ceiled(tx)?, Vec::new())))? {
+            return refuse(CEILED);
+        }
+
         let _changing = self.lock();
         self.refresh(runs, project)?;
         if let Some(old) = self.live(runs, project, &request.name)? {
@@ -316,11 +324,23 @@ impl Services {
         }
 
         let id = random_hex(8).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        runs.services_db().execute(
-            "INSERT INTO managed_services (id, project, name, thread_id, executable, state, started_at, notify)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7)",
-            params![id, project, request.name, thread, executable.to_string_lossy(), now(), notify.to_string()],
-        )?;
+        crate::work_places::test_pause_at("hold-service");
+        // With the check, so that a ceiling is given to the thread before this or not at all: a thread
+        // with a service is not new.
+        let refused = runs.with_transaction(|tx| {
+            if ceiled(tx)? {
+                return Ok((true, Vec::new()));
+            }
+            tx.execute(
+                "INSERT INTO managed_services (id, project, name, thread_id, executable, state, started_at, notify)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7)",
+                params![id, project, request.name, thread, executable.to_string_lossy(), now(), notify.to_string()],
+            )?;
+            Ok::<_, rusqlite::Error>((false, Vec::new()))
+        })?;
+        if refused {
+            return refuse(CEILED);
+        }
         let spawned = fs::create_dir_all(&self.dir).and_then(|()| {
             let exits = self.exits.clone();
             let key = id.clone();

@@ -75,17 +75,6 @@ async fn start(
     blocking(move || {
         let (thread, project, notify) = project_of(&state, &headers)?;
         let Some(project) = project else { return Ok(Json(no_project())) };
-        // A service is any command, run by Core with nobody asked: above the ceiling.
-        let ceiled = state
-            .runs
-            .with_transaction(|tx| Ok::<_, rusqlite::Error>((crate::ceiling::of(tx, &thread)?.is_some(), Vec::new())))
-            .map_err(internal)?;
-        if ceiled {
-            return Ok(Json(json!({
-                "status": "refused",
-                "message": "This thread runs under a permission ceiling, so it starts no service.",
-            })));
-        }
         state.services.start(&state.runs, &project, &thread, &notify, request).map(Json).map_err(internal)
     }).await
 }
