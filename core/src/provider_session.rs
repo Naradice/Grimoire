@@ -100,7 +100,7 @@ pub(crate) trait LiveSession: Send + Sync {
     /// Whether the process is still working on the run.
     fn is_working_on(&self, run_id: &str) -> bool;
     /// Whether the process says that it applies the settings of a work place.
-    fn declares_places(&self) -> bool {
+    fn declares_places(&self, _worktrees: bool) -> bool {
         false
     }
     /// Runs one person's turn; `None` when the run was cancelled before it could be
@@ -288,11 +288,13 @@ impl ProviderSession {
 
     /// Asks the worker whether it applies the settings of a work place. An older one ends on the
     /// question, so anything but the answer is a no.
-    fn ask_declaration(&self, frames: &Receiver<Value>) -> bool {
+    fn ask_declaration(&self, frames: &Receiver<Value>, worktrees: bool) -> bool {
         self.watch_answer();
         let answer = self.send(&json!({ "type": "declare" })).and_then(|()| Self::receive(frames));
         self.answered.fetch_add(1, Ordering::AcqRel);
-        answer.is_ok_and(|frame| frame["type"] == "declared" && frame["places"] == 1)
+        answer.is_ok_and(|frame| {
+            frame["type"] == "declared" && frame["places"] == 1 && (!worktrees || frame["worktrees"] == 1)
+        })
     }
 
     fn answer_tool(&self, frame: &Value, sink: &dyn ProviderSink) -> io::Result<()> {
@@ -355,8 +357,8 @@ impl LiveSession for ProviderSession {
         self.control.pid()
     }
 
-    fn declares_places(&self) -> bool {
-        self.ask_declaration(&lock(&self.frames))
+    fn declares_places(&self, worktrees: bool) -> bool {
+        self.ask_declaration(&lock(&self.frames), worktrees)
     }
 
     fn exited(&self) -> bool {
@@ -398,8 +400,8 @@ impl LiveSession for ProviderSession {
             }
             // A worker that does not know places would load the folder's settings: it is asked before
             // it is given the turn, whatever an earlier process of it said.
-            if request.project.as_ref().is_some_and(|project| project.place.is_some())
-                && !self.ask_declaration(&frames)
+            if let Some(place) = request.project.as_ref().and_then(|project| project.place.as_ref())
+                && !self.ask_declaration(&frames, place.worktree.is_some())
             {
                 return Err(io::Error::other(ProviderReason(format!(
                     "{}: {}",
@@ -628,7 +630,8 @@ pub(crate) fn maybe_run_synthetic_session_provider() -> Option<ExitCode> {
             return Some(ExitCode::FAILURE);
         };
         match frame["type"].as_str() {
-            Some("declare") if !older => send(json!({ "type": "declared", "places": 1 })),
+            Some("declare") if !older => send(json!({ "type": "declared", "places": 1,
+                "worktrees": u8::from(env::var_os("GRIMOIRE_TEST_WORKER_WITHOUT_WORKTREES").is_none()) })),
             Some("turn") => {
                 let prompt = frame["prompt"].as_str().unwrap_or_default();
                 let session = frame["resumeSessionId"]

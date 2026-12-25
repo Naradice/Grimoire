@@ -13,6 +13,7 @@ mod attempts;
 mod database_path;
 mod delivery;
 mod events;
+mod git;
 mod inbox_tools;
 mod knowledge;
 mod knowledge_http;
@@ -37,6 +38,7 @@ mod sessions;
 mod thread_execution;
 mod turn_images;
 mod work_places;
+mod worktrees;
 mod services;
 mod services_http;
 mod task_service;
@@ -84,6 +86,7 @@ struct AppState {
     services: services::Services,
     task_service: task_service::TaskService,
     places: work_places::Places,
+    repositories: worktrees::Repositories,
     shutdown: watch::Sender<bool>,
 }
 
@@ -221,8 +224,11 @@ async fn serve() -> Result<(), &'static str> {
         services,
         task_service,
         places,
+        repositories: Default::default(),
         shutdown: shutdown_signal,
     });
+    let unfinished = state.clone();
+    std::thread::spawn(move || worktrees::resume_removals(&unfinished));
     let app = Router::new()
         .route(
             "/health/live",

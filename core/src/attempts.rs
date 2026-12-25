@@ -16,6 +16,7 @@ use crate::project_launch::ProjectInput;
 use crate::provider::{PermissionMode, ProtocolFamily, ProviderAdapter};
 use crate::thread_execution::Execution;
 use crate::work_places::{self, Refusal};
+use crate::worktrees::{self, Owner};
 use crate::{AppState, a2a_service, a2a_spawn, agents, profiles, provider_http, sessions_http, unattended};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -100,6 +101,9 @@ struct Wanted {
     /// What the person approved of the work place. Left out for any other folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place_reference: Option<String>,
+    /// The run and Task a `name@id` folder is for. Left out for any other folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree: Option<Owner>,
     /// Shell commands that run without asking (`unattended`). Left out when empty, so that the request
     /// of an attempt made before reads as the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -137,13 +141,22 @@ pub(crate) fn execution(state: &AppState, task_id: &str) -> rusqlite::Result<Opt
 
 /// The reference of the work place the attempt was approved for.
 pub(crate) fn place_reference(state: &AppState, task_id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(wanted_of(state, task_id)?.and_then(|wanted| wanted.place_reference))
+}
+
+/// The run and Task of the worktree the attempt was approved for.
+pub(crate) fn worktree_owner(state: &AppState, task_id: &str) -> rusqlite::Result<Option<Owner>> {
+    Ok(wanted_of(state, task_id)?.and_then(|wanted| wanted.worktree))
+}
+
+fn wanted_of(state: &AppState, task_id: &str) -> rusqlite::Result<Option<Wanted>> {
     let text: Option<String> = state.runs.with_transaction(|tx| {
         let text = tx
             .query_row("SELECT execution_json FROM a2a_attempts WHERE task_id = ?1", [task_id], |r| r.get(0))
             .optional()?;
         Ok::<_, rusqlite::Error>((text, Vec::new()))
     })?;
-    Ok(text.and_then(|text| serde_json::from_str::<Wanted>(&text).ok()).and_then(|wanted| wanted.place_reference))
+    Ok(text.and_then(|text| serde_json::from_str::<Wanted>(&text).ok()))
 }
 
 /// Whether the agent's role has deny or ask rules, which are written against the vault.
@@ -426,7 +439,10 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
         return Err(work_places::CHANGED.into());
     }
     if let Some(folder) = wanted.working_folder.as_deref().filter(|folder| work_places::is_place_folder(folder)) {
-        return admit_place(state, body, folder, mode, adapter.as_ref(), rules.is_some(), worker_declared);
+        return admit_place(state, tx, body, folder, mode, adapter.as_ref(), rules.is_some(), worker_declared);
+    }
+    if wanted.worktree.is_some() {
+        return Err(invalid("A run and Task go with a folder in a worktree only."));
     }
     if wanted.place_reference.is_some() {
         return Err(invalid("A place reference goes with a folder in a place only."));
@@ -476,12 +492,22 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
 /// The part of `admit` for a folder in a work place. The reference is compared here, in the
 /// transaction that admits the attempt.
 fn admit_place(
-    state: &AppState, body: &Create, folder: &str, mode: PermissionMode,
+    state: &AppState, tx: &Transaction<'_>, body: &Create, folder: &str, mode: PermissionMode,
     adapter: &dyn ProviderAdapter, has_rules: bool, worker_declared: bool,
 ) -> Result<Admitted, Refused> {
-    let found = state.places.find(folder, Some(adapter), has_rules)?;
+    let mut found = state.places.find(folder, Some(adapter), has_rules)?;
     if body.execution.place_reference.as_deref() != Some(found.place.reference.as_str()) {
         return Err(work_places::CHANGED.into());
+    }
+    match &found.worktree {
+        Some(id) => {
+            let owner = body.execution.worktree.as_ref();
+            found.root = worktrees::admitted(tx, id, &found.place.name, &found.place.reference, owner)??;
+        }
+        None if body.execution.worktree.is_some() => {
+            return Err(invalid("A run and Task go with a folder in a worktree only."));
+        }
+        None => {}
     }
     if !worker_declared {
         return Err(work_places::OLD_WORKER.into());
@@ -495,7 +521,7 @@ fn admit_place(
                 "The working folder does not exist, and a read-only attempt creates nothing.",
             ));
         }
-        make = Some((missing, found.place.path.clone()));
+        make = Some((missing, found.root.clone()));
     }
     let project = ProjectInput {
         working_folder: folder.to_owned(),
@@ -522,7 +548,11 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
             .providers
             .get_adapter(&body.execution.provider_id)
             .filter(|adapter| adapter.runs_in_places())
-            .is_some_and(|adapter| work_places::worker_declares(adapter.as_ref()));
+            .is_some_and(|adapter| {
+                let folder = body.execution.working_folder.as_deref().unwrap_or_default();
+                let worktree = work_places::name_of(folder).is_some_and(|name| name.contains('@'));
+                work_places::worker_declares(adapter.as_ref(), worktree)
+            });
     state.runs.with_transaction(|tx| {
         let known: Option<(Option<String>, Option<i64>)> = tx
             .query_row("SELECT request_json, cancelled_ms FROM a2a_attempts WHERE key = ?1", [&body.key], |r| {

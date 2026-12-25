@@ -224,6 +224,7 @@ pub(crate) fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/a2a/threads/{id}/wakes/{key}/invalidate", post(invalidate_wake))
         .route("/a2a/threads/{id}/notify-targets", get(notify_targets))
         .merge(crate::attempts::routes())
+        .merge(crate::worktrees::routes())
         .route_layer(middleware::from_fn_with_state(state, authenticate))
 }
 
@@ -1049,13 +1050,15 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
     }
     // The reference the person approved, for a folder in a place.
     let mut approved = None;
+    let mut owner = None;
     let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
         Some(input) if work_places::is_place_folder(&input.working_folder) => {
             if let Some(bound) = &bound {
                 approved = crate::attempts::place_reference(state, &bound.task_id)?;
+                owner = crate::attempts::worktree_owner(state, &bound.task_id)?;
             }
             let agent = agent_id.as_deref().unwrap_or_default();
-            match work_places::start(state, &provider_id, &input.working_folder, agent)? {
+            match work_places::start(state, &provider_id, &input.working_folder, agent, owner.as_ref())? {
                 Ok(launch) => Some(launch),
                 // The folder may come back, as one in the vault may; anything else does not.
                 Err(refused) if refused == work_places::UNAVAILABLE => {
@@ -1133,7 +1136,8 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         }
         // Asked in the transaction that creates the run.
         let refused = state.places.refused_at_admission(
-            tx, thread, bound.as_ref(), project.as_ref(), approved.as_deref(), agent_id.as_deref().unwrap_or_default(),
+            tx, thread, bound.as_ref(), project.as_ref(), approved.as_deref(), owner.as_ref(),
+            agent_id.as_deref().unwrap_or_default(),
         )?;
         if refused.is_some() {
             return Ok(refused);
@@ -1191,7 +1195,7 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
             put_off(&state.runs, wake, None, BUSY_RETRY_MS)
         }
         Err(ProfileError::Conflict("dispatch_not_admitted", reason))
-            if reason == work_places::CHANGED.code || reason == work_places::HAS_RULES.code =>
+            if work_places::ends_a_start(&reason) =>
         {
             end(&state.runs, wake, "failed", &reason)
         }

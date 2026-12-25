@@ -45,6 +45,18 @@ pub(crate) struct PlaceRun {
     pub name: String,
     pub reference: String,
     pub project_settings: bool,
+    /// The worktree of the place the run is in, which is then its root.
+    pub worktree: Option<String>,
+}
+
+impl PlaceRun {
+    /// The place as a folder of it is written before the `:`.
+    pub(crate) fn written(&self) -> String {
+        match &self.worktree {
+            Some(id) => format!("{}@{id}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 impl ProjectLaunch {

@@ -602,7 +602,7 @@ async function onFrame(frame) {
   // Core asks before it gives a turn in a work place; a worker that does not know the question ends
   // on it, so it is never given one.
   if (frame.type === 'declare') {
-    send({ type: 'declared', places: 1 });
+    send({ type: 'declared', places: 1, worktrees: 1 });
   } else if (frame.type === 'turn') {
     if (person || typeof frame.prompt !== 'string' || !Object.hasOwn(SDK_MODES, frame.permissionMode)) fail();
     person = { turnId: frame.turnId, prompt: turnContent(frame), uuid: randomUUID(), pushed: false, cancelled: false };

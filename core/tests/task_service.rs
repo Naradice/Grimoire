@@ -1287,7 +1287,7 @@ fn an_attempt_in_a_place_is_refused_and_creates_nothing_unless_everything_holds(
         ("repo:", "working_folder_unavailable"),
         ("repo:out", "working_folder_unavailable"),
         ("repo:out/new", "working_folder_unavailable"),
-        ("repo@w1:.", "place_not_supported"),
+        ("repo@w1:.", "working_folder_unavailable"),
     ];
     for (folder, code) in cases {
         assert_eq!(placed.refused(placed_in(folder, &reference), json!({})), code, "{folder}");
@@ -1667,3 +1667,6 @@ fn a_wake_for_no_attempt_runs_on_a_bound_thread_as_the_attempt_did() {
     let said = placed.said(&thread);
     assert!(said.contains(r#"place={"projectSettings":false}"#) && said.trim_end().ends_with(r"\repo"), "{said}");
 }
+
+#[path = "task_service/worktrees.rs"]
+mod worktrees;

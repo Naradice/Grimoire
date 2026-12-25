@@ -10,6 +10,7 @@ use crate::database_path;
 use crate::knowledge::sha256_hex;
 use crate::project_launch::{self, PlaceRun, ProjectInput, ProjectLaunch};
 use crate::provider::ProviderAdapter;
+use crate::worktrees::{self, Owner};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,14 +46,20 @@ fn honoured(debug_build: bool, asked: bool, operational: bool) -> bool {
 /// For the tests of what changes while a start is under way: holds it between what it read and its
 /// admission, while the folder named holds a file `hold`.
 pub(crate) fn test_pause() {
+    test_pause_at("hold");
+}
+
+/// Holds at the point named `hold`, saying so in the file `<hold>-reached` (`reached` for `hold`).
+pub(crate) fn test_pause_at(hold: &str) {
     if !test_switch() {
         return;
     }
     let Some(folder) = env::var_os("GRIMOIRE_CORE_TEST_PAUSE").map(PathBuf::from) else { return };
-    if folder.join("hold").exists() {
-        let _ = fs::write(folder.join("reached"), "");
+    let reached = if hold == "hold" { "reached".to_owned() } else { format!("{hold}-reached") };
+    if folder.join(hold).exists() {
+        let _ = fs::write(folder.join(reached), "");
         let deadline = Instant::now() + Duration::from_secs(30);
-        while folder.join("hold").exists() && Instant::now() < deadline {
+        while folder.join(hold).exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -65,13 +72,12 @@ pub(crate) struct Refusal {
     pub(crate) message: &'static str,
 }
 
-const fn refusal(code: &'static str, message: &'static str) -> Refusal {
+pub(crate) const fn refusal(code: &'static str, message: &'static str) -> Refusal {
     Refusal { code, message }
 }
 
-const NOT_ENABLED: Refusal = refusal("places_not_enabled", "This Core does not yet run anything in a work place.");
+pub(crate) const NOT_ENABLED: Refusal = refusal("places_not_enabled", "This Core does not yet run anything in a work place.");
 const NOT_CLAUDE: Refusal = refusal("place_not_supported", "Only Claude can run in a work place.");
-const NO_WORKTREES: Refusal = refusal("place_not_supported", "This Core does not work in worktrees of a place.");
 pub(crate) const OLD_WORKER: Refusal =
     refusal("place_not_supported", "The Claude worker does not say that it applies the settings of a work place.");
 pub(crate) const HAS_RULES: Refusal = refusal(
@@ -82,6 +88,11 @@ pub(crate) const CHANGED: Refusal = refusal("place_changed", "The place changed;
 /// The thread was bound to a place, or to another, while its start was under way: read again.
 pub(crate) const BINDING_CHANGED: &str = "place_binding_changed";
 pub(crate) const UNAVAILABLE: Refusal = refusal("working_folder_unavailable", "The working folder is not available.");
+
+/// A refusal at admission that trying again would not change.
+pub(crate) fn ends_a_start(code: &str) -> bool {
+    [CHANGED.code, HAS_RULES.code, worktrees::OTHER_TASK.code, worktrees::REMOVING.code].contains(&code)
+}
 
 /// Whether a folder is written in the form of a place. `:` is a valid file name character elsewhere,
 /// so the form exists on Windows only.
@@ -102,6 +113,9 @@ pub(crate) struct Place {
     pub(crate) path: PathBuf,
     pub(crate) project_settings: bool,
     pub(crate) reference: String,
+    /// Canonical as far as it exists. Where Core makes the worktrees of the place.
+    #[serde(skip)]
+    pub(crate) worktrees: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -207,9 +221,10 @@ impl Places {
         &self, folder: &str, adapter: Option<&dyn ProviderAdapter>, has_rules: bool,
     ) -> Result<Found, Refusal> {
         let (name, rest) = folder.split_once(':').ok_or(UNAVAILABLE)?;
-        if name.contains('@') {
-            return Err(NO_WORKTREES);
-        }
+        let (name, worktree) = match name.split_once('@') {
+            Some((name, id)) => (name, Some(id.to_owned())),
+            None => (name, None),
+        };
         if !runs_enabled() {
             return Err(NOT_ENABLED);
         }
@@ -220,7 +235,8 @@ impl Places {
             return Err(HAS_RULES);
         }
         let place = self.read().places.into_iter().find(|place| place.name == name).ok_or(UNAVAILABLE)?;
-        Ok(Found { place, rest: rest.to_owned() })
+        let root = place.path.clone();
+        Ok(Found { place, rest: rest.to_owned(), worktree, root })
     }
 
     /// Why a start may not be admitted, asked in the transaction that creates its run: `read` is the
@@ -228,7 +244,7 @@ impl Places {
     /// person approved. What changed since is not run on.
     pub(crate) fn refused_at_admission(
         &self, tx: &Transaction<'_>, thread: &str, read: Option<&Binding>, launch: Option<&ProjectLaunch>,
-        approved: Option<&str>, agent_id: &str,
+        approved: Option<&str>, owner: Option<&Owner>, agent_id: &str,
     ) -> rusqlite::Result<Option<&'static str>> {
         if binding(tx, thread)?.as_ref() != read {
             return Ok(Some(BINDING_CHANGED));
@@ -239,6 +255,12 @@ impl Places {
         if !unchanged {
             return Ok(Some(CHANGED.code));
         }
+        // A removal marked it since it was looked at, or it was never this Task's.
+        if let Some(id) = &run.worktree
+            && let Err(refused) = worktrees::admitted(tx, id, &run.name, &run.reference, owner)?
+        {
+            return Ok(Some(refused.code));
+        }
         // Rules can be published while the worker is asked what it applies.
         Ok(crate::attempts::has_folder_rules(tx, agent_id)?.then_some(HAS_RULES.code))
     }
@@ -248,24 +270,28 @@ pub(crate) struct Found {
     pub(crate) place: Place,
     /// Below the place: `.` or a relative path with forward slashes.
     pub(crate) rest: String,
+    /// The worktree named, which the caller asks `worktrees::admitted` about and roots this in.
+    pub(crate) worktree: Option<String>,
+    /// The place, or the worktree of it.
+    pub(crate) root: PathBuf,
 }
 
 impl Found {
     /// What to make below the place, where the folder is missing and may be made.
     pub(crate) fn missing(&self) -> Option<ProjectInput> {
         let input = plain_input(&self.rest);
-        project_launch::can_create_working_folder(&input, &self.place.path).then_some(input)
+        project_launch::can_create_working_folder(&input, &self.root).then_some(input)
     }
 
     /// The launch of a run in the folder, which exists.
     pub(crate) fn launch(&self) -> Option<ProjectLaunch> {
         let working_dir = if self.rest == "." {
-            self.place.path.clone()
+            self.root.clone()
         } else {
-            project_launch::resolve(&plain_input(&self.rest), &self.place.path)?.working_dir
+            project_launch::resolve(&plain_input(&self.rest), &self.root)?.working_dir
         };
         Some(ProjectLaunch {
-            root: self.place.path.clone(),
+            root: self.root.clone(),
             working_dir,
             additional_dirs: Vec::new(),
             deny: Vec::new(),
@@ -275,6 +301,7 @@ impl Found {
                 name: self.place.name.clone(),
                 reference: self.place.reference.clone(),
                 project_settings: self.place.project_settings,
+                worktree: self.worktree.clone(),
             }),
         })
     }
@@ -292,9 +319,9 @@ fn plain_input(folder: &str) -> ProjectInput {
 
 /// Whether a worker process of the provider says that it applies the settings of a place. Asked of a
 /// process of its own, before anything is created; the session that runs the turn is asked again.
-pub(crate) fn worker_declares(adapter: &dyn ProviderAdapter) -> bool {
+pub(crate) fn worker_declares(adapter: &dyn ProviderAdapter, worktrees: bool) -> bool {
     let Some(Ok(session)) = adapter.open_session(None) else { return false };
-    let declares = session.declares_places();
+    let declares = session.declares_places(worktrees);
     session.close();
     declares
 }
@@ -302,18 +329,28 @@ pub(crate) fn worker_declares(adapter: &dyn ProviderAdapter) -> bool {
 /// The folder a wake of a thread in a place works in, or why it does not start. The caller asks again
 /// in the transaction that creates the run (`Places::refused_at_admission`).
 pub(crate) fn start(
-    state: &AppState, provider_id: &str, folder: &str, agent_id: &str,
+    state: &AppState, provider_id: &str, folder: &str, agent_id: &str, owner: Option<&Owner>,
 ) -> rusqlite::Result<Result<ProjectLaunch, Refusal>> {
     let has_rules = state.runs.with_transaction(|tx| {
         Ok::<_, rusqlite::Error>((crate::attempts::has_folder_rules(tx, agent_id)?, Vec::new()))
     })?;
     let adapter = state.providers.get_adapter(provider_id);
-    let found = match state.places.find(folder, adapter.as_deref(), has_rules) {
+    let mut found = match state.places.find(folder, adapter.as_deref(), has_rules) {
         Ok(found) => found,
         Err(refused) => return Ok(Err(refused)),
     };
+    if let Some(id) = &found.worktree {
+        let root = state.runs.with_transaction(|tx| {
+            let root = worktrees::admitted(tx, id, &found.place.name, &found.place.reference, owner)?;
+            Ok::<_, rusqlite::Error>((root, Vec::new()))
+        })?;
+        match root {
+            Ok(root) => found.root = root,
+            Err(refused) => return Ok(Err(refused)),
+        }
+    }
     let Some(launch) = found.launch() else { return Ok(Err(UNAVAILABLE)) };
-    if !adapter.as_deref().is_some_and(worker_declares) {
+    if !adapter.as_deref().is_some_and(|adapter| worker_declares(adapter, found.worktree.is_some())) {
         return Ok(Err(OLD_WORKER));
     }
     Ok(Ok(launch))
@@ -418,6 +455,7 @@ fn read(file: &Path, guards: &Guards) -> Listing {
                 path: path.path.clone(),
                 project_settings: entry.project_settings,
                 reference: reference(&entry.name, &path.path, entry.project_settings, &worktrees.path),
+                worktrees: worktrees.path.clone(),
             }),
         }
     }
@@ -519,6 +557,11 @@ fn existing_folder(text: &str) -> Folder {
         Ok(path) => Folder { path, problem: None },
         Err(problem) => Folder { path: canonical_of(&path), problem: Some(problem) },
     }
+}
+
+/// An existing directory that is where it says it is: no part of the path is a link or junction.
+pub(crate) fn is_unlinked_folder(path: &Path) -> bool {
+    canonical_directory(path).is_ok()
 }
 
 /// A folder that need not exist yet, checked from its nearest existing parent.
@@ -771,7 +814,7 @@ mod tests {
         let outside = sandbox.dir("targets/out");
         junction(&repo.join("out"), &outside);
         let place = sandbox.read(json!([entry("a", &repo)])).places.remove(0);
-        let at = |rest: &str| Found { place: place.clone(), rest: rest.to_owned() };
+        let at = |rest: &str| Found { place: place.clone(), rest: rest.to_owned(), worktree: None, root: place.path.clone() };
         assert_eq!(at(".").launch().unwrap().working_dir, repo);
         assert_eq!(at("packages/web").launch().unwrap().working_dir, repo.join("packages").join("web"));
         for rest in ["..", "packages/../..", "/packages", "C:/Windows", "", "packages\\web", "out", "out/deeper"] {

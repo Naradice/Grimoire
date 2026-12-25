@@ -780,6 +780,13 @@ mod platform {
         Ok(ServiceProcess { pid, created })
     }
 
+    /// When the process with this id was started, which with the id names it.
+    pub(crate) fn created_time(pid: u32) -> Option<u64> {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION;
+        let process = OwnedHandle::new(unsafe { OpenProcess(access, 0, pid) }).ok()?;
+        created_at(process.raw())
+    }
+
     /// Whether the process Core started at `created` is still the one with this id.
     pub(crate) fn service_alive(pid: u32, created: u64) -> bool {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
@@ -1174,6 +1181,10 @@ mod platform {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Services are only supported on Windows"))
     }
 
+    pub(crate) fn created_time(_pid: u32) -> Option<u64> {
+        None
+    }
+
     pub(crate) fn service_alive(_pid: u32, _created: u64) -> bool {
         false
     }
@@ -1207,7 +1218,7 @@ mod platform {
 }
 
 pub(crate) use platform::{
-    OwnedProcessControl, service_alive, spawn_owned_stdio_process, spawn_service,
+    OwnedProcessControl, created_time, service_alive, spawn_owned_stdio_process, spawn_service,
     stop_service,
 };
 use platform::{OwnedWorker, current_process_handle_count};

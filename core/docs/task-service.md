@@ -211,15 +211,69 @@ route writes it.
 An attempt names one as `"workingFolder": "repo:."` or `"repo:packages/web"`, with `"placeReference"` set to the
 `reference` the person approved. Core keeps both with the thread and compares the reference again at every later start
 of it. Refusals (`409`): `places_not_enabled`, `place_not_supported` (not Claude, a worker that does not declare
-places, or a `name@id` worktree), `folder_rules_not_applicable` (the role has deny or ask rules), `place_changed`,
+places or, for a worktree, worktrees), `folder_rules_not_applicable` (the role has deny or ask rules), `place_changed`,
 `working_folder_unavailable`. A wake that is refused ends `failed` with the same code; while the folder is
 unavailable it stays `registered`. A client's turn on such a thread is `403 place_not_supported`.
+
+##### Worktrees (19.11)
+
+A Task in a place that is a Git repository works in a worktree of its own, which Core makes and removes. The same gate
+applies: **this Core makes no worktree yet** (`409 places_not_enabled`). `run` and `task` are the service's ids: at most
+64 of `A-Za-z0-9_-`.
+
+`POST /a2a/worktrees` ensures the Task's worktree, the same one each time it is asked:
+
+```json
+{ "place": "repo", "placeReference": "...", "run": "r1", "task": "t2",
+  "predecessors": [ { "run": "r1", "task": "t1", "mergeCommit": "<full id, optional>", "merged": false } ] }
+```
+
+The answer is `{ "id", "folder": "repo@<id>:.", "place", "run", "task", "path", "branch": "task/r1/t2", "baseCommit",
+"state": "ready", "reason", "ignored", "filtersDisabled" }`.
+
+- The place is the top folder of a repository. The base is the first of these that contains, for **every**
+  predecessor, the final commit of its worktree's branch or its `mergeCommit`: the default branch (`origin/HEAD`'s
+  name, else `main` or `master`; its local branch and the fetched one, the newer first), then each predecessor's branch.
+  `merged: true` (the plan waits for the merge) also needs the default branch to contain it. Nothing is merged or
+  fetched. A predecessor with no worktree of Core's is named with its `mergeCommit`.
+- A later call checks the predecessors against the Task's branch, and makes a removed worktree again from it.
+- `409`: `place_changed`, `working_folder_unavailable`, `not_a_repository`, `branch_exists`, `branch_missing`,
+  `no_default_branch`, `predecessor_unknown`, `predecessor_not_ended`, `predecessor_uncommitted`,
+  `base_missing_predecessor`, `worktree_removing`, `worktree_not_as_recorded`, `git_failed`.
+
+An attempt works in it with `"workingFolder": "repo@<id>:rest"`, `"placeReference"` and
+`"worktree": { "run": "r1", "task": "t2" }`. It is admitted only for that run and Task
+(`worktree_not_for_this_task`), and not while it is being removed (`worktree_removing`). The thread is held to that
+worktree as it is to a place.
+
+`GET /a2a/worktrees/{id}` reads the record. `POST /a2a/worktrees/{id}/remove` `{ "run", "task" }`, after the run or the
+Task has ended, answers the record with `outcome`:
+
+- `removed`: the folder is gone; the branch and its commits stay.
+- `kept`, with `reason`, usable as before: `attempt_not_ended`, `process_not_gone`, `place_changed`,
+  `uncommitted_changes`, `untracked_files`, `hidden_changes` (assume-unchanged or skip-worktree), `submodule`,
+  `git_locked`, `branch_changed`, `detached_head`, `unreadable`, `not_the_recorded_worktree`, `working_folder_unavailable`,
+  `incomplete` (an ensure was cut off; ensure it first).
+- `pending`, with `reason`: Core began to delete and did not finish, or found a change afterwards. Every start in it
+  stays refused. Ask again; a restarted Core also tries again by itself.
+
+**Ignored files are deleted with the worktree.** `ignored` is `{ "count", "entries" }` (at most 200 entries). Links and
+junctions are removed, never followed.
+
+**What Core's Git runs of a repository:** no hooks, no `core.fsmonitor`, no filter driver (the person's own, such as
+LFS, too: such files are checked out as they are stored, and `filtersDisabled` names the drivers), no protocol (a
+partial clone fetches nothing), no submodule recursion, no replace refs or grafts. A configuration written between
+Core's look for filters and its command is not seen.
 
 **Unresolved, and to be settled before the gate opens:**
 
 - That the real Claude SDK honours strict MCP configuration and `settingSources` as 19.5 expects. Tested against a
   stand-in only; it needs a paid run.
 - What happens against an older Core (T8): a request that names a place creating nothing there has not been run.
+- That the Claude SDK, run in a worktree, reads no settings from the main checkout when `projectSettings` is false, and
+  what it reads from there when true. Needs a paid run.
+- A worker's descendant that left its job object and outlived a Core crash is not among the processes a removal waits
+  for. One that holds a file makes the removal `pending`.
 - The Task service writing `dataDir` (its data directory) into `task-service.json`. Core refuses a place that overlaps
   it only when it is named there; a service that keeps its data inside a repository is otherwise not protected.
 
