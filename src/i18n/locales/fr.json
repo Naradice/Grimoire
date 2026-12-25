@@ -263,7 +263,8 @@
         "waitingInboxDown": "En attente de votre réponse, mais le serveur de la boîte de réception est injoignable.",
         "cancelTask": "Annuler la tâche",
         "stopFailed": "Impossible d’arrêter la tâche. Réessayez à la fin de la réponse en cours.",
-        "settingsChanged": "Une tâche en arrière-plan utilise les anciens réglages de modèle, d’autorisation ou MCP. Arrêtez-la ou rétablissez-les, puis renvoyez."
+        "settingsChanged": "Une tâche en arrière-plan utilise les anciens réglages de modèle, d’autorisation ou MCP. Arrêtez-la ou rétablissez-les, puis renvoyez.",
+        "workingFolderInvalid": "Grimoire Core n’a pas pu utiliser le dossier de travail du projet ou un de ses dossiers de référence. Vérifiez qu’ils existent et pointent vers le coffre ou vers un dossier de projet externe autorisé."
       },
       "agents": {
         "toolCount": "{count} appels d’outils",

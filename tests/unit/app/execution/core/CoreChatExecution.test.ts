@@ -8,6 +8,7 @@ import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStora
 
 import { CoreChatExecution, type CoreWokenAnswer, type CoreWorkingRun } from '@/app/execution/core/CoreChatExecution';
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
+import { executionSessionId, runId } from '@/core/execution/ExecutionIds';
 import type { CoreBackendClient } from '@/core/next/CoreExecutionBackend';
 import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground } from '@/core/next/CoreHttpClient';
 import type { ExecutionInteractionCallbacks } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
@@ -822,17 +823,20 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   }, 15_000);
 
-  it('says why when running tasks keep a turn from being sent', async () => {
+  it.each([
+    [409, 'session_settings_changed', 'background task'],
+    [403, 'working_folder_invalid', 'project working folder'],
+  ])('explains a Core start refusal (%s, %s)', async (status, code, expected) => {
     const core = fakeCore();
     core.client.startRun = async () => {
-      throw new CoreHttpError('changed', 409, { code: 'session_settings_changed' });
+      throw new CoreHttpError('Core refused the turn', status, { code });
     };
     const { host, runtime } = await createRuntime(core.client);
 
     const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
 
     expect(chunks).toContainEqual(expect.objectContaining({
-      type: 'error', content: expect.stringContaining('background task'),
+      type: 'error', content: expect.stringContaining(expected),
     }));
     await runtime.cleanup();
     await host.dispose();
@@ -957,6 +961,31 @@ describe('Grimoire tools for a Core run', () => {
   const origin = { conversationId: 'conv-1', providerId: 'claude', threadTitle: 'A thread' };
   const open = (id: string, conversationId: string) => ({
     item: { id, status: 'open', question: `q-${id}`, origin: { conversationId } },
+  });
+
+  it('registers a new conversation before its tab has synced the record', async () => {
+    const core = quickCore();
+    const wrote = jest.fn(async () => {});
+    core.client.getA2aSettings = async () => ({ enabled: false, allowFullAccess: false, shadow: false });
+    core.client.reportPersonWrote = wrote;
+    const { host, chat, runtime } = await createRuntime(core.client);
+    const owner = { kind: 'conversation', ownerId: 'conv-new' } as const;
+    const requestRef = runtime.turnEncoder.encodeRequestRef(runtime.prepareTurn({ text: 'start here' }));
+    const session = await chat.createBackendRegistration().backend.createSession({
+      executionSessionId: executionSessionId(`es-${'1'.repeat(32)}`), owner, backendGeneration: 1,
+    });
+    const run = session.createRun({ runId: runId(`run-${'1'.repeat(32)}`), owner, resultExpectation: 'none', requestRef });
+    try {
+      for await (const event of run.events) {
+        if (event.event.kind === 'terminal') break;
+      }
+      expect(wrote).toHaveBeenCalledWith('chat-conversation-conv-new');
+      expect(core.started[0][0]).toBe('chat-conversation-conv-new');
+    } finally {
+      await session.dispose();
+      await runtime.cleanup();
+      await host.dispose();
+    }
   });
 
   async function send(backend: 'local' | 'wordstation', servesTools: boolean) {

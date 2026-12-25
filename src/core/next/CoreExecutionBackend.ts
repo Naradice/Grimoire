@@ -3,6 +3,7 @@ import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBacke
 import type {
   CancellationReason,
   ExecutionBackend,
+  ExecutionOwner,
   ExecutionRequest,
   ExecutionRun,
   ExecutionSession,
@@ -32,6 +33,8 @@ import {
 export interface CoreTurn {
   readonly prompt: string;
   readonly permissionMode: CorePermissionMode;
+  /** Reports an admission failure to the surface that prepared this turn. */
+  readonly onRefused?: (code: string | undefined) => void;
   readonly mcpServers?: CoreMcpServer[];
   readonly model?: string;
   readonly reasoning?: string;
@@ -78,13 +81,11 @@ export interface CoreExecutionBackendOptions {
   readonly coreProviderId: string;
   /** Read per use, so a restarted Core with a new token is picked up. */
   client(): Promise<CoreBackendClient>;
-  resolveTurn(requestRef: string): Promise<CoreTurn> | CoreTurn;
+  resolveTurn(requestRef: string, owner: ExecutionOwner): Promise<CoreTurn> | CoreTurn;
   sessionInstanceIdFactory(): SessionInstanceId;
   interactionIdFactory(): InteractionId;
   delay(milliseconds: number): Promise<void>;
   readonly pollMs?: number;
-  /** Told why Core refused to start a run. */
-  refused?(code: string | undefined): void;
   /** Told what Core recorded about a run that failed, before its terminal. */
   failed?(threadId: string, message: string): void;
 }
@@ -324,9 +325,11 @@ class CoreRun implements ExecutionRun {
   async drive(): Promise<void> {
     let client: CoreBackendClient;
     let coreRunId: string;
+    let onRefused: CoreTurn['onRefused'];
     try {
       client = await this.options.client();
-      const turn = await this.options.resolveTurn(this.request.requestRef);
+      const turn = await this.options.resolveTurn(this.request.requestRef, this.session.config.owner);
+      onRefused = turn.onRefused;
       this.compacting = turn.compact === true;
       if (turn.observeRunId) {
         await this.follow(client, turn.observeRunId);
@@ -371,8 +374,8 @@ class CoreRun implements ExecutionRun {
       }
     } catch (error) {
       // A refusal means nothing ran. A lost connection may have started the run.
-      if (error instanceof CoreHttpError) this.options.refused?.(error.code);
       if (error instanceof CoreHttpError && error.status >= 400 && error.status < 500) {
+        onRefused?.(error.code);
         this.finish('invalidated', 'pre-dispatch-rejected', true);
       } else if (error instanceof CoreHttpError) {
         this.finish('indeterminate', 'dispatch-unknown');

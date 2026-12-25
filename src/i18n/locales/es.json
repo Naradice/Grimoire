@@ -263,7 +263,8 @@
         "waitingInboxDown": "Esperando tu respuesta, pero no se puede contactar con el servidor de la bandeja.",
         "cancelTask": "Cancelar tarea",
         "stopFailed": "No se pudo detener la tarea. Inténtalo de nuevo cuando termine la respuesta actual.",
-        "settingsChanged": "Hay una tarea en segundo plano con los ajustes anteriores de modelo, permisos o MCP. Detenla o restáuralos y vuelve a enviar."
+        "settingsChanged": "Hay una tarea en segundo plano con los ajustes anteriores de modelo, permisos o MCP. Detenla o restáuralos y vuelve a enviar.",
+        "workingFolderInvalid": "Grimoire Core no pudo usar la carpeta de trabajo del proyecto o una de sus carpetas de referencia. Comprueba que existan y apunten al interior de la bóveda o de una carpeta de proyecto externa autorizada."
       },
       "agents": {
         "toolCount": "{count} usos de herramientas",

@@ -263,7 +263,8 @@
         "waitingInboxDown": "Waiting for your answer, but the inbox server cannot be reached.",
         "cancelTask": "Cancel task",
         "stopFailed": "Couldn’t stop the task. Try again when the current answer ends.",
-        "settingsChanged": "A background task is running with the earlier model, permission or MCP settings. Stop it or restore them, then send again."
+        "settingsChanged": "A background task is running with the earlier model, permission or MCP settings. Stop it or restore them, then send again.",
+        "workingFolderInvalid": "Grimoire Core could not use the project working folder or one of its reference folders. Check that the folders exist and resolve inside the vault or an approved external project folder."
       },
       "agents": {
         "toolCount": "{count} tool calls",

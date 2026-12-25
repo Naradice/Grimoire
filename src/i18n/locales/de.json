@@ -263,7 +263,8 @@
         "waitingInboxDown": "Wartet auf Ihre Antwort, aber der Posteingangsserver ist nicht erreichbar.",
         "cancelTask": "Aufgabe abbrechen",
         "stopFailed": "Die Aufgabe konnte nicht gestoppt werden. Versuche es nach der aktuellen Antwort erneut.",
-        "settingsChanged": "Eine Hintergrundaufgabe läuft mit den früheren Modell-, Berechtigungs- oder MCP-Einstellungen. Stoppe sie oder stelle die Einstellungen wieder her und sende erneut."
+        "settingsChanged": "Eine Hintergrundaufgabe läuft mit den früheren Modell-, Berechtigungs- oder MCP-Einstellungen. Stoppe sie oder stelle die Einstellungen wieder her und sende erneut.",
+        "workingFolderInvalid": "Grimoire Core konnte den Arbeitsordner des Projekts oder einen seiner Referenzordner nicht verwenden. Prüfe, ob die Ordner vorhanden sind und sich im Tresor oder in einem freigegebenen externen Projektordner befinden."
       },
       "agents": {
         "toolCount": "{count} Werkzeugaufrufe",

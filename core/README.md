@@ -29,6 +29,15 @@ are accepted. Claude runs receive the clone's root `CLAUDE.md` and the files it
 imports, but not its Claude settings, so those cannot approve tools ahead of Core.
 Chat still attaches to the vault's notes; name repository files by their path.
 
+For an operational vault started with `scripts/core-ops.cjs`, `ops.json` can map a
+vault-relative link to its real local folder under `externalProjectFolders`.
+Use forward slashes for the vault-relative key and a normalized absolute path
+for the target. Core accepts runs under that link only while it still resolves
+to the configured target. Descendants must resolve inside that target. Restart
+Core after changing the configuration. This setting applies to existing working
+folders and reference folders. Core creates missing working folders inside the
+vault only.
+
 Chat sends the picked model to all three; title generation and inline edit stay local.
 
 Not yet covered: image attachments,
