@@ -74,6 +74,8 @@ impl Fixture {
             .env_remove("GRIMOIRE_CORE_WORDSTATION_URL")
             .env_remove("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE")
             .env_remove("GRIMOIRE_CORE_TEST_PLACE_RUNS")
+            .env_remove("GRIMOIRE_CORE_TEST_AS_RELEASE")
+            .env_remove("GRIMOIRE_CORE_TEST_PAUSE")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         if let Some(inbox) = inbox {
@@ -1448,4 +1450,220 @@ fn a_place_is_neither_published_for_a_role_nor_given_to_a_spawned_thread() {
     };
     assert!(spawned("repo:.", "op-place").contains("cannot run a thread with these settings"));
     assert!(!spawned("published", "op-vault").contains("cannot run a thread with these settings"));
+}
+
+#[test]
+fn a_release_build_runs_nothing_in_a_place_whatever_the_environment_says() {
+    let placed = Placed::new("place-release", &[("GRIMOIRE_CORE_TEST_AS_RELEASE", "1")]);
+    let reference = placed.reference();
+    assert_eq!(placed.refused(placed_in("repo:new", &reference), json!({})), "places_not_enabled");
+    assert!(!placed.outside.0.join("repo").join("new").exists());
+    placed.nothing_was_made();
+}
+
+#[test]
+fn a_read_only_attempt_makes_no_folder_in_a_place() {
+    let placed = Placed::new("place-read-only", &[]);
+    let reference = placed.reference();
+    let mut execution = placed_in("repo:absent", &reference);
+    execution["permissionMode"] = json!("read_only");
+    let answer = placed.attempt("refused", "free", "x", execution, json!({}));
+    assert_eq!(error_code(&answer).1, "working_folder_unavailable", "{answer:?}");
+    assert!(answer.1.to_string().contains("read-only attempt creates nothing"), "{answer:?}");
+    assert!(!placed.outside.0.join("repo").join("absent").exists());
+    placed.nothing_was_made();
+}
+
+/// A Core whose starts can be held between what they read and their admission.
+fn pausable(label: &str) -> (Placed, PathBuf) {
+    let pause = std::env::temp_dir().join(format!("grimoire-core-pause-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pause);
+    fs::create_dir_all(&pause).unwrap();
+    let placed = Placed::new(label, &[("GRIMOIRE_CORE_TEST_PAUSE", &pause.to_string_lossy())]);
+    (placed, pause)
+}
+
+/// Holds the next start, does `meanwhile` while it is held, and lets it go on.
+fn while_starting(pause: &std::path::Path, start: impl FnOnce(), meanwhile: impl FnOnce()) {
+    let _ = fs::remove_file(pause.join("reached"));
+    fs::write(pause.join("hold"), "").unwrap();
+    start();
+    wait_for("the start to be held", || pause.join("reached").exists());
+    meanwhile();
+    fs::remove_file(pause.join("hold")).unwrap();
+}
+
+/// Writes a writer role and its agent, with no rules yet.
+fn writer(core: &Core) {
+    operator(core, "POST", "/roles", json!({ "id": "writer", "name": "writer" }));
+    operator(core, "POST", "/agents", json!({ "id": "wr-a", "name": "wr", "projectId": "p1", "roleId": "writer", "status": "active" }));
+}
+
+fn forbid(core: &Core) {
+    operator(core, "PUT", "/a2a/roles/writer/execution", json!({
+        "providerId": "session-synthetic", "permissionMode": "approval_required",
+        "project": { "workingFolder": "published", "deny": ["Bash(rm:*)"], "ask": [] }
+    }));
+}
+
+fn bind(fixture: &Fixture, thread: &str, place: &str, task: &str) {
+    fixture.sql(|db| db.execute(
+        "INSERT OR REPLACE INTO thread_places (thread_id, place, task_id) VALUES (?1, ?2, ?3)", [thread, place, task]));
+}
+
+fn bound_to(fixture: &Fixture, thread: &str) -> String {
+    fixture.sql(|db| db.query_row(
+        "SELECT place || ' ' || task_id FROM thread_places WHERE thread_id = ?1", [thread], |r| r.get(0)))
+}
+
+/// A thread bound to `repo` by a finished attempt of `agent`: (thread, task).
+fn bound_thread(placed: &Placed, key: &str, agent: &str) -> (String, String) {
+    let reference = placed.reference();
+    let (status, answer) = placed.attempt(key, agent, "[launch]", placed_in("repo:.", &reference), json!({}));
+    assert_eq!(status, 200, "{answer}");
+    let over = ended(placed.core(), key);
+    assert_eq!(over["state"], "TASK_STATE_COMPLETED", "{over}");
+    (over["threadId"].as_str().unwrap().to_owned(), over["taskId"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn rules_published_while_a_start_is_under_way_stop_it() {
+    let (placed, pause) = pausable("place-late-rules");
+    writer(placed.core());
+    let reference = placed.reference();
+    // An attempt.
+    while_starting(&pause, || {
+        let (status, answer) = placed.attempt("run:s1:1:1", "wr-a", "[launch]", placed_in("repo:.", &reference), json!({}));
+        assert_eq!(status, 200, "{answer}");
+    }, || forbid(placed.core()));
+    let over = ended(placed.core(), "run:s1:1:1");
+    assert_eq!(over["state"], "TASK_STATE_FAILED", "{over}");
+    assert!(over.to_string().contains("folder_rules_not_applicable"), "{over}");
+    assert_eq!(over["runs"], json!([]), "{over}");
+
+    // A wake.
+    operator(placed.core(), "PUT", "/a2a/roles/writer/execution", json!({
+        "providerId": "session-synthetic", "permissionMode": "approval_required" }));
+    let (thread, _) = bound_thread(&placed, "run:s2:1:1", "wr-a");
+    let runs = all_runs(&placed.fixture, &thread);
+    while_starting(&pause, || { wake(placed.core(), &thread, "k1", "[launch]"); }, || forbid(placed.core()));
+    wait_for_wake(placed.core(), &thread, "k1", "failed");
+    assert_eq!(wake_of(placed.core(), &thread, "k1")["reason"], "folder_rules_not_applicable");
+    assert_eq!(all_runs(&placed.fixture, &thread), runs);
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_binding_made_while_an_attempt_starts_is_not_overwritten() {
+    let (placed, pause) = pausable("place-race-attempt");
+    let reference = placed.reference();
+    let vault = json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "." });
+    // An ordinary attempt and one in a place: another start binds their thread to another place meanwhile.
+    for (key, execution) in [("run:s1:1:1", vault), ("run:s2:1:1", placed_in("repo:.", &reference))] {
+        let task = format!("attempt of {key}");
+        let mut thread = String::new();
+        let before: i64 = placed.fixture.count("SELECT COALESCE(MAX(rowid), 0) FROM threads");
+        while_starting(&pause, || {
+            let (status, answer) = placed.attempt(key, "free", "[launch]", execution, json!({}));
+            assert_eq!(status, 200, "{answer}");
+        }, || {
+            thread = placed.fixture.sql(|db| db.query_row(
+                "SELECT id FROM threads WHERE rowid > ?1", [before], |r| r.get(0)));
+            bind(&placed.fixture, &thread, "another", &task);
+        });
+        let over = ended(placed.core(), key);
+        assert_eq!(over["state"], "TASK_STATE_FAILED", "{over}");
+        assert!(over.to_string().contains("place_changed"), "{over}");
+        assert_eq!(all_runs(&placed.fixture, &thread), 0);
+        assert_eq!(bound_to(&placed.fixture, &thread), format!("another {task}"));
+    }
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_binding_changed_while_a_wake_starts_is_read_again() {
+    let (placed, pause) = pausable("place-race-wake");
+    // Bound meanwhile: the wake of an ordinary thread is not run as it was read.
+    let plain = talked(&placed.fixture, placed.core(), "qa-a");
+    while_starting(&pause, || { wake(placed.core(), &plain, "k1", "hello"); },
+        || bind(&placed.fixture, &plain, "repo", "no-such-attempt"));
+    wait_for_wake(placed.core(), &plain, "k1", "failed");
+    assert_eq!(wake_of(placed.core(), &plain, "k1")["reason"], "not_resumable");
+    assert_eq!(all_runs(&placed.fixture, &plain), 1);
+
+    // Bound to another attempt meanwhile: the same.
+    let (thread, _) = bound_thread(&placed, "run:s1:1:1", "free");
+    let runs = all_runs(&placed.fixture, &thread);
+    while_starting(&pause, || { wake(placed.core(), &thread, "k2", "[launch]"); },
+        || bind(&placed.fixture, &thread, "repo", "no-such-attempt"));
+    wait_for_wake(placed.core(), &thread, "k2", "failed");
+    assert_eq!(all_runs(&placed.fixture, &thread), runs);
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_bound_thread_whose_attempt_is_gone_is_not_run_with_anything_else() {
+    let placed = Placed::new("place-orphan", &[]);
+    // An agent with a profile, so that there is something a wake could wrongly fall back to.
+    operator(placed.core(), "POST", "/profiles", json!({ "id": "own", "name": "Own", "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    operator(placed.core(), "POST", "/roles", json!({ "id": "profiled", "name": "profiled", "defaultProfileId": "own" }));
+    operator(placed.core(), "POST", "/agents", json!({ "id": "pr-a", "name": "pr", "projectId": "p1", "roleId": "profiled", "status": "active" }));
+    let (thread, _) = bound_thread(&placed, "run:s1:1:1", "pr-a");
+    let runs = all_runs(&placed.fixture, &thread);
+    bind(&placed.fixture, &thread, "repo", "no-such-attempt");
+    let wake = placed.woken(&thread, "k1");
+    assert_eq!((wake["state"].as_str(), wake["reason"].as_str()), (Some("failed"), Some("not_resumable")), "{wake}");
+    assert_eq!(all_runs(&placed.fixture, &thread), runs);
+    let held = service(placed.core(), "PUT", &format!("/a2a/threads/{thread}/holds/w1"), Value::Null);
+    assert_eq!(error_code(&held), (409, "thread_not_resumable".to_owned()), "{held:?}");
+}
+
+#[test]
+fn a_start_on_a_bound_thread_that_names_another_folder_is_refused() {
+    let mut placed = Placed::new("place-other-folder", &[]);
+    let (thread, task) = bound_thread(&placed, "run:s1:1:1", "free");
+    let runs = all_runs(&placed.fixture, &thread);
+    // Admitted while the thread was not bound, started once it is.
+    placed.fixture.env.push(("GRIMOIRE_CORE_A2A", "0".to_owned()));
+    placed.restart();
+    placed.fixture.sql(|db| db.execute("DELETE FROM thread_places", []));
+    let vault = json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write", "workingFolder": "." });
+    let (status, answer) = placed.attempt("run:s1:2:2", "free", "[launch]", vault, json!({ "threadId": thread }));
+    assert_eq!(status, 200, "{answer}");
+    bind(&placed.fixture, &thread, "repo", &task);
+    placed.fixture.env.retain(|(name, _)| *name != "GRIMOIRE_CORE_A2A");
+    placed.restart();
+    let over = ended(placed.core(), "run:s1:2:2");
+    assert_eq!(over["state"], "TASK_STATE_FAILED", "{over}");
+    assert!(over.to_string().contains("place_changed"), "{over}");
+    assert_eq!(all_runs(&placed.fixture, &thread), runs);
+}
+
+#[test]
+fn a_wake_for_no_attempt_runs_on_a_bound_thread_as_the_attempt_did() {
+    let placed = Placed::new("place-notice", &[]);
+    operator(placed.core(), "POST", "/roles", json!({ "id": "lead", "name": "lead" }));
+    operator(placed.core(), "POST", "/agents", json!({ "id": "lead-a", "name": "lead", "projectId": "p1", "roleId": "lead", "status": "active" }));
+    operator(placed.core(), "PUT", "/a2a/roles/lead/policy",
+        json!({ "document": { "delegation": { "allowed_roles": ["developer"] } }, "sourceHash": "lead-1" }));
+    let (thread, _) = bound_thread(&placed, "run:s1:1:1", "lead-a");
+    let runs = all_runs(&placed.fixture, &thread);
+    // After the attempt, the thread delegates; the notice of the result wakes it.
+    let key = placed.fixture.key_of(&thread);
+    let (status, answer) = tool(placed.core(), &key, "delegate",
+        json!({ "operationId": "d1", "assigneeAgent": "dev-a", "text": "help [launch] [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    // The developer reports while its turn is open.
+    let delegated = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(placed.core(), &delegated) == "TASK_STATE_WORKING"
+        && placed.fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'running'") == 1);
+    let dev_thread = placed.fixture.serving("dev-a");
+    let dev_key = placed.fixture.key_of(&dev_thread);
+    let report = json!({ "operationId": "r1", "taskId": delegated, "state": "TASK_STATE_COMPLETED", "text": "done" });
+    let (status, answer) = tool(placed.core(), &dev_key, "report", report);
+    assert_eq!(status, 200, "{answer}");
+    stop_live_run(&placed.fixture, placed.core(), &dev_thread);
+    wait_for("the thread to be told", || runs_in(&placed.fixture, &thread, "completed") > runs);
+    let said = placed.said(&thread);
+    assert!(said.contains(r#"place={"projectSettings":false}"#) && said.trim_end().ends_with(r"\repo"), "{said}");
 }

@@ -215,6 +215,14 @@ places, or a `name@id` worktree), `folder_rules_not_applicable` (the role has de
 `working_folder_unavailable`. A wake that is refused ends `failed` with the same code; while the folder is
 unavailable it stays `registered`. A client's turn on such a thread is `403 place_not_supported`.
 
+**Unresolved, and to be settled before the gate opens:**
+
+- That the real Claude SDK honours strict MCP configuration and `settingSources` as 19.5 expects. Tested against a
+  stand-in only; it needs a paid run.
+- What happens against an older Core (T8): a request that names a place creating nothing there has not been run.
+- The Task service writing `dataDir` (its data directory) into `task-service.json`. Core refuses a place that overlaps
+  it only when it is named there; a service that keeps its data inside a repository is otherwise not protected.
+
 Places are not a sandbox: agents run as the person's own user. Do not register a folder that a running service is
 started from, or one that holds a service's data.
 

@@ -16,6 +16,7 @@ use serde_json::json;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(crate) const FILE_NAME: &str = "work-places.json";
 
@@ -31,9 +32,30 @@ pub(crate) fn runs_enabled() -> bool {
 
 /// Also lets the synthetic session provider stand in for Claude.
 pub(crate) fn test_switch() -> bool {
-    cfg!(debug_assertions)
-        && env::var_os("GRIMOIRE_CORE_TEST_PLACE_RUNS").is_some_and(|value| value == "1")
-        && database_path::operational_vault().is_none()
+    // A debug build can be told to answer as a release build does; nothing tells a release build otherwise.
+    let debug_build = cfg!(debug_assertions) && env::var_os("GRIMOIRE_CORE_TEST_AS_RELEASE").is_none();
+    let asked = env::var_os("GRIMOIRE_CORE_TEST_PLACE_RUNS").is_some_and(|value| value == "1");
+    honoured(debug_build, asked, database_path::operational_vault().is_some())
+}
+
+fn honoured(debug_build: bool, asked: bool, operational: bool) -> bool {
+    debug_build && asked && !operational
+}
+
+/// For the tests of what changes while a start is under way: holds it between what it read and its
+/// admission, while the folder named holds a file `hold`.
+pub(crate) fn test_pause() {
+    if !test_switch() {
+        return;
+    }
+    let Some(folder) = env::var_os("GRIMOIRE_CORE_TEST_PAUSE").map(PathBuf::from) else { return };
+    if folder.join("hold").exists() {
+        let _ = fs::write(folder.join("reached"), "");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while folder.join("hold").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Why a run in a place does not start. Nothing weaker is tried instead.
@@ -52,11 +74,13 @@ const NOT_CLAUDE: Refusal = refusal("place_not_supported", "Only Claude can run 
 const NO_WORKTREES: Refusal = refusal("place_not_supported", "This Core does not work in worktrees of a place.");
 pub(crate) const OLD_WORKER: Refusal =
     refusal("place_not_supported", "The Claude worker does not say that it applies the settings of a work place.");
-const HAS_RULES: Refusal = refusal(
+pub(crate) const HAS_RULES: Refusal = refusal(
     "folder_rules_not_applicable",
     "The role's deny and ask rules are written against the vault and are not applied in a work place.",
 );
 pub(crate) const CHANGED: Refusal = refusal("place_changed", "The place changed; a person approves again.");
+/// The thread was bound to a place, or to another, while its start was under way: read again.
+pub(crate) const BINDING_CHANGED: &str = "place_binding_changed";
 pub(crate) const UNAVAILABLE: Refusal = refusal("working_folder_unavailable", "The working folder is not available.");
 
 /// Whether a folder is written in the form of a place. `:` is a valid file name character elsewhere,
@@ -199,11 +223,24 @@ impl Places {
         Ok(Found { place, rest: rest.to_owned() })
     }
 
-    /// Whether the place a run was resolved in is still the one the person approved.
-    pub(crate) fn unchanged(&self, launch: &ProjectLaunch, approved: Option<&str>) -> bool {
-        let Some(run) = &launch.place else { return true };
-        approved == Some(run.reference.as_str())
-            && self.read().places.iter().any(|place| place.name == run.name && place.reference == run.reference)
+    /// Why a start may not be admitted, asked in the transaction that creates its run: `read` is the
+    /// thread's binding as the start read it, `launch` what it resolved, `approved` the reference the
+    /// person approved. What changed since is not run on.
+    pub(crate) fn refused_at_admission(
+        &self, tx: &Transaction<'_>, thread: &str, read: Option<&Binding>, launch: Option<&ProjectLaunch>,
+        approved: Option<&str>, agent_id: &str,
+    ) -> rusqlite::Result<Option<&'static str>> {
+        if binding(tx, thread)?.as_ref() != read {
+            return Ok(Some(BINDING_CHANGED));
+        }
+        let Some(run) = launch.and_then(|launch| launch.place.as_ref()) else { return Ok(None) };
+        let unchanged = approved == Some(run.reference.as_str())
+            && self.read().places.iter().any(|place| place.name == run.name && place.reference == run.reference);
+        if !unchanged {
+            return Ok(Some(CHANGED.code));
+        }
+        // Rules can be published while the worker is asked what it applies.
+        Ok(crate::attempts::has_folder_rules(tx, agent_id)?.then_some(HAS_RULES.code))
     }
 }
 
@@ -262,8 +299,8 @@ pub(crate) fn worker_declares(adapter: &dyn ProviderAdapter) -> bool {
     declares
 }
 
-/// The folder a wake of a thread in a place works in, or why it does not start. The caller compares
-/// the reference in the transaction that creates the run (`Places::unchanged`).
+/// The folder a wake of a thread in a place works in, or why it does not start. The caller asks again
+/// in the transaction that creates the run (`Places::refused_at_admission`).
 pub(crate) fn start(
     state: &AppState, provider_id: &str, folder: &str, agent_id: &str,
 ) -> rusqlite::Result<Result<ProjectLaunch, Refusal>> {
@@ -295,6 +332,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 /// The attempt whose place, folder and reference every later start of the thread is held to.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Binding {
     pub(crate) place: String,
     pub(crate) task_id: String,
@@ -585,6 +623,14 @@ mod tests {
 
     fn reasons(listing: &Listing) -> Vec<(&str, &str)> {
         listing.ignored.iter().map(|i| (i.name.as_deref().unwrap_or("-"), i.reason)).collect()
+    }
+
+    #[test]
+    fn only_a_debug_build_that_serves_no_operational_vault_can_be_told_to_run_in_places() {
+        assert!(honoured(true, true, false));
+        for (debug_build, asked, operational) in [(false, true, false), (true, false, false), (true, true, true)] {
+            assert!(!honoured(debug_build, asked, operational), "{debug_build} {asked} {operational}");
+        }
     }
 
     #[test]

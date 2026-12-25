@@ -483,12 +483,14 @@ impl AgentRuntime for CoreRuntime {
         {
             return StartOutcome::Rejected(work_places::CHANGED.code.to_owned());
         }
+        // As read here: admission refuses the start if it is no longer so.
+        let read = bound;
         // The attempt whose approval this start runs under.
         let mut approved_by = assigned.is_some().then(|| request.task_id.clone());
-        let assigned = match (assigned, bound) {
+        let assigned = match (assigned, &read) {
             (None, Some(bound)) => match crate::attempts::execution(state, &bound.task_id) {
                 Ok(Some(execution)) => {
-                    approved_by = Some(bound.task_id);
+                    approved_by = Some(bound.task_id.clone());
                     Some(execution)
                 }
                 Ok(None) => return StartOutcome::Rejected(work_places::UNAVAILABLE.code.to_owned()),
@@ -628,17 +630,21 @@ impl AgentRuntime for CoreRuntime {
             resume_session_id: resume_session_id.as_deref(),
             spawn_source: Some("a2a"),
         };
+        work_places::test_pause();
         let admit = |tx: &Transaction<'_>| -> rusqlite::Result<Option<&'static str>> {
             if let Some(reason) = dispatch::admission(tx, &request.dispatch_id, &thread)? {
                 return Ok(Some(reason));
             }
-            // Compared in the transaction that creates the run, and the thread is held to the place from it.
+            // Asked in the transaction that creates the run, and the thread is held to the place from it.
+            let refused = state.places.refused_at_admission(
+                tx, &thread, read.as_ref(), project.as_ref(), approved.as_deref(), &request.agent_id,
+            )?;
+            if refused.is_some() {
+                return Ok(refused);
+            }
             if let Some(launch) = &project
                 && let Some(place) = &launch.place
             {
-                if !state.places.unchanged(launch, approved.as_deref()) {
-                    return Ok(Some(work_places::CHANGED.code));
-                }
                 work_places::bind(tx, &thread, &place.name, approved_by.as_deref().unwrap_or_default())?;
             }
             Ok(None)
@@ -694,8 +700,14 @@ impl AgentRuntime for CoreRuntime {
             Err(ProfileError::Conflict(code, message)) if code == "session_busy" || message == "thread_busy" => {
                 StartOutcome::Unavailable(format!("{}{code}: {message}", dispatch::BUSY))
             }
-            // Not tried again: the place is not what was approved.
-            Err(ProfileError::Conflict("dispatch_not_admitted", message)) if message == work_places::CHANGED.code => {
+            // Read again on the next pass, without using an attempt.
+            Err(ProfileError::Conflict("dispatch_not_admitted", message)) if message == work_places::BINDING_CHANGED => {
+                StartOutcome::Unavailable(format!("{}{message}", dispatch::BUSY))
+            }
+            // Not tried again: the place is not what was approved, or the role may no longer work there.
+            Err(ProfileError::Conflict("dispatch_not_admitted", message))
+                if message == work_places::CHANGED.code || message == work_places::HAS_RULES.code =>
+            {
                 StartOutcome::Rejected(message)
             }
             // Refused before anything existed: safe to try again, and the dispatch's own state decides.

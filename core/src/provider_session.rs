@@ -548,7 +548,7 @@ pub(crate) struct SyntheticSessionAdapter {
 
 impl SyntheticSessionAdapter {
     pub(crate) fn new() -> Self {
-        Self {
+        let mut adapter = Self {
             capabilities: ProviderCapabilities {
                 protocol: ProtocolFamily::SdkStream,
                 auth_verified: true,
@@ -561,7 +561,12 @@ impl SyntheticSessionAdapter {
                     PermissionMode::ApprovalRequired,
                 ],
             },
+        };
+        // Claude reads only when told to; the tests of work places need the stand-in to.
+        if crate::work_places::test_switch() {
+            adapter.capabilities.allowed_permission_modes.push(PermissionMode::ReadOnly);
         }
+        adapter
     }
 }
 
