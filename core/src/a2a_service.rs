@@ -176,6 +176,13 @@ pub(crate) fn wake_context(
         out.push_str(crate::a2a_remote::UNTRUSTED);
         out.push('\n');
     }
+    if is_assignee
+        && let Some(requester) = task.requester_agent.as_deref()
+        && crate::a2a_serve::is_client(tx, requester)?
+    {
+        out.push_str(crate::a2a_serve::FROM_OUTSIDE);
+        out.push('\n');
+    }
     // Whether anything the requester might want is not in this message.
     let mut omitted = false;
     let mut said_part = |label: &str, max: usize, text: &str, out: &mut String| {
@@ -507,7 +514,22 @@ impl AgentRuntime for CoreRuntime {
             },
             (assigned, _) => assigned,
         };
-        let kept = match assigned {
+        // Work asked for from outside runs as it was published, under the ceiling, and nothing else.
+        let served = state.runs.with_transaction(|tx| {
+            let served = crate::a2a_serve::execution(tx, &request.agent_id)?;
+            if served.is_some() {
+                crate::a2a_serve::hold(tx, &thread)?;
+            }
+            Ok::<_, rusqlite::Error>((served, Vec::new()))
+        });
+        let served = match served {
+            Ok(served) => served,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        if matches!(served, Some(None)) {
+            return StartOutcome::Rejected("the agent is no longer served".to_owned());
+        }
+        let kept = match served.flatten().or(assigned) {
             Some(assigned) => Some(assigned),
             None => match recall_for(state, &thread, &request.agent_id, &request.task_id) {
                 Ok(Some(Ok(kept))) => Some(kept),

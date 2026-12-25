@@ -88,6 +88,32 @@ impl Fixture {
                 .env("GRIMOIRE_CORE_TOOLS_SCRIPT", script)
                 .env("GRIMOIRE_CORE_TOOLS_CONNECTION_FILE", self.root.join("core-connection.json"));
         }
+        command.env_remove("GRIMOIRE_CORE_A2A_LISTEN").env_remove("GRIMOIRE_CORE_A2A_PUBLIC_URL");
+        Self::spawned(command)
+    }
+
+    /// As `start`, also serving external clients at `address`.
+    fn start_listening(&self, address: SocketAddr) -> Core {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
+        command
+            .arg("127.0.0.1:0")
+            .env("LOCALAPPDATA", &self.root)
+            .env("GRIMOIRE_CORE_TOKEN", TOKEN)
+            .env("GRIMOIRE_CORE_DB_PATH", &self.db)
+            .env("GRIMOIRE_CORE_A2A_LISTEN", address.to_string())
+            .env_remove("GRIMOIRE_CORE_A2A")
+            .env_remove("GRIMOIRE_CORE_A2A_PUBLIC_URL")
+            .env_remove("GRIMOIRE_CORE_WORK_DIR")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_URL")
+            .env_remove("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE")
+            .env_remove("GRIMOIRE_CORE_TOOLS_NODE")
+            .env_remove("GRIMOIRE_CORE_TOOLS_SCRIPT")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        Self::spawned(command)
+    }
+
+    fn spawned(mut command: Command) -> Core {
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -1895,4 +1921,177 @@ fn an_external_task_is_followed_across_a_restart_and_needs_the_registered_creden
     assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_sends"), 1, "nothing is sent twice");
     // The secret is read at each call, so it is never in the database.
     assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_agents WHERE auth_json LIKE '%s3cret%'"), 0);
+}
+
+// ---- Serving agents to external clients ----------------------------------------------------
+
+/// A Core that also listens for external clients, and the address it serves them at.
+fn start_serving(fixture: &Fixture) -> (Core, SocketAddr) {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let core = fixture.start_listening(free);
+    (core, free)
+}
+
+/// Publishes the developer as `helper` and admits a client to it.
+fn publish(core: &Core, client: &str, extra: Value) -> String {
+    let mut published = json!({ "name": "helper", "description": "Builds things", "roleId": "developer",
+        "providerId": "acp-synthetic", "permissionMode": "read_only" });
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        published[key] = value.clone();
+    }
+    operator(core, "POST", "/a2a/publications", published);
+    admit(core, client)
+}
+
+fn admit(core: &Core, client: &str) -> String {
+    operator(core, "POST", "/a2a/clients", json!({ "name": client, "publications": ["helper"] }))["token"]
+        .as_str().unwrap().to_owned()
+}
+
+/// A request of an external client, saying which protocol version it speaks.
+fn external(address: SocketAddr, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(
+        stream,
+        "{method} /agents/{path} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nA2A-Version: 1.0\r\n\
+         Content-Type: application/a2a+json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+fn send_now(message_id: &str, text: &str) -> Value {
+    json!({ "message": { "messageId": message_id, "role": "ROLE_USER", "parts": [{ "text": text }] },
+            "configuration": { "returnImmediately": true } })
+}
+
+#[test]
+fn an_external_client_is_served_by_the_published_agent_and_sees_only_its_own_task() {
+    let fixture = Fixture::new("serve");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    let other = admit(&core, "rival");
+
+    let (status, card) = external(at, "GET", "helper/.well-known/agent-card.json", "none", None);
+    assert_eq!((status, card["name"].as_str()), (200, Some("helper")), "{card}");
+    // No token, a wrong one, Core's own, and a thread's key all open nothing.
+    for wrong in ["", "nonsense", TOKEN] {
+        assert_eq!(external(at, "POST", "helper/message:send", wrong, Some(send_now("m0", "hi"))).0, 401, "{wrong:?}");
+    }
+    assert_eq!(external(at, "GET", "unknown/tasks", &token, None).0, 404);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+
+    let (status, sent) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    assert_eq!(status, 200, "{sent}");
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    // The same message again is the same task.
+    let (_, again) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    assert_eq!(again["task"]["id"], task.as_str());
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+
+    wait_for("the served agent to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs", [], |r| r.get(0)));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_ceilings"), 1, "held to the ceiling before it ran");
+    let prompt: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM thread_ceilings", [], |r| r.get(0)));
+    assert_eq!(prompt, thread);
+    let key = fixture.key_of(&thread);
+    // Held to the ceiling, it cannot pass the work on.
+    let (_, refused) = tool(&core, &key, "delegate", json!({ "operationId": "x", "assigneeAgent": "qa-a", "text": "you do it" }));
+    assert!(refused["task"].is_null(), "{refused}");
+
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "built" });
+    // Core takes no report that quotes its own credential, so none can reach a client that way.
+    let mut leaking = report.clone();
+    leaking["operationId"] = json!("leak");
+    leaking["text"] = json!(format!("built, {TOKEN}"));
+    assert_eq!(tool(&core, &key, "report", leaking).0, 400);
+    assert_eq!(tool(&core, &key, "report", report).0, 200);
+    let (status, read) = external(at, "GET", &format!("helper/tasks/{task}"), &token, None);
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["status"]["state"], "TASK_STATE_COMPLETED");
+    assert_eq!(read["status"]["message"]["parts"][0]["text"], "built", "{read}");
+    let text = read.to_string();
+    for internal in ["grimoire.", "servingThread", "agent-a2a", &thread] {
+        assert!(!text.contains(internal), "{internal} is in {text}");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 1, "the client is never woken as an agent");
+
+    // Another client, admitted to the same agent, sees nothing of it.
+    assert_eq!(external(at, "GET", &format!("helper/tasks/{task}"), &other, None).0, 404);
+    assert_eq!(external(at, "GET", "helper/tasks", &other, None).1["tasks"].as_array().unwrap().len(), 0);
+    assert_eq!(external(at, "GET", "helper/tasks", &token, None).1["totalSize"], 1);
+    // A revoked client is a stranger.
+    operator(&core, "DELETE", "/a2a/clients/acme", Value::Null);
+    assert_eq!(external(at, "GET", &format!("helper/tasks/{task}"), &token, None).0, 401);
+}
+
+#[test]
+fn an_external_client_stays_within_its_budget_and_can_cancel() {
+    let fixture = Fixture::new("serve-budget");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({ "maxOpenTasks": 1, "maxTasksPerDay": 2 }));
+    let (_, sent) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "[slow-cancel] one")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(external(at, "POST", "helper/message:send", &token, Some(send_now("m2", "two"))).0, 429);
+    let (status, cancelled) = external(at, "POST", &format!("helper/tasks/{task}:cancel"), &token, None);
+    assert_eq!((status, cancelled["status"]["state"].as_str()), (200, Some("TASK_STATE_CANCELED")), "{cancelled}");
+    assert_eq!(external(at, "POST", "helper/message:send", &token, Some(send_now("m3", "[slow-cancel] three"))).0, 200);
+    let (_, open) = external(at, "GET", "helper/tasks", &token, None);
+    let second = open["tasks"].as_array().unwrap().iter().find(|t| t["id"] != task.as_str()).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(external(at, "POST", &format!("helper/tasks/{second}:cancel"), &token, None).0, 200);
+    assert_eq!(external(at, "POST", "helper/message:send", &token, Some(send_now("m4", "four"))).0, 429, "the day's budget");
+
+    // Full access is not something that can be published, nor is a provider that cannot be held.
+    for (key, value) in [("permissionMode", "full_access"), ("providerId", "claude-nothing")] {
+        let mut body = json!({ "name": "wide", "description": "d", "roleId": "developer",
+            "providerId": "acp-synthetic", "permissionMode": "read_only" });
+        body[key] = json!(value);
+        assert_eq!(http(core.address, "POST", "/a2a/publications", TOKEN, Some(body)).0, 400, "{key}");
+    }
+    // Unpublishing takes the agent away from its clients.
+    operator(&core, "DELETE", "/a2a/publications/helper", Value::Null);
+    assert_eq!(external(at, "GET", "helper/tasks", &token, None).0, 404);
+}
+
+#[test]
+fn the_official_sdk_client_discovers_streams_and_reads_a_served_task() {
+    let fixture = Fixture::new("serve-sdk");
+    let Ok(python) = std::env::var("GRIMOIRE_A2A_INTEROP_PYTHON") else {
+        eprintln!("skipped: GRIMOIRE_A2A_INTEROP_PYTHON is not set");
+        return;
+    };
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    let mut client = Command::new(python)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/interop/a2a_client.py"))
+        .args([&format!("http://{at}/agents/helper"), token.as_str(), "build it [slow-cancel]"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    wait_for("the served agent to be working", || {
+        assert!(client.try_wait().unwrap().is_none(), "the client stopped early");
+        fixture.count("SELECT COUNT(*) FROM tasks WHERE state = 'TASK_STATE_WORKING'") == 1
+    });
+    let task: String = fixture.sql(|db| db.query_row("SELECT task_id FROM tasks", [], |r| r.get(0)));
+    let thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs", [], |r| r.get(0)));
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "it is built" });
+    assert_eq!(tool(&core, &fixture.key_of(&thread), "report", report).0, 200);
+    let done = client.wait_with_output().unwrap();
+    assert!(done.status.success());
+    let seen: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(seen["name"], "helper", "{seen}");
+    assert_eq!(seen["states"].as_array().unwrap().last().unwrap(), "TASK_STATE_COMPLETED", "{seen}");
+    assert_eq!(seen["text"], "it is built", "{seen}");
+    assert_eq!(seen["task"]["status"]["state"], "TASK_STATE_COMPLETED", "{seen}");
 }

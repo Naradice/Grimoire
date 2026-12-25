@@ -4,6 +4,7 @@ mod a2a_follow;
 mod a2a_handoff;
 mod a2a_http;
 mod a2a_remote;
+mod a2a_serve;
 mod unattended;
 mod a2a_inbox;
 mod a2a_service;
@@ -196,6 +197,7 @@ async fn serve() -> Result<(), &'static str> {
     let listener = bind_loopback(address)
         .await
         .map_err(|_| "Could not bind the loopback listener.")?;
+    let external_listener = external_listener().await?;
     let runs = Runs::open(&db_path, retention).map_err(|_| "Could not initialize the fixture database.")?;
     runs.reconcile_orphan_provider_runs()
         .map_err(|_| "Could not reconcile orphan provider runs.")?;
@@ -280,6 +282,7 @@ async fn serve() -> Result<(), &'static str> {
         .merge(services_http::routes())
         .merge(a2a_http::routes())
         .merge(a2a_remote::http::routes())
+        .merge(a2a_serve::operator::routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
@@ -302,6 +305,22 @@ async fn serve() -> Result<(), &'static str> {
         .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let waking = scheduling.is_some().then(|| tokio::spawn(task_waits::run_worker(state.clone())));
     let external = scheduling.is_some().then(|| tokio::spawn(a2a_remote::sync::run_worker(state.clone())));
+    // External A2A clients, on a listener of their own, only where the person asked for it.
+    let serving = match external_listener {
+        Some((listener, base)) => {
+            let router = a2a_serve::protocol::router(state.clone(), base);
+            let mut stopping = state.shutdown.subscribe();
+            Some(tokio::spawn(async move {
+                let stop = async move {
+                    let _ = stopping.wait_for(|stopping| *stopping).await;
+                };
+                if axum::serve(listener, router).with_graceful_shutdown(stop).await.is_err() {
+                    eprintln!("The A2A listener stopped.");
+                }
+            }))
+        }
+        None => None,
+    };
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown_listener.wait_for(|stopping| *stopping).await;
@@ -316,6 +335,9 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(waking) = waking {
         let _ = waking.await;
+    }
+    if let Some(serving) = serving {
+        let _ = serving.await;
     }
     if let Some(external) = external {
         let _ = external.await;
@@ -383,6 +405,27 @@ async fn reconcile_deliveries(
             eprintln!("Could not reconcile fixture deliveries. Retrying.");
         }
     }
+}
+
+/// `GRIMOIRE_CORE_A2A_LISTEN` names the address external A2A clients are served on, and the address
+/// the cards give unless `GRIMOIRE_CORE_A2A_PUBLIC_URL` does. It is always an address of this
+/// computer: reaching it from elsewhere, with TLS, is a proxy's or a tunnel's work.
+async fn external_listener() -> Result<Option<(TcpListener, String)>, &'static str> {
+    let Ok(wanted) = env::var("GRIMOIRE_CORE_A2A_LISTEN") else { return Ok(None) };
+    let address: SocketAddr = wanted
+        .parse()
+        .ok()
+        .filter(|address: &SocketAddr| address.ip().is_loopback())
+        .ok_or("GRIMOIRE_CORE_A2A_LISTEN must be a loopback address and port.")?;
+    let listener = bind_loopback(address).await.map_err(|_| "Could not bind the A2A listener.")?;
+    let bound = listener.local_addr().map_err(|_| "Could not read the A2A listener address.")?;
+    let base = match env::var("GRIMOIRE_CORE_A2A_PUBLIC_URL") {
+        Ok(url) => a2a_remote::client::checked_url(&url, false)
+            .map_err(|_| "GRIMOIRE_CORE_A2A_PUBLIC_URL must be https, or http to this computer.")?
+            .to_string(),
+        Err(_) => format!("http://{bound}"),
+    };
+    Ok(Some((listener, base)))
 }
 
 async fn bind_loopback(address: SocketAddr) -> io::Result<TcpListener> {

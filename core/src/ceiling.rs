@@ -48,7 +48,7 @@ pub(crate) fn lower(mode: PermissionMode) -> PermissionMode {
 pub(crate) const NO_DELEGATION: &str = "This thread runs under a permission ceiling, so it starts no other thread or task.";
 
 /// Holds the thread to the ceiling. The first commands kept stay: a later request cannot add to them.
-fn bind(tx: &Transaction<'_>, thread: &str, commands: &[String]) -> rusqlite::Result<()> {
+pub(crate) fn bind(tx: &Transaction<'_>, thread: &str, commands: &[String]) -> rusqlite::Result<()> {
     let commands = serde_json::to_string(commands).map_err(|_| rusqlite::Error::InvalidQuery)?;
     tx.execute(
         "INSERT OR IGNORE INTO thread_ceilings (thread_id, commands_json) VALUES (?1, ?2)",
