@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { delayThroughWindow } from '@/app/execution/hostTimers';
 import { attachmentFileName } from '@/core/attachments/AttachmentStore';
+import { getProjectLabel } from '@/core/context/projectScope';
 import { redactSensitiveText } from '@/core/debug/DebugLogService';
 import type { ExecutionBackendDescriptor } from '@/core/execution/ExecutionBackendDescriptor';
 import type { ExecutionOwner, InteractionRequest } from '@/core/execution/ExecutionContracts';
@@ -616,11 +617,13 @@ export class CoreChatExecution {
       if (!rolePath) return null;
       const project = await coreRunProject(plugin, this.options.providerId, projectId);
       const delegateChoices = await this.delegateChoices(projectId ?? null);
+      const workspace = plugin.settings.contextEngine.projectWorkspaces.find(entry => entry.id === projectId);
       return await registerManagedThread(client as CoreManagedClient, plugin.app.vault, {
         delegateChoices,
         threadId,
         conversationId,
         projectId,
+        ...(workspace ? { projectName: getProjectLabel(workspace) } : {}),
         rolePath,
         delegateExecution: {
           providerId: CORE_PROVIDER_IDS[this.options.providerId],

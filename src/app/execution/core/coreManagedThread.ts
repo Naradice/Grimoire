@@ -12,13 +12,15 @@ import { isTaskConversation } from './coreTaskThreads';
 export type CoreManagedClient = Pick<CoreHttpClient,
   'getA2aSettings' | 'createThread' | 'createProject' | 'createRole' | 'createAgent' | 'updateAgent'
   | 'publishRolePolicy' | 'publishRoleInstructions' | 'publishRoleExecution' | 'publishRoleChoices' | 'bindThreadAgent'
-  | 'getThreadManaged' | 'spawnThread' | 'reportPersonWrote'>
+  | 'getThreadManaged' | 'spawnThread' | 'reportPersonWrote' | 'updateProject'>
   & Partial<Pick<CoreHttpClient, 'getRemoteAgents'>>;
 
 export interface ManagedRoleThread {
   readonly threadId: string;
   readonly conversationId: string;
   readonly projectId: string | null | undefined;
+  /** What the plugin calls the project; its id means nothing to a person. */
+  readonly projectName?: string;
   readonly rolePath: string;
   /** How a thread of a role this one delegates to is run while Obsidian is not there to say. */
   readonly delegateExecution?: CoreLaunchSettings;
@@ -100,7 +102,10 @@ async function publish(
   if (note === null) return null;
 
   const projectId = idOf('project', thread.projectId ?? '');
-  await ensure(() => client.createProject({ id: projectId, name: thread.projectId ?? 'Vault' }));
+  const projectName = thread.projectName ?? thread.projectId ?? 'Vault';
+  await ensure(() => client.createProject({ id: projectId, name: projectName }));
+  // A project Core already has keeps its old name otherwise, and a folder may have been renamed since.
+  if (thread.projectName) await ensure(() => client.updateProject(projectId, { name: projectName }));
 
   const knowRole = async (path: string): Promise<string> => {
     const roleId = coreRoleId(path);

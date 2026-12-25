@@ -23,6 +23,7 @@ function fakeClient(enabled: boolean, shadow = false) {
     reportPersonWrote: jest.fn(async () => undefined),
     createThread: jest.fn(async () => ({})),
     createProject: jest.fn(async () => { throw new Error('exists'); }),
+    updateProject: jest.fn(async () => ({})),
     createRole: jest.fn(async () => ({})),
     createAgent: jest.fn(async () => ({})),
     updateAgent: jest.fn(async () => ({})),
@@ -50,6 +51,17 @@ describe('registerManagedThread', () => {
     expect(client.createRole).not.toHaveBeenCalled();
     expect(client.bindThreadAgent).not.toHaveBeenCalled();
     expect(isRegisteredManagedThread('conv-1')).toBe(false);
+  });
+
+  it('registers a project by the name a person sees, and renames one Core already has', async () => {
+    const client = fakeClient(true);
+
+    await registerManagedThread(client, vault, {
+      ...thread, conversationId: 'conv-6', projectId: 'workspace-abc-123', projectName: 'Research',
+    });
+
+    expect(client.createProject).toHaveBeenCalledWith({ id: expect.stringMatching(/^project-/), name: 'Research' });
+    expect(client.updateProject).toHaveBeenCalledWith(expect.stringMatching(/^project-/), { name: 'Research' });
   });
 
   it('publishes the roles, the delegation the note allows, and binds the thread to its agent', async () => {
