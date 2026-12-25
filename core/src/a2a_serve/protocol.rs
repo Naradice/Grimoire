@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 256 * 1024;
 const MAX_TEXT: usize = 32 * 1024;
+/// Messages of the client on one task, the first included.
+const MAX_MESSAGES: i64 = 20;
 /// Requests that stay open (blocking sends and streams) at once.
 const MAX_WAITING: usize = 32;
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -34,7 +36,13 @@ static WAITING: AtomicUsize = AtomicUsize::new(0);
 /// `base` is the address clients reach the listener at, as published in the cards.
 pub(crate) fn router(state: Arc<AppState>, base: String) -> Router {
     let base: Arc<str> = base.trim_end_matches('/').into();
+    let listed = base.clone();
     Router::new()
+        // A Grimoire extension, not A2A: what this Core serves to the asking client.
+        .route(
+            "/agents",
+            get(move |State(state): State<Arc<AppState>>, headers: HeaderMap| directory(state, headers, listed.clone())),
+        )
         .route(
             "/agents/{name}/.well-known/agent-card.json",
             get(move |State(state): State<Arc<AppState>>, Path(name): Path<String>| card(state, name, base.clone())),
@@ -122,6 +130,20 @@ impl Caller {
     fn assignee(&self) -> String {
         served_agent(&self.client, &self.publication)
     }
+
+    /// The context Core keeps for this client's name for one. Each client and publication has names
+    /// of its own, so that no answer depends on what another of them uses.
+    fn context(&self, external: &str) -> String {
+        stable_id("ctx", &["a2a-serve", &self.client, &self.publication, external])
+    }
+}
+
+/// The name its client knows a task's context by.
+fn external_context(tx: &Transaction<'_>, context: &str) -> rusqlite::Result<String> {
+    let found: Option<String> = tx
+        .query_row("SELECT external FROM served_contexts WHERE context_id = ?1", [context], |r| r.get(0))
+        .optional()?;
+    Ok(found.unwrap_or_else(|| context.to_owned()))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -188,8 +210,8 @@ fn unauthenticated() -> Refusal {
     refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.")
 }
 
-/// The client of the request's token, where it may call this agent.
-async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
+/// The client the request's token belongs to, and the token's hash.
+async fn client_of(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(String, String), Refusal> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -197,7 +219,6 @@ async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Res
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty() && token.len() <= 128)
         .map(|(_, token)| token_hash(token))
         .ok_or_else(unauthenticated)?;
-    let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3").to_owned();
     blocking(state, move |state| {
         with(state, |tx, _| {
             let found: Option<String> = tx
@@ -207,18 +228,58 @@ async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Res
                     |r| r.get(0),
                 )
                 .optional()?;
-            let Some(client) = found else { return Ok(Err(unauthenticated())) };
-            if !version.starts_with("1.") {
-                return Ok(Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0.")));
-            }
-            let caller = Caller { client, publication: name, token };
-            Ok(match refused_now(tx, &caller)? {
-                Some(refused) => Err(refused),
-                None => Ok(caller),
+            Ok(match found {
+                Some(client) => Ok((client, token)),
+                None => Err(unauthenticated()),
             })
         })
     })
     .await
+}
+
+/// The client of the request's token, where it may call this agent.
+async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
+    let (client, token) = client_of(state, headers).await?;
+    let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3");
+    if !version.starts_with("1.") {
+        return Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0."));
+    }
+    let caller = Caller { client, publication: name, token };
+    let asking = caller.clone();
+    blocking(state, move |state| with_caller(state, &asking, |_, _| Ok(Ok(())))).await?;
+    Ok(caller)
+}
+
+async fn directory(state: Arc<AppState>, headers: HeaderMap, base: Arc<str>) -> Result<Response, Refusal> {
+    let (client, token) = client_of(&state, &headers).await?;
+    let found = blocking(&state, move |state| {
+        with(state, |tx, _| {
+            // Read with the token in the same transaction: one replaced since lists nothing.
+            let allowed: Option<String> = tx
+                .query_row(
+                    "SELECT publications_json FROM served_clients
+                      WHERE name = ?1 AND token_hash = ?2 AND status = 'active'",
+                    [&client, &token],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(allowed) = allowed else { return Ok(Err(unauthenticated())) };
+            let allowed: Vec<String> = serde_json::from_str(&allowed).unwrap_or_default();
+            let mut found = Vec::new();
+            for name in &allowed {
+                if let Some(published) = publication(tx, name)? {
+                    found.push(json!({
+                        "name": published.name,
+                        "description": published.description,
+                        "cardUrl": format!("{base}/agents/{}/.well-known/agent-card.json", published.name),
+                    }));
+                }
+            }
+            Ok(Ok(found))
+        })
+    })
+    .await?;
+    Ok(a2a_json(&json!({ "agents": found })))
 }
 
 // ---- What a client is shown -----------------------------------------------------------------
@@ -270,6 +331,7 @@ fn view(
         return Ok(None);
     }
     let task = manager::get_task(tx, id, Some(0), artifacts)?;
+    let context = external_context(tx, &row.context_id)?;
     let mut status = json!({ "state": row.state.as_str(), "timestamp": rfc3339(row.state_changed_ms) });
     // Only what the agent itself said with its latest report. Core's and the person's notes stay here.
     let said: Option<(String, Option<String>)> = tx
@@ -284,9 +346,9 @@ fn view(
         && source == assignee
         && let Ok(message) = serde_json::from_str::<Message>(&text)
     {
-        status["message"] = message_view(&message, id, &row.context_id, false);
+        status["message"] = message_view(&message, id, &context, false);
     }
-    let mut out = json!({ "id": id, "contextId": row.context_id, "status": status });
+    let mut out = json!({ "id": id, "contextId": context, "status": status });
     if !task.artifacts.is_empty() {
         out["artifacts"] = task
             .artifacts
@@ -316,7 +378,7 @@ fn view(
             .into_iter()
             .filter_map(|(source, text)| {
                 let message = serde_json::from_str::<Message>(&text).ok()?;
-                Some(message_view(&message, id, &row.context_id, source == requester))
+                Some(message_view(&message, id, &context, source == requester))
             })
             .collect();
         if let Some(limit) = history.and_then(|n| usize::try_from(n).ok()) {
@@ -393,10 +455,25 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
     let existing = said["taskId"].as_str().map(str::to_owned);
     said["metadata"] = json!({ "grimoire.intent": "instruction" });
+    let external = said["contextId"].as_str().map(str::to_owned);
+    if let Some(external) = &external {
+        said["contextId"] = json!(caller.context(external));
+    }
     let message: Message = serde_json::from_value(said.clone()).map_err(|_| A2aError::Invalid("message"))?;
     if let Some(id) = existing {
         if view(tx, caller, &id, Some(0), false)?.is_none() {
             return Ok(Err(missing()));
+        }
+        // Each message can cost a turn: the number a client may add to one task is part of the budget.
+        let said: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM task_events WHERE task_id = ?1 AND kind = 'message' AND source = ?2",
+            params![id, requester],
+            |r| r.get(0),
+        )?;
+        if said >= MAX_MESSAGES {
+            return Ok(Err(refusal(
+                StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", "The task has taken all the messages it may.",
+            )));
         }
         manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
         return Ok(Ok(id));
@@ -409,20 +486,14 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
         return Ok(Err(refused));
     }
-    // A context is continued only where it is this client's with this agent.
-    if let Some(context) = message.context_id.as_deref() {
-        let theirs: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tasks WHERE context_id = ?1 AND requester_agent = ?2 AND assignee_agent = ?3)",
-            params![context, requester, caller.assignee()],
-            |r| r.get(0),
-        )?;
-        if !theirs {
-            return Ok(Err(invalid("There is no such context.")));
-        }
-    }
+    // Without a name from the client, one is made for it, and can be used again like its own.
+    let external = external.unwrap_or_else(|| stable_id("ctx", &["a2a-serve-new", &id]));
+    let context = caller.context(&external);
+    tx.execute("INSERT OR IGNORE INTO served_contexts (context_id, external) VALUES (?1, ?2)", [&context, &external])?;
     let assignee = agent_for(tx, &caller.client, &published, ctx.now)?;
     let mut new = NewTask::new(Mechanism::Managed);
     new.task_id = Some(id.clone());
+    new.context_id = Some(context);
     new.requester_agent = Some(requester);
     new.assignee_agent = Some(assignee);
     new.deadline_at_ms = Some(ctx.now + published.deadline_ms);
@@ -675,7 +746,7 @@ async fn list(
     let caller = caller(&state, &headers, name).await?;
     let query = query.unwrap_or_default();
     let filter = TaskFilter {
-        context_id: query_value(&query, "contextId").map(str::to_owned),
+        context_id: query_value(&query, "contextId").map(|external| caller.context(external)),
         requester_agent: Some(caller.requester()),
         assignee_agent: Some(caller.assignee()),
         page_size: query_value(&query, "pageSize").and_then(|v| v.parse().ok()),

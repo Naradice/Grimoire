@@ -21,7 +21,11 @@ Status: revision 2 (review of `53cddc64`).
 ## Where this stands
 
 Phases 1, 2 and 3 are complete and approved (Phase 3: [16](16-phase3-plan.md) section 8). Next is integrating them into
-`next` and using them ([17](17-integration-plan.md)), which needs the user's approval. Phase 4 is not authorized.
+`next` and using them ([17](17-integration-plan.md)), which needs the user's approval.
+
+On 2026-12-25 the person authorized Phases 4 to 6 to be built in one go and reviewed as pull requests
+([18](18-phase4-external-client.md), [19](19-phase5-server.md), [20](20-phase6-multi-core.md)). They are implemented and
+awaiting that review. Legacy notification was not retired: see 20 §4.
 
 ## Phases
 

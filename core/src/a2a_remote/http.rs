@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/a2a/remote-agents", get(all).post(register))
+        .route("/a2a/remote-agents/discover", post(discover))
         .route("/a2a/remote-agents/{id}", axum::routing::delete(remove))
         .route("/a2a/remote-agents/{id}/refresh", post(refresh))
 }
@@ -79,6 +80,50 @@ fn fetch(card_url: &str, auth: Option<&Auth>, allow_http: bool) -> Result<(Strin
         return Err(bad("credential_would_leave_origin"));
     }
     Ok((url.to_string(), value, card))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Discover {
+    /// The address another Core serves external clients at.
+    url: String,
+    auth: Option<Auth>,
+    #[serde(default)]
+    allow_http: bool,
+}
+
+/// Asks another Core what it serves to this credential. A Grimoire extension: A2A has no listing.
+/// Nothing is registered; only cards of the origin the person named are offered.
+async fn discover(Json(req): Json<Discover>) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mut url = client::checked_url(&req.url, req.allow_http).map_err(bad)?;
+        url.set_path(&format!("{}/agents", url.path().trim_end_matches('/')));
+        let remote = HttpRemote::new().map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "http_client"))?;
+        let listed = remote.card(url.clone(), req.auth.as_ref()).map_err(|error| match error {
+            CallError::Refused { status: 401 | 403, .. } => refused(StatusCode::BAD_GATEWAY, "directory_unauthorized"),
+            _ => refused(StatusCode::BAD_GATEWAY, "directory_unavailable"),
+        })?;
+        let agents = offered(&listed, &url, req.allow_http);
+        Ok(Json(json!({ "agents": agents })))
+    })
+    .await
+    .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "failed"))?
+}
+
+/// What a directory lists that is at the directory's own origin: the credential goes nowhere else.
+pub(super) fn offered(listed: &Value, directory: &reqwest::Url, allow_http: bool) -> Vec<Value> {
+    listed["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| {
+            let card = client::checked_url(agent["cardUrl"].as_str()?, allow_http).ok()?;
+            (card.origin() == directory.origin()).then(|| json!({
+                "name": agent["name"], "description": agent["description"], "cardUrl": card.as_str(),
+            }))
+        })
+        .take(64)
+        .collect()
 }
 
 fn reference(auth: &Auth) -> &str {
