@@ -1,7 +1,8 @@
 # D19. Work places outside the vault
 
 Status: **draft. The owner decided the questions of 19.10 on 2026-12-24; approval of the design waits for its review.**
-Nothing here is implemented.
+Nothing here is implemented. Sections 19.11 to 19.13 were added on 2026-12-25 after a trial on a real machine; they
+need approval too.
 
 Written against `next` (Core) and the Task service after P4.
 
@@ -15,6 +16,7 @@ on the vault.
 |---|---|
 | Folders a person has registered, for attempts (plan runs and Tasks) | Any absolute path typed into an assignment |
 | Choosing a registered folder on the assignment table and in start rules | Chat threads and plugin projects outside the vault |
+| A Git worktree per Task, made and removed by the system (19.11) | Other worktree layouts chosen by an agent |
 | Claude, on Windows | Other providers, until what they load from a folder is confirmed (19.8); other platforms |
 | | Additional folders for one step, creating or cloning repositories |
 
@@ -216,7 +218,8 @@ None of these decides whether a run is allowed: where one is not confirmed, the 
 ## 19.9 Order
 
 1. Core: places, resolution, directory answer, refusals, the worker's setting sources.
-2. Task service and web.
+2. Core: worktrees (19.11).
+3. Task service and web, including 19.12 and 19.13.
 
 ## 19.10 The owner's decisions (2026-12-24)
 
@@ -226,3 +229,78 @@ None of these decides whether a run is allowed: where one is not confirmed, the 
 | W2 | How are places registered: a file, or a screen? | The file first. A screen in the plugin can follow; not in the Task service |
 | W3 | Which providers in the first version? | Claude only |
 | W4 | Before P5, or after it? | Before: without it, plans cannot work on repositories outside the vault |
+| W5 | What may an agent step do by default? (2026-12-25) | Everything: full access. Restrictions are set only where wanted |
+| W6 | Where does development work happen? (2026-12-25) | In repositories outside the vault, in worktrees |
+
+## 19.11 Worktrees
+
+A registered repository is one folder, and two steps that write to one folder run one after the other (17). Work on a
+repository therefore uses a worktree per Task.
+
+**Who chooses what.** A person chooses the place. Where the place is a Git repository, each Task of a phase run, and each
+Task of its own, gets one worktree and one branch. All its steps use them: work, check, send-back, retry, resume.
+Working directly in the place stays a choice on the assignment, and is the only one for a folder that is no repository.
+
+**Who makes it.** Core, on the service's request, because Core is what resolves and checks folders. The service never
+passes a path.
+
+| Matter | Rule |
+|---|---|
+| Location | A worktree folder of the place: `worktrees` in its entry, or by default a sibling of the repository named `<repository folder>.worktrees`. It follows the checks of 19.3 and belongs to that place |
+| Written as | `name@<worktree id>:rest`. The id is made by the service; a path is never written |
+| Branch | `task/<run>/<task>`, from the repository's default branch; the start commit is recorded |
+| Git hooks | Core's own Git commands run with hooks disabled |
+| Approval | The reference of 19.4 covers the place; its worktrees need no further approval |
+| Locks | A step holds its Task's worktree, not the repository: Tasks of one repository run side by side. Steps of one Task still run one at a time where they write |
+| Settings and instructions | As 19.5, read from the worktree |
+
+**A Task that needs another Task's change** in the same repository starts from the default branch where that change was
+merged before it starts, and from that Task's branch otherwise. Two unmerged predecessors on different branches stop the
+Task for a person; nothing is merged for them.
+
+**Removal.** When the run or the Task has ended, Core removes the worktree if it has no uncommitted or untracked file
+that Git does not ignore. Ignored files go with it. Otherwise it is kept and reported, with the reason. The branch and
+its commits are never removed. Removal does not follow links or junctions out of the worktree.
+
+**Cost.** A new worktree has no installed dependencies; a step that needs them installs them, which takes time on each
+Task.
+
+## 19.12 Full access by default
+
+This replaces the preset of 15.4 and 15.18 once approved.
+
+- A step is given full access unless something restricts it. A check step too: it must be able to run tests.
+- A restriction is set by a person where wanted: on a role default or on one step (read-only, write in the folder, listed
+  commands). A folder rule or an agent profile still limits as before.
+- The assignment table does not ask for a permission. It shows restricted steps and steps with something missing; the
+  full table can be opened.
+- The plugin's setting that allows delegation without approvals stays, and a person turns it on. While it is off, the
+  service says so before approval; it does not fall back to a weaker mode by itself.
+- A folder is where the step works and what it locks. In full access it is **not a limit on what the agent can touch**.
+
+**Accepted risk.** An agent in full access with nobody watching can delete or rewrite any file the person can, run any
+command and use the network. What Git does not hold may not be recoverable. The owner accepted this on 2026-12-25.
+Whether Claude's deny rules hold in full access is to be confirmed before it is stated to a person.
+
+**Not changed: start rules.** A rule can still never grant full access (16.6). A rule can start work from a GitHub issue,
+whose text others may write, with no person looking. See Q1.
+
+## 19.13 What the trial asks of the screens
+
+- A folder for the whole phase is required only where a step has none.
+- A deliverable outside the step's folder is shown before approval.
+- A request for a value cannot be answered "done" with an empty note. The agent says whether it needs one.
+- A step stopped by a refused permission offers changing the permission or folder and retrying. Proposals that only ask
+  for permission are not shown as retries, because a note grants nothing.
+- A retry or resume on the same thread sends what changed, not the whole brief again.
+
+## 19.14 Open questions
+
+| # | Question | Proposed |
+|---|---|---|
+| Q1 | May an automatic start rule run in full access? | No: it keeps listed permissions, because its input can come from others |
+| Q2 | Should a Task start from an unmerged predecessor's branch, or wait for the merge? | From the branch, unless the plan already waits for the merge |
+
+Tests to add: a worktree is made, reused and removed; a dirty one is kept; two Tasks of one repository write at once;
+removal does not leave the worktree through a junction; a step without a restriction starts in full access and one with
+a restriction does not exceed it.
