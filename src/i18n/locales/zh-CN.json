@@ -1898,7 +1898,21 @@
       },
       "confirm": "确认",
       "failed": "Core 未能更改设置：{error}",
-      "unavailable": "Grimoire Core 没有响应，无法读取或更改运行方式。"
+      "unavailable": "Grimoire Core 没有响应，无法读取或更改运行方式。",
+      "external": {
+        "heading": "外部智能体",
+        "desc": "此 Core 之外的 A2A 智能体，可向其委派托管任务。在角色笔记中用 spawn 规则（如 role: a2a:名称）允许。",
+        "name": "名称",
+        "url": "智能体卡片地址",
+        "secret": "凭据（可选）",
+        "secretDesc": "填写密钥所在位置，而非密钥本身：file: 加完整路径，或为 Core 设置的 env:GRIMOIRE_CORE_A2A_…。",
+        "header": "请求头（留空为 Bearer 令牌）",
+        "add": "添加智能体",
+        "remove": "移除",
+        "confirmAdd": "将委派任务的内容发送到 {url}？只添加您信任的服务器。",
+        "confirmRemove": "移除 a2a:{name}？其未完成的任务将失败。",
+        "failed": "Core 未能更改外部智能体：{error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core 与此服务器",

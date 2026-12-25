@@ -63,6 +63,7 @@ const SHARED_WITH_ENGLISH = new Set([
  */
 const VERIFIED_IDENTICAL: Readonly<Record<typeof LOCALES[number], readonly string[]>> = {
   de: [
+    'settings.delegation.external.name',
     'settings.core.status',
     // "Threads" is the word in German and Portuguese too.
     'chat.ui.threads.heading',

@@ -1737,3 +1737,163 @@ fn a_wake_to_a_busy_thread_outlasts_any_number_of_attempts_and_arrives_when_the_
         fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm_thread}' AND status = 'completed'")) == 1
     });
 }
+
+// ---- External agents (Phase 4) -------------------------------------------------------------
+// The other side is the official A2A Python SDK (tests/interop/a2a_agent.py), an implementation
+// that shares no code with Core. Set GRIMOIRE_A2A_INTEROP_PYTHON to a Python with `a2a-sdk[http-server]`
+// and `uvicorn` to run these; without it they are skipped, and say so.
+
+struct Agent {
+    child: Child,
+    url: String,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn interop_agent(fixture: &Fixture, args: &[&str]) -> Option<Agent> {
+    let Ok(python) = std::env::var("GRIMOIRE_A2A_INTEROP_PYTHON") else {
+        eprintln!("skipped: GRIMOIRE_A2A_INTEROP_PYTHON is not set");
+        return None;
+    };
+    let port_file = fixture.root.join("agent-port");
+    let child = Command::new(python)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/interop/a2a_agent.py"))
+        .arg(&port_file)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut agent = Agent { child, url: String::new() };
+    // Loading the SDK takes many seconds while the other tests run beside it.
+    let deadline = Instant::now() + 3 * TIMEOUT;
+    let port = loop {
+        if let Some(port) = fs::read_to_string(&port_file).ok().and_then(|text| text.parse::<u16>().ok())
+            && TcpStream::connect(("127.0.0.1", port)).is_ok()
+        {
+            break port;
+        }
+        assert!(agent.child.try_wait().unwrap().is_none(), "the agent stopped");
+        assert!(Instant::now() < deadline, "the agent did not start");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    agent.url = format!("http://127.0.0.1:{port}");
+    Some(agent)
+}
+
+/// Registers the agent as `a2a:helper` and lets the pm delegate to it.
+fn with_external(core: &Core, url: &str, auth: Value) -> Value {
+    let registered = operator(core, "POST", "/a2a/remote-agents", json!({ "name": "helper", "cardUrl": url, "auth": auth }));
+    operator(core, "PUT", "/a2a/roles/pm/policy", json!({
+        "document": { "delegation": { "allowed_roles": ["developer", registered["roleId"]] } }, "sourceHash": "pm-external",
+    }));
+    registered
+}
+
+fn to_external(fixture: &Fixture, core: &Core, pm: &str, agent: &Value, operation: &str, brief: &str) -> String {
+    let (status, answer) = tool(core, &fixture.key_of(pm), "delegate",
+        json!({ "operationId": operation, "assigneeAgent": agent["agentId"], "text": brief }));
+    assert_eq!(status, 200, "{answer}");
+    id_of(&answer)
+}
+
+fn completed_turns(fixture: &Fixture, agent: &str) -> i64 {
+    fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE agent_id = '{agent}' AND status = 'completed'"))
+}
+
+#[test]
+fn an_external_agent_is_delegated_to_and_its_result_and_artifact_wake_the_requester_once() {
+    let fixture = Fixture::new("ext-complete");
+    let Some(agent) = interop_agent(&fixture, &[]) else { return };
+    let core = fixture.start();
+    world(&core);
+    let helper = with_external(&core, &agent.url, Value::Null);
+    let pm = thread(&core, "pm-a");
+    let task = to_external(&fixture, &core, &pm, &helper, "x1", "complete the report");
+    wait_for("the external task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    wait_for("the requester's turn", || completed_turns(&fixture, "pm-a") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("pm-a"), 1, "one wake, for the result");
+    let output = output_of(&fixture, &pm);
+    assert!(output.contains("done: all good"), "{output}");
+    assert!(output.contains("external agent"), "the result is marked untrusted: {output}");
+    let read = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
+    assert_eq!(read["task"]["artifacts"][0]["artifactId"], "report", "{read}");
+    assert_eq!(read["task"]["artifacts"][0]["parts"][0]["text"], "artifact body");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_sends WHERE state = 'sent'"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE agent_id LIKE 'agent-a2a-%'"), 0);
+}
+
+#[test]
+fn an_external_agent_that_needs_input_is_answered_and_completes() {
+    let fixture = Fixture::new("ext-input");
+    let Some(agent) = interop_agent(&fixture, &["--no-streaming"]) else { return };
+    let core = fixture.start();
+    world(&core);
+    let helper = with_external(&core, &agent.url, Value::Null);
+    let pm = thread(&core, "pm-a");
+    let task = to_external(&fixture, &core, &pm, &helper, "x2", "ask before painting");
+    wait_for("the question", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester's turn", || completed_turns(&fixture, "pm-a") == 1);
+    assert!(output_of(&fixture, &pm).contains("which colour?"));
+    let (status, answer) = tool(&core, &fixture.key_of(&pm), "message",
+        json!({ "operationId": "x2-answer", "taskId": task, "text": "blue", "intent": "answer" }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the answered task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    wait_for("the result", || completed_turns(&fixture, "pm-a") == 2);
+    assert!(output_of(&fixture, &pm).contains("done: blue"));
+}
+
+#[test]
+fn an_external_task_that_is_canceled_or_fails_ends_so_on_both_sides() {
+    let fixture = Fixture::new("ext-cancel");
+    let Some(agent) = interop_agent(&fixture, &[]) else { return };
+    let core = fixture.start();
+    world(&core);
+    let helper = with_external(&core, &agent.url, Value::Null);
+    let pm = thread(&core, "pm-a");
+    let slow = to_external(&fixture, &core, &pm, &helper, "x3", "slow work");
+    wait_for("the agent to take it up", || fixture.count("SELECT COUNT(*) FROM remote_tasks WHERE remote_state = 'TASK_STATE_WORKING'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm), "cancel", json!({ "taskId": slow }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the cancel to reach the agent", || fixture.count("SELECT COUNT(*) FROM remote_tasks WHERE closed = 1") == 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM escalations WHERE reason LIKE 'remote_cancel%'"), 0);
+
+    let failing = to_external(&fixture, &core, &pm, &helper, "x4", "fail at once");
+    wait_for("the failure", || state_of(&core, &failing) == "TASK_STATE_FAILED");
+    wait_for("the requester to hear of it", || completed_turns(&fixture, "pm-a") >= 1);
+    assert!(output_of(&fixture, &pm).contains("it broke"));
+}
+
+#[test]
+fn an_external_task_is_followed_across_a_restart_and_needs_the_registered_credential() {
+    let fixture = Fixture::new("ext-restart");
+    let Some(agent) = interop_agent(&fixture, &["--token", "s3cret-token"]) else { return };
+    let token_file = fixture.root.join("external-token");
+    fs::write(&token_file, "s3cret-token\n").unwrap();
+    let core = fixture.start();
+    world(&core);
+    // Without the credential the card itself is refused.
+    let (status, answer) = http(core.address, "POST", "/a2a/remote-agents", TOKEN,
+        Some(json!({ "name": "helper", "cardUrl": agent.url })));
+    assert_eq!((status, answer["error"].as_str()), (502, Some("card_unauthorized")), "{answer}");
+    let auth = json!({ "type": "bearer", "secret": format!("file:{}", token_file.display()) });
+    let helper = with_external(&core, &agent.url, auth);
+    let pm = thread(&core, "pm-a");
+    let task = to_external(&fixture, &core, &pm, &helper, "x5", "ask then restart");
+    wait_for("the question", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester's turn", || completed_turns(&fixture, "pm-a") == 1);
+    drop(core);
+    let core = fixture.start();
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+    assert_eq!(fixture.runs_of("pm-a"), 1, "nothing is told twice after a restart");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_sends"), 1, "nothing is sent twice");
+    // The secret is read at each call, so it is never in the database.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_agents WHERE auth_json LIKE '%s3cret%'"), 0);
+}

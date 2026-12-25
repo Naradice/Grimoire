@@ -1898,7 +1898,21 @@
       },
       "confirm": "確認",
       "failed": "Core 無法變更設定：{error}",
-      "unavailable": "Grimoire Core 沒有回應，無法讀取或變更執行方式。"
+      "unavailable": "Grimoire Core 沒有回應，無法讀取或變更執行方式。",
+      "external": {
+        "heading": "外部代理",
+        "desc": "此 Core 以外的 A2A 代理，可向其委派受管理的工作。在角色筆記中以 spawn 規則（如 role: a2a:名稱）允許。",
+        "name": "名稱",
+        "url": "代理卡片位址",
+        "secret": "認證資訊（選填）",
+        "secretDesc": "填寫密鑰所在位置，而非密鑰本身：file: 加完整路徑，或為 Core 設定的 env:GRIMOIRE_CORE_A2A_…。",
+        "header": "標頭（留空為 Bearer 權杖）",
+        "add": "新增代理",
+        "remove": "移除",
+        "confirmAdd": "將委派工作的內容傳送到 {url}？只新增您信任的伺服器。",
+        "confirmRemove": "移除 a2a:{name}？其未完成的工作將失敗。",
+        "failed": "Core 未能變更外部代理：{error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core 與此伺服器",

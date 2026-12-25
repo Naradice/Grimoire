@@ -1247,7 +1247,21 @@
       },
       "confirm": "確定",
       "failed": "Core は設定を変更できませんでした: {error}",
-      "unavailable": "Grimoire Core が応答しないため、実行方式を読み込めず、変更もできません。"
+      "unavailable": "Grimoire Core が応答しないため、実行方式を読み込めず、変更もできません。",
+      "external": {
+        "heading": "外部Agent",
+        "desc": "このCoreの外にあるA2A Agentです。管理タスクを委任できます。ロールノートの spawn に role: a2a:名前 と書くと許可されます。",
+        "name": "名前",
+        "url": "Agent Cardのアドレス",
+        "secret": "認証情報（任意）",
+        "secretDesc": "秘密の値ではなく置き場所を指定します。file: に続けて絶対パス、または Core に設定した env:GRIMOIRE_CORE_A2A_… です。",
+        "header": "ヘッダー（空欄はBearerトークン）",
+        "add": "Agentを追加",
+        "remove": "削除",
+        "confirmAdd": "委任するタスクの本文を {url} に送ります。信頼できるサーバーだけを追加してください。追加しますか？",
+        "confirmRemove": "a2a:{name} を削除しますか？進行中のタスクは失敗になります。",
+        "failed": "Coreは外部Agentを変更できませんでした: {error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core とこのサーバー",

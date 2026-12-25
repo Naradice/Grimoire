@@ -1,10 +1,16 @@
 import { type App, Notice, Setting } from 'obsidian';
 
-import type { CoreA2aSettings, CoreHttpClient } from '@/core/next/CoreHttpClient';
+import type {
+  CoreA2aSettings,
+  CoreHttpClient,
+  CoreRemoteAgent,
+  CoreRemoteAgentInput,
+} from '@/core/next/CoreHttpClient';
 import { t } from '@/i18n/i18n';
 import { confirm } from '@/shared/modals/ConfirmModal';
 
-export type DelegationClient = Pick<CoreHttpClient, 'getA2aSettings' | 'setA2aSettings'>;
+export type DelegationClient = Pick<CoreHttpClient, 'getA2aSettings' | 'setA2aSettings'>
+  & Partial<Pick<CoreHttpClient, 'getRemoteAgents' | 'registerRemoteAgent' | 'removeRemoteAgent'>>;
 
 export interface DelegationSettingsHost {
   /** Whether a chat without approvals may start and message threads. */
@@ -24,12 +30,78 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
   const body = container.createDiv();
   let core: CoreA2aSettings | null = null;
   let unavailable = false;
+  // Null where Core has no external agents to show (an older Core).
+  let agents: CoreRemoteAgent[] | null = null;
+
+  const readAgents = async (client: DelegationClient) => {
+    agents = await client.getRemoteAgents?.().catch(() => null) ?? null;
+  };
+
+  /** Changes the external agents and shows what Core holds afterwards. */
+  const changeAgents = async (apply: (client: DelegationClient) => Promise<unknown>) => {
+    try {
+      const client = await host.connectCore!();
+      await apply(client);
+      await readAgents(client);
+    } catch (error) {
+      new Notice(t('settings.delegation.external.failed', { error: error instanceof Error ? error.message : String(error) }));
+      return;
+    }
+    show();
+  };
+
+  const showAgents = (known: readonly CoreRemoteAgent[]) => {
+    new Setting(body)
+      .setName(t('settings.delegation.external.heading'))
+      .setDesc(t('settings.delegation.external.desc'));
+    for (const agent of known) {
+      new Setting(body)
+        .setName(`a2a:${agent.name}`)
+        .setDesc(agent.description ? `${agent.endpointUrl} — ${agent.description}` : agent.endpointUrl)
+        .addButton(button => {
+          button.setButtonText(t('settings.delegation.external.remove')).onClick(async () => {
+            if (await confirm(app, t('settings.delegation.external.confirmRemove', { name: agent.name }), t('settings.delegation.confirm'))) {
+              await changeAgents(client => client.removeRemoteAgent!(agent.agentId));
+            }
+          });
+        });
+    }
+
+    // Kept across a refused attempt: the form is not redrawn then.
+    let name = '';
+    let cardUrl = '';
+    let secret = '';
+    let header = '';
+    const field = (label: string, placeholder: string, keep: (value: string) => void, desc?: string) => {
+      const row = new Setting(body).setName(label);
+      if (desc) row.setDesc(desc);
+      row.addText(text => text.setPlaceholder(placeholder).onChange(value => keep(value.trim())));
+    };
+    field(t('settings.delegation.external.name'), 'reviewer', value => { name = value; });
+    field(t('settings.delegation.external.url'), 'https://agent.example.com', value => { cardUrl = value; });
+    field(t('settings.delegation.external.secret'), 'file:C:\\secrets\\agent.token', value => { secret = value; },
+      t('settings.delegation.external.secretDesc'));
+    field(t('settings.delegation.external.header'), 'Authorization', value => { header = value; });
+    new Setting(body).addButton(button => {
+      button.setButtonText(t('settings.delegation.external.add')).onClick(async () => {
+        if (!name || !cardUrl) return;
+        if (!await confirm(app, t('settings.delegation.external.confirmAdd', { url: cardUrl }), t('settings.delegation.confirm'))) return;
+        const auth: CoreRemoteAgentInput['auth'] = !secret
+          ? undefined
+          : header && header.toLowerCase() !== 'authorization'
+            ? { type: 'header', header, secret }
+            : { type: 'bearer', secret };
+        await changeAgents(client => client.registerRemoteAgent!({ name, cardUrl, ...(auth ? { auth } : {}) }));
+      });
+    });
+  };
 
   const change = async (next: Partial<CoreA2aSettings>) => {
     try {
       const client = await host.connectCore!();
       await client.setA2aSettings({ ...await client.getA2aSettings(), ...next });
       core = await client.getA2aSettings();
+      await readAgents(client);
     } catch (error) {
       new Notice(t('settings.delegation.failed', { error: error instanceof Error ? error.message : String(error) }));
     }
@@ -84,13 +156,17 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
             else void apply();
           });
       });
+
+    if (managed && agents) showAgents(agents);
   };
 
   show();
   if (!host.connectCore) return;
   void (async () => {
     try {
-      core = await (await host.connectCore!()).getA2aSettings();
+      const client = await host.connectCore!();
+      core = await client.getA2aSettings();
+      await readAgents(client);
     } catch {
       unavailable = true;
     }

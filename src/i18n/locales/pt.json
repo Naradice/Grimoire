@@ -1898,7 +1898,21 @@
       },
       "confirm": "Confirmar",
       "failed": "O Core não alterou a configuração: {error}",
-      "unavailable": "O Grimoire Core não está respondendo, então não é possível ler nem alterar o modo de execução."
+      "unavailable": "O Grimoire Core não está respondendo, então não é possível ler nem alterar o modo de execução.",
+      "external": {
+        "heading": "Agentes externos",
+        "desc": "Agentes A2A fora deste Core aos quais tarefas geridas podem ser delegadas. Uma nota de função permite um com uma regra spawn como role: a2a:nome.",
+        "name": "Nome",
+        "url": "Endereço do cartão do agente",
+        "secret": "Credencial (opcional)",
+        "secretDesc": "Onde está o segredo, não o segredo: file: seguido de um caminho completo, ou env:GRIMOIRE_CORE_A2A_… definida para o Core.",
+        "header": "Cabeçalho (vazio: token bearer)",
+        "add": "Adicionar agente",
+        "remove": "Remover",
+        "confirmAdd": "Enviar o texto das tarefas delegadas para {url}? Adicione apenas servidores de confiança.",
+        "confirmRemove": "Remover a2a:{name}? As tarefas abertas falharão.",
+        "failed": "O Core não alterou os agentes externos: {error}"
+      }
     },
     "wordstationRelay": {
       "name": "Grimoire Core e este servidor",
