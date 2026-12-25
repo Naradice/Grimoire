@@ -542,6 +542,11 @@ fn delegate(
             .as_ref()
             .map(|g| groups::open(tx, agent, &g.name, g.sync, g.fail_fast, ctx.now))
             .transpose()?;
+        // Asked in the transaction that makes the tasks.
+        if crate::ceiling::of(tx, thread)?.is_some() {
+            limited = Some(a2a_spawn::Refusal { code: "not-allowed", message: crate::ceiling::NO_DELEGATION.to_owned() });
+            return Err(A2aError::Denied);
+        }
         for one in wanted {
             let role: Option<Option<String>> = tx
                 .query_row("SELECT role_id FROM agents WHERE id = ?1", [&one.assignee], |r| r.get(0))

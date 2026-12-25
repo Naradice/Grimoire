@@ -354,6 +354,18 @@ async fn start_run(
                 "This thread works in a work place; only attempts and their wakes run in it.".to_owned(),
             ))
         }
+        profiles::ProfileError::Conflict("dispatch_not_admitted", reason) if reason == crate::ceiling::NOT_ENFORCED => {
+            map_profile_error(profiles::ProfileError::Forbidden(
+                crate::ceiling::NOT_ENFORCED,
+                "This thread runs under a permission ceiling that the provider cannot be held to.".to_owned(),
+            ))
+        }
+        profiles::ProfileError::Conflict("dispatch_not_admitted", reason) if reason == work_places::HAS_RULES.code => {
+            map_profile_error(profiles::ProfileError::Forbidden(
+                work_places::HAS_RULES.code,
+                "The role's deny and ask rules are not held in full access.".to_owned(),
+            ))
+        }
         error => map_profile_error(error),
     })?;
 

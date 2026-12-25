@@ -12,6 +12,7 @@ use crate::a2a::endpoint::now_ms;
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, ApplyStatus, Ctx, Mechanism, NewTask};
 use crate::a2a::model::{Message, Part, Role, TaskState, rfc3339};
+use crate::ceiling::{self, Ceiling};
 use crate::project_launch::ProjectInput;
 use crate::provider::{PermissionMode, ProtocolFamily, ProviderAdapter};
 use crate::thread_execution::Execution;
@@ -86,7 +87,16 @@ pub(crate) fn unattended(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result
             .or_else(|| Some(String::new())),
         None => None,
     };
-    Ok(execution.map(|text| serde_json::from_str::<Wanted>(&text).map_or_else(|_| Vec::new(), |w| w.commands)))
+    let listed = execution.map(|text| serde_json::from_str::<Wanted>(&text).map_or_else(|_| Vec::new(), |w| w.commands));
+    // Under a ceiling nothing is asked of a person either, and no run has more commands than it names.
+    Ok(match (ceiling::of(tx, &thread)?, listed) {
+        (Some(allowed), Some(mut listed)) => {
+            listed.retain(|command| allowed.contains(command));
+            Some(listed)
+        }
+        (Some(allowed), None) => Some(allowed),
+        (None, listed) => listed,
+    })
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -301,6 +311,10 @@ struct Create {
     /// The thread of an earlier attempt, to carry on in it; absent for a thread of its own.
     thread_id: Option<String>,
     execution: Wanted,
+    /// Sent for a run or Task no person approved (`ceiling`). Left out when absent, so that the
+    /// request of an attempt made before reads as the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_ceiling: Option<Ceiling>,
 }
 
 async fn create(
@@ -349,6 +363,8 @@ fn plain(text: &str) -> bool {
 
 /// What an attempt that may be run has: its folder and rules, and what is to be made for it.
 struct Admitted {
+    /// The mode it runs in: the one asked for, or the ceiling where that is lower.
+    mode: PermissionMode,
     project: Option<ProjectInput>,
     /// The missing working folder to make, and the root or work place it is made below.
     make: Option<(ProjectInput, std::path::PathBuf)>,
@@ -390,6 +406,35 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
     if mode == PermissionMode::ReadOnly && !enforces_read_only(&wanted.provider_id, adapter.capabilities().protocol) {
         return Err(cannot("read_only_not_enforced", "The provider is not known to hold a run to read-only."));
     }
+    // A thread once held to a ceiling stays held, whatever this request says.
+    let ceiled = body.permission_ceiling.is_some()
+        || match &body.thread_id {
+            Some(thread) => ceiling::of(tx, thread)?.is_some(),
+            None => false,
+        };
+    let mode = if ceiled {
+        let mode = ceiling::lower(mode);
+        if !ceiling::holds(&wanted.provider_id, adapter.capabilities().protocol)
+            || !adapter.capabilities().allowed_permission_modes.contains(&mode)
+        {
+            return Err(cannot(ceiling::NOT_ENFORCED, "The provider cannot be held to the permission ceiling."));
+        }
+        // Work a fuller turn left running there would go on above the ceiling.
+        if let Some(thread) = &body.thread_id
+            && tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM background_tasks b JOIN provider_sessions s ON s.id = b.session_id
+                   JOIN runs r ON r.id = s.last_run_id
+                  WHERE s.thread_id = ?1 AND b.status = 'running' AND r.permission_mode = 'full_access')",
+                [thread],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(cannot(ceiling::NOT_ENFORCED, "The thread has background work with full access."));
+        }
+        mode
+    } else {
+        mode
+    };
     if !wanted.commands.is_empty() {
         if adapter.capabilities().protocol != ProtocolFamily::SdkStream {
             return Err(cannot("commands_not_applicable", "The provider cannot be held to a list of commands."));
@@ -418,11 +463,13 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
         return Err(invalid("The model or reasoning level is not usable."));
     }
     let rules = role_rules(tx, agent.role_id.as_deref())?;
-    // Only Claude applies deny and ask rules; a rule that forbids something is not dropped.
-    if rules.as_ref().is_some_and(|r| !r.deny.is_empty())
-        && adapter.capabilities().protocol != ProtocolFamily::SdkStream
-    {
-        return Err(cannot("folder_rules_not_applicable", "The provider cannot apply the role's deny rules."));
+    // Only Claude applies deny and ask rules, and none is shown to hold in full access: a restriction
+    // that cannot be held refuses the start.
+    if rules.is_some() && adapter.capabilities().protocol != ProtocolFamily::SdkStream {
+        return Err(cannot("folder_rules_not_applicable", "The provider cannot apply the role's deny and ask rules."));
+    }
+    if rules.is_some() && mode == PermissionMode::FullAccess {
+        return Err(cannot("folder_rules_not_applicable", "The role's deny and ask rules are not held in full access."));
     }
     // A folder rule that asks before a shell command wants a person, and a listed command is run without one.
     let asks_shell = |rule: &String| rule.starts_with("Bash") || rule.starts_with("PowerShell");
@@ -486,7 +533,7 @@ fn admit(state: &AppState, tx: &Transaction<'_>, body: &Create, worker_declared:
             make = Some((project.clone(), root));
         }
     }
-    Ok(Admitted { project, make })
+    Ok(Admitted { mode, project, make })
 }
 
 /// The part of `admit` for a folder in a work place. The reference is compared here, in the
@@ -530,7 +577,7 @@ fn admit_place(
         ask: Vec::new(),
         root_marker: None,
     };
-    Ok(Admitted { project: Some(project), make })
+    Ok(Admitted { mode, project: Some(project), make })
 }
 
 fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
@@ -569,9 +616,10 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
                 _ => Ok((view(tx, &body.key)?, Vec::new())),
             };
         }
-        let Admitted { project: folder, make } = admit(state, tx, &body, worker_declared)?;
+        let Admitted { mode, project: folder, make } = admit(state, tx, &body, worker_declared)?;
         let task_id = stable_id("attempt", &[&body.key]);
-        let execution = serde_json::to_string(&body.execution).map_err(|_| invalid("The execution is not readable."))?;
+        let kept = Wanted { permission_mode: mode.as_str().to_owned(), ..body.execution.clone() };
+        let execution = serde_json::to_string(&kept).map_err(|_| invalid("The execution is not readable."))?;
         let project = folder
             .as_ref()
             .map(serde_json::to_string)
@@ -600,6 +648,12 @@ fn make(state: &AppState, body: Create) -> Result<Value, Refused> {
         });
         let mut ctx = Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         manager::create_task(tx, &mut ctx, new)?;
+        // A thread of its own is held from its first run; a continued one from now.
+        if body.permission_ceiling.is_some()
+            && let Some(thread) = &body.thread_id
+        {
+            ceiling::bind(tx, thread, &body.execution.commands)?;
+        }
         // Last, so that a refused attempt leaves nothing behind.
         if let Some((folder, root)) = &make
             && !crate::project_launch::create_working_folder(folder, root)

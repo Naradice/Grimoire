@@ -567,6 +567,8 @@ impl SyntheticSessionAdapter {
         // Claude reads only when told to; the tests of work places need the stand-in to.
         if crate::work_places::test_switch() {
             adapter.capabilities.allowed_permission_modes.push(PermissionMode::ReadOnly);
+            // And for the tests of the permission ceiling and of rules in full access.
+            adapter.capabilities.allowed_permission_modes.push(PermissionMode::FullAccess);
         }
         adapter
     }
