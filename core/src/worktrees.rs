@@ -18,11 +18,12 @@ use axum::{Json, Router};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 const MAX_PREDECESSORS: usize = 32;
 const MAX_REPORTED: usize = 200;
@@ -405,6 +406,8 @@ fn approved_place(state: &AppState, name: &str, reference: &str) -> Result<Place
 /// What a preceding Task left that the start has to contain: one of `commits`.
 struct Needed {
     commits: Vec<String>,
+    /// The service's record of the merge, which Core takes as said.
+    merge: Option<String>,
     merged: bool,
 }
 
@@ -425,32 +428,37 @@ fn needed(
             // While its folder is there, what is in it has to be committed; once Core has removed it,
             // it was.
             if record.state != "removed" {
-                let (worktree, _) = identified(git, common, &record).map_err(|_| PREDECESSOR_UNKNOWN)?;
-                on_branch(&worktree, &record.branch).map_err(|_| PREDECESSOR_UNKNOWN)?;
-                if !status(&worktree, false).ok_or(PREDECESSOR_UNKNOWN)?.is_empty() {
-                    return Err(PREDECESSOR_DIRTY.into());
-                }
+                // Held to what a removal holds it to: nothing hidden from `status` counts as committed.
+                let dirty = |reason| match reason {
+                    "uncommitted_changes" | "untracked_files" | "hidden_changes" | "submodule" => PREDECESSOR_DIRTY,
+                    _ => PREDECESSOR_UNKNOWN,
+                };
+                inspect(git, common, &record).map_err(dirty)?;
             }
             let tip = git.commit(&format!("refs/heads/{}", record.branch)).ok_or(PREDECESSOR_UNKNOWN)?;
             tips.push(tip.clone());
             commits.push(tip);
         }
+        let mut merge_record = None;
         if let Some(merge) = &one.merge_commit {
             if !matches!(merge.len(), 40 | 64) || !merge.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(invalid("A merge commit is a full commit id."));
             }
-            commits.push(git.commit(merge).ok_or(PREDECESSOR_UNKNOWN)?);
+            let merge = git.commit(merge).ok_or(PREDECESSOR_UNKNOWN)?;
+            commits.push(merge.clone());
+            merge_record = Some(merge);
         }
         if commits.is_empty() {
             return Err(PREDECESSOR_UNKNOWN.into());
         }
-        all.push(Needed { commits, merged: one.merged });
+        all.push(Needed { commits, merge: merge_record, merged: one.merged });
     }
     Ok((all, tips))
 }
 
-fn holds_one(git: &Git, commit: &str, needed: &Needed) -> Result<bool, Refusal> {
-    for wanted in &needed.commits {
+/// Whether `commit` contains one of `wanted`.
+fn holds_one(git: &Git, commit: &str, wanted: &[String]) -> Result<bool, Refusal> {
+    for wanted in wanted {
         if git.contains(commit, wanted).ok_or(GIT_FAILED)? {
             return Ok(true);
         }
@@ -458,21 +466,29 @@ fn holds_one(git: &Git, commit: &str, needed: &Needed) -> Result<bool, Refusal> 
     Ok(false)
 }
 
-/// Whether `commit` contains the work of every preceding Task, and what was to be merged is on one
-/// of the default branch's commits.
+/// Whether `commit` contains the work of every preceding Task. Where the plan waits for a merge, what
+/// `commit` contains of it has to be what a default branch contains: the recorded merge, where there is one.
 fn satisfies(git: &Git, commit: &str, needed: &[Needed], defaults: &[String]) -> Result<bool, Refusal> {
     for one in needed {
-        if !holds_one(git, commit, one)? {
-            return Ok(false);
-        }
-        if one.merged {
-            let mut merged = false;
-            for default in defaults {
-                merged |= holds_one(git, default, one)?;
-            }
-            if !merged {
+        if !one.merged {
+            if !holds_one(git, commit, &one.commits)? {
                 return Ok(false);
             }
+            continue;
+        }
+        let results = one.merge.as_ref().map_or(one.commits.as_slice(), std::slice::from_ref);
+        let mut found = false;
+        for result in results {
+            let result = std::slice::from_ref(result);
+            if !holds_one(git, commit, result)? {
+                continue;
+            }
+            for default in defaults {
+                found |= holds_one(git, default, result)?;
+            }
+        }
+        if !found {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -596,6 +612,13 @@ fn ensure(state: &AppState, body: Ensure) -> Result<Value, Refused> {
     Ok(answer)
 }
 
+/// Whether a worktree folder holds nothing but its `.git` file.
+fn unfilled(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| {
+        entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == ".git"))
+    })
+}
+
 /// Makes the folder of a record that is not ready, from its branch or its base. What is already at the
 /// path is never overwritten: a folder left by a start that was cut off is taken on only when it holds
 /// nothing yet or is clean.
@@ -616,12 +639,7 @@ fn make(state: &AppState, git: &Git, common: &Path, place: &Place, record: &Reco
     if present {
         let (worktree, _) = identified(git, common, record).map_err(|_| NOT_AS_RECORDED)?;
         on_branch(&worktree, &record.branch).map_err(|_| NOT_AS_RECORDED)?;
-        let unfilled = fs::read_dir(&record.path)
-            .and_then(|entries| entries.map(|entry| Ok(entry?.file_name() == ".git")).collect::<io::Result<Vec<_>>>())
-            .map_err(|_| NOT_AS_RECORDED)?
-            .into_iter()
-            .all(|git_file| git_file);
-        if !unfilled {
+        if !unfilled(&record.path) {
             return match status(&worktree, false) {
                 Some(entries) if entries.is_empty() => Ok(()),
                 _ => Err(NOT_AS_RECORDED.into()),
@@ -649,6 +667,11 @@ fn make(state: &AppState, git: &Git, common: &Path, place: &Place, record: &Reco
     // Checked out from inside, so that what only applies there (a conditional include, the worktree's own
     // configuration) is seen when the filters are looked for.
     let inside = Git::in_folder(&record.path).ok_or(GIT_FAILED)?;
+    work_places::test_pause_at("hold-reset");
+    // Looked at again, last thing: `reset --hard` writes over whatever is there.
+    if !unfilled(&record.path) {
+        return Err(NOT_AS_RECORDED.into());
+    }
     let checked_out = inside.run(&["reset", "--hard", "--quiet", "HEAD"]);
     if !checked_out.as_ref().is_some_and(|output| output.success) {
         return Err(failed(checked_out));
@@ -692,8 +715,8 @@ fn outcome(state: &AppState, id: &str, kept: Option<&str>) -> Result<Value, Refu
     Ok(answer)
 }
 
-/// Why the worktree is not deleted, and if it may be, the ignored files that go with it.
-fn examine(place: &Git, common: &Path, record: &Record) -> Result<Vec<String>, &'static str> {
+/// Why the worktree's work is not all committed on its branch. What is left is its ignored files.
+fn inspect(place: &Git, common: &Path, record: &Record) -> Result<Vec<String>, &'static str> {
     let (git, locked) = identified(place, common, record)?;
     let admin = git.text(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).ok_or("unreadable")?;
     if locked || admin.join("index.lock").exists() || admin.join("HEAD.lock").exists() {
@@ -728,6 +751,54 @@ fn examine(place: &Git, common: &Path, record: &Record) -> Result<Vec<String>, &
     Ok(ignored)
 }
 
+/// What is in a worktree folder, apart from its `.git` file. Links and junctions are not entered.
+type Seen = BTreeMap<PathBuf, Entry>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    Folder,
+    Link,
+    File(u64, Option<SystemTime>),
+}
+
+fn entry(found: &fs::Metadata) -> Entry {
+    if is_link(found) {
+        Entry::Link
+    } else if found.is_dir() {
+        Entry::Folder
+    } else {
+        Entry::File(found.len(), found.modified().ok())
+    }
+}
+
+fn seen(root: &Path) -> io::Result<Seen> {
+    let mut all = Seen::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        for child in fs::read_dir(root.join(&folder))? {
+            let child = child?;
+            if folder.as_os_str().is_empty() && child.file_name() == ".git" {
+                continue;
+            }
+            let relative = folder.join(child.file_name());
+            let found = entry(&fs::symlink_metadata(root.join(&relative))?);
+            if found == Entry::Folder {
+                folders.push(relative.clone());
+            }
+            all.insert(relative, found);
+        }
+    }
+    Ok(all)
+}
+
+/// Why the worktree is not deleted; if it may be, its ignored files and everything that was looked at.
+/// The folder is listed first, so that whatever is listed has been judged or shows as changed later.
+fn examine(place: &Git, common: &Path, record: &Record) -> Result<(Vec<String>, Seen), &'static str> {
+    let listed = seen(&record.path);
+    let ignored = inspect(place, common, record)?;
+    Ok((ignored, listed.map_err(|_| "unreadable")?))
+}
+
 /// What the removal says of the ignored files it deletes. Kept with the record before the first file
 /// goes, and added to by a later look, so that nothing seen is lost.
 fn report(before: Option<&str>, ignored: &[String]) -> String {
@@ -760,16 +831,16 @@ fn is_link(found: &fs::Metadata) -> bool {
     }
 }
 
-fn delete(path: &Path) -> io::Result<()> {
-    let found = fs::symlink_metadata(path)?;
-    if is_link(&found) {
+/// Why a deletion stopped.
+enum Stopped {
+    /// Something is there that was not looked at, or is not as it was.
+    Changed,
+    Failed,
+}
+
+fn delete_file(path: &Path, found: &fs::Metadata) -> io::Result<()> {
+    if is_link(found) {
         return fs::remove_dir(path).or_else(|_| fs::remove_file(path));
-    }
-    if found.is_dir() {
-        for entry in fs::read_dir(path)? {
-            delete(&entry?.path())?;
-        }
-        return fs::remove_dir(path);
     }
     let mut permissions = found.permissions();
     if permissions.readonly() {
@@ -780,39 +851,55 @@ fn delete(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-/// The entry `relative` of `root`, unless a link or junction is on the way to it: what is behind one is
-/// not the worktree's, and the link itself goes with the rest.
-fn below(root: &Path, relative: &str) -> Option<PathBuf> {
-    let mut names = relative.split('/').filter(|name| !name.is_empty()).peekable();
-    let mut path = root.to_path_buf();
-    while let Some(name) = names.next() {
-        path.push(name);
-        if names.peek().is_some() && fs::symlink_metadata(&path).map_or(true, |found| is_link(&found)) {
-            return None;
+/// Deletes what was looked at and nothing else: each file as it was seen, each folder once it is empty.
+/// What is ignored goes first, while the files that say so are still there, and the `.git` file last, so
+/// that a later look at what is left can still ask Git about it.
+fn delete_worktree(root: &Path, seen: &Seen, ignored: &[String]) -> Result<(), Stopped> {
+    let present = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Stopped::Failed),
+    };
+    let is_ignored = |path: &Path| ignored.iter().any(|ignored| path.starts_with(ignored.trim_end_matches('/')));
+    let mut files: Vec<_> = seen.iter().filter(|(_, was)| **was != Entry::Folder).collect();
+    files.sort_by_key(|(path, _)| !is_ignored(path));
+    for (relative, was) in files {
+        let path = root.join(relative);
+        let Some(found) = present(&path)? else { continue };
+        if entry(&found) != *was {
+            return Err(Stopped::Changed);
+        }
+        delete_file(&path, &found).map_err(|_| Stopped::Failed)?;
+    }
+    // Backwards, so that what is inside a folder comes before it. Never a recursive deletion.
+    for (relative, _) in seen.iter().rev().filter(|(_, was)| **was == Entry::Folder) {
+        let path = root.join(relative);
+        let Some(found) = present(&path)? else { continue };
+        if entry(&found) != Entry::Folder {
+            return Err(Stopped::Changed);
+        }
+        if fs::remove_dir(&path).is_err() {
+            let filled = fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some());
+            return Err(if filled { Stopped::Changed } else { Stopped::Failed });
         }
     }
-    Some(path)
+    if !unfilled(root) {
+        return Err(Stopped::Changed);
+    }
+    let git = root.join(".git");
+    if let Some(found) = present(&git)? {
+        delete_file(&git, &found).map_err(|_| Stopped::Failed)?;
+    }
+    fs::remove_dir(root).map_err(|_| Stopped::Failed)
 }
 
-/// Everything: what is ignored first, while the files that say so are still there, and the `.git` file
-/// last, so that a later look at what is left can still ask Git about it.
-fn delete_worktree(path: &Path, ignored: &[String]) -> io::Result<()> {
-    for relative in ignored {
-        let Some(target) = below(path, relative) else { continue };
-        match delete(&target) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_name() != ".git" {
-            delete(&entry.path())?;
-        }
-    }
-    match delete(&path.join(".git")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => fs::remove_dir(path),
+/// Why the approval a removal runs under no longer holds: the place as it was approved, and the same
+/// repository there.
+fn still_approved(state: &AppState, record: &Record, common: &Path) -> Result<(), &'static str> {
+    let place = approved_place(state, &record.place, &record.reference).map_err(|refused| refused.code)?;
+    match repository(&place.path) {
+        Ok(now) if lower(&now) == lower(common) => Ok(()),
+        _ => Err("unreadable"),
     }
 }
 
@@ -837,6 +924,10 @@ fn remove(state: &AppState, id: &str, owner: Option<&Owner>) -> Result<Value, Re
     let Ok(common) = repository(&place.path) else { return outcome(state, id, Some("unreadable")) };
     let lock = state.repositories.of(&common);
     let _serial = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Waited for: the registration may have been changed or withdrawn meanwhile.
+    if let Err(reason) = still_approved(state, &record, &common) {
+        return outcome(state, id, Some(reason));
+    }
     // In one transaction with the look: a start is admitted before it, and seen, or after it, and
     // refused.
     let held = read(state, |tx| {
@@ -876,15 +967,27 @@ fn remove(state: &AppState, id: &str, owner: Option<&Owner>) -> Result<Value, Re
         && present
         && work_places::is_unlinked_folder(&record.path)
         && fs::read_dir(&record.path).is_ok_and(|mut entries| entries.next().is_none());
-    if emptied {
-        if fs::remove_dir(&record.path).is_err() {
+    // Before anything is deleted, the approval is looked at once more.
+    if emptied || (!present && record.deleting) {
+        if let Err(reason) = still_approved(state, &record, &common) {
+            return keep(reason);
+        }
+        if emptied && fs::remove_dir(&record.path).is_err() {
             return pending("delete_failed");
         }
     } else if present {
-        let ignored = match examine(&git, &common, &record) {
-            Ok(ignored) => ignored,
+        let (ignored, listing) = match examine(&git, &common, &record) {
+            Ok(looked) => looked,
             Err(reason) => return keep(reason),
         };
+        work_places::test_pause_at("hold-delete");
+        if let Err(reason) = still_approved(state, &record, &common) {
+            return keep(reason);
+        }
+        // Nothing is deleted when something has appeared or changed since the look.
+        if seen(&record.path).ok().as_ref() != Some(&listing) {
+            return pending("changed_during_removal");
+        }
         let report = report(record.ignored.as_deref().filter(|_| record.deleting), &ignored);
         read(state, |tx| {
             tx.execute(
@@ -893,10 +996,13 @@ fn remove(state: &AppState, id: &str, owner: Option<&Owner>) -> Result<Value, Re
             )?;
             Ok(())
         })?;
-        if delete_worktree(&record.path, &ignored).is_err() {
-            return pending("delete_failed");
+        work_places::test_pause_at("hold-deleting");
+        match delete_worktree(&record.path, &listing, &ignored) {
+            Ok(()) => {}
+            Err(Stopped::Changed) => return pending("changed_during_removal"),
+            Err(Stopped::Failed) => return pending("delete_failed"),
         }
-    } else if !record.deleting {
+    } else {
         return keep("not_the_recorded_worktree");
     }
     // The folder is gone; Git's administration of it goes, and no other worktree's.
@@ -974,33 +1080,4 @@ async fn read_route(
         Ok(view(&record))
     })
     .await
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nothing_behind_a_link_is_named_for_deletion() {
-        let base = std::env::temp_dir().join(format!("grimoire-worktree-below-{}", std::process::id()));
-        let (root, outside) = (base.join("root"), base.join("outside"));
-        fs::create_dir_all(root.join("plain")).unwrap();
-        fs::create_dir_all(outside.join("deeper")).unwrap();
-        // `cmd` reads a forward slash as a switch.
-        assert!(std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(root.join("link"))
-            .arg(&outside)
-            .output()
-            .unwrap()
-            .status
-            .success());
-        assert_eq!(below(&root, "plain/a.local"), Some(root.join("plain").join("a.local")));
-        assert_eq!(below(&root, "link/"), Some(root.join("link")));
-        for behind in ["link/a.local", "link/deeper/", "missing/a.local"] {
-            assert_eq!(below(&root, behind), None, "{behind}");
-        }
-        fs::remove_dir(root.join("link")).unwrap();
-        fs::remove_dir_all(&base).unwrap();
-    }
 }

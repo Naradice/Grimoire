@@ -705,3 +705,218 @@ fn an_ensure_hands_out_nothing_it_cannot_tell_is_the_tasks() {
     git(&repo, &["branch", "-q", "-m", "trunk"]);
     assert_eq!(refused_ensure(&placed, "t3", json!([])), "no_default_branch");
 }
+
+/// A pausable Core with a repository and one worktree.
+fn held(label: &str) -> (Placed, PathBuf, Value) {
+    let (placed, pause) = pausable(label);
+    let repo = repo_of(&placed);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join(".gitignore"), "*.local\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    commit(&repo, "readme.txt", "one\n");
+    let worktree = ensured(&placed, "t1");
+    (placed, pause, worktree)
+}
+
+/// A removal of t1's worktree on a thread of its own.
+fn removing(placed: &Placed, worktree: &Value) -> std::thread::JoinHandle<(u16, Value)> {
+    let address = placed.core().address;
+    let url = format!("/a2a/worktrees/{}/remove", id_of(worktree));
+    std::thread::spawn(move || {
+        http(address, "POST", &url, CORE_TOKEN_OF_SERVICE, Some(json!({ "run": "r1", "task": "t1" })))
+    })
+}
+
+/// Holds the removal at `point`, does `meanwhile`, lets it go on and gives its answer.
+fn while_removing(placed: &Placed, pause: &Path, worktree: &Value, point: &str, meanwhile: impl FnOnce()) -> Value {
+    let reached = pause.join(format!("{point}-reached"));
+    let _ = fs::remove_file(&reached);
+    fs::write(pause.join(point), "").unwrap();
+    let removal = removing(placed, worktree);
+    wait_for("the removal to be held or to answer", || reached.exists() || removal.is_finished());
+    if !reached.exists() {
+        panic!("never held at {point}: {:?}", removal.join().unwrap());
+    }
+    meanwhile();
+    fs::remove_file(pause.join(point)).unwrap();
+    removal.join().unwrap().1
+}
+
+fn ended_as(answer: &Value) -> (&str, &str) {
+    (answer["outcome"].as_str().unwrap_or_default(), answer["reason"].as_str().unwrap_or_default())
+}
+
+#[test]
+fn a_registration_changed_while_a_removal_waits_keeps_the_worktree_unmarked() {
+    let (placed, pause, worktree) = held("wt-waiting");
+    // Another Task's ensure holds the repository.
+    let body = ensure_body(&placed, "r1", "t2", json!([]));
+    let address = placed.core().address;
+    fs::write(pause.join("hold-git"), "").unwrap();
+    let other = std::thread::spawn(move || http(address, "POST", "/a2a/worktrees", CORE_TOKEN_OF_SERVICE, Some(body)));
+    wait_for("the ensure to be held", || pause.join("hold-git-reached").exists());
+    fs::write(pause.join("hold-remove"), "").unwrap();
+    let removal = removing(&placed, &worktree);
+    std::thread::sleep(Duration::from_secs(1));
+    placed.register(true);
+    fs::remove_file(pause.join("hold-git")).unwrap();
+    wait_for("the removal to answer or mark", || removal.is_finished() || pause.join("hold-remove-reached").exists());
+    let marked = pause.join("hold-remove-reached").exists();
+    fs::remove_file(pause.join("hold-remove")).unwrap();
+    let answer = removal.join().unwrap().1;
+    other.join().unwrap();
+    assert!(!marked, "marked under an approval that no longer held");
+    assert_eq!(ended_as(&answer), ("kept", "place_changed"), "{answer}");
+    assert!(path_of(&worktree).join("readme.txt").exists());
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_registration_or_repository_changed_after_the_look_keeps_the_worktree() {
+    let (placed, pause, worktree) = held("wt-before-delete");
+    let path = path_of(&worktree);
+    let repo = repo_of(&placed);
+    let answer = while_removing(&placed, &pause, &worktree, "hold-delete", || placed.register(true));
+    assert_eq!(ended_as(&answer), ("kept", "place_changed"), "{answer}");
+    placed.register(false);
+    // Withdrawn.
+    let file = placed.fixture.db.parent().unwrap().join("work-places.json");
+    let answer = while_removing(&placed, &pause, &worktree, "hold-delete",
+        || fs::write(&file, json!({ "places": [] }).to_string()).unwrap());
+    assert_eq!(ended_as(&answer), ("kept", "working_folder_unavailable"), "{answer}");
+    placed.register(false);
+    // Another repository at the same path.
+    let aside = placed.outside.0.join("git-aside");
+    let answer = while_removing(&placed, &pause, &worktree, "hold-delete", || {
+        fs::rename(repo.join(".git"), &aside).unwrap();
+        git(&placed.outside.0, &["init", "-q", "--separate-git-dir", "other-git", "repo"]);
+    });
+    assert_eq!(ended_as(&answer), ("kept", "unreadable"), "{answer}");
+    assert!(path.join("readme.txt").exists());
+    assert_eq!(worktree_state(&placed, &id_of(&worktree)), "ready");
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_registration_changed_before_the_last_of_a_cut_off_removal_keeps_it_pending() {
+    let (placed, pause, worktree) = held("wt-emptied");
+    let path = path_of(&worktree);
+    for gone in [false, true] {
+        // As a removal cut off after its last file, or after the folder.
+        placed.fixture.sql(|db| db.execute("UPDATE worktrees SET state = 'removing', deleting = 1", []));
+        for entry in fs::read_dir(&path).into_iter().flatten() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        if gone {
+            fs::remove_dir(&path).unwrap();
+        }
+        let answer = while_removing(&placed, &pause, &worktree, "hold-remove", || placed.register(true));
+        assert_eq!(ended_as(&answer), ("pending", "place_changed"), "{gone}: {answer}");
+        assert_eq!(path.exists(), !gone);
+        placed.register(false);
+    }
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn what_appears_or_changes_after_the_look_is_not_deleted() {
+    let (placed, pause, worktree) = held("wt-late-files");
+    let path = path_of(&worktree);
+    let id = id_of(&worktree);
+    fs::create_dir_all(path.join("kept.local")).unwrap();
+    fs::write(path.join("kept.local/old"), "o").unwrap();
+
+    // Before the first file goes: nothing goes.
+    let answer = while_removing(&placed, &pause, &worktree, "hold-delete",
+        || fs::write(path.join("new.txt"), "n").unwrap());
+    assert_eq!(ended_as(&answer), ("pending", "changed_during_removal"), "{answer}");
+    for file in ["new.txt", "readme.txt", "kept.local/old"] {
+        assert!(path.join(file).exists(), "{file}");
+    }
+    assert_eq!(worktree_state(&placed, &id), "removing");
+    fs::remove_file(path.join("new.txt")).unwrap();
+
+    // While files go: a new one stays, at the top and in a folder that was looked at.
+    for late in ["late.txt", "kept.local/late"] {
+        fs::create_dir_all(path.join("kept.local")).unwrap();
+        let answer = while_removing(&placed, &pause, &worktree, "hold-deleting",
+            || fs::write(path.join(late), "n").unwrap());
+        assert_eq!(ended_as(&answer), ("pending", "changed_during_removal"), "{late}: {answer}");
+        assert_eq!(fs::read_to_string(path.join(late)).unwrap(), "n");
+        assert!(path.join(".git").is_file(), "{late}");
+        fs::remove_file(path.join(late)).unwrap();
+    }
+
+    // And one that was changed.
+    git(&path, &["checkout", "--quiet", "--", "readme.txt"]);
+    let answer = while_removing(&placed, &pause, &worktree, "hold-deleting",
+        || fs::write(path.join("readme.txt"), "written meanwhile\n").unwrap());
+    assert_eq!(ended_as(&answer), ("pending", "changed_during_removal"), "{answer}");
+    assert_eq!(fs::read_to_string(path.join("readme.txt")).unwrap(), "written meanwhile\n");
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn what_is_written_before_the_checkout_is_not_written_over() {
+    let (placed, pause, _) = held("wt-before-reset");
+    let body = ensure_body(&placed, "r1", "t2", json!([]));
+    let address = placed.core().address;
+    fs::write(pause.join("hold-reset"), "").unwrap();
+    let ensure = std::thread::spawn(move || http(address, "POST", "/a2a/worktrees", CORE_TOKEN_OF_SERVICE, Some(body)));
+    wait_for("the checkout to be held", || pause.join("hold-reset-reached").exists());
+    let path = PathBuf::from(placed.fixture.sql(|db| db.query_row(
+        "SELECT path FROM worktrees WHERE task = 't2'", [], |r| r.get::<_, String>(0))));
+    fs::write(path.join("readme.txt"), "someone's\n").unwrap();
+    fs::remove_file(pause.join("hold-reset")).unwrap();
+    let answer = ensure.join().unwrap();
+    assert_eq!(error_code(&answer).1, "worktree_not_as_recorded", "{answer:?}");
+    assert_eq!(fs::read_to_string(path.join("readme.txt")).unwrap(), "someone's\n");
+    let _ = fs::remove_dir_all(&pause);
+}
+
+#[test]
+fn a_predecessor_whose_work_may_be_hidden_is_no_base() {
+    let placed = repository("wt-hidden-base", &[]);
+    let after = |task: &str| json!([{ "run": "r1", "task": task }]);
+    let spoiled = |task: &str, spoil: &dyn Fn(&Path)| {
+        let worktree = ensured(&placed, task);
+        spoil(&path_of(&worktree));
+        refused_ensure(&placed, "next", after(task))
+    };
+    for (task, flag) in [("assumed", "--assume-unchanged"), ("skipped", "--skip-worktree")] {
+        let code = spoiled(task, &|path| {
+            git(path, &["update-index", flag, "readme.txt"]);
+            fs::write(path.join("readme.txt"), "two\n").unwrap();
+        });
+        assert_eq!(code, "predecessor_uncommitted", "{flag}");
+    }
+    let code = spoiled("module", &|path| {
+        let head = git(path, &["rev-parse", "HEAD"]);
+        git(path, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},module")]);
+        git(path, &["commit", "-q", "-m", "module"]);
+        fs::create_dir_all(path.join("module")).unwrap();
+    });
+    assert_eq!(code, "predecessor_uncommitted");
+    let code = spoiled("locked", &|path| {
+        fs::write(PathBuf::from(git(path, &["rev-parse", "--absolute-git-dir"])).join("index.lock"), "").unwrap();
+    });
+    assert_eq!(code, "predecessor_unknown");
+}
+
+#[test]
+fn a_predecessor_that_was_to_be_merged_is_in_the_base_as_the_merge() {
+    let placed = repository("wt-merge-result", &[]);
+    let repo = repo_of(&placed);
+    let a = ensured(&placed, "a");
+    commit(&path_of(&a), "a.txt", "a");
+    // `b` starts from `a`'s branch, and so has its commit but not the merge made later.
+    let b = ensure(&placed, "r1", "b", json!([{ "run": "r1", "task": "a" }])).1;
+    commit(&path_of(&b), "b.txt", "b");
+    git(&repo, &["merge", "-q", "--squash", "task/r1/a"]);
+    git(&repo, &["commit", "-q", "-m", "squashed a"]);
+    let squashed = git(&repo, &["rev-parse", "HEAD"]);
+    let both = json!([
+        { "run": "r1", "task": "a", "mergeCommit": squashed, "merged": true }, { "run": "r1", "task": "b" },
+    ]);
+    assert_eq!(refused_ensure(&placed, "c", both), "base_missing_predecessor");
+}

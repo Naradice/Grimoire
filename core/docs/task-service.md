@@ -234,7 +234,10 @@ The answer is `{ "id", "folder": "repo@<id>:.", "place", "run", "task", "path", 
 - The place is the top folder of a repository. The base is the first of these that contains, for **every**
   predecessor, the final commit of its worktree's branch or its `mergeCommit`: the default branch (`origin/HEAD`'s
   name, else `main` or `master`; its local branch and the fetched one, the newer first), then each predecessor's branch.
-  `merged: true` (the plan waits for the merge) also needs the default branch to contain it. Nothing is merged or
+  `merged: true` (the plan waits for the merge) needs the base to contain what the default branch contains of it: the
+  `mergeCommit` where one is given. `mergeCommit` is a trusted record from the service: Core checks that the commit
+  is in the repository, not that it is the merge of that Task's change. A predecessor's worktree that is still there
+  is held to what a removal holds it to (hidden index flags and submodules count as uncommitted). Nothing is merged or
   fetched. A predecessor with no worktree of Core's is named with its `mergeCommit`.
 - A later call checks the predecessors against the Task's branch, and makes a removed worktree again from it.
 - `409`: `place_changed`, `working_folder_unavailable`, `not_a_repository`, `branch_exists`, `branch_missing`,
@@ -254,8 +257,12 @@ Task has ended, answers the record with `outcome`:
   `uncommitted_changes`, `untracked_files`, `hidden_changes` (assume-unchanged or skip-worktree), `submodule`,
   `git_locked`, `branch_changed`, `detached_head`, `unreadable`, `not_the_recorded_worktree`, `working_folder_unavailable`,
   `incomplete` (an ensure was cut off; ensure it first).
-- `pending`, with `reason`: Core began to delete and did not finish, or found a change afterwards. Every start in it
+- `pending`, with `reason`: Core began to delete and did not finish, or found a change afterwards
+  (`changed_during_removal`: something appeared or changed after the look). Every start in it
   stays refused. Ask again; a restarted Core also tries again by itself.
+
+Core deletes only what it looked at, one file and empty folder at a time, and looks at the registration again before
+it deletes. A process of the same user that races it on purpose is not defended against.
 
 **Ignored files are deleted with the worktree.** `ignored` is `{ "count", "entries" }` (at most 200 entries). Links and
 junctions are removed, never followed.
@@ -265,15 +272,18 @@ LFS, too: such files are checked out as they are stored, and `filtersDisabled` n
 partial clone fetches nothing), no submodule recursion, no replace refs or grafts. A configuration written between
 Core's look for filters and its command is not seen.
 
-**Unresolved, and to be settled before the gate opens:**
+**Unresolved, and to be settled before the gate opens** (conditions of the gate):
 
-- That the real Claude SDK honours strict MCP configuration and `settingSources` as 19.5 expects. Tested against a
-  stand-in only; it needs a paid run.
-- What happens against an older Core (T8): a request that names a place creating nothing there has not been run.
-- That the Claude SDK, run in a worktree, reads no settings from the main checkout when `projectSettings` is false, and
-  what it reads from there when true. Needs a paid run.
-- A worker's descendant that left its job object and outlived a Core crash is not among the processes a removal waits
-  for. One that holds a file makes the removal `pending`.
+- **Direct work and worktrees exclude each other in the Task service** (19.11 "Direct work", T15). Core only serialises
+  its own Git commands. The service has to implement the exclusion and test it against Core.
+- **The filter-enumeration race.** A configuration written between Core's look for filter drivers and its command is
+  run.
+- **The real Claude SDK.** That it honours strict MCP configuration and `settingSources` as 19.5 expects, and that run
+  in a worktree it reads no settings from the main checkout when `projectSettings` is false (and what it reads there
+  when true). Tested against a stand-in only; it needs a paid run.
+- **An older Core** (T8): a request that names a place creating nothing there has not been run.
+- **Escaped worker descendants.** One that left its job object and outlived a Core crash is not among the processes a
+  removal waits for. One that holds a file makes the removal `pending`; one that writes is not seen.
 - The Task service writing `dataDir` (its data directory) into `task-service.json`. Core refuses a place that overlaps
   it only when it is named there; a service that keeps its data inside a repository is otherwise not protected.
 
