@@ -518,6 +518,7 @@ impl AgentRuntime for CoreRuntime {
         }
         // The reference the person approved, for a folder in a place.
         let mut approved = None;
+        let mut owner = None;
         let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
             Some(input) if work_places::is_place_folder(&input.working_folder) => {
                 let task = approved_by.as_deref().unwrap_or_default();
@@ -525,8 +526,12 @@ impl AgentRuntime for CoreRuntime {
                     Ok(reference) => reference,
                     Err(error) => return StartOutcome::Unavailable(error.to_string()),
                 };
+                owner = match crate::attempts::worktree_owner(state, task) {
+                    Ok(owner) => owner,
+                    Err(error) => return StartOutcome::Unavailable(error.to_string()),
+                };
                 let provider = kept.as_ref().map(|k| k.provider_id.as_str()).unwrap_or_default();
-                match work_places::start(state, provider, &input.working_folder, &request.agent_id) {
+                match work_places::start(state, provider, &input.working_folder, &request.agent_id, owner.as_ref()) {
                     Ok(Ok(launch)) => Some(launch),
                     Ok(Err(refused)) => return StartOutcome::Rejected(refused.code.to_owned()),
                     Err(error) => return StartOutcome::Unavailable(error.to_string()),
@@ -637,7 +642,7 @@ impl AgentRuntime for CoreRuntime {
             }
             // Asked in the transaction that creates the run, and the thread is held to the place from it.
             let refused = state.places.refused_at_admission(
-                tx, &thread, read.as_ref(), project.as_ref(), approved.as_deref(), &request.agent_id,
+                tx, &thread, read.as_ref(), project.as_ref(), approved.as_deref(), owner.as_ref(), &request.agent_id,
             )?;
             if refused.is_some() {
                 return Ok(refused);
@@ -645,7 +650,7 @@ impl AgentRuntime for CoreRuntime {
             if let Some(launch) = &project
                 && let Some(place) = &launch.place
             {
-                work_places::bind(tx, &thread, &place.name, approved_by.as_deref().unwrap_or_default())?;
+                work_places::bind(tx, &thread, &place.written(), approved_by.as_deref().unwrap_or_default())?;
             }
             Ok(None)
         };
@@ -706,7 +711,7 @@ impl AgentRuntime for CoreRuntime {
             }
             // Not tried again: the place is not what was approved, or the role may no longer work there.
             Err(ProfileError::Conflict("dispatch_not_admitted", message))
-                if message == work_places::CHANGED.code || message == work_places::HAS_RULES.code =>
+                if work_places::ends_a_start(&message) =>
             {
                 StartOutcome::Rejected(message)
             }

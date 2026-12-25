@@ -182,6 +182,17 @@ pub(crate) fn run_turn(
         None => match adapter.open_session(request.project.as_ref()) {
             Some(Ok(session)) => {
                 state.sessions.insert(session_id, session.clone());
+                // Its process is remembered until it is confirmed gone: the worktree is not removed before.
+                let worktree = request.project.as_ref().and_then(|p| p.place.as_ref()).and_then(|p| p.worktree.as_ref());
+                if worktree.is_some() {
+                    crate::work_places::test_pause_at("hold-spawn");
+                }
+                if let Some(id) = worktree
+                    && !crate::worktrees::process_started(state, id, session.pid())
+                {
+                    end(state, session_id, "spawn_failed", "lost");
+                    return fail(FailureKind::SpawnFailed, crate::worktrees::REMOVING.message);
+                }
                 listen(host());
                 session
             }
