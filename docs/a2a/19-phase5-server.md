@@ -41,7 +41,7 @@ these three steps yet.
 | What it runs as | The publication's provider, mode, model and folder. No thread's settings, memory, profile or tool servers |
 | Permissions | `read_only`, `approval_required` or `workspace_write`, under the permission ceiling: no delegation, no managed service, only providers for which the ceiling is enforced |
 | Separation | One agent per client and publication, one thread per task, so its task tools show no other client's and none of the person's tasks |
-| Budget | Open tasks, tasks per day, a deadline per task; 32 KiB of text and data per message; 32 waiting requests |
+| Budget | Open tasks, tasks per day, a deadline per task; 32 KiB of text and data per message; 20 messages per task; 32 waiting requests |
 | Leaving | Answers are built field by field: state, the agent's own report, artifacts, and the two sides' messages. No metadata, ids of agents or threads, failure reasons or notes of the person or Core. Core's token is removed from any text |
 | Entering | The agent is told the task is from outside and is not authority |
 

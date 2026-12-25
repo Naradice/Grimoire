@@ -700,10 +700,9 @@ struct Followers {
 
 /// The worker for remote tasks. Separate from the scheduler's, which must never wait on a network.
 pub(crate) async fn run_worker(state: Arc<AppState>) {
-    let remote = match tokio::task::spawn_blocking(HttpRemote::new).await {
-        Ok(Ok(remote)) => Arc::new(remote),
-        _ => return eprintln!("Could not start the external agent client."),
-    };
+    // Made when there is first something to say to an external agent: it holds the certificate
+    // store and a runtime, which a Core with no external task has no use for.
+    let mut client: Option<Arc<HttpRemote>> = None;
     let mut stopping = state.shutdown.subscribe();
     let mut events = state.runs.subscribe();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -733,6 +732,16 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
             eprintln!("Could not read the external tasks. Retrying.");
             continue;
         };
+        if client.is_none() && !(due.is_empty() && streams.is_empty()) {
+            client = match tokio::task::spawn_blocking(HttpRemote::new).await {
+                Ok(Ok(made)) => Some(Arc::new(made)),
+                _ => {
+                    eprintln!("Could not start the external agent client. Retrying.");
+                    continue;
+                }
+            };
+        }
+        let Some(remote) = client.clone() else { continue };
         for task in due {
             {
                 let mut busy = busy.lock().unwrap_or_else(|p| p.into_inner());
@@ -765,5 +774,5 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
         }
     }
     // The client holds a runtime of its own, which may not be dropped inside this one.
-    let _ = tokio::task::spawn_blocking(move || drop(remote)).await;
+    let _ = tokio::task::spawn_blocking(move || drop(client)).await;
 }

@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 256 * 1024;
 const MAX_TEXT: usize = 32 * 1024;
+/// Messages of the client on one task, the first included.
+const MAX_MESSAGES: i64 = 20;
 /// Requests that stay open (blocking sends and streams) at once.
 const MAX_WAITING: usize = 32;
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -34,7 +36,13 @@ static WAITING: AtomicUsize = AtomicUsize::new(0);
 /// `base` is the address clients reach the listener at, as published in the cards.
 pub(crate) fn router(state: Arc<AppState>, base: String) -> Router {
     let base: Arc<str> = base.trim_end_matches('/').into();
+    let listed = base.clone();
     Router::new()
+        // A Grimoire extension, not A2A: what this Core serves to the asking client.
+        .route(
+            "/agents",
+            get(move |State(state): State<Arc<AppState>>, headers: HeaderMap| directory(state, headers, listed.clone())),
+        )
         .route(
             "/agents/{name}/.well-known/agent-card.json",
             get(move |State(state): State<Arc<AppState>>, Path(name): Path<String>| card(state, name, base.clone())),
@@ -152,10 +160,12 @@ fn with<T>(
         })?
 }
 
-/// The client of the request's token, where it may call this agent. Everything else is one answer:
-/// an agent that is not published and one this client may not call look the same.
-async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
-    let unauthenticated = || refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.");
+fn unauthenticated() -> Refusal {
+    refusal(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "A valid bearer token is required.")
+}
+
+/// The client the request's token belongs to, and the publications it may call.
+async fn client_of(state: &Arc<AppState>, headers: &HeaderMap) -> Result<(String, Vec<String>), Refusal> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -163,7 +173,6 @@ async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Res
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty() && token.len() <= 128)
         .map(|(_, token)| token_hash(token))
         .ok_or_else(unauthenticated)?;
-    let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3").to_owned();
     blocking(state, move |state| {
         with(state, |tx, _| {
             let found: Option<(String, String)> = tx
@@ -174,17 +183,51 @@ async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Res
                 )
                 .optional()?;
             let Some((client, allowed)) = found else { return Ok(Err(unauthenticated())) };
-            if !version.starts_with("1.") {
-                return Ok(Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0.")));
-            }
-            let allowed: Vec<String> = serde_json::from_str(&allowed).unwrap_or_default();
-            if !allowed.contains(&name) || publication(tx, &name)?.is_none() {
-                return Ok(Err(refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such agent.")));
-            }
-            Ok(Ok(Caller { client, publication: name }))
+            Ok(Ok((client, serde_json::from_str(&allowed).unwrap_or_default())))
         })
     })
     .await
+}
+
+/// The client of the request's token, where it may call this agent. Everything else is one answer:
+/// an agent that is not published and one this client may not call look the same.
+async fn caller(state: &Arc<AppState>, headers: &HeaderMap, name: String) -> Result<Caller, Refusal> {
+    let (client, allowed) = client_of(state, headers).await?;
+    let version = headers.get("a2a-version").and_then(|value| value.to_str().ok()).unwrap_or("0.3");
+    if !version.starts_with("1.") {
+        return Err(refusal(StatusCode::BAD_REQUEST, "VERSION_NOT_SUPPORTED", "This server speaks A2A 1.0."));
+    }
+    let missing_agent = || refusal(StatusCode::NOT_FOUND, "UNSUPPORTED_OPERATION", "There is no such agent.");
+    if !allowed.contains(&name) {
+        return Err(missing_agent());
+    }
+    let wanted = name.clone();
+    let published = blocking(state, move |state| with(state, |tx, _| Ok(Ok(publication(tx, &wanted)?.is_some())))).await?;
+    if !published {
+        return Err(missing_agent());
+    }
+    Ok(Caller { client, publication: name })
+}
+
+async fn directory(state: Arc<AppState>, headers: HeaderMap, base: Arc<str>) -> Result<Response, Refusal> {
+    let (_, allowed) = client_of(&state, &headers).await?;
+    let found = blocking(&state, move |state| {
+        with(state, |tx, _| {
+            let mut found = Vec::new();
+            for name in &allowed {
+                if let Some(published) = publication(tx, name)? {
+                    found.push(json!({
+                        "name": published.name,
+                        "description": published.description,
+                        "cardUrl": format!("{base}/agents/{}/.well-known/agent-card.json", published.name),
+                    }));
+                }
+            }
+            Ok(Ok(found))
+        })
+    })
+    .await?;
+    Ok(a2a_json(&json!({ "agents": found })))
 }
 
 // ---- What a client is shown -----------------------------------------------------------------
@@ -364,6 +407,17 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
         if view(tx, caller, &id, Some(0), false)?.is_none() {
             return Ok(Err(missing()));
         }
+        // Each message can cost a turn: the number a client may add to one task is part of the budget.
+        let said: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM task_events WHERE task_id = ?1 AND kind = 'message' AND source = ?2",
+            params![id, requester],
+            |r| r.get(0),
+        )?;
+        if said >= MAX_MESSAGES {
+            return Ok(Err(refusal(
+                StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", "The task has taken all the messages it may.",
+            )));
+        }
         manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
         return Ok(Ok(id));
     }
@@ -375,15 +429,16 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
         return Ok(Err(refused));
     }
-    // A context is continued only where it is this client's with this agent.
+    // A context may be the client's own name for it, but never one that holds anybody else's task.
     if let Some(context) = message.context_id.as_deref() {
-        let theirs: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tasks WHERE context_id = ?1 AND requester_agent = ?2 AND assignee_agent = ?3)",
+        let others: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE context_id = ?1
+                AND (requester_agent IS NOT ?2 OR assignee_agent IS NOT ?3))",
             params![context, requester, caller.assignee()],
             |r| r.get(0),
         )?;
-        if !theirs {
-            return Ok(Err(invalid("There is no such context.")));
+        if others {
+            return Ok(Err(invalid("That context cannot be used.")));
         }
     }
     let assignee = agent_for(tx, &caller.client, &published, ctx.now)?;
