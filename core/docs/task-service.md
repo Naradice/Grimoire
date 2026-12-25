@@ -195,6 +195,37 @@ root, or in or below a folder whose name starts with `.`. A `read_only` attempt 
   not promise that every process the agent started outside them has ended.
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
 
+#### Work places outside the vault
+
+Design: [`docs/task-platform/19-work-places-design.md`](../../docs/task-platform/19-work-places-design.md). **This
+Core starts no run in a place yet** (`409 places_not_enabled`): the tests the design asks for first are not all there.
+
+A person registers folders in `work-places.json` in the data directory (Windows only), read afresh for each use. No
+route writes it.
+
+```json
+{ "places": [ { "name": "repo", "path": "<absolute path>", "projectSettings": false,
+                "worktrees": "<absolute path, optional>" } ] }
+```
+
+An attempt names one as `"workingFolder": "repo:."` or `"repo:packages/web"`, with `"placeReference"` set to the
+`reference` the person approved. Core keeps both with the thread and compares the reference again at every later start
+of it. Refusals (`409`): `places_not_enabled`, `place_not_supported` (not Claude, a worker that does not declare
+places, or a `name@id` worktree), `folder_rules_not_applicable` (the role has deny or ask rules), `place_changed`,
+`working_folder_unavailable`. A wake that is refused ends `failed` with the same code; while the folder is
+unavailable it stays `registered`. A client's turn on such a thread is `403 place_not_supported`.
+
+**Unresolved, and to be settled before the gate opens:**
+
+- That the real Claude SDK honours strict MCP configuration and `settingSources` as 19.5 expects. Tested against a
+  stand-in only; it needs a paid run.
+- What happens against an older Core (T8): a request that names a place creating nothing there has not been run.
+- The Task service writing `dataDir` (its data directory) into `task-service.json`. Core refuses a place that overlaps
+  it only when it is named there; a service that keeps its data inside a repository is otherwise not protected.
+
+Places are not a sandbox: agents run as the person's own user. Do not register a folder that a running service is
+started from, or one that holds a service's data.
+
 `GET /a2a/agents` → `{ "managedTasks", "allowFullAccess", "providers": [ { "id", "permissionModes",
 "appliesFolderRules",
 "allowsCommands", "models" } ], "projects": [ { "id", "name" } ], "agents": [ { "id", "name", "projectId", "roleId",
@@ -202,6 +233,8 @@ root, or in or below a folder whose name starts with `.`. A `read_only` attempt 
 `permissionMode` are what the agent's profile holds it to, null without a profile. `models` lists the model names
 published for roles of that provider. A `workingFolder` of `.` is the root itself (refused for a
 role with folder rules).
+`places` lists the usable work places as `{ "name", "path", "projectSettings", "reference" }`, and `ignoredPlaces`
+the entries that are not used, as `{ "name", "reason" }` (`name` null when the file itself cannot be used).
 
 `POST /a2a/agents` `{ "id"?, "name", "projectId" }` → `201 { "agent": { ... } }`, with no role and no profile.
 

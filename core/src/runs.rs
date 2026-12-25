@@ -170,6 +170,7 @@ impl Runs {
         events::initialize(&transaction)?;
         crate::a2a::store::initialize(&transaction)?;
         crate::thread_execution::initialize(&transaction)?;
+        crate::work_places::initialize(&transaction)?;
         crate::a2a_handoff::initialize(&transaction)?;
         crate::a2a_spawn::initialize(&transaction)?;
         crate::task_waits::initialize(&transaction)?;

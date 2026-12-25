@@ -8,6 +8,7 @@
 //! No database transaction is held while a provider runs or the inbox is spoken to.
 
 use crate::a2a::dispatch::{self, AgentRuntime, DispatchRequest, Inspection, StartOutcome};
+use crate::work_places;
 use crate::a2a::decider::PolicyDecider;
 use crate::a2a::endpoint::now_ms;
 use crate::a2a::escalation::{EscalationItem, EscalationSink, SinkError};
@@ -332,7 +333,8 @@ fn thread_for(state: &AppState, request: &DispatchRequest, project: &str) -> Res
             let found = tx
                 .query_row(
                     "SELECT t.id FROM threads t JOIN runs r ON r.thread_id = t.id
-                      WHERE t.agent_id = ?1 ORDER BY r.rowid DESC LIMIT 1",
+                      WHERE t.agent_id = ?1 AND t.id NOT IN (SELECT thread_id FROM thread_places)
+                      ORDER BY r.rowid DESC LIMIT 1",
                     [request.agent_id.as_str()],
                     |r| r.get(0),
                 )
@@ -468,6 +470,34 @@ impl AgentRuntime for CoreRuntime {
             Ok(assigned) => assigned,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
+        // A thread that worked in a place is held to it by every later start: an attempt carried on there
+        // names the same place, and any other wake of the thread runs as the attempt did.
+        let bound = match state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((work_places::binding(tx, &thread)?, Vec::new()))
+        }) {
+            Ok(bound) => bound,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
+        if let (Some(bound), Some(assigned)) = (&bound, &assigned)
+            && assigned.project.as_ref().and_then(|p| work_places::name_of(&p.working_folder)) != Some(bound.place.as_str())
+        {
+            return StartOutcome::Rejected(work_places::CHANGED.code.to_owned());
+        }
+        // As read here: admission refuses the start if it is no longer so.
+        let read = bound;
+        // The attempt whose approval this start runs under.
+        let mut approved_by = assigned.is_some().then(|| request.task_id.clone());
+        let assigned = match (assigned, &read) {
+            (None, Some(bound)) => match crate::attempts::execution(state, &bound.task_id) {
+                Ok(Some(execution)) => {
+                    approved_by = Some(bound.task_id.clone());
+                    Some(execution)
+                }
+                Ok(None) => return StartOutcome::Rejected(work_places::UNAVAILABLE.code.to_owned()),
+                Err(error) => return StartOutcome::Unavailable(error.to_string()),
+            },
+            (assigned, _) => assigned,
+        };
         let kept = match assigned {
             Some(assigned) => Some(assigned),
             None => match recall_for(state, &thread, &request.agent_id, &request.task_id) {
@@ -486,7 +516,22 @@ impl AgentRuntime for CoreRuntime {
             Ok(None) => {}
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         }
+        // The reference the person approved, for a folder in a place.
+        let mut approved = None;
         let project = match kept.as_ref().and_then(|k| k.project.as_ref()) {
+            Some(input) if work_places::is_place_folder(&input.working_folder) => {
+                let task = approved_by.as_deref().unwrap_or_default();
+                approved = match crate::attempts::place_reference(state, task) {
+                    Ok(reference) => reference,
+                    Err(error) => return StartOutcome::Unavailable(error.to_string()),
+                };
+                let provider = kept.as_ref().map(|k| k.provider_id.as_str()).unwrap_or_default();
+                match work_places::start(state, provider, &input.working_folder, &request.agent_id) {
+                    Ok(Ok(launch)) => Some(launch),
+                    Ok(Err(refused)) => return StartOutcome::Rejected(refused.code.to_owned()),
+                    Err(error) => return StartOutcome::Unavailable(error.to_string()),
+                }
+            }
             Some(input) => {
                 let folder = crate::database_path::resolve_provider_root()
                     .and_then(|root| crate::project_launch::resolve(input, &root));
@@ -585,7 +630,25 @@ impl AgentRuntime for CoreRuntime {
             resume_session_id: resume_session_id.as_deref(),
             spawn_source: Some("a2a"),
         };
-        let admit = |tx: &Transaction<'_>| dispatch::admission(tx, &request.dispatch_id, &thread);
+        work_places::test_pause();
+        let admit = |tx: &Transaction<'_>| -> rusqlite::Result<Option<&'static str>> {
+            if let Some(reason) = dispatch::admission(tx, &request.dispatch_id, &thread)? {
+                return Ok(Some(reason));
+            }
+            // Asked in the transaction that creates the run, and the thread is held to the place from it.
+            let refused = state.places.refused_at_admission(
+                tx, &thread, read.as_ref(), project.as_ref(), approved.as_deref(), &request.agent_id,
+            )?;
+            if refused.is_some() {
+                return Ok(refused);
+            }
+            if let Some(launch) = &project
+                && let Some(place) = &launch.place
+            {
+                work_places::bind(tx, &thread, &place.name, approved_by.as_deref().unwrap_or_default())?;
+            }
+            Ok(None)
+        };
         match state.runs.create_provider_run_admitted(&state.providers, &request.dispatch_id, &input, &settings, &admit) {
             Ok((false, existing, _)) => StartOutcome::Started { runtime_ref: existing.run.id },
             Ok((true, created, Some(resolved))) => {
@@ -626,7 +689,7 @@ impl AgentRuntime for CoreRuntime {
                         model,
                         reasoning,
                         auto_compact_tokens,
-                        project,
+                        project: project.clone(),
                         images: Vec::new(),
                     },
                 );
@@ -636,6 +699,16 @@ impl AgentRuntime for CoreRuntime {
             // The thread is in a turn, by either check that says so: the wake waits for it to end.
             Err(ProfileError::Conflict(code, message)) if code == "session_busy" || message == "thread_busy" => {
                 StartOutcome::Unavailable(format!("{}{code}: {message}", dispatch::BUSY))
+            }
+            // Read again on the next pass, without using an attempt.
+            Err(ProfileError::Conflict("dispatch_not_admitted", message)) if message == work_places::BINDING_CHANGED => {
+                StartOutcome::Unavailable(format!("{}{message}", dispatch::BUSY))
+            }
+            // Not tried again: the place is not what was approved, or the role may no longer work there.
+            Err(ProfileError::Conflict("dispatch_not_admitted", message))
+                if message == work_places::CHANGED.code || message == work_places::HAS_RULES.code =>
+            {
+                StartOutcome::Rejected(message)
             }
             // Refused before anything existed: safe to try again, and the dispatch's own state decides.
             Err(ProfileError::Conflict(code, message)) => StartOutcome::Unavailable(format!("{code}: {message}")),

@@ -176,9 +176,9 @@ type Frame = Record<string, unknown>;
 
 const children = new Set<ReturnType<typeof spawn>>();
 
-function startWorker(extra: Record<string, string> = {}) {
+function startWorker(extra: Record<string, string> = {}, cwd?: string) {
   const child = spawn(process.execPath, ['--import', REGISTER, WORKER, 'claude'], {
-    stdio: 'pipe', env: { ...process.env, GRIMOIRE_CLAUDE_WAKEUP_MIN_S: '0.2', ...extra },
+    cwd, stdio: 'pipe', env: { ...process.env, GRIMOIRE_CLAUDE_WAKEUP_MIN_S: '0.2', ...extra },
   });
   children.add(child);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -258,6 +258,64 @@ describe('next dev Claude worker', () => {
       worker.turn('r2', 'modes', 'plan');
       expect(JSON.parse(said(await worker.until('turn_complete')).join(''))).toEqual(['default', 'plan']);
       await worker.close();
+    });
+  });
+
+  describe('a work place outside the vault', () => {
+    let place = '';
+    beforeAll(() => {
+      place = mkdtempSync(path.join(tmpdir(), 'grimoire-place-'));
+      writeFileSync(path.join(place, 'CLAUDE.md'), 'PLACE-RULES\n@docs/more.md\n');
+      mkdirSync(path.join(place, 'docs'));
+      writeFileSync(path.join(place, 'docs', 'more.md'), 'MORE');
+      // What would turn Chrome on, were the folder the vault.
+      mkdirSync(path.join(place, '.grimoire'));
+      writeFileSync(path.join(place, '.grimoire', 'grimoire-settings.json'),
+        JSON.stringify({ providerConfigs: { claude: { enableChrome: true } } }));
+    });
+    afterAll(() => rmSync(place, { recursive: true, force: true }));
+
+    const asked = async (prompt: string, projectSettings: boolean, mode: string, own: boolean) => {
+      const worker = startWorker({ GRIMOIRE_CLAUDE_USER_SETTINGS: own ? '1' : '0' }, place);
+      worker.send({ type: 'turn', turnId: 'r1', prompt, permissionMode: mode, place: { projectSettings } });
+      const answer = JSON.parse(said(await worker.until('turn_complete')).join(''));
+      await worker.close();
+      return answer;
+    };
+
+    it('says that it applies the settings of places', async () => {
+      const worker = startWorker();
+      worker.send({ type: 'declare' });
+      expect(await worker.until('declared')).toEqual([{ type: 'declared', places: 1 }]);
+      await worker.close();
+    });
+
+    it('loads no setting of the folder unless the place is trusted, and gives its instructions as text', async () => {
+      for (const own of [true, false]) {
+        const untrusted = await asked('sources', false, 'workspace_write', own);
+        expect(untrusted.sources).toEqual(own ? ['user'] : []);
+        expect(untrusted.append).toBe('PLACE-RULES\nMORE\n');
+        const trusted = await asked('sources', true, 'workspace_write', own);
+        expect(trusted.sources).toEqual(own ? ['user', 'project', 'local'] : ['project', 'local']);
+        expect(trusted.append).toBeUndefined();
+      }
+    });
+
+    it('loads no setting source at all for a run that only reads or plans', async () => {
+      for (const mode of ['read_only', 'plan']) {
+        const answer = await asked('sources', true, mode, true);
+        expect(answer.sources).toEqual([]);
+        expect(answer.append).toBe('PLACE-RULES\nMORE\n');
+      }
+    });
+
+    it('offers only the servers Core passes, and nothing a file in the folder turns on', async () => {
+      for (const trusted of [false, true]) {
+        expect((await asked('mcp', trusted, 'full_access', true)).strict).toBe(true);
+        const options = await asked('options', trusted, 'full_access', true);
+        expect(options.extraArgs).toBeUndefined();
+        expect(options.settings).toBeUndefined();
+      }
     });
   });
 

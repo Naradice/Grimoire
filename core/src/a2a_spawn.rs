@@ -249,7 +249,14 @@ impl LaunchRequest {
         let mode = ["read_only", "approval_required", "full_access", "plan"].contains(&self.permission_mode.as_str());
         let plain = |text: &str| !text.is_empty() && text.len() <= 200 && !text.starts_with('-') && !text.chars().any(char::is_control);
         let settings = self.model.as_deref().is_none_or(plain) && self.reasoning.as_deref().is_none_or(plain);
-        (known && mode && settings).then_some(Execution {
+        // A work place reaches a thread through an attempt only: never published for a role, nor
+        // given to a thread an agent starts.
+        let outside = self.project.as_ref().is_some_and(|project| {
+            std::iter::once(&project.working_folder)
+                .chain(&project.additional_folders)
+                .any(|folder| crate::work_places::is_place_folder(folder))
+        });
+        (known && mode && settings && !outside).then_some(Execution {
             provider_id: self.provider_id,
             permission_mode: self.permission_mode,
             model: self.model,

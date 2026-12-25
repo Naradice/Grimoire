@@ -970,6 +970,7 @@ mod tests {
                 deny: Vec::new(),
                 ask: Vec::new(),
                 root_marker: Some(".obsidian".to_owned()),
+                place: None,
             }),
             ..ProviderRunRequest::full_access()
         };
