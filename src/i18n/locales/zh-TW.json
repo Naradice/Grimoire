@@ -1208,7 +1208,9 @@
       "updating": "正在更新 Claude Code CLI…",
       "updated": "Claude Code CLI 已更新至 {version}。",
       "unchanged": "Claude Code CLI 未升級到新版本。請在終端機執行 \"claude update\" 查看原因。",
-      "failed": "無法更新 Claude Code CLI。請在終端機執行 \"claude update\" 查看原因。"
+      "failed": "無法更新 Claude Code CLI。請在終端機執行 \"claude update\" 查看原因。",
+      "changed": "Claude Code CLI 設定已變更。請再次按下重新整理。",
+      "chatRunning": "聊天仍在回答中。請等它結束後再更新 CLI。"
     },
     "refreshCommands": {
       "name": "重新整理命令",

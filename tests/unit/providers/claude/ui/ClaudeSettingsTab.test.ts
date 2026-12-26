@@ -129,6 +129,7 @@ const mockUpdateCli = jest.fn();
 
 jest.mock('@/providers/claude/cli/claudeCliUpdate', () => ({
   getClaudeCliVersionStatus: (...args: unknown[]) => mockGetCliStatus(...args),
+  isClaudeCliUpdating: () => false,
   updateClaudeCli: (...args: unknown[]) => mockUpdateCli(...args),
 }));
 
@@ -409,6 +410,7 @@ function createPlugin(overrides: Record<string, unknown> = {}): any {
         broadcastToAllTabs: jest.fn().mockResolvedValue(undefined),
       })),
     })),
+    getAllViews: jest.fn(() => []),
     app: {
       vault: {
         adapter: {
@@ -608,13 +610,42 @@ describe('ClaudeSettingsTab', () => {
     expect(mockUpdateCli).not.toHaveBeenCalled();
   });
 
+  const outdated = {
+    cliPath: '/bin/claude',
+    installed: '2.1.353',
+    latest: '2.1.358',
+    updateAvailable: true,
+  };
+
+  async function refreshThenPressUpdate(plugin = createPlugin()) {
+    mockGetCliStatus.mockResolvedValueOnce(outdated);
+    claudeSettingsTabRenderer.render(createContainer(), createContext(plugin));
+    const [refresh, update] = findSetting('settings.refreshModels.name').buttonComponents;
+    await refresh.onClickCallback?.();
+    mockRefreshModels.mockClear();
+    await update.onClickCallback?.();
+    return update;
+  }
+
+  it('does not update while a chat is answering', async () => {
+    const { Notice } = await import('obsidian');
+    const plugin = createPlugin();
+    plugin.getAllViews = jest.fn(() => [{
+      getTabManager: () => ({ getAllTabs: () => [{ state: { isStreaming: true } }] }),
+    }]);
+
+    await refreshThenPressUpdate(plugin);
+
+    expect(mockUpdateCli).not.toHaveBeenCalled();
+    expect(Notice).toHaveBeenCalledWith('settings.claudeCli.chatRunning');
+  });
+
   it('updates the CLI on request and lists the models again', async () => {
     const { Notice } = await import('obsidian');
     mockUpdateCli.mockResolvedValueOnce({ outcome: 'updated', version: '2.1.358' });
-    claudeSettingsTabRenderer.render(createContainer(), createContext(createPlugin()));
+    await refreshThenPressUpdate();
 
-    await findSetting('settings.refreshModels.name').buttonComponents[1].onClickCallback?.();
-
+    expect(mockUpdateCli).toHaveBeenCalledWith(expect.anything(), '/bin/claude');
     expect(Notice).toHaveBeenCalledWith('settings.claudeCli.updated:{"version":"2.1.358"}');
     expect(mockRefreshModels).toHaveBeenCalledTimes(1);
   });
@@ -622,10 +653,7 @@ describe('ClaudeSettingsTab', () => {
   it('does not list the models again when the CLI did not move', async () => {
     const { Notice } = await import('obsidian');
     mockUpdateCli.mockResolvedValueOnce({ outcome: 'unchanged', version: '2.1.353' });
-    claudeSettingsTabRenderer.render(createContainer(), createContext(createPlugin()));
-
-    const update = findSetting('settings.refreshModels.name').buttonComponents[1];
-    await update.onClickCallback?.();
+    const update = await refreshThenPressUpdate();
 
     expect(Notice).toHaveBeenCalledWith('settings.claudeCli.unchanged');
     expect(mockRefreshModels).not.toHaveBeenCalled();

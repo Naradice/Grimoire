@@ -14,6 +14,8 @@ const LOOKUP_TIMEOUT_MS = 10_000;
 const UPDATE_TIMEOUT_MS = 5 * 60_000;
 
 export interface ClaudeCliVersionStatus {
+  /** The CLI this status describes, so that an update cannot reach another one. */
+  cliPath: string;
   installed: string;
   /** Null when the registry could not be asked. */
   latest: string | null;
@@ -21,7 +23,7 @@ export interface ClaudeCliVersionStatus {
 }
 
 export interface ClaudeCliUpdateResult {
-  outcome: 'updated' | 'unchanged' | 'failed';
+  outcome: 'updated' | 'unchanged' | 'failed' | 'changed' | 'busy';
   version: string | null;
 }
 
@@ -33,27 +35,46 @@ export function isNewerClaudeCliVersion(candidate: string, current: string): boo
   return candidate.localeCompare(current, 'en', { numeric: true }) > 0;
 }
 
-function runCli(plugin: GrimoirePlugin, args: string[], timeout: number): Promise<string | null> {
+/** One CLI and the environment it is launched with, fixed for a whole operation. */
+interface CliTarget {
+  cliPath: string;
+  command: string;
+  prefixArgs: string[];
+  env: NodeJS.ProcessEnv;
+}
+
+function resolveTarget(plugin: GrimoirePlugin): CliTarget | null {
   const cliPath = plugin.getResolvedProviderCliPath?.('claude');
-  if (!cliPath) return Promise.resolve(null);
+  if (!cliPath) return null;
 
   const customEnv = parseEnvironmentVariables(plugin.getActiveEnvironmentVariables('claude'));
   const enhancedPath = getEnhancedPath(customEnv.PATH, cliPath);
   const viaNode = cliPathRequiresNode(cliPath);
-  const command = viaNode ? findNodeExecutable(enhancedPath) ?? 'node' : cliPath;
+  return {
+    cliPath,
+    command: viaNode ? findNodeExecutable(enhancedPath) ?? 'node' : cliPath,
+    prefixArgs: viaNode ? [cliPath] : [],
+    env: { ...process.env, ...customEnv, PATH: enhancedPath },
+  };
+}
 
+function runCli(target: CliTarget, args: string[], timeout: number): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(
-      command,
-      viaNode ? [cliPath, ...args] : args,
-      { env: { ...process.env, ...customEnv, PATH: enhancedPath }, timeout, windowsHide: true },
-      (error, stdout) => resolve(error ? null : String(stdout)),
-    );
+    try {
+      execFile(
+        target.command,
+        [...target.prefixArgs, ...args],
+        { env: target.env, timeout, windowsHide: true },
+        (error, stdout) => resolve(error ? null : String(stdout)),
+      );
+    } catch {
+      resolve(null);
+    }
   });
 }
 
-async function readInstalledVersion(plugin: GrimoirePlugin): Promise<string | null> {
-  return parseVersion(await runCli(plugin, ['--version'], LOOKUP_TIMEOUT_MS));
+async function readInstalledVersion(target: CliTarget): Promise<string | null> {
+  return parseVersion(await runCli(target, ['--version'], LOOKUP_TIMEOUT_MS));
 }
 
 async function readLatestVersion(): Promise<string | null> {
@@ -76,27 +97,53 @@ async function readLatestVersion(): Promise<string | null> {
 export async function getClaudeCliVersionStatus(
   plugin: GrimoirePlugin,
 ): Promise<ClaudeCliVersionStatus | null> {
-  const installed = await readInstalledVersion(plugin);
+  const target = resolveTarget(plugin);
+  if (!target) return null;
+  const installed = await readInstalledVersion(target);
   if (!installed) return null;
 
   const latest = await readLatestVersion();
   return {
+    cliPath: target.cliPath,
     installed,
     latest,
     updateAvailable: latest !== null && isNewerClaudeCliVersion(latest, installed),
   };
 }
 
+// Module-wide: a re-rendered settings tab gets new buttons, not a new CLI.
+let updating = false;
+
+export function isClaudeCliUpdating(): boolean {
+  return updating;
+}
+
 /**
  * Runs the CLI's own updater, which knows how it was installed. It can succeed
- * without moving (a release channel, a package manager), so the version read
- * afterwards is what decides the outcome.
+ * without moving (a release channel, a package manager), so only a newer version
+ * read afterwards counts as an update.
  */
-export async function updateClaudeCli(plugin: GrimoirePlugin): Promise<ClaudeCliUpdateResult> {
-  const before = await readInstalledVersion(plugin);
-  const output = await runCli(plugin, ['update'], UPDATE_TIMEOUT_MS);
-  const version = await readInstalledVersion(plugin);
+export async function updateClaudeCli(
+  plugin: GrimoirePlugin,
+  expectedCliPath: string,
+): Promise<ClaudeCliUpdateResult> {
+  if (updating) return { outcome: 'busy', version: null };
 
-  if (version && version !== before) return { outcome: 'updated', version };
-  return { outcome: output === null ? 'failed' : 'unchanged', version };
+  const target = resolveTarget(plugin);
+  if (target?.cliPath !== expectedCliPath) return { outcome: 'changed', version: null };
+
+  updating = true;
+  try {
+    const before = await readInstalledVersion(target);
+    const output = await runCli(target, ['update'], UPDATE_TIMEOUT_MS);
+    const version = await readInstalledVersion(target);
+
+    if (before && version && isNewerClaudeCliVersion(version, before)) {
+      return { outcome: 'updated', version };
+    }
+    const failed = output === null || !before || !version;
+    return { outcome: failed ? 'failed' : 'unchanged', version };
+  } finally {
+    updating = false;
+  }
 }

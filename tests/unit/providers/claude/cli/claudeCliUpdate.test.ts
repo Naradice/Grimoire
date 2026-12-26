@@ -3,6 +3,7 @@ import { requestUrl } from 'obsidian';
 
 import {
   getClaudeCliVersionStatus,
+  isClaudeCliUpdating,
   isNewerClaudeCliVersion,
   updateClaudeCli,
 } from '@/providers/claude/cli/claudeCliUpdate';
@@ -50,6 +51,7 @@ describe('claudeCliUpdate', () => {
     answerCli(['2.1.353']);
 
     await expect(getClaudeCliVersionStatus(createPlugin())).resolves.toEqual({
+      cliPath: '/bin/claude',
       installed: '2.1.353',
       latest: '2.1.358',
       updateAvailable: true,
@@ -61,6 +63,7 @@ describe('claudeCliUpdate', () => {
     mockRequestUrl.mockRejectedValue(new Error('offline'));
 
     await expect(getClaudeCliVersionStatus(createPlugin())).resolves.toEqual({
+      cliPath: '/bin/claude',
       installed: '2.1.353',
       latest: null,
       updateAvailable: false,
@@ -76,7 +79,7 @@ describe('claudeCliUpdate', () => {
   it('runs the CLI update command and reports the version it moved to', async () => {
     answerCli(['2.1.353', '2.1.358']);
 
-    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toEqual({
       outcome: 'updated',
       version: '2.1.358',
     });
@@ -86,7 +89,7 @@ describe('claudeCliUpdate', () => {
   it('does not claim an update that left the version where it was', async () => {
     answerCli(['2.1.353', '2.1.353']);
 
-    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toEqual({
       outcome: 'unchanged',
       version: '2.1.353',
     });
@@ -95,9 +98,54 @@ describe('claudeCliUpdate', () => {
   it('reports a failing update command', async () => {
     answerCli(['2.1.353', '2.1.353'], new Error('denied'));
 
-    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toEqual({
       outcome: 'failed',
       version: '2.1.353',
     });
+  });
+
+  it.each([
+    ['a downgrade', ['2.1.358', '2.1.353'], 'unchanged'],
+    ['an unknown version before', ['', '2.1.358'], 'failed'],
+    ['an unknown version after', ['2.1.353', ''], 'failed'],
+  ])('does not call %s an update', async (_case, versions, outcome) => {
+    answerCli([...versions]);
+
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome });
+  });
+
+  it('counts a newer version even when the update command exits with an error', async () => {
+    answerCli(['2.1.353', '2.1.358'], new Error('exit 1'));
+
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'updated' });
+  });
+
+  it('does not update another CLI than the one that was shown', async () => {
+    await expect(updateClaudeCli(createPlugin('/other/claude'), '/bin/claude'))
+      .resolves.toMatchObject({ outcome: 'changed' });
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps one target when the setting changes during the update', async () => {
+    const paths = ['/bin/claude', '/other/claude'];
+    const plugin = createPlugin();
+    plugin.getResolvedProviderCliPath = () => paths.shift();
+    answerCli(['2.1.353', '2.1.358']);
+
+    await updateClaudeCli(plugin, '/bin/claude');
+
+    expect(mockExecFile.mock.calls.map(call => call[0])).toEqual(['/bin/claude', '/bin/claude', '/bin/claude']);
+  });
+
+  it('runs one update at a time, and another after a failure', async () => {
+    answerCli(['2.1.353', '2.1.353', '2.1.353', '2.1.358'], new Error('denied'));
+
+    const first = updateClaudeCli(createPlugin(), '/bin/claude');
+    expect(isClaudeCliUpdating()).toBe(true);
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'busy' });
+    await expect(first).resolves.toMatchObject({ outcome: 'failed' });
+
+    expect(isClaudeCliUpdating()).toBe(false);
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'updated' });
   });
 });

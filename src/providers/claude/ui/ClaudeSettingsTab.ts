@@ -15,6 +15,7 @@ import { getClaudeWorkspaceServices } from '../app/ClaudeWorkspaceServices';
 import {
   type ClaudeCliVersionStatus,
   getClaudeCliVersionStatus,
+  isClaudeCliUpdating,
   updateClaudeCli,
 } from '../cli/claudeCliUpdate';
 import { getCurrentModelFromEnvironment } from '../env/claudeModelEnv';
@@ -182,11 +183,13 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
       .setName(t('settings.refreshModels.name'))
       .setDesc(refreshModelsDesc);
     let updateCliButton: ButtonComponent | null = null;
+    let shownCliStatus: ClaudeCliVersionStatus | null = null;
 
     // A model the CLI is too old to know cannot be listed, so the row says which
     // CLI answered and offers to update it. Updating stays a separate press: the
     // CLI is shared with everything else on this computer.
     const showCliStatus = (status: ClaudeCliVersionStatus | null): void => {
+      shownCliStatus = status;
       updateCliButton?.buttonEl.toggleClass('grimoire-hidden', !status?.updateAvailable);
       if (!status) {
         refreshModelsSetting.setDesc(refreshModelsDesc);
@@ -196,7 +199,7 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
       const params = { version: status.installed, latest: status.latest ?? '' };
       const line = status.updateAvailable
         ? t('settings.claudeCli.available', params)
-        : status.latest
+        : status.latest === status.installed
           ? t('settings.claudeCli.latest', params)
           : t('settings.claudeCli.version', params);
       refreshModelsSetting.setDesc(`${refreshModelsDesc} ${line}`);
@@ -235,6 +238,11 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
         button
           .setButtonText(t('settings.refreshModels.button'))
           .onClick(async () => {
+            // The model list comes from the CLI that is being replaced.
+            if (isClaudeCliUpdating()) {
+              new Notice(t('settings.claudeCli.updating'));
+              return;
+            }
             button.setDisabled(true);
             try {
               await refreshModelList();
@@ -250,17 +258,35 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
         button
           .setButtonText(t('settings.claudeCli.update'))
           .onClick(async () => {
+            if (!shownCliStatus) {
+              return;
+            }
+            // Replacing the program under an answering chat is not safe, and
+            // stopping the chat is not this button's to decide.
+            const isAnswering = context.plugin.getAllViews().some(view =>
+              view.getTabManager()?.getAllTabs().some(tab => tab.state.isStreaming));
+            if (isAnswering) {
+              new Notice(t('settings.claudeCli.chatRunning'));
+              return;
+            }
+
             button.setDisabled(true);
             try {
               new Notice(t('settings.claudeCli.updating'));
-              const result = await updateClaudeCli(context.plugin);
-              if (result.outcome !== 'updated') {
-                new Notice(t(`settings.claudeCli.${result.outcome}`));
-                return;
+              const result = await updateClaudeCli(context.plugin, shownCliStatus.cliPath);
+              if (result.outcome === 'updated') {
+                new Notice(t('settings.claudeCli.updated', { version: result.version ?? '' }));
+                await refreshModelList();
+              } else {
+                new Notice(t(result.outcome === 'busy'
+                  ? 'settings.claudeCli.updating'
+                  : `settings.claudeCli.${result.outcome}`));
               }
-              new Notice(t('settings.claudeCli.updated', { version: result.version ?? '' }));
-              await refreshModelList();
-              showCliStatus(await getClaudeCliVersionStatus(context.plugin));
+              if (result.outcome !== 'busy') {
+                showCliStatus(await getClaudeCliVersionStatus(context.plugin));
+              }
+            } catch {
+              new Notice(t('settings.claudeCli.failed'));
             } finally {
               button.setDisabled(false);
             }

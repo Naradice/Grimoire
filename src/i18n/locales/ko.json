@@ -1208,7 +1208,9 @@
       "updating": "Claude Code CLI를 업데이트하는 중…",
       "updated": "Claude Code CLI를 {version}(으)로 업데이트했습니다.",
       "unchanged": "Claude Code CLI가 새 버전으로 바뀌지 않았습니다. 터미널에서 \"claude update\"를 실행해 이유를 확인하세요.",
-      "failed": "Claude Code CLI를 업데이트하지 못했습니다. 터미널에서 \"claude update\"를 실행해 이유를 확인하세요."
+      "failed": "Claude Code CLI를 업데이트하지 못했습니다. 터미널에서 \"claude update\"를 실행해 이유를 확인하세요.",
+      "changed": "Claude Code CLI 설정이 변경되었습니다. 다시 새로 고침을 누르세요.",
+      "chatRunning": "채팅이 아직 응답 중입니다. 끝난 후 CLI를 업데이트하세요."
     },
     "refreshCommands": {
       "name": "명령 새로 고침",

@@ -1208,7 +1208,9 @@
       "updating": "Atualizando o Claude Code CLI…",
       "updated": "Claude Code CLI atualizado para {version}.",
       "unchanged": "O Claude Code CLI não passou para uma versão mais nova. Execute \"claude update\" em um terminal para ver o motivo.",
-      "failed": "Não foi possível atualizar o Claude Code CLI. Execute \"claude update\" em um terminal para ver o motivo."
+      "failed": "Não foi possível atualizar o Claude Code CLI. Execute \"claude update\" em um terminal para ver o motivo.",
+      "changed": "A configuração do Claude Code CLI mudou. Atualize a lista de modelos novamente.",
+      "chatRunning": "Uma conversa ainda está respondendo. Atualize a CLI quando ela terminar."
     },
     "refreshCommands": {
       "name": "Atualizar comandos",

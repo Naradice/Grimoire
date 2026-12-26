@@ -1208,7 +1208,9 @@
       "updating": "Updating Claude Code CLI…",
       "updated": "Claude Code CLI updated to {version}.",
       "unchanged": "Claude Code CLI did not move to a newer version. Run \"claude update\" in a terminal to see why.",
-      "failed": "Could not update Claude Code CLI. Run \"claude update\" in a terminal to see why."
+      "failed": "Could not update Claude Code CLI. Run \"claude update\" in a terminal to see why.",
+      "changed": "The Claude Code CLI setting changed. Press Refresh again.",
+      "chatRunning": "A chat is still answering. Update the CLI after it finishes."
     },
     "refreshCommands": {
       "name": "Refresh commands",

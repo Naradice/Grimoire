@@ -1208,7 +1208,9 @@
       "updating": "Claude Code CLI を更新しています…",
       "updated": "Claude Code CLI を {version} に更新しました。",
       "unchanged": "Claude Code CLI は新しい版になりませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
-      "failed": "Claude Code CLI を更新できませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。"
+      "failed": "Claude Code CLI を更新できませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
+      "changed": "Claude Code CLI の設定が変わりました。もう一度「更新」を押してください。",
+      "chatRunning": "チャットが回答中です。終わってから CLI を更新してください。"
     },
     "refreshCommands": {
       "name": "コマンドを更新",
