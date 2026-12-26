@@ -1,7 +1,9 @@
+import '@/providers';
+
 import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStorage';
 
 import { StoredChatConversations } from '@/app/chat/StoredChatConversations';
-import type { SessionStorage } from '@/core/bootstrap/SessionStorage';
+import { SessionStorage } from '@/core/bootstrap/SessionStorage';
 import { SESSIONS_PATH } from '@/core/bootstrap/StoragePaths';
 import { ConversationRepository } from '@/core/conversations/ConversationRepository';
 import type { SessionMetadata } from '@/core/types';
@@ -67,6 +69,18 @@ const metadata: SessionMetadata = {
 };
 
 describe('stored chat conversations', () => {
+  it('reads back which messages were never sent, through the vault\'s own mapping', () => {
+    const sessions = new SessionStorage({} as never, new TestDurableStorage());
+    const written = sessions.toSessionMetadata({
+      id: CONVERSATION_ID, providerId: 'claude', title: 'Tomatoes', createdAt: 1, updatedAt: 2, sessionId: null,
+      messages: [{ id: 'msg-1', role: 'user', content: 'lost', timestamp: 1, undelivered: true }],
+    });
+
+    const read = sessions.toConversation(JSON.parse(JSON.stringify(written)) as SessionMetadata, 'claude');
+
+    expect(read.messages).toEqual([expect.objectContaining({ id: 'msg-1', undelivered: true })]);
+  });
+
   it('reads a conversation the vault holds, at its revision', async () => {
     const { port, repository } = createPort();
     await repository.save(metadata, null);

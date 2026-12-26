@@ -1231,7 +1231,9 @@ class ManagedAcpExecutionRun implements ExecutionRun {
       const sideEffectFree = error instanceof ExecutionDispatchError
         ? error.sideEffectFree
         : !this.dispatched;
-      this.finish('invalidated', sideEffectFree ? 'pre-dispatch-rejected' : 'dispatch-unknown', sideEffectFree);
+      // `invalidated` says nothing was sent, so a failure that cannot show that is unknown.
+      if (sideEffectFree) this.finish('invalidated', 'pre-dispatch-rejected', true);
+      else this.finish('indeterminate', 'dispatch-unknown');
     }
   }
 

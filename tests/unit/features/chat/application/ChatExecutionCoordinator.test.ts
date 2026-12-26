@@ -1224,6 +1224,112 @@ describe('chat execution coordinator', () => {
       .rejects.toThrow(/is disposed/);
   });
 
+  async function sendThrough(
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    ordinal: number,
+    text: string,
+    terminal: { terminal: 'succeeded' | 'failed' | 'invalidated'; reason: string },
+    histories: string[][],
+    observedRunId?: string,
+  ) {
+    const { ticket } = await harness.composition.submitTurn({
+      commandId: `cmd-${ordinal}`,
+      conversationId: CONVERSATION_ID,
+      backendId: FAKE_BACKEND_ID,
+      encoder: {
+        prepareTurn: (request: { text: string }) => ({ request, persistedContent: request.text, isCompact: false }),
+        encodeRequestRef: (_turn: unknown, history: { content: string }[]) => {
+          histories.push(history.map(message => message.content));
+          return `req-${ordinal}`;
+        },
+      } as never,
+      request: { text, ...(observedRunId ? { observedRunId } : {}) },
+      userMessage: userMessage(`msg-${ordinal}`, text),
+    });
+    const started = await ticket.started;
+    if (terminal.terminal === 'succeeded') {
+      harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: `re: ${text}` });
+    }
+    harness.backend.emit(started.runId, {
+      kind: 'terminal',
+      ...terminal,
+      ...(terminal.terminal === 'invalidated' ? { sideEffectFree: true } : {}),
+    } as never);
+    await ticket.completion;
+  }
+
+  const succeeded = { terminal: 'succeeded' as const, reason: 'completed' };
+  const marks = async (harness: Awaited<ReturnType<typeof createHarness>>) =>
+    (await storedMessages(harness)).map(message => [message.content, message.undelivered === true]);
+
+  it.each([
+    ['invalidated' as const, 'pre-dispatch-rejected'],
+    ['failed' as const, 'spawn-failed'],
+  ])('stores a turn that was never sent as such, and leaves it out once dropped (%s)', async (terminal, reason) => {
+    const harness = await createHarness();
+    const histories: string[][] = [];
+
+    // No surface is attached: the mark is the barrier's, not a chat's.
+    await sendThrough(harness, 1, 'kept', succeeded, histories);
+    await sendThrough(harness, 2, 'lost', { terminal, reason }, histories);
+
+    await expect(marks(harness)).resolves.toEqual([
+      ['kept', false], ['re: kept', false], ['lost', true],
+    ]);
+
+    await harness.coordinator.dropMessages(CONVERSATION_ID, ['msg-2']);
+    await sendThrough(harness, 3, 'next', succeeded, histories);
+
+    expect(histories[2]).toEqual(['kept', 're: kept']);
+    await expect(marks(harness)).resolves.toEqual([
+      ['kept', false], ['re: kept', false], ['next', false], ['re: next', false],
+    ]);
+  });
+
+  it('saves again after a write of the queue has failed', async () => {
+    const harness = await createHarness();
+    await sendThrough(harness, 1, 'lost', { terminal: 'failed', reason: 'spawn-failed' }, []);
+    jest.spyOn(harness.conversations, 'apply').mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(harness.coordinator.dropMessages(CONVERSATION_ID, ['msg-1'])).rejects.toThrow('disk full');
+    await harness.coordinator.dropMessages(CONVERSATION_ID, ['msg-1']);
+    await expect(harness.coordinator.saveBackgroundAnswer(
+      CONVERSATION_ID, { messageId: 'assistant-core-run-9', text: 'Later.', occurredAt: 5 },
+    )).resolves.toBe(true);
+
+    await expect(marks(harness)).resolves.toEqual([['Later.', false]]);
+  });
+
+  it('marks the error answer of an unsent turn with its question', async () => {
+    const harness = await createHarness();
+    const { ticket } = await harness.composition.submitTurn({
+      commandId: 'cmd-1',
+      conversationId: CONVERSATION_ID,
+      backendId: FAKE_BACKEND_ID,
+      encoder: {
+        prepareTurn: (request: { text: string }) => ({ request, persistedContent: request.text, isCompact: false }),
+        encodeRequestRef: () => 'req-1',
+      } as never,
+      request: { text: 'lost' },
+      userMessage: userMessage('msg-1', 'lost'),
+    });
+    const started = await ticket.started;
+    harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: 'Could not start.' });
+    harness.backend.emit(started.runId, { kind: 'terminal', terminal: 'failed', reason: 'spawn-failed' });
+    await ticket.completion;
+
+    await expect(marks(harness)).resolves.toEqual([['lost', true], ['Could not start.', true]]);
+  });
+
+  it('marks nothing where the provider may have the message, or only watched the run', async () => {
+    const harness = await createHarness();
+
+    await sendThrough(harness, 1, 'failed there', { terminal: 'failed', reason: 'provider-failure' }, []);
+    await sendThrough(harness, 2, 'watched', { terminal: 'failed', reason: 'spawn-failed' }, [], 'core-run-1');
+
+    await expect(marks(harness)).resolves.toEqual([['failed there', false], ['watched', false]]);
+  });
+
   it('refuses a turn whose input is not a user message', async () => {
     const harness = await createHarness();
 

@@ -16,6 +16,7 @@ import { tokenizeSearchText } from '../../../core/context/text';
 import type { ThreadRole } from '../../../core/context/threadRole';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import type { VaultSearchService } from '../../../core/context/VaultSearchService';
+import { isNeverSent } from '../../../core/execution/ExecutionTerminalPolicy';
 import { resolveProviderForModel } from '../../../core/providers/modelRouting';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import {
@@ -291,6 +292,18 @@ export class InputController {
   // ============================================
   // Message Sending
   // ============================================
+
+  /** Takes out the turns that never reached the provider, so the chat shows what it was told. */
+  private async dropUndeliveredMessages(projection: ChatTabExecution, streamGeneration: number): Promise<void> {
+    const { state, renderer } = this.deps;
+    const ids = state.messages.filter(message => message.undelivered).map(message => message.id);
+    if (!ids.length) return;
+    await projection.dropMessages(ids);
+    // The state and the column belong to another chat by now.
+    if (state.streamGeneration !== streamGeneration) return;
+    state.messages = state.messages.filter(message => !ids.includes(message.id));
+    for (const id of ids) renderer.removeMessage(id);
+  }
 
   async sendMessage(options?: {
     editorContextOverride?: EditorSelectionContext | null;
@@ -589,6 +602,7 @@ export class InputController {
     state.responseStartTime = performance.now();
 
     let wasInterrupted = false;
+    let undelivered = false;
     // `turnFailed` alone: the `wasInvalidated` flag beside it on `main` was
     // read by the legacy generator branch, and the generation is the whole of
     // it now — see the comment further down that says so.
@@ -652,6 +666,17 @@ export class InputController {
     }
 
     if (preparationCancelled()) { restoreUnsent(); return; }
+    if (!observedRunId) {
+      try {
+        await this.dropUndeliveredMessages(projection, streamGeneration);
+      } catch (error) {
+        restoreUnsent();
+        new Notice(error instanceof Error ? error.message : t('chat.ui.errors.initializeAgentFailed'));
+        return;
+      }
+      // Saving the removal takes time, in which Stop or another chat can come.
+      if (preparationCancelled()) { restoreUnsent(); return; }
+    }
     streamController.startTurnSilenceIndicator(this.getActiveProviderId());
 
     try {
@@ -699,6 +724,8 @@ export class InputController {
       // interleaves.
       await projection.settled();
       didEnqueueToSdk = completed.terminal.kind !== 'invalidated';
+      // Only what is certain: the other failures may come after the provider has the message.
+      undelivered = !observedRunId && isNeverSent(completed.terminal);
       wasInterrupted = completed.terminal.kind === 'cancelled' || completed.terminal.kind === 'interrupted';
       turnFailed = completed.terminal.kind !== 'succeeded' && !wasInterrupted;
       planCompleted = completed.planCompleted === true;
@@ -838,6 +865,11 @@ export class InputController {
             `\n\n<span class="grimoire-interrupted">${t('chat.ui.messages.interrupted')}</span> `
             + `<span class="grimoire-interrupted-hint">${t('chat.ui.messages.interruptedHint')}</span>`,
           );
+        }
+        if (undelivered) {
+          await streamController.appendText(`\n\n_${t('chat.ui.messages.notDelivered')}_`);
+          userMsg.undelivered = true;
+          finalAssistantMsg.undelivered = true;
         }
         streamController.hideThinkingIndicator();
 

@@ -153,6 +153,7 @@ export class ChatExecutionComposition {
         ? 'none'
         : command.encoder.resultExpectation?.(prepared) ?? 'required',
       userMessage,
+      ...(command.request.observedRunId ? { observed: true } : {}),
       ...(command.nativeSessionRef ? { nativeSessionRef: command.nativeSessionRef } : {}),
       ...(command.resumeCheckpoint ? { resumeCheckpoint: command.resumeCheckpoint } : {}),
       ...(command.answeredAtMs !== undefined ? { answeredAtMs: command.answeredAtMs } : {}),

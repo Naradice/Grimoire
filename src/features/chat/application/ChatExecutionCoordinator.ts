@@ -1,3 +1,5 @@
+import { isNeverSent } from '@/core/execution/ExecutionTerminalPolicy';
+
 import {
   type ExecutionBackendId,
   executionBackendId,
@@ -151,6 +153,8 @@ export interface SubmitChatTurnCommand {
   readonly requestRef: string;
   readonly resultExpectation: ResultExpectation;
   readonly userMessage: ChatMessage;
+  /** The turn only shows a run that something else sent, so nothing here was unsent. */
+  readonly observed?: boolean;
   /** When the answer was first given, for a turn that only replays one. */
   readonly answeredAtMs?: number;
   readonly resumeCheckpoint?: string;
@@ -1117,7 +1121,7 @@ export class ChatExecutionCoordinator {
    */
   async dropMessages(conversationId: string, messageIds: readonly string[]): Promise<void> {
     const entry = await this.requireEntry(conversationId);
-    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+    await this.queueWrite(entry, async () => {
       const saved = await this.conversations.apply(conversationId, current => ({
         ...current,
         messages: current.messages.filter(message => !messageIds.includes(message.id)),
@@ -1129,7 +1133,16 @@ export class ChatExecutionCoordinator {
         revision: saved.revision,
       });
     });
-    await entry.backgroundWrites;
+  }
+
+  /**
+   * Runs a write after the ones queued before it. Its failure is the caller's to see, and
+   * leaves the queue able to run the next one.
+   */
+  private queueWrite(entry: ConversationEntry, write: () => Promise<void>): Promise<void> {
+    const written = (entry.backgroundWrites ?? Promise.resolve()).then(write);
+    entry.backgroundWrites = written.catch(() => undefined);
+    return written;
   }
 
   /**
@@ -1150,7 +1163,7 @@ export class ChatExecutionCoordinator {
       messageId, event.providerMessageId, event.text, occurredAt,
     );
     if (!message) return;
-    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+    void this.queueWrite(entry, async () => {
       const saved = await this.conversations.apply(
         conversationId,
         current => completeConversation(current, message, undefined, occurredAt),
@@ -1326,6 +1339,13 @@ export class ChatExecutionCoordinator {
           if (nativeUserId && active.submitted) {
             completed.messages = completed.messages.map(message => message.id === active.submitted?.userMessage.id
               ? { ...message, userMessageId: nativeUserId }
+              : message);
+          }
+          // Written here rather than by a chat: one may not be left to write it.
+          if (active.submitted && !active.submitted.observed && isNeverSent(terminal)) {
+            const ids = [active.submitted.userMessage.id, assistantMessage?.id];
+            completed.messages = completed.messages.map(message => ids.includes(message.id)
+              ? { ...message, undelivered: true }
               : message);
           }
           // Spread whole rather than field by field: `sessionId: undefined` is
