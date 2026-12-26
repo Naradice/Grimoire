@@ -861,6 +861,14 @@ export class CoreChatExecution {
         if (item?.type === 'core-session' && typeof item.sessionId === 'string') {
           sessionId = item.sessionId;
         }
+        if (item?.type === 'start-unanswered') {
+          return [{
+            type: 'notice',
+            level: 'warning',
+            content: 'Grimoire Core did not answer in time, so this turn may or may not have started. '
+              + 'Check Open Core workspace before sending it again, and that the Core launcher is running.',
+          }];
+        }
         if (item?.type === 'session-replayed') {
           return [{ type: 'notice', content: t('chat.ui.coreResume.replayed'), level: 'info' }];
         }

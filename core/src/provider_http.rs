@@ -58,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/providers", get(list_providers))
         .route("/threads", post(create_thread))
         .route("/threads/{id}/runs", post(start_run))
+        .route("/threads/{id}/runs/withdraw", post(withdraw_start))
         .route("/runs/{id}/cancel", post(cancel_run))
 }
 
@@ -162,7 +163,57 @@ async fn create_thread(
 /// Why `start_run` creates no run on a thread held to a work place.
 const IN_A_PLACE: &str = "thread_in_a_place";
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WithdrawRequest {
+    operation_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Withdrawn {
+    /// The run the start had made; `null` where it had made none.
+    run_id: Option<String>,
+    /// That run was over already, so it was left as it ended. Otherwise it is stopped now.
+    ended: bool,
+}
+
+async fn withdraw_start(
+    State(state): State<Arc<AppState>>,
+    Path(thread_id): Path<String>,
+    RawQuery(query): RawQuery,
+    Json(req): Json<WithdrawRequest>,
+) -> Result<Json<Withdrawn>, Response> {
+    check_identifier(&state, &req.operation_id).map_err(IntoResponse::into_response)?;
+    tokio::task::spawn_blocking(move || {
+        let run_id = state.runs.withdraw_start(&thread_id, &req.operation_id)?;
+        // As `cancel_run`: a person's Stop cancels the task the run was doing.
+        let by_person = query.as_deref() == Some("stop=person");
+        let ended = match &run_id {
+            Some(run) => !stop_live_run(&state, run, by_person)?,
+            None => false,
+        };
+        Ok(Json(Withdrawn { run_id, ended }))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map_err(|error| map_workflow_error(error).into_response())
+}
+
+/// Starts a turn in a task of its own. A caller that gives up closes its connection, which drops
+/// the request; the run it already recorded still has to be launched, or it stays `queued` and
+/// keeps every later turn off the thread.
 async fn start_run(
+    state: State<Arc<AppState>>,
+    thread_id: Path<String>,
+    input: Result<Json<StartRunRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ThreadRun>), Response> {
+    tokio::spawn(admit_and_launch(state, thread_id, input))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+}
+
+async fn admit_and_launch(
     State(state): State<Arc<AppState>>,
     Path(thread_id): Path<String>,
     input: Result<Json<StartRunRequest>, JsonRejection>,
@@ -393,6 +444,8 @@ async fn start_run(
     if !matches!(kept, Ok(Ok(()))) {
         eprintln!("Could not keep a thread's run settings; wakes on it will use its agent's defaults.");
     }
+    // A test holds here, between a run being recorded and being launched.
+    let _ = tokio::task::spawn_blocking(|| work_places::test_pause_at("launch")).await;
     let run_id = thread_run.run.id.clone();
     // For an agent's thread: what a new provider session is told, should this one be lost.
     let said_state = state.clone();
@@ -443,13 +496,38 @@ pub(crate) fn stop_run(state: &AppState, run_id: &str) -> crate::workflow::Resul
     Ok(cancelled)
 }
 
+/// `stop_run` for a run that may be over: that one is left alone, its task and its process
+/// too, and the answer is `false`.
+fn stop_live_run(state: &AppState, run_id: &str, by_person: bool) -> crate::workflow::Result<bool> {
+    let session = state.runs.session_of_run(run_id).ok().flatten();
+    // Whether it is over, the task and the run are settled in one transaction.
+    let stopped = state.runs.cancel_live_run(run_id, |tx| {
+        if by_person { cancel_task_of_run(tx, run_id) } else { Ok(Vec::new()) }
+    })?;
+    if stopped {
+        state.run_cancels.mark_cancelled(run_id);
+        state.processes.cancel_run_process(run_id);
+        if let Some(session) = session {
+            sessions_http::interrupt(state, &session, run_id);
+        }
+    }
+    Ok(stopped)
+}
+
+fn cancel_task_of_run(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+) -> Result<Vec<crate::events::DurableEvent>, crate::a2a::manager::A2aError> {
+    let mut ctx = crate::a2a::manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+    if let Some(task) = crate::a2a::lineage::worked_by_run(tx, run_id)? {
+        crate::a2a::manager::cancel_task(tx, &mut ctx, &task.task_id, "person")?;
+    }
+    Ok(ctx.feed)
+}
+
 fn stop_task_of_run(state: &AppState, run_id: &str) {
     let cancelled = state.runs.with_transaction(|tx| {
-        let mut ctx = crate::a2a::manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-        if let Some(task) = crate::a2a::lineage::worked_by_run(tx, run_id)? {
-            crate::a2a::manager::cancel_task(tx, &mut ctx, &task.task_id, "person")?;
-        }
-        Ok::<_, crate::a2a::manager::A2aError>(((), ctx.feed))
+        Ok::<_, crate::a2a::manager::A2aError>(((), cancel_task_of_run(tx, run_id)?))
     });
     if cancelled.is_err() {
         eprintln!("Could not cancel the task of a stopped run.");

@@ -643,6 +643,8 @@ export interface CoreHttpClientOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** Starting a turn writes to Core's database, which can be slow while other runs write to it. */
+const START_RUN_TIMEOUT_MS = 60_000;
 const LOOPBACK_ORIGIN_PATTERN = /^http:\/\/(127\.0\.0\.1|\[::1\]):(\d{1,5})\/?$/;
 
 export function sanitizeSecret(text: string, token: string): string {
@@ -1095,6 +1097,17 @@ export class CoreHttpClient {
     return this.requestJson('GET', '/inbox-tools/wordstation');
   }
 
+  /** Takes back a start that got no answer: the run it made is stopped, and none is made later. */
+  async withdrawRun(
+    threadId: string,
+    operationId: string,
+    byPerson = false,
+  ): Promise<{ runId: string | null; ended?: boolean }> {
+    const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
+    const stop = byPerson ? '?stop=person' : '';
+    return this.requestJson('POST', `/threads/${encodedThreadId}/runs/withdraw${stop}`, { operationId });
+  }
+
   async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {
     const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
     const payload: Record<string, unknown> = {
@@ -1146,7 +1159,13 @@ export class CoreHttpClient {
     if (input.permissionMode !== undefined) {
       payload.permissionMode = input.permissionMode;
     }
-    return this.requestJson<CoreThreadRun>('POST', `/threads/${encodedThreadId}/runs`, payload);
+    return this.requestJson<CoreThreadRun>(
+      'POST',
+      `/threads/${encodedThreadId}/runs`,
+      payload,
+      undefined,
+      Math.max(this.timeoutMs, START_RUN_TIMEOUT_MS),
+    );
   }
 
   /** `afterSeq`: only the events the caller has not seen. */
@@ -1452,12 +1471,13 @@ export class CoreHttpClient {
     route: string,
     body?: unknown,
     extraHeaders?: Record<string, string>,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const headers = this.createAuthHeaders(
       body !== undefined ? { 'Content-Type': 'application/json', ...extraHeaders } : extraHeaders,
     );
     const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(this.timeoutMs)
+      ? AbortSignal.timeout(timeoutMs)
       : undefined;
 
     let response: Response;

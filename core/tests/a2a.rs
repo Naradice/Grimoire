@@ -2451,6 +2451,72 @@ fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
     assert_eq!(second["task"]["contextId"], first["task"]["contextId"], "{second}");
 }
 
+/// The plugin gives up on a slow answer and closes the connection. The run Core then records
+/// has to start all the same: left `queued`, it keeps every later turn off the thread.
+#[test]
+fn a_turn_whose_caller_hung_up_is_still_run() {
+    let fixture = Fixture::new("hang-up");
+    let mut command = fixture.command(None, None);
+    command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+    let core = Fixture::spawned(command);
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+
+    // The request is held after its run is recorded and before it is launched.
+    fs::write(fixture.root.join("launch"), "").unwrap();
+    let body = json!({ "operationId": "u1", "providerId": "acp-synthetic", "prompt": "hello", "permissionMode": "read_only" }).to_string();
+    let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "POST /threads/{pm_thread}/runs HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        core.address,
+        body.len()
+    )
+    .unwrap();
+    wait_for("the run to be recorded", || fixture.root.join("launch-reached").exists());
+    // Core closing its side is how it says it has dropped the request.
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.is_empty(), "{answer}");
+    fs::remove_file(fixture.root.join("launch")).unwrap();
+
+    wait_for("the turn to finish", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+}
+
+/// A caller that got no answer can take its start back, whether or not Core has seen it.
+#[test]
+fn a_withdrawn_start_runs_nothing_and_stops_what_it_started() {
+    let fixture = Fixture::new("withdraw");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let withdraw = |operation: &str| {
+        operator(&core, "POST", &format!("/threads/{pm_thread}/runs/withdraw"), json!({ "operationId": operation }))
+    };
+
+    // Before the start arrives: it is refused when it does.
+    assert_eq!(withdraw("early"), json!({ "runId": null, "ended": false }));
+    assert_eq!(withdraw("early"), json!({ "runId": null, "ended": false }));
+    assert_eq!(turn(&core, &pm_thread, "early", "too late", json!({})).0, 409);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
+
+    // After it: the run is stopped.
+    let (status, started) = turn(&core, &pm_thread, "u1", "work on it [slow-cancel]", json!({}));
+    assert_eq!(status, 201, "{started}");
+    assert_eq!(withdraw("u1"), json!({ "runId": started["run"]["id"], "ended": false }));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'cancelled'"), 1);
+
+    // After it ended: said so, and left as it ended.
+    let (status, started) = turn(&core, &pm_thread, "u2", "quick work", json!({}));
+    assert_eq!(status, 201, "{started}");
+    wait_for("the turn to finish", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    assert_eq!(withdraw("u2"), json!({ "runId": started["run"]["id"], "ended": true }));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'"), 1);
+}
+
 /// The launcher keeps no error output, so where Core was slow has to be on disk.
 #[test]
 fn a_slow_request_is_recorded_beside_the_database() {
@@ -2512,4 +2578,37 @@ fn a_wait_for_the_database_and_a_caller_that_left_are_recorded() {
     wait_for("the lines", || {
         fs::read_to_string(&log).is_ok_and(|lines| lines.contains("(caller left)") && lines.contains("for the database"))
     });
+}
+
+#[test]
+fn a_persons_withdrawal_cancels_the_task_only_of_a_run_it_stops() {
+    let fixture = Fixture::new("withdraw-task");
+    let core = fixture.start();
+    world(&core);
+    // A task being worked, with the run working it and the operation that started that run.
+    let worked = |operation: &str| {
+        let (task, _, _) = delegated(&fixture, &core, operation, &format!("{operation} {} [slow-cancel]", "carefully ".repeat(20)));
+        wait_for("its run to be running", || {
+            fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'running'") == 1
+        });
+        let (run, thread, started_as): (String, String, String) = fixture.sql(|db| db.query_row(
+            "SELECT r.id, r.thread_id, o.operation_id FROM runs r
+               JOIN workflow_operations o ON o.action = 'start_run' AND o.subject_id = r.id
+              WHERE r.agent_id = 'dev-a' AND r.status = 'running'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ));
+        (task, run, thread, started_as)
+    };
+    let withdraw = |thread: &str, operation: &str| {
+        operator(&core, "POST", &format!("/threads/{thread}/runs/withdraw?stop=person"), json!({ "operationId": operation }))
+    };
+
+    let (task, run, thread, started_as) = worked("op-1");
+    assert_eq!(withdraw(&thread, &started_as), json!({ "runId": run, "ended": false }));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+
+    // Its run is over and the task is not.
+    let (task, run, thread, started_as) = worked("op-2");
+    fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE id = ?1", [&run]));
+    assert_eq!(withdraw(&thread, &started_as), json!({ "runId": run, "ended": true }));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
 }

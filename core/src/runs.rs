@@ -1083,6 +1083,43 @@ impl Runs {
         )
     }
 
+    /// Takes back a start its caller got no answer to. The run it made is named, to be
+    /// stopped; where none was made yet, the operation is used up so that none ever is.
+    pub(crate) fn withdraw_start(&self, thread_id: &str, operation_id: &str) -> workflow::Result<Option<String>> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(String, String, String)> = transaction
+            .query_row(
+                "SELECT action, scope, subject_id FROM workflow_operations WHERE operation_id = ?1",
+                [operation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let run = match existing {
+            Some((action, scope, run)) if action == "start_run" && scope == thread_id => Some(run),
+            Some((action, scope, _)) if action == "withdraw_start" && scope == thread_id => None,
+            Some(_) => return Err(workflow::Error::Conflict),
+            None => {
+                let known: bool = transaction.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+                    [thread_id],
+                    |row| row.get(0),
+                )?;
+                if !known {
+                    return Err(workflow::Error::NotFound);
+                }
+                transaction.execute(
+                    "INSERT INTO workflow_operations (operation_id, action, scope, subject_id)
+                     VALUES (?1, 'withdraw_start', ?2, '')",
+                    [operation_id, thread_id],
+                )?;
+                None
+            }
+        };
+        transaction.commit()?;
+        Ok(run)
+    }
+
     pub(crate) fn cancel_run(&self, run_id: &str) -> workflow::Result<RunState> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1105,22 +1142,43 @@ impl Runs {
             return Err(workflow::Error::Conflict);
         }
 
-        transaction.execute(
-            "UPDATE runs SET status = 'cancelled' WHERE id = ?1",
-            [run_id],
-        )?;
-        agents::release_session_lease_tx(&transaction, run_id)?;
-        workflow::close_run_questions(&transaction, run_id)?;
+        let event = mark_run_cancelled(&transaction, run_id, &state.run.thread_id)?;
         state.status = "cancelled".to_owned();
-        let event = events::append(
-            &transaction,
-            "run_status_changed",
-            &state.run.thread_id,
-            run_id,
-            json!({ "status": "cancelled" }),
-        )?;
         self.commit_with_event(transaction, event)?;
         Ok(state)
+    }
+
+    /// Cancels a run that is not over, together with what `also` changes; `false` where it
+    /// was over, and then nothing changes. A failure of `also` undoes its own changes only.
+    pub(crate) fn cancel_live_run<E: std::fmt::Debug>(
+        &self,
+        run_id: &str,
+        also: impl FnOnce(&Transaction<'_>) -> Result<Vec<DurableEvent>, E>,
+    ) -> workflow::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (thread_id, status): (String, String) = transaction
+            .query_row("SELECT thread_id, status FROM runs WHERE id = ?1", [run_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .ok_or(workflow::Error::NotFound)?;
+        if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
+            return Ok(false);
+        }
+        transaction.execute_batch("SAVEPOINT also")?;
+        let mut events = match also(&transaction) {
+            Ok(events) => events,
+            Err(error) => {
+                eprintln!("Could not cancel what a stopped run was doing: {error:?}");
+                transaction.execute_batch("ROLLBACK TO also")?;
+                Vec::new()
+            }
+        };
+        transaction.execute_batch("RELEASE also")?;
+        events.push(mark_run_cancelled(&transaction, run_id, &thread_id)?);
+        self.commit_with_events(transaction, events)?;
+        Ok(true)
     }
 
     /// Reconciles Provider Runs (`provider_id IS NOT NULL`) left in `queued` or `running`
@@ -1196,6 +1254,23 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
         },
         status: row.get(2)?,
     })
+}
+
+fn mark_run_cancelled(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    thread_id: &str,
+) -> workflow::Result<DurableEvent> {
+    transaction.execute("UPDATE runs SET status = 'cancelled' WHERE id = ?1", [run_id])?;
+    agents::release_session_lease_tx(transaction, run_id)?;
+    workflow::close_run_questions(transaction, run_id)?;
+    Ok(events::append(
+        transaction,
+        "run_status_changed",
+        thread_id,
+        run_id,
+        json!({ "status": "cancelled" }),
+    )?)
 }
 
 fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {
