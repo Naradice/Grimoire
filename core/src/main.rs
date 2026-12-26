@@ -38,6 +38,7 @@ mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
 mod sessions;
+mod slow;
 mod thread_execution;
 mod turn_images;
 mod work_places;
@@ -192,6 +193,7 @@ async fn serve() -> Result<(), &'static str> {
     // One database has one writer: a second Core would reconcile the first one's
     // live runs as orphans. Held until this process ends.
     let _writer_lock = lock_database(&db_path)?;
+    slow::init(&db_path);
     let providers = provider::ProviderRegistry::from_env()?;
     let inbox_tools = inbox_tools::InboxTools::from_env()?;
     let listener = bind_loopback(address)
@@ -291,12 +293,16 @@ async fn serve() -> Result<(), &'static str> {
         .merge(task_service::tool_routes())
         // The Task service's own credential opens these, and nothing else.
         .merge(task_waits::routes(state.clone()))
+        // Outermost, so that every route is timed.
+        .layer(middleware::from_fn(slow::time_requests))
         .with_state(state.clone());
 
     let bound = listener
         .local_addr()
         .map_err(|_| "Could not read the listener address.")?;
     println!("{bound}");
+    // Not awaited: it ends with the runtime.
+    tokio::spawn(slow::watch_runtime());
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
     let watching = tokio::spawn(services_http::keep_watching(state.clone()));

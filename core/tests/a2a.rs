@@ -2450,3 +2450,29 @@ fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
     let (_, second) = external(at, "POST", "helper/message:send", &token, Some(next));
     assert_eq!(second["task"]["contextId"], first["task"]["contextId"], "{second}");
 }
+
+/// The launcher keeps no error output, so where Core was slow has to be on disk.
+#[test]
+fn a_slow_request_is_recorded_beside_the_database() {
+    let fixture = Fixture::new("slow-log");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let log = fixture.db.with_file_name("slow.log");
+
+    let lock = Connection::open(&fixture.db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        lock.execute_batch("COMMIT").unwrap();
+    });
+    assert_eq!(turn(&core, &pm_thread, "u1", "private words", json!({})).0, 201);
+    release.join().unwrap();
+
+    wait_for("the line", || {
+        fs::read_to_string(&log).is_ok_and(|lines| lines.contains("request POST /threads/{id}/runs took"))
+    });
+    let lines = fs::read_to_string(&log).unwrap();
+    assert!(lines.contains("held the database for"), "{lines}");
+    assert!(!lines.contains(&pm_thread) && !lines.contains("private words") && !lines.contains(TOKEN), "{lines}");
+}
