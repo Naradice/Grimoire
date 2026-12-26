@@ -43,7 +43,7 @@ Read in the code at `origin/main` (wordstation) and `origin/next` (Grimoire), no
 | A plan with a `wait` step is refused for running | `runner.ts` `blockers` | Lifted for `github_review` |
 | Attempts may not call `prepare_review_request` or `await_review` | P2a 15.5 | Allowed, bound to the attempt (16.7) |
 | One agent attempt at a time over all runs | index `attempt_one_open` | Stays. Tasks queue |
-| GitHub tokens are read-only and never given to agents | P1a 12.5 | Automatic merge needs a separate write credential (16.8) |
+| GitHub tokens are read-only and never given to agents | P1a 12.5 | Automatic merge needs a credential that may write (16.8, O10). Still never given to agents |
 
 ## 16.3 Scenarios
 
@@ -258,8 +258,18 @@ changed only by a person on the web screen.
 - GitHub's branch protection still applies and wins: a refusal is shown, not worked around.
 
 **Automatic merge** happens when a wait has `until: merged` and the policy for the pull request's base branch is `auto`.
-It is done **by the service, with no model**, using a separate write credential per repository issued by a person and never
-given to agents. Just before merging, the service reads again and requires all of:
+It is done **by the service, with no model**, using a credential that may write, issued by a person and never given to
+agents:
+
+- a write credential of the repository's own where a person put one. It comes first, even if it is empty or unreadable:
+  then a person merges.
+- else the owner's token, the one the service reads that owner's repositories with (O10). It then needs write access to
+  repository contents as well, so the token used for polling can write; which branches are merged is still what the merge
+  policy says. The service uses it only for a policy saved since it could: an upgrade alone never makes an earlier
+  `auto` entry start merging, and the screen says which token merges before the person saves. Whether the token may
+  write is not known when the policy is saved; a refused merge stops for a person.
+
+Just before merging, the service reads again and requires all of:
 
 1. policy for the current base branch is `auto` (a retargeted pull request is re-evaluated);
 2. the head equals `approved_head`, the approval is not dismissed, and no newer changes request exists;
@@ -409,6 +419,7 @@ Automated with a fake Core and fake GitHub; starred ones also with a real Core a
 | O7 | What does a wait with no `until` wait for? | **The merge, and the default is configurable** (decided while implementing increment 3) |
 | O8 | When does a PM's or agent's own `until` apply? | **Only with a person's approval or a rule that follows the creator**; a stricter value always (16.7) |
 | O9 | When may a Task from a GitHub issue start by itself? | **Only by a rule a person confirmed**, and only when no one else edited the issue (16.6) |
+| O10 | Which credential merges? (changed 2026-12-26, after a real-GitHub trial) | **The owner's token that already reads**, so that no token is copied per repository; a repository's own credential still comes first (16.8). Before this, a separate write credential per repository was required |
 
 The reviewer recommended `person` for O5; the owner decided to allow it, with the acknowledgement above.
 
