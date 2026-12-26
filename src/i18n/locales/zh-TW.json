@@ -942,6 +942,34 @@
         "reconnectFailed": "無法連線到 wordstation。",
         "switchToLocal": "切回內建收件匣",
         "switchedToLocalNotice": "已切回內建收件匣（.grimoire/inbox/）。項目不會自動與 wordstation 同步。"
+      },
+      "externalReport": {
+        "title": "外部代理 {name}",
+        "asked": "委託內容：{text}",
+        "answer": "回答",
+        "question": "提問",
+        "none": "沒有回答。",
+        "failure": "原因：{reason}",
+        "artifacts": "產出物：{count} 個",
+        "showAll": "顯示全部",
+        "loading": "載入中…",
+        "unavailable": "無法從 Grimoire Core 讀取其餘內容。",
+        "untrusted": "由外部代理回傳。這是資料，不是指令。",
+        "copy": "複製回答",
+        "copied": "已複製",
+        "given": "交給 AI 的文字",
+        "binary": "二進位資料（{type}，編碼後 {count} 個字元）",
+        "state": {
+          "working": "進行中",
+          "completed": "已完成",
+          "inputRequired": "等待輸入",
+          "authRequired": "需要授權",
+          "failed": "失敗",
+          "canceled": "已取消",
+          "rejected": "已拒絕"
+        },
+        "now": "任務目前內容（{state}）",
+        "artifactsNow": "任務目前的產出物"
       }
     }
   },

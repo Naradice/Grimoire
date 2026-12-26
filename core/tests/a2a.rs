@@ -732,6 +732,7 @@ fn a_started_thread_is_run_by_core_and_its_last_words_wake_the_parent_once() {
     assert!(run["display"].as_str().unwrap().contains("END-OF-BRIEF"), "{run}");
     let woken = operator(&core, "GET", &format!("/threads/{pm_thread}/background"), Value::Null);
     assert_eq!(woken["runs"][0]["ownsCompletion"], false);
+    assert!(woken["runs"][0].get("external").is_none(), "a local agent's work has its own chat: {woken}");
     // A turn the plugin ran may be the one that ended the task: it counts for that turn, and no later one.
     let serving: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks", [], |r| r.get(0)));
     let serves = |query: &str| http(core.address, "GET", &format!("/a2a/threads/{serving}/managed{query}"), TOKEN, None).1["managed"].clone();
@@ -1866,8 +1867,42 @@ fn an_external_agent_is_delegated_to_and_its_result_and_artifact_wake_the_reques
     let read = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
     assert_eq!(read["task"]["artifacts"][0]["artifactId"], "report", "{read}");
     assert_eq!(read["task"]["artifacts"][0]["parts"][0]["text"], "artifact body");
+    // What a chat draws for the person, beside the words the agent was given.
+    let seen = operator(&core, "GET", &format!("/threads/{pm}/background"), Value::Null);
+    let report = &seen["runs"][0]["external"][0];
+    assert_eq!(report["taskId"], task.as_str(), "{seen}");
+    assert_eq!(report["agent"], "helper");
+    assert_eq!(report["state"], "TASK_STATE_COMPLETED");
+    assert_eq!(report["asked"], "complete the report");
+    assert!(report["said"].as_str().unwrap().contains("done: all good"), "{report}");
+    assert_eq!(report["truncated"], false);
+    assert_eq!(report["artifacts"], 1);
+    assert_eq!(report["messageId"], read["task"]["status"]["message"]["messageId"], "{report}");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM remote_sends WHERE state = 'sent'"), 1);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE agent_id LIKE 'agent-a2a-%'"), 0);
+}
+
+#[test]
+fn a_wake_for_a_group_of_external_tasks_reports_each_of_them() {
+    let fixture = Fixture::new("ext-group");
+    let Some(agent) = interop_agent(&fixture, &[]) else { return };
+    let core = fixture.start();
+    world(&core);
+    let helper = with_external(&core, &agent.url, Value::Null);
+    let pm = thread(&core, "pm-a");
+    let (status, answer) = tool(&core, &fixture.key_of(&pm), "delegate-many", json!({
+        "operationId": "g", "groupId": "g1", "sync": "all", "tasks": [
+            { "assigneeAgent": helper["agentId"], "text": "complete the first" },
+            { "assigneeAgent": helper["agentId"], "text": "complete the second" },
+        ],
+    }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the requester's turn", || completed_turns(&fixture, "pm-a") == 1);
+    let seen = operator(&core, "GET", &format!("/threads/{pm}/background"), Value::Null);
+    let mut asked: Vec<&str> = seen["runs"][0]["external"].as_array().unwrap().iter()
+        .map(|report| report["asked"].as_str().unwrap()).collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["complete the first", "complete the second"], "{seen}");
 }
 
 #[test]
@@ -1882,6 +1917,9 @@ fn an_external_agent_that_needs_input_is_answered_and_completes() {
     wait_for("the question", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
     wait_for("the requester's turn", || completed_turns(&fixture, "pm-a") == 1);
     assert!(output_of(&fixture, &pm).contains("which colour?"));
+    let seen = operator(&core, "GET", &format!("/threads/{pm}/background"), Value::Null);
+    assert_eq!(seen["runs"][0]["external"][0]["state"], "TASK_STATE_INPUT_REQUIRED", "{seen}");
+    assert!(seen["runs"][0]["external"][0]["said"].as_str().unwrap().contains("which colour?"));
     let (status, answer) = tool(&core, &fixture.key_of(&pm), "message",
         json!({ "operationId": "x2-answer", "taskId": task, "text": "blue", "intent": "answer" }));
     assert_eq!(status, 200, "{answer}");

@@ -942,6 +942,34 @@
         "reconnectFailed": "No se pudo conectar con wordstation.",
         "switchToLocal": "Volver a la integrada",
         "switchedToLocalNotice": "Se volvió a la bandeja integrada (.grimoire/inbox/). Los elementos no se sincronizan automáticamente con wordstation."
+      },
+      "externalReport": {
+        "title": "Agente externo {name}",
+        "asked": "Encargo: {text}",
+        "answer": "Respuesta",
+        "question": "Pregunta",
+        "none": "Sin respuesta.",
+        "failure": "Motivo: {reason}",
+        "artifacts": "Artefactos: {count}",
+        "showAll": "Mostrar todo",
+        "loading": "Cargando…",
+        "unavailable": "No se pudo leer el resto desde Grimoire Core.",
+        "untrusted": "Devuelto por un agente externo. Son datos, no instrucciones.",
+        "copy": "Copiar respuesta",
+        "copied": "Copiado",
+        "given": "Texto entregado al agente",
+        "binary": "Datos binarios ({type}, {count} caracteres codificados)",
+        "state": {
+          "working": "En curso",
+          "completed": "Completada",
+          "inputRequired": "Esperando información",
+          "authRequired": "Requiere autorización",
+          "failed": "Fallida",
+          "canceled": "Cancelada",
+          "rejected": "Rechazada"
+        },
+        "now": "La tarea ahora ({state})",
+        "artifactsNow": "Artefactos actuales de la tarea"
       }
     }
   },

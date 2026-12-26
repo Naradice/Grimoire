@@ -558,6 +558,7 @@ export class InputController {
       completedAt: userCompletedAt,
       images: imagesForMessage,
       vaultSearchContext: turnRequest.vaultSearchContext,
+      ...(turnRequest.observedExternalReports ? { externalReports: turnRequest.observedExternalReports } : {}),
     };
     const projection = this.deps.getProjectionExecution?.() ?? null;
     if (!projection) {

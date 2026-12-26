@@ -1165,7 +1165,7 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
                 )?;
                 Ok::<_, rusqlite::Error>(((), vec![event]))
             });
-            a2a_spawn::record_run(&state.runs, &run_id, &display, task.is_some())?;
+            a2a_spawn::record_run(&state.runs, &run_id, &display, task.is_some(), None)?;
             a2a_spawn::keep_said(&state.runs, &run_id, thread, &display)?;
             provider_http::launch_run(
                 state,

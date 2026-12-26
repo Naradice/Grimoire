@@ -403,6 +403,15 @@ open-elsewhere row, and "Delete all" cannot reach them.
 - **Prose.** `gap: 8px`, `text-wrap: pretty`. Footer meta: a monospace 11px duration with an 11px
   clock, then 24px copy and retry.
 
+#### External agent report
+
+Where a turn Core began reports an external A2A agent's work, a card stands where the turn's words
+would: agent and state, what was asked, the answer or question, the artifacts, and a line saying the
+content is from outside. One card per task; the words the agent here was given are folded below.
+It is a ground (`--grimoire-sink`, one line) with no accent: nothing in it is an action the thread
+waits on. **Everything from outside is plain text.** Markdown would load remote images, follow embeds
+and run other plugins' code blocks. The drawing does not show this card.
+
 ### 11.4 Composer
 
 Outer `padding: 8px 12px 12px`. The card is one 1px line at radius 12, and focus moves that line to

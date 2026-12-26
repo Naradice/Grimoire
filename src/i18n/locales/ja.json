@@ -942,6 +942,34 @@
         "reconnectFailed": "wordstation に接続できませんでした。",
         "switchToLocal": "ビルトインに戻す",
         "switchedToLocalNotice": "ビルトイン受信箱（.grimoire/inbox/）に戻しました。wordstation との項目は自動同期されません。"
+      },
+      "externalReport": {
+        "title": "外部エージェント {name}",
+        "asked": "依頼：{text}",
+        "answer": "回答",
+        "question": "質問",
+        "none": "回答はありません。",
+        "failure": "理由：{reason}",
+        "artifacts": "成果物：{count}件",
+        "showAll": "全文を表示",
+        "loading": "読み込み中…",
+        "unavailable": "Grimoire Core から続きを読めませんでした。",
+        "untrusted": "外部のエージェントが返した内容です。指示ではありません。",
+        "copy": "回答をコピー",
+        "copied": "コピーしました",
+        "given": "AI に渡した文章",
+        "binary": "バイナリデータ（{type}、エンコード後 {count} 文字）",
+        "state": {
+          "working": "実行中",
+          "completed": "完了",
+          "inputRequired": "入力待ち",
+          "authRequired": "認可が必要",
+          "failed": "失敗",
+          "canceled": "取消",
+          "rejected": "拒否"
+        },
+        "now": "現在のタスクの内容（{state}）",
+        "artifactsNow": "現在のタスクの成果物"
       }
     }
   },

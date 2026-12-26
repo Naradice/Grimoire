@@ -54,6 +54,7 @@ import type { ChatRuntimeQueryOptions, ChatTurnRequest, PreparedChatTurn } from 
 import type { TodoItem } from '@/core/tools/todo';
 import { TOOL_TODO_WRITE } from '@/core/tools/toolNames';
 import type { ChatMessage, ImageAttachment, StreamChunk, UsageInfo } from '@/core/types';
+import type { ExternalAgentReport, ExternalAgentTask } from '@/core/types';
 import type { ProviderId } from '@/core/types/provider';
 import { isGrimoireNotice } from '@/features/chat/roles/grimoireNotice';
 import { t } from '@/i18n/i18n';
@@ -168,6 +169,8 @@ export interface CoreObservedRun {
   readonly display: string;
   /** Core tells whoever delegated when this run's task ends. */
   readonly ownsCompletion: boolean;
+  /** What external agents answered, where this run reports it. */
+  readonly external?: ExternalAgentReport[];
   readonly createdAtMs: number;
   readonly running: boolean;
   /** The whole answer, once the run has completed. */
@@ -336,6 +339,7 @@ export class CoreChatExecution {
             runId: run.id,
             display: run.display ?? '',
             ownsCompletion: run.ownsCompletion === true,
+            ...(run.external?.length ? { external: run.external } : {}),
             createdAtMs: run.createdAtMs,
             running: run.status === 'running',
             ...(run.status === 'completed' && run.output ? { output: run.output } : {}),
@@ -589,6 +593,12 @@ export class CoreChatExecution {
     return answer.taskId
       ? { ok: true }
       : { ok: false, reason: answer.refused ?? 'unavailable', message: answer.message ?? 'Core did not start the thread.' };
+  }
+
+  /** A task as Core holds it, for a person reading what an external agent answered. */
+  async readTask(taskId: string): Promise<ExternalAgentTask | null> {
+    const client = await this.client();
+    return await client.getTask?.(taskId) ?? null;
   }
 
   /** Whether Core runs new delegated work itself, and whether it records what it would have done. */

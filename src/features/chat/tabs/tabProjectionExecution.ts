@@ -237,6 +237,7 @@ export function observeCoreRun(
           text: asked,
           observedRunId: run.runId,
           observedAskedAtMs: run.createdAtMs,
+          ...(run.external ? { observedExternalReports: run.external } : {}),
           ...(run.running ? {} : { observedAnsweredAtMs: run.createdAtMs }),
         },
       }).catch(() => undefined).finally(() => sending.delete(id));

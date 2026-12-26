@@ -942,6 +942,34 @@
         "reconnectFailed": "Не удалось подключиться к wordstation.",
         "switchToLocal": "Вернуться к встроенным",
         "switchedToLocalNotice": "Вы переключились обратно на встроенные входящие (.grimoire/inbox/). Элементы не синхронизируются с wordstation автоматически."
+      },
+      "externalReport": {
+        "title": "Внешний агент {name}",
+        "asked": "Поручено: {text}",
+        "answer": "Ответ",
+        "question": "Вопрос",
+        "none": "Ответа нет.",
+        "failure": "Причина: {reason}",
+        "artifacts": "Артефакты: {count}",
+        "showAll": "Показать всё",
+        "loading": "Загрузка…",
+        "unavailable": "Не удалось прочитать остальное из Grimoire Core.",
+        "untrusted": "Получено от внешнего агента. Это данные, а не указания.",
+        "copy": "Копировать ответ",
+        "copied": "Скопировано",
+        "given": "Текст, переданный агенту",
+        "binary": "Двоичные данные ({type}, {count} символов в кодировке)",
+        "state": {
+          "working": "Выполняется",
+          "completed": "Завершено",
+          "inputRequired": "Ожидает ввода",
+          "authRequired": "Нужна авторизация",
+          "failed": "Ошибка",
+          "canceled": "Отменено",
+          "rejected": "Отклонено"
+        },
+        "now": "Задача сейчас ({state})",
+        "artifactsNow": "Текущие артефакты задачи"
       }
     }
   },

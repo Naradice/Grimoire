@@ -31,6 +31,7 @@ import { closeTopmostImageViewer, registerOpenImageViewer } from '../ui/imageVie
 import { renderVaultSearchSources } from '../ui/VaultSearchSources';
 import { getAssistantResponseProviderIcon, getAssistantResponseProviderLabel } from '../utils/assistantResponseMetadata';
 import { localizeReasoningLevel } from '../utils/reasoningDisplay';
+import { renderExternalReports } from './ExternalReportCard';
 import { InlineOrchestratorPlan } from './InlineOrchestratorPlan';
 import { renderStoredProgressBlock } from './ProgressBlockRenderer';
 import { StreamingMarkdown } from './StreamingMarkdown';
@@ -329,7 +330,9 @@ export class MessageRenderer {
 
     if (msg.role === 'user') {
       const textToShow = msg.displayContent ?? msg.content;
-      if (textToShow) {
+      if (this.renderReports(msgEl, contentEl, msg)) {
+        // Each card carries its own copy.
+      } else if (textToShow) {
         const textEl = contentEl.createDiv({ cls: 'grimoire-text-block' });
         void this.renderContent(textEl, textToShow);
         this.renderUserVaultSearchSources(contentEl, msg);
@@ -361,6 +364,19 @@ export class MessageRenderer {
     return msgEl;
   }
 
+  private renderReports(msgEl: HTMLElement, contentEl: HTMLElement, msg: ChatMessage): boolean {
+    if (!msg.externalReports?.length) return false;
+    msgEl.addClass('grimoire-message--report');
+    const core = this.plugin.getApplicationRuntimeOrNull?.()?.coreExecution(this.getCapabilities().providerId);
+    renderExternalReports(
+      contentEl,
+      msg.externalReports,
+      msg.displayContent ?? msg.content,
+      core ? (taskId) => core.readTask(taskId) : null,
+    );
+    return true;
+  }
+
   updateLiveUserMessage(msg: ChatMessage): void {
     if (msg.role !== 'user') {
       return;
@@ -378,6 +394,7 @@ export class MessageRenderer {
     }
 
     contentEl.empty();
+    if (this.renderReports(msgEl, contentEl, msg)) return;
 
     const textToShow = msg.displayContent ?? msg.content;
     if (textToShow) {
@@ -689,7 +706,7 @@ export class MessageRenderer {
 
     if (msg.role === 'user') {
       const textToShow = msg.displayContent ?? msg.content;
-      if (textToShow) {
+      if (textToShow && !this.renderReports(msgEl, contentEl, msg)) {
         const textEl = contentEl.createDiv({ cls: 'grimoire-text-block' });
         void this.renderContent(textEl, textToShow);
         this.renderUserVaultSearchSources(contentEl, msg);

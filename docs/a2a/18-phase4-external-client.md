@@ -40,6 +40,12 @@ was given under. Where the credential has leaked and must not be used again, fir
 or unset the variable) and revoke it at the agent, then remove: no request is made with it, and after the retries a
 person is told that the end is not confirmed. A send already under way when the agent is removed cannot be taken back.
 
+**What a person sees.** The turn that wakes the requester is drawn as a card per external task, from a
+snapshot Core keeps with that run (`external` on the thread's background runs: the first 4,000
+characters of the answer). "Show all" reads the task from Core (`GET /a2a/tasks/{id}`). Only the message the snapshot was made from
+(`messageId`) completes the card; a later message, and the artifacts, are shown as the task's present. The card is
+never sent to a model. A wake that does not happen (a `manual` group) draws none.
+
 ## 3. Not done
 
 * OAuth 2, OpenID Connect and mTLS. Bearer tokens and API-key headers only.
