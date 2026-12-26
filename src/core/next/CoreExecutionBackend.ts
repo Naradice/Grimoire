@@ -55,7 +55,7 @@ export interface CoreTurn {
 const SESSION_LOST = /no conversation found|no rollout found|session .*(not found|does not exist)/i;
 
 export type CoreBackendClient = Pick<CoreHttpClient,
-  'createThread' | 'describeGrimoireTools' | 'startRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
+  'createThread' | 'describeGrimoireTools' | 'startRun' | 'withdrawRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>
   // Only the meters ask for it, so a stand-in client need not answer.
   & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
@@ -85,8 +85,6 @@ export interface CoreExecutionBackendOptions {
   readonly pollMs?: number;
   /** Told why Core refused to start a run. */
   refused?(code: string | undefined): void;
-  /** Told that Core never answered the start, so the run may or may not exist. */
-  unanswered?(): void;
   /** Told what Core recorded about a run that failed, before its terminal. */
   failed?(threadId: string, message: string): void;
 }
@@ -258,6 +256,8 @@ class CoreRun implements ExecutionRun {
   private coreRunId: string | null = null;
   private cancelRequested = false;
   private finished = false;
+  /** Starts of this run that got no answer. */
+  private unanswered = 0;
   private compacting = false;
   private reportedContext = -1;
   /** How to start the turn again in a new session, while the one it resumed may yet prove gone. */
@@ -359,7 +359,6 @@ class CoreRun implements ExecutionRun {
       if (turn.replayPrompt && input.resumeSessionId) {
         this.replay = { input, prompt: turn.replayPrompt };
       }
-      let unanswered = 0;
       for (;;) {
         try {
           coreRunId = (await client.startRun(threadId, input)).run.id;
@@ -368,23 +367,34 @@ class CoreRun implements ExecutionRun {
           if (!(error instanceof CoreHttpError)) {
             // Core may have recorded the run before the answer was lost. The same operation id
             // returns that run instead of starting a second one.
-            if (++unanswered > UNANSWERED_START_RETRIES) {
-              this.options.unanswered?.();
-              throw error;
-            }
+            this.unanswered++;
+            if (this.unanswered <= UNANSWERED_START_RETRIES) await this.options.delay(BUSY_RETRY_MS);
+          } else if (error.code === 'session_busy') {
+            // Turns are taken one at a time: a background answer finishes first.
             await this.options.delay(BUSY_RETRY_MS);
-            continue;
+          } else {
+            throw error;
           }
-          // Turns are taken one at a time: a background answer finishes first.
-          if (error.code !== 'session_busy') throw error;
-          await this.options.delay(BUSY_RETRY_MS);
-          if (this.cancelRequested || this.finished) {
-            this.finish('cancelled', 'cancellation-confirmed', true);
+          // Stopped or unloaded while waiting: nothing more is sent.
+          if (this.finished) return;
+          if (this.options.detaching?.()) {
+            this.detach();
             return;
           }
+          if (this.cancelRequested) {
+            await this.abandonStart(client, threadId, input.operationId);
+            return;
+          }
+          if (this.unanswered > UNANSWERED_START_RETRIES) throw error;
         }
       }
     } catch (error) {
+      // With a start unanswered, not even a later refusal shows that nothing ran.
+      if (this.unanswered) {
+        this.emit({ kind: 'provider-content', payload: { type: 'start-unanswered' } });
+        this.finish('indeterminate', 'dispatch-unknown');
+        return;
+      }
       // A refusal means nothing ran. A lost connection may have started the run.
       if (error instanceof CoreHttpError) this.options.refused?.(error.code);
       if (error instanceof CoreHttpError && error.status >= 400 && error.status < 500) {
@@ -397,6 +407,21 @@ class CoreRun implements ExecutionRun {
       return;
     }
     await this.follow(client, coreRunId);
+  }
+
+  /** Ends a run stopped before Core named it. */
+  private async abandonStart(client: CoreBackendClient, threadId: string, operationId: string): Promise<void> {
+    if (!this.unanswered) {
+      // Every start was refused, so nothing ran.
+      this.finish('cancelled', 'cancellation-confirmed', true);
+      return;
+    }
+    try {
+      const { runId } = await client.withdrawRun(threadId, operationId);
+      this.finish('cancelled', 'cancellation-confirmed', runId === null);
+    } catch {
+      this.finish('indeterminate', 'cancellation-unknown');
+    }
   }
 
   private async follow(client: CoreBackendClient, coreRunId: string): Promise<void> {

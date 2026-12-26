@@ -58,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/providers", get(list_providers))
         .route("/threads", post(create_thread))
         .route("/threads/{id}/runs", post(start_run))
+        .route("/threads/{id}/runs/withdraw", post(withdraw_start))
         .route("/runs/{id}/cancel", post(cancel_run))
 }
 
@@ -161,6 +162,41 @@ async fn create_thread(
 
 /// Why `start_run` creates no run on a thread held to a work place.
 const IN_A_PLACE: &str = "thread_in_a_place";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WithdrawRequest {
+    operation_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Withdrawn {
+    /// The run the start had made, now stopped; `null` where it had made none.
+    run_id: Option<String>,
+}
+
+async fn withdraw_start(
+    State(state): State<Arc<AppState>>,
+    Path(thread_id): Path<String>,
+    Json(req): Json<WithdrawRequest>,
+) -> Result<Json<Withdrawn>, Response> {
+    check_identifier(&state, &req.operation_id).map_err(IntoResponse::into_response)?;
+    tokio::task::spawn_blocking(move || {
+        let run_id = state.runs.withdraw_start(&thread_id, &req.operation_id)?;
+        if let Some(run) = &run_id {
+            // One that already ended has nothing left to stop.
+            match stop_run(&state, run) {
+                Ok(_) | Err(crate::workflow::Error::Conflict) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Json(Withdrawn { run_id }))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+    .map_err(|error| map_workflow_error(error).into_response())
+}
 
 /// Starts a turn in a task of its own. A caller that gives up closes its connection, which drops
 /// the request; the run it already recorded still has to be launched, or it stays `queued` and
@@ -406,6 +442,8 @@ async fn admit_and_launch(
     if !matches!(kept, Ok(Ok(()))) {
         eprintln!("Could not keep a thread's run settings; wakes on it will use its agent's defaults.");
     }
+    // A test holds here, between a run being recorded and being launched.
+    let _ = tokio::task::spawn_blocking(|| work_places::test_pause_at("launch")).await;
     let run_id = thread_run.run.id.clone();
     // For an agent's thread: what a new provider session is told, should this one be lost.
     let said_state = state.clone();

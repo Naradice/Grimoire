@@ -1083,6 +1083,43 @@ impl Runs {
         )
     }
 
+    /// Takes back a start its caller got no answer to. The run it made is named, to be
+    /// stopped; where none was made yet, the operation is used up so that none ever is.
+    pub(crate) fn withdraw_start(&self, thread_id: &str, operation_id: &str) -> workflow::Result<Option<String>> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(String, String, String)> = transaction
+            .query_row(
+                "SELECT action, scope, subject_id FROM workflow_operations WHERE operation_id = ?1",
+                [operation_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let run = match existing {
+            Some((action, scope, run)) if action == "start_run" && scope == thread_id => Some(run),
+            Some((action, scope, _)) if action == "withdraw_start" && scope == thread_id => None,
+            Some(_) => return Err(workflow::Error::Conflict),
+            None => {
+                let known: bool = transaction.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+                    [thread_id],
+                    |row| row.get(0),
+                )?;
+                if !known {
+                    return Err(workflow::Error::NotFound);
+                }
+                transaction.execute(
+                    "INSERT INTO workflow_operations (operation_id, action, scope, subject_id)
+                     VALUES (?1, 'withdraw_start', ?2, '')",
+                    [operation_id, thread_id],
+                )?;
+                None
+            }
+        };
+        transaction.commit()?;
+        Ok(run)
+    }
+
     pub(crate) fn cancel_run(&self, run_id: &str) -> workflow::Result<RunState> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -1097,6 +1097,12 @@ export class CoreHttpClient {
     return this.requestJson('GET', '/inbox-tools/wordstation');
   }
 
+  /** Takes back a start that got no answer: the run it made is stopped, and none is made later. */
+  async withdrawRun(threadId: string, operationId: string): Promise<{ runId: string | null }> {
+    const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
+    return this.requestJson('POST', `/threads/${encodedThreadId}/runs/withdraw`, { operationId });
+  }
+
   async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {
     const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
     const payload: Record<string, unknown> = {

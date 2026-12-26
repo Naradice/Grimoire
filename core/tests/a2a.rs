@@ -2456,15 +2456,17 @@ fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
 #[test]
 fn a_turn_whose_caller_hung_up_is_still_run() {
     let fixture = Fixture::new("hang-up");
-    let core = fixture.start();
+    let mut command = fixture.command(None, None);
+    command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+    let core = Fixture::spawned(command);
     world(&core);
     let pm_thread = thread(&core, "pm-a");
 
-    // Another writer holds the database, so the request is still in progress when the caller leaves.
-    let lock = Connection::open(&fixture.db).unwrap();
-    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The request is held after its run is recorded and before it is launched.
+    fs::write(fixture.root.join("launch"), "").unwrap();
     let body = json!({ "operationId": "u1", "providerId": "acp-synthetic", "prompt": "hello", "permissionMode": "read_only" }).to_string();
     let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
     write!(
         stream,
         "POST /threads/{pm_thread}/runs HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
@@ -2473,10 +2475,37 @@ fn a_turn_whose_caller_hung_up_is_still_run() {
         body.len()
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    drop(stream);
-    std::thread::sleep(Duration::from_millis(500));
-    lock.execute_batch("COMMIT").unwrap();
+    wait_for("the run to be recorded", || fixture.root.join("launch-reached").exists());
+    // Core closing its side is how it says it has dropped the request.
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.is_empty(), "{answer}");
+    fs::remove_file(fixture.root.join("launch")).unwrap();
 
     wait_for("the turn to finish", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+}
+
+/// A caller that got no answer can take its start back, whether or not Core has seen it.
+#[test]
+fn a_withdrawn_start_runs_nothing_and_stops_what_it_started() {
+    let fixture = Fixture::new("withdraw");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let withdraw = |operation: &str| {
+        operator(&core, "POST", &format!("/threads/{pm_thread}/runs/withdraw"), json!({ "operationId": operation }))
+    };
+
+    // Before the start arrives: it is refused when it does.
+    assert_eq!(withdraw("early"), json!({ "runId": null }));
+    assert_eq!(withdraw("early"), json!({ "runId": null }));
+    assert_eq!(turn(&core, &pm_thread, "early", "too late", json!({})).0, 409);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
+
+    // After it: the run is stopped.
+    let (status, started) = turn(&core, &pm_thread, "u1", "work on it [slow-cancel]", json!({}));
+    assert_eq!(status, 201, "{started}");
+    assert_eq!(withdraw("u1"), json!({ "runId": started["run"]["id"] }));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'cancelled'"), 1);
 }
