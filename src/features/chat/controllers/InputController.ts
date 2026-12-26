@@ -16,6 +16,7 @@ import { tokenizeSearchText } from '../../../core/context/text';
 import type { ThreadRole } from '../../../core/context/threadRole';
 import type { ProjectWorkspace } from '../../../core/context/types';
 import type { VaultSearchService } from '../../../core/context/VaultSearchService';
+import { isNeverSent } from '../../../core/execution/ExecutionTerminalPolicy';
 import { resolveProviderForModel } from '../../../core/providers/modelRouting';
 import { providerCatalog } from '../../../core/providers/ProviderCatalog';
 import {
@@ -293,11 +294,13 @@ export class InputController {
   // ============================================
 
   /** Takes out the turns that never reached the provider, so the chat shows what it was told. */
-  private async dropUndeliveredMessages(projection: ChatTabExecution): Promise<void> {
+  private async dropUndeliveredMessages(projection: ChatTabExecution, streamGeneration: number): Promise<void> {
     const { state, renderer } = this.deps;
     const ids = state.messages.filter(message => message.undelivered).map(message => message.id);
     if (!ids.length) return;
     await projection.dropMessages(ids);
+    // The state and the column belong to another chat by now.
+    if (state.streamGeneration !== streamGeneration) return;
     state.messages = state.messages.filter(message => !ids.includes(message.id));
     for (const id of ids) renderer.removeMessage(id);
   }
@@ -663,6 +666,17 @@ export class InputController {
     }
 
     if (preparationCancelled()) { restoreUnsent(); return; }
+    if (!observedRunId) {
+      try {
+        await this.dropUndeliveredMessages(projection, streamGeneration);
+      } catch (error) {
+        restoreUnsent();
+        new Notice(error instanceof Error ? error.message : t('chat.ui.errors.initializeAgentFailed'));
+        return;
+      }
+      // Saving the removal takes time, in which Stop or another chat can come.
+      if (preparationCancelled()) { restoreUnsent(); return; }
+    }
     streamController.startTurnSilenceIndicator(this.getActiveProviderId());
 
     try {
@@ -676,7 +690,6 @@ export class InputController {
       // resumes at both travel with the command, because this path does not go
       // through the runtime's own session: a turn sent without them opens a
       // *new* provider session and abandons the conversation's thread.
-      if (!observedRunId) await this.dropUndeliveredMessages(projection);
       const submitted = await projection.send(turnRequest, userMsg, {
         queryOptions,
         ...(turnRequest.observedAnsweredAtMs !== undefined
@@ -712,8 +725,7 @@ export class InputController {
       await projection.settled();
       didEnqueueToSdk = completed.terminal.kind !== 'invalidated';
       // Only what is certain: the other failures may come after the provider has the message.
-      undelivered = !observedRunId && (completed.terminal.kind === 'invalidated'
-        || completed.terminal.reason === 'spawn-failed');
+      undelivered = !observedRunId && isNeverSent(completed.terminal);
       wasInterrupted = completed.terminal.kind === 'cancelled' || completed.terminal.kind === 'interrupted';
       turnFailed = completed.terminal.kind !== 'succeeded' && !wasInterrupted;
       planCompleted = completed.planCompleted === true;

@@ -323,6 +323,32 @@ describe('InputController - a message that never reached the provider', () => {
   });
 
   it.each([
+    ['Stop is pressed', (deps: ReturnType<typeof createSendableDeps>) => { deps.state.cancelRequested = true; }],
+    ['the chat is switched', (deps: ReturnType<typeof createSendableDeps>) => { deps.state.bumpStreamGeneration(); }],
+  ])('sends nothing when %s while it is being removed', async (_when, interrupt) => {
+    const { deps, projection, send } = setup({ kind: 'failed', reason: 'spawn-failed' });
+    await send('first');
+    projection.dropMessages.mockImplementation(async () => { interrupt(deps); });
+
+    await send('second');
+
+    expect(projection.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes nothing and keeps the draft when the removal cannot be saved', async () => {
+    const { deps, projection, send, asked } = setup({ kind: 'failed', reason: 'spawn-failed' });
+    await send('first');
+    projection.dropMessages.mockRejectedValue(new Error('disk full'));
+
+    await send('second');
+
+    expect(projection.send).toHaveBeenCalledTimes(1);
+    expect(asked()).toEqual(['first']);
+    expect(deps.renderer.removeMessage).not.toHaveBeenCalled();
+    expect(deps.getInputEl().value).toBe('second');
+  });
+
+  it.each([
     ['succeeded', 'completed'],
     ['failed', 'provider-failure'],
     ['indeterminate', 'dispatch-unknown'],

@@ -39,3 +39,13 @@ export function requireTerminalReason(
     throw new Error(`Run terminal reason "${reason}" is incompatible with kind "${kind}".`);
   }
 }
+
+/**
+ * Whether a run ended without its prompt having reached the provider. Only what is proven
+ * counts: the kernel takes `invalidated` only from a side-effect-free run that never ran, and
+ * every backend ends `spawn-failed` before there is anything to send the prompt to.
+ */
+export function isNeverSent(terminal: { readonly kind: RunTerminalKind; readonly reason: RunTerminalReason }): boolean {
+  return terminal.kind === 'invalidated'
+    || (terminal.kind === 'failed' && terminal.reason === 'spawn-failed');
+}

@@ -1,3 +1,5 @@
+import { isNeverSent } from '@/core/execution/ExecutionTerminalPolicy';
+
 import {
   type ExecutionBackendId,
   executionBackendId,
@@ -151,6 +153,8 @@ export interface SubmitChatTurnCommand {
   readonly requestRef: string;
   readonly resultExpectation: ResultExpectation;
   readonly userMessage: ChatMessage;
+  /** The turn only shows a run that something else sent, so nothing here was unsent. */
+  readonly observed?: boolean;
   /** When the answer was first given, for a turn that only replays one. */
   readonly answeredAtMs?: number;
   readonly resumeCheckpoint?: string;
@@ -1326,6 +1330,13 @@ export class ChatExecutionCoordinator {
           if (nativeUserId && active.submitted) {
             completed.messages = completed.messages.map(message => message.id === active.submitted?.userMessage.id
               ? { ...message, userMessageId: nativeUserId }
+              : message);
+          }
+          // Written here rather than by a chat: one may not be left to write it.
+          if (active.submitted && !active.submitted.observed && isNeverSent(terminal)) {
+            const ids = [active.submitted.userMessage.id, assistantMessage?.id];
+            completed.messages = completed.messages.map(message => ids.includes(message.id)
+              ? { ...message, undelivered: true }
               : message);
           }
           // Spread whole rather than field by field: `sessionId: undefined` is

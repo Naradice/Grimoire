@@ -36,6 +36,21 @@ import { GrokExecutionBackend } from '@/providers/grok/execution/GrokExecutionBa
  */
 defineExecutionBackendConformance('Grok managed ACP', createDriver);
 
+it('does not claim a prompt was unsent when handing it over throws', async () => {
+  const driver = createDriver();
+  const prompt = jest.spyOn(ConformanceClient.prototype, 'prompt').mockImplementation(() => {
+    throw new Error('The pipe closed.');
+  });
+  const session = await driver.backend.createSession(driver.sessionConfig);
+  const events: unknown[] = [];
+  for await (const event of session.createRun(driver.request).events) events.push(event);
+  prompt.mockRestore();
+
+  expect((events.at(-1) as { event: unknown }).event).toEqual(expect.objectContaining({
+    kind: 'terminal', terminal: 'indeterminate', reason: 'dispatch-unknown',
+  }));
+});
+
 function createDriver(
   options: ExecutionBackendConformanceOptions = {},
 ): ExecutionBackendConformanceDriver {
