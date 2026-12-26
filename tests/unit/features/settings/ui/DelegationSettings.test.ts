@@ -79,6 +79,40 @@ test('gives each external agent, and the form for another, a folded box of its o
   expect(boxes.map((box: any) => box.getAttribute('open'))).toEqual([null, null, null]);
 });
 
+test('keeps open boxes open, and closed ones closed, across a redraw', async () => {
+  const agent = (name: string) => ({
+    name, agentId: `id-${name}`, roleId: 'r', cardUrl: `https://${name}.test`, endpointUrl: `https://${name}.test/a2a`,
+  });
+  let known = [agent('one'), agent('two')];
+  let settings = { enabled: true, shadow: false, allowFullAccess: true };
+  const toggles = jest.spyOn(ToggleComponent.prototype, 'onChange');
+  const container = createMockEl('div');
+  renderDelegationSettings(new App(), container as never, {
+    threadsAllowed: () => true,
+    allowThreads: jest.fn(),
+    connectCore: async () => ({
+      getA2aSettings: async () => settings,
+      setA2aSettings: async (next: CoreA2aSettings) => { settings = next; },
+      getRemoteAgents: async () => known,
+    }),
+  });
+  await flush();
+  const boxes = () => container.querySelectorAll('.grimoire-delegation-agent');
+  const open = () => boxes().map((box: any) => box.getAttribute('open') !== null);
+  const redraw = async () => { toggles.mock.calls.at(-1)![0](false); await flush(); };
+
+  // As the browser does on a click: the attribute changes at once, with no `toggle` event yet.
+  boxes()[0].setAttribute('open', '');
+  boxes()[2].setAttribute('open', '');
+  await redraw();
+  expect(open()).toEqual([true, false, true]);
+
+  boxes()[0].removeAttribute('open');
+  known = [...known, agent('three')];
+  await redraw();
+  expect(open()).toEqual([false, false, false, true]);
+});
+
 test('offers no choice of mode in a vault without Core', async () => {
   const view = setup('none');
   await flush();

@@ -28,8 +28,9 @@ export interface DelegationSettingsHost {
 export function renderDelegationSettings(app: App, container: HTMLElement, host: DelegationSettingsHost): void {
   new Setting(container).setName(t('settings.delegation.heading')).setHeading();
   const body = container.createDiv();
-  // The boxes left open, so a redraw does not fold them.
-  const opened = new Set<string>();
+  // The boxes as last drawn, so a redraw can read which are open. Read then rather than on `toggle`,
+  // which arrives later than a redraw may.
+  const boxes = new Map<string, HTMLElement>();
   let core: CoreA2aSettings | null = null;
   let unavailable = false;
   // Null where Core has no external agents to show (an older Core).
@@ -56,11 +57,8 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
   const box = (key: string, title: string): HTMLElement => {
     const details = body.createEl('details', { cls: 'grimoire-sp-advanced-section grimoire-delegation-agent' });
     details.createEl('summary', { cls: 'grimoire-sp-advanced-summary grimoire-delegation-agent-name', text: title });
-    if (opened.has(key)) details.setAttribute('open', '');
-    details.addEventListener('toggle', () => {
-      if (details.open) opened.add(key);
-      else opened.delete(key);
-    });
+    if (boxes.get(key)?.getAttribute('open') != null) details.setAttribute('open', '');
+    boxes.set(key, details);
     return details.createDiv();
   };
 
