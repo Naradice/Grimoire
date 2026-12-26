@@ -59,6 +59,19 @@ impl Fixture {
     }
 
     fn start_with(&self, inbox: Option<SocketAddr>, tool_server: Option<(&PathBuf, &PathBuf)>) -> Core {
+        Self::spawned(self.command(inbox, tool_server))
+    }
+
+    /// As `start`, the scheduler stopping after each pass while the fixture holds a file
+    /// `hold-scheduler`.
+    fn start_holding_the_scheduler(&self) -> Core {
+        fs::write(self.root.join("hold-scheduler"), "").unwrap();
+        let mut command = self.command(None, None);
+        command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &self.root);
+        Self::spawned(command)
+    }
+
+    fn command(&self, inbox: Option<SocketAddr>, tool_server: Option<(&PathBuf, &PathBuf)>) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -89,7 +102,7 @@ impl Fixture {
                 .env("GRIMOIRE_CORE_TOOLS_CONNECTION_FILE", self.root.join("core-connection.json"));
         }
         command.env_remove("GRIMOIRE_CORE_A2A_LISTEN").env_remove("GRIMOIRE_CORE_A2A_PUBLIC_URL");
-        Self::spawned(command)
+        command
     }
 
     /// As `start`, also serving external clients at `address`.
@@ -1585,6 +1598,19 @@ fn a_task_is_not_complete_while_its_background_work_runs() {
     std::thread::sleep(QUIET);
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
     assert_eq!((fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg'"), fixture.runs_of("pm-a")), (1, 0));
+}
+
+#[test]
+fn a_turn_over_before_the_scheduler_first_looks_still_waits_for_its_background_work() {
+    let fixture = Fixture::new("bg-fast");
+    let core = fixture.start_holding_the_scheduler();
+    let task = started_in_a_session(&fixture, &core, "build [task]");
+    wait_for("the developer's turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg' AND status = 'completed'") == 1);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_SUBMITTED", "the scheduler has not looked at the turn");
+    fs::remove_file(fixture.root.join("hold-scheduler")).unwrap();
+    wait_for("the turn to be settled", || state_of(&core, &task) != "TASK_STATE_SUBMITTED");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_background"), 1);
 }
 
 #[test]

@@ -947,7 +947,7 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
         let mut settled = 0;
         for row in rows {
             let finished = !matches!(row.run_status.as_str(), "queued" | "running");
-            let task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mut task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let assignee = task.assignee_agent.as_deref() == Some(row.agent_id.as_str());
             let assignee = assignee && task.mechanism == manager::Mechanism::Managed;
             if assignee && task.state == TaskState::Submitted {
@@ -964,6 +964,9 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
                         failure_reason: None,
                     },
                 );
+                // A turn can be over before the first pass sees it: what follows judges the task as
+                // it is now, not as it was while still only submitted.
+                task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             }
             if !finished {
                 continue;
@@ -1252,6 +1255,8 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
         Ok::<_, rusqlite::Error>(((), ctx.feed))
     })?;
     scheduler::tick(&state.runs, &services, now_ms(), &limits)?;
+    // For the test of a turn that is over before the next pass looks at it.
+    crate::work_places::test_pause_at("hold-scheduler");
     Ok(())
 }
 
