@@ -41,6 +41,9 @@ pub(crate) struct WokenRun {
     pub display: Option<String>,
     /// For a run Core began: whether Core tells the requester when it ends, so a surface must not.
     pub owns_completion: bool,
+    /// What external agents answered, where this run reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -214,7 +217,7 @@ impl Runs {
             .unwrap()
             .prepare(
                 "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms, runs.session_id, spawn_source,
-                        a.display, COALESCE(a.owns_completion, 0)
+                        a.display, COALESCE(a.owns_completion, 0), a.external_json
                  FROM runs JOIN run_snapshots ON run_snapshots.run_id = runs.id
                  LEFT JOIN a2a_runs a ON a.run_id = runs.id
                  WHERE runs.thread_id = ?1 AND spawn_source IN ('background_task', 'a2a')
@@ -224,6 +227,7 @@ impl Runs {
                 Ok(WokenRun {
                     id: row.get(0)?, status: row.get(1)?, output: row.get(2)?, created_at_ms: row.get(3)?,
                     session_id: row.get(4)?, source: row.get(5)?, display: row.get(6)?, owns_completion: row.get(7)?,
+                    external: row.get::<_, Option<String>>(8)?.and_then(|text| serde_json::from_str(&text).ok()),
                 })
             })?
             .collect()

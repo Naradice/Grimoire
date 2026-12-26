@@ -1,0 +1,78 @@
+/* External agent report - what an outside agent answered, in place of the wake's own words */
+
+.grimoire-message.grimoire-message-user.grimoire-message--report {
+  align-self: stretch;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.grimoire-external-report {
+  margin: var(--grimoire-space-4) 0 var(--grimoire-space-8);
+  padding: var(--grimoire-space-10) var(--grimoire-space-12);
+  border: 1px solid var(--grimoire-line-2);
+  border-radius: var(--grimoire-radius-3);
+  background: var(--grimoire-sink);
+  color: var(--grimoire-ink);
+  font-family: var(--grimoire-face);
+  font-size: var(--grimoire-text-s);
+}
+
+.grimoire-external-report-header,
+.grimoire-external-report-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--grimoire-space-8);
+}
+
+.grimoire-external-report-title {
+  font-weight: var(--grimoire-weight-semibold);
+}
+
+.grimoire-external-report-state,
+.grimoire-external-report-asked,
+.grimoire-external-report-label,
+.grimoire-external-report-given {
+  color: var(--grimoire-ink-muted);
+}
+
+.grimoire-external-report-asked,
+.grimoire-external-report-label {
+  margin-top: var(--grimoire-space-8);
+}
+
+.grimoire-external-report .grimoire-external-report-text,
+.grimoire-external-report-given .grimoire-external-report-text {
+  max-height: 40vh;
+  margin: var(--grimoire-space-4) 0;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+  background: transparent;
+  color: var(--grimoire-ink);
+  font-family: var(--grimoire-face);
+  font-size: var(--grimoire-text-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.grimoire-external-report-failure {
+  color: var(--grimoire-error);
+}
+
+.grimoire-external-report-footer {
+  justify-content: flex-end;
+  margin-top: var(--grimoire-space-8);
+}
+
+.grimoire-external-report-footer .grimoire-external-report-note {
+  margin-right: auto;
+}
+
+.grimoire-external-report-note {
+  color: var(--grimoire-ink-faint);
+  font-size: var(--grimoire-text-xs);
+}

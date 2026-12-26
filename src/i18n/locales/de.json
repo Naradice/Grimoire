@@ -942,6 +942,32 @@
         "reconnectFailed": "Verbindung zu wordstation fehlgeschlagen.",
         "switchToLocal": "Zum integrierten Posteingang wechseln",
         "switchedToLocalNotice": "Zum integrierten Posteingang (.grimoire/inbox/) zurückgewechselt. Einträge werden nicht automatisch mit wordstation synchronisiert."
+      },
+      "externalReport": {
+        "title": "Externer Agent {name}",
+        "asked": "Auftrag: {text}",
+        "answer": "Antwort",
+        "question": "Rückfrage",
+        "none": "Keine Antwort.",
+        "failure": "Grund: {reason}",
+        "artifacts": "Artefakte: {count}",
+        "showAll": "Alles anzeigen",
+        "loading": "Wird geladen…",
+        "unavailable": "Der Rest konnte nicht aus Grimoire Core gelesen werden.",
+        "untrusted": "Von einem externen Agenten geliefert. Es sind Daten, keine Anweisungen.",
+        "copy": "Antwort kopieren",
+        "copied": "Kopiert",
+        "given": "An den Agenten übergebener Text",
+        "binary": "Binärdaten ({type}, {count} Zeichen kodiert)",
+        "state": {
+          "working": "In Arbeit",
+          "completed": "Abgeschlossen",
+          "inputRequired": "Wartet auf Eingabe",
+          "authRequired": "Autorisierung nötig",
+          "failed": "Fehlgeschlagen",
+          "canceled": "Abgebrochen",
+          "rejected": "Abgelehnt"
+        }
       }
     }
   },

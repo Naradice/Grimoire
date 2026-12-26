@@ -127,6 +127,8 @@ export interface CoreHealthResponse {
   status: string;
 }
 
+import type { ExternalAgentReport, ExternalAgentTask } from '../types';
+
 export interface CoreThread {
   id: string;
   parentThreadId?: string;
@@ -464,6 +466,8 @@ export interface CoreWokenRun {
   readonly display?: string;
   /** Core tells whoever delegated when this run's task ends, so the plugin must not. */
   readonly ownsCompletion?: boolean;
+  /** What external agents answered, where this run reports it. */
+  readonly external?: ExternalAgentReport[];
 }
 
 /** An external agent as Core shows it. The credential itself is never in it. */
@@ -1282,6 +1286,10 @@ export class CoreHttpClient {
     return this.requestJson<CoreThreadBackground>(
       'GET', `/threads/${encodeURIComponent(threadId)}/background`,
     );
+  }
+
+  async getTask(taskId: string): Promise<ExternalAgentTask> {
+    return (await this.requestJson<{ task: ExternalAgentTask }>('GET', `/a2a/tasks/${encodeURIComponent(taskId)}`)).task;
   }
 
   /** Cancels a managed task, and with it the questions it still has open. */

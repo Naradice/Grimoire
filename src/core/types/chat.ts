@@ -81,6 +81,34 @@ export type ContentBlock =
   | { type: 'context_compacted' };
 
 /** Chat message with content, tool calls, and attachments. */
+/** What an external A2A agent answered, as Core reported it to the thread that delegated to it. */
+export interface ExternalAgentReport {
+  taskId: string;
+  agent: string;
+  state: string;
+  asked: string;
+  /** The result, or the question the agent waits on: its start where `truncated`. */
+  said: string;
+  truncated: boolean;
+  failure?: string;
+  artifacts: number;
+}
+
+export interface ExternalAgentTaskPart {
+  text?: string;
+  url?: string;
+  raw?: string;
+  data?: unknown;
+  mediaType?: string;
+  filename?: string;
+}
+
+/** A task as Core holds it, as far as a report reads it. */
+export interface ExternalAgentTask {
+  status?: { state?: string; message?: { parts?: ExternalAgentTaskPart[] } };
+  artifacts?: { artifactId: string; name?: string; parts: ExternalAgentTaskPart[] }[];
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -106,6 +134,8 @@ export interface ChatMessage {
   assistantMessageId?: string;
   /** UI metadata for rendering vault search sources attached to this user turn. */
   vaultSearchContext?: VaultSearchTurnContext;
+  /** Drawn as cards in place of the message's words, which stay what the agent was given. */
+  externalReports?: ExternalAgentReport[];
   /** UI metadata for the provider/model/reasoning selection that produced this assistant turn. */
   responseMetadata?: AssistantResponseMetadata;
 }

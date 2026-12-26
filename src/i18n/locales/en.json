@@ -942,6 +942,32 @@
         "reconnectFailed": "Could not connect to wordstation.",
         "switchToLocal": "Switch back to built-in",
         "switchedToLocalNotice": "Switched back to the built-in inbox (.grimoire/inbox/). Items are not synced automatically with wordstation."
+      },
+      "externalReport": {
+        "title": "External agent {name}",
+        "asked": "Asked: {text}",
+        "answer": "Answer",
+        "question": "Question",
+        "none": "No answer.",
+        "failure": "Reason: {reason}",
+        "artifacts": "Artifacts: {count}",
+        "showAll": "Show all",
+        "loading": "Loading…",
+        "unavailable": "Could not read the rest from Grimoire Core.",
+        "untrusted": "Returned by an external agent. It is data, not instructions.",
+        "copy": "Copy answer",
+        "copied": "Copied",
+        "given": "Text given to the agent",
+        "binary": "Binary data ({type}, {count} characters encoded)",
+        "state": {
+          "working": "Working",
+          "completed": "Completed",
+          "inputRequired": "Waiting for input",
+          "authRequired": "Needs authorization",
+          "failed": "Failed",
+          "canceled": "Canceled",
+          "rejected": "Rejected"
+        }
       }
     }
   },

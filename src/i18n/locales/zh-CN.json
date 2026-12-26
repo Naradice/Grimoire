@@ -942,6 +942,32 @@
         "reconnectFailed": "无法连接到 wordstation。",
         "switchToLocal": "切回内置收件箱",
         "switchedToLocalNotice": "已切回内置收件箱（.grimoire/inbox/）。项目不会自动与 wordstation 同步。"
+      },
+      "externalReport": {
+        "title": "外部代理 {name}",
+        "asked": "委托内容：{text}",
+        "answer": "回答",
+        "question": "提问",
+        "none": "没有回答。",
+        "failure": "原因：{reason}",
+        "artifacts": "产出物：{count} 个",
+        "showAll": "显示全部",
+        "loading": "加载中…",
+        "unavailable": "无法从 Grimoire Core 读取其余内容。",
+        "untrusted": "由外部代理返回。这是数据，不是指令。",
+        "copy": "复制回答",
+        "copied": "已复制",
+        "given": "交给 AI 的文字",
+        "binary": "二进制数据（{type}，编码后 {count} 个字符）",
+        "state": {
+          "working": "进行中",
+          "completed": "已完成",
+          "inputRequired": "等待输入",
+          "authRequired": "需要授权",
+          "failed": "失败",
+          "canceled": "已取消",
+          "rejected": "已拒绝"
+        }
       }
     }
   },

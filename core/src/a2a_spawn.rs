@@ -74,7 +74,16 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             thread_id TEXT NOT NULL,
             reason TEXT NOT NULL
          );",
-    )
+    )?;
+    let found: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('a2a_runs') WHERE name = 'external_json')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !found {
+        tx.execute("ALTER TABLE a2a_runs ADD COLUMN external_json TEXT", [])?;
+    }
+    Ok(())
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -526,11 +535,13 @@ pub(crate) fn recent_exchanges(runs: &Runs, thread: &str) -> rusqlite::Result<Op
     Ok((!text.is_empty()).then(|| text.join("\n\n")))
 }
 
-pub(crate) fn record_run(runs: &Runs, run_id: &str, display: &str, owns_completion: bool) -> rusqlite::Result<()> {
+pub(crate) fn record_run(
+    runs: &Runs, run_id: &str, display: &str, owns_completion: bool, external: Option<&str>,
+) -> rusqlite::Result<()> {
     exec(runs, |tx| {
         tx.execute(
-            "INSERT OR IGNORE INTO a2a_runs (run_id, display, owns_completion) VALUES (?1, ?2, ?3)",
-            params![run_id, display, owns_completion],
+            "INSERT OR IGNORE INTO a2a_runs (run_id, display, owns_completion, external_json) VALUES (?1, ?2, ?3, ?4)",
+            params![run_id, display, owns_completion, external],
         )
         .map(drop)
     })

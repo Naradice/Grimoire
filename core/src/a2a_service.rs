@@ -55,7 +55,7 @@ fn text_of(message: &crate::a2a::model::Message) -> String {
 /// that starts afresh has read nothing, so the brief is given as it was written.
 /// The other work this wake is about: a group that finished, notices merged into one, or what a task
 /// that starts now was waiting for.
-fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String) -> rusqlite::Result<()> {
+fn related(tx: &Transaction<'_>, request: &DispatchRequest) -> rusqlite::Result<Vec<String>> {
     let mut others: Vec<String> = tx
         .prepare(
             "SELECT m.task_id FROM task_group_members m JOIN task_groups g ON g.group_id = m.group_id
@@ -90,8 +90,12 @@ fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String)
         .query_map([&request.task_id, &request.agent_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     others.extend(cancelled_with_it);
+    Ok(others)
+}
+
+fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String) -> rusqlite::Result<()> {
     let mut said = std::collections::BTreeSet::from([chains::head(tx, &request.task_id)?]);
-    for id in others {
+    for id in related(tx, request)? {
         // Work that was handed on is told once, by how all of it ended and what its last stage said.
         let head = chains::head(tx, &id)?;
         if !said.insert(head.clone()) {
@@ -117,6 +121,76 @@ fn also_ended(tx: &Transaction<'_>, request: &DispatchRequest, out: &mut String)
         out.push_str(&format!("Also task {id}: {state}. {marked}{why}{}\n", clip(&result.unwrap_or_default(), 600)));
     }
     Ok(())
+}
+
+/// What an external agent answered, as a chat shows it to a person. A snapshot of the wake's moment;
+/// the whole of it, artifacts included, is read with the task.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalReport {
+    task_id: String,
+    agent: String,
+    state: String,
+    asked: String,
+    /// The result, or the question the agent waits on.
+    said: String,
+    /// Whether `said` is only the start of it.
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<String>,
+    artifacts: i64,
+}
+
+/// The external tasks a wake of their requester reports: its own, and those told with it.
+pub(crate) fn external_reports(tx: &Transaction<'_>, request: &DispatchRequest) -> rusqlite::Result<Vec<ExternalReport>> {
+    let mut said = std::collections::BTreeSet::from([chains::head(tx, &request.task_id)?]);
+    let mut ids = vec![request.task_id.clone()];
+    for id in related(tx, request)? {
+        let head = chains::head(tx, &id)?;
+        if said.insert(head.clone()) {
+            ids.push(chains::outcome(tx, &head)?.map_or(id, |found| found.tail));
+        }
+    }
+    let mut reports = Vec::new();
+    for id in ids {
+        let Ok(task) = manager::read_task(tx, &id) else { continue };
+        if task.requester_agent.as_deref() != Some(request.agent_id.as_str()) {
+            continue;
+        }
+        let Some(assignee) = task.assignee_agent.as_deref() else { continue };
+        let Some(remote) = crate::a2a_remote::read(tx, assignee)? else { continue };
+        let asked: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(payload_json, '$.message') FROM task_events
+                  WHERE task_id = ?1 AND kind IN ('task_created', 'message') AND json_extract(payload_json, '$.message') IS NOT NULL
+                  ORDER BY rowid LIMIT 1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let asked = asked
+            .and_then(|text| serde_json::from_str::<crate::a2a::model::Message>(&text).ok())
+            .map(|message| clip(&text_of(&message), ASKED_CHARS))
+            .unwrap_or_default();
+        let answer = task.status_message.as_ref().map(text_of).unwrap_or_default();
+        let (failure, artifacts) = tx.query_row(
+            "SELECT failure_reason, (SELECT COUNT(*) FROM task_artifacts a WHERE a.task_id = tasks.task_id)
+               FROM tasks WHERE task_id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        reports.push(ExternalReport {
+            task_id: id,
+            agent: remote.name,
+            state: task.state.as_str().to_owned(),
+            asked,
+            truncated: answer.chars().count() > RESULT_CHARS,
+            said: clip(&answer, RESULT_CHARS),
+            failure,
+            artifacts,
+        });
+    }
+    Ok(reports)
 }
 
 pub(crate) fn wake_context(
@@ -617,11 +691,11 @@ impl AgentRuntime for CoreRuntime {
             // The thread had a conversation this turn cannot continue: said, never silent.
             (None, true) => "replaced",
         };
-        let context = match state.runs.with_transaction(|tx| {
+        let (context, external) = match state.runs.with_transaction(|tx| {
             let session = resume_session_id.as_deref().map(|session| (thread.as_str(), session));
-            Ok::<_, rusqlite::Error>((wake_context(tx, request, session)?, Vec::new()))
+            Ok::<_, rusqlite::Error>(((wake_context(tx, request, session)?, external_reports(tx, request)?), Vec::new()))
         }) {
-            Ok(context) => context,
+            Ok(found) => found,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
         let display = match a2a_spawn::spawned_display(&state.runs, &request.task_id) {
@@ -709,7 +783,8 @@ impl AgentRuntime for CoreRuntime {
                     Ok::<_, rusqlite::Error>((found, Vec::<DurableEvent>::new()))
                 });
                 let _ = a2a_spawn::set_blocked(&state.runs, &request.task_id, &thread, None);
-                let _ = a2a_spawn::record_run(&state.runs, &run_id, &display, assignee.unwrap_or(false));
+                let external = (!external.is_empty()).then(|| json!(external).to_string());
+                let _ = a2a_spawn::record_run(&state.runs, &run_id, &display, assignee.unwrap_or(false), external.as_deref());
                 let _ = a2a_spawn::keep_said(&state.runs, &run_id, &thread, &display);
                 provider_http::launch_run(
                     state,

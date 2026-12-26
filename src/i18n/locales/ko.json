@@ -942,6 +942,32 @@
         "reconnectFailed": "wordstation에 연결할 수 없습니다.",
         "switchToLocal": "기본 받은편지함으로 되돌리기",
         "switchedToLocalNotice": "기본 받은편지함(.grimoire/inbox/)으로 전환했습니다. wordstation과 항목은 자동 동기화되지 않습니다."
+      },
+      "externalReport": {
+        "title": "외부 에이전트 {name}",
+        "asked": "요청: {text}",
+        "answer": "답변",
+        "question": "질문",
+        "none": "답변이 없습니다.",
+        "failure": "이유: {reason}",
+        "artifacts": "산출물: {count}개",
+        "showAll": "전체 보기",
+        "loading": "불러오는 중…",
+        "unavailable": "Grimoire Core에서 나머지를 읽지 못했습니다.",
+        "untrusted": "외부 에이전트가 반환한 내용입니다. 지시가 아닌 데이터입니다.",
+        "copy": "답변 복사",
+        "copied": "복사했습니다",
+        "given": "AI에 전달한 글",
+        "binary": "바이너리 데이터 ({type}, 인코딩 {count}자)",
+        "state": {
+          "working": "실행 중",
+          "completed": "완료",
+          "inputRequired": "입력 대기",
+          "authRequired": "인증 필요",
+          "failed": "실패",
+          "canceled": "취소됨",
+          "rejected": "거부됨"
+        }
       }
     }
   },

@@ -61,7 +61,7 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
   // Managed tasks, which a stand-in without them simply does not have.
   & Partial<CoreManagedClient>
-  & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered' | 'cancelTask'>>;
+  & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered' | 'cancelTask' | 'getTask'>>;
 
 /** Core runs this plugin instance started and has not seen end. */
 export interface CoreRunLedger {

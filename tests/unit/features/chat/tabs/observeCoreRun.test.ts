@@ -116,3 +116,23 @@ describe('drawing a run Core began', () => {
     expect(tidy.look({ running: false, output: 'Done.' })).toBe(true);
   });
 });
+
+describe('drawing a run that reports an external agent', () => {
+  it('hands the report to the turn that draws it', () => {
+    const { tab, coordinator, sendMessage } = setup();
+    const external = [{
+      taskId: 't', agent: 'reviewer', state: 'TASK_STATE_COMPLETED', asked: 'a', said: 'b', truncated: false, artifacts: 0,
+    }];
+
+    observeCoreRun(
+      tab as never,
+      { runId: 'run-1', display: 'Woken', ownsCompletion: false, createdAtMs: 7, running: true, external },
+      coordinator as never,
+      'conv-1',
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      turnRequestOverride: expect.objectContaining({ observedExternalReports: external }),
+    }));
+  });
+});

@@ -3,6 +3,7 @@ import type { CanvasSelectionContext } from '../../utils/canvas';
 import type { EditorSelectionContext } from '../../utils/editor';
 import type { ThreadRoleTurnContext } from '../context/threadRole';
 import type { ContextSnippet, ProjectWorkspace } from '../context/types';
+import type { ExternalAgentReport } from '../types';
 import type {
   ApprovalDecision,
   Conversation,
@@ -82,6 +83,8 @@ export interface ChatTurnRequest {
   observedAskedAtMs?: number;
   /** Set only when the watched run had already ended: its answer is not from now. */
   observedAnsweredAtMs?: number;
+  /** What external agents answered, where the watched run reports it. */
+  observedExternalReports?: ExternalAgentReport[];
 }
 
 export interface PreparedChatTurn {
