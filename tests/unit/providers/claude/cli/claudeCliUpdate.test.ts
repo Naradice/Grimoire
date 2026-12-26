@@ -188,4 +188,35 @@ describe('claudeCliUpdate', () => {
     expect(mockExecFile).toHaveBeenCalledTimes(1);
     expect(isClaudeCliUpdating()).toBe(false);
   });
+
+  it('does not admit an update while a version check is running', async () => {
+    let finish: ExecCallback = () => {};
+    mockExecFile.mockImplementationOnce((_file: string, _args: string[], _options: unknown, done: ExecCallback) => {
+      finish = done;
+    });
+
+    const status = getClaudeCliVersionStatus(createPlugin());
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'running' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+
+    finish(null, '2.1.353', '');
+    await status;
+    answerCli(['2.1.353', '2.1.358']);
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'updated' });
+  });
+
+  it('does not check the version while an update is running', async () => {
+    let finish: ExecCallback = () => {};
+    mockExecFile.mockImplementationOnce((_file: string, _args: string[], _options: unknown, done: ExecCallback) => {
+      finish = done;
+    });
+
+    const update = updateClaudeCli(createPlugin(), '/bin/claude');
+    await expect(getClaudeCliVersionStatus(createPlugin())).resolves.toBeNull();
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+
+    answerCli(['2.1.358']);
+    finish(null, '2.1.353', '');
+    await expect(update).resolves.toMatchObject({ outcome: 'updated' });
+  });
 });

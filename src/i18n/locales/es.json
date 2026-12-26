@@ -1211,7 +1211,7 @@
       "failed": "No se pudo actualizar Claude Code CLI. Ejecuta \"claude update\" en una terminal para ver el motivo.",
       "changed": "La configuración de Claude Code CLI cambió. Vuelve a actualizar la lista de modelos.",
       "chatRunning": "Claude sigue en ejecución en esta ventana. Cierra sus pestañas de chat o espera a que termine y vuelve a intentarlo.",
-      "updateNote": "Antes de actualizar, cierra otros programas que usen Claude Code, como terminales y otras ventanas de Obsidian."
+      "updateNote": "Antes de actualizar, cierra otros programas que usen Claude Code, como terminales, Grimoire Core y otras ventanas de Obsidian."
     },
     "refreshCommands": {
       "name": "Actualizar comandos",
