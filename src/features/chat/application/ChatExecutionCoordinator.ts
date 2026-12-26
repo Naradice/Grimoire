@@ -1121,7 +1121,7 @@ export class ChatExecutionCoordinator {
    */
   async dropMessages(conversationId: string, messageIds: readonly string[]): Promise<void> {
     const entry = await this.requireEntry(conversationId);
-    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+    await this.queueWrite(entry, async () => {
       const saved = await this.conversations.apply(conversationId, current => ({
         ...current,
         messages: current.messages.filter(message => !messageIds.includes(message.id)),
@@ -1133,7 +1133,16 @@ export class ChatExecutionCoordinator {
         revision: saved.revision,
       });
     });
-    await entry.backgroundWrites;
+  }
+
+  /**
+   * Runs a write after the ones queued before it. Its failure is the caller's to see, and
+   * leaves the queue able to run the next one.
+   */
+  private queueWrite(entry: ConversationEntry, write: () => Promise<void>): Promise<void> {
+    const written = (entry.backgroundWrites ?? Promise.resolve()).then(write);
+    entry.backgroundWrites = written.catch(() => undefined);
+    return written;
   }
 
   /**
@@ -1154,7 +1163,7 @@ export class ChatExecutionCoordinator {
       messageId, event.providerMessageId, event.text, occurredAt,
     );
     if (!message) return;
-    entry.backgroundWrites = (entry.backgroundWrites ?? Promise.resolve()).then(async () => {
+    void this.queueWrite(entry, async () => {
       const saved = await this.conversations.apply(
         conversationId,
         current => completeConversation(current, message, undefined, occurredAt),

@@ -1286,6 +1286,41 @@ describe('chat execution coordinator', () => {
     ]);
   });
 
+  it('saves again after a write of the queue has failed', async () => {
+    const harness = await createHarness();
+    await sendThrough(harness, 1, 'lost', { terminal: 'failed', reason: 'spawn-failed' }, []);
+    jest.spyOn(harness.conversations, 'apply').mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(harness.coordinator.dropMessages(CONVERSATION_ID, ['msg-1'])).rejects.toThrow('disk full');
+    await harness.coordinator.dropMessages(CONVERSATION_ID, ['msg-1']);
+    await expect(harness.coordinator.saveBackgroundAnswer(
+      CONVERSATION_ID, { messageId: 'assistant-core-run-9', text: 'Later.', occurredAt: 5 },
+    )).resolves.toBe(true);
+
+    await expect(marks(harness)).resolves.toEqual([['Later.', false]]);
+  });
+
+  it('marks the error answer of an unsent turn with its question', async () => {
+    const harness = await createHarness();
+    const { ticket } = await harness.composition.submitTurn({
+      commandId: 'cmd-1',
+      conversationId: CONVERSATION_ID,
+      backendId: FAKE_BACKEND_ID,
+      encoder: {
+        prepareTurn: (request: { text: string }) => ({ request, persistedContent: request.text, isCompact: false }),
+        encodeRequestRef: () => 'req-1',
+      } as never,
+      request: { text: 'lost' },
+      userMessage: userMessage('msg-1', 'lost'),
+    });
+    const started = await ticket.started;
+    harness.backend.emit(started.runId, { kind: 'output-delta', channel: 'assistant', text: 'Could not start.' });
+    harness.backend.emit(started.runId, { kind: 'terminal', terminal: 'failed', reason: 'spawn-failed' });
+    await ticket.completion;
+
+    await expect(marks(harness)).resolves.toEqual([['lost', true], ['Could not start.', true]]);
+  });
+
   it('marks nothing where the provider may have the message, or only watched the run', async () => {
     const harness = await createHarness();
 
