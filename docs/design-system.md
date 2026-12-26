@@ -764,8 +764,9 @@ constraint worked around. The gate refuses any `.setting-item` selector not scop
 
 ---
 
-**Delegation** (General, advanced) is one bordered `<details>` box, folded by default, whose summary
-is the section heading. Its rows are ordinary settings rows; only the box and the summary are ours.
+**Delegation** (General, advanced) keeps its choices as ordinary rows. Under *External agents*, each
+registered agent is one bordered `<details>` box, folded by default and named `a2a:<name>`, holding
+that agent's settings; the form that adds another is a box of its own.
 The Nordic drawing does not show this section.
 
 ### The Agents panel

@@ -56,16 +56,61 @@ beforeEach(() => {
   asked.mockReset().mockResolvedValue(true);
 });
 
-test('keeps the whole section in one box, folded until asked for', () => {
+test('gives each external agent, and the form for another, a folded box of its own', async () => {
+  const agent = (name: string) => ({
+    name, agentId: `id-${name}`, roleId: 'r', cardUrl: `https://${name}.test`, endpointUrl: `https://${name}.test/a2a`,
+  });
   const container = createMockEl('div');
-  renderDelegationSettings(new App(), container as never, { threadsAllowed: () => true, allowThreads: jest.fn() });
+  renderDelegationSettings(new App(), container as never, {
+    threadsAllowed: () => true,
+    allowThreads: jest.fn(),
+    connectCore: async () => ({
+      getA2aSettings: async () => ({ enabled: true, shadow: false, allowFullAccess: false }),
+      setA2aSettings: jest.fn(),
+      getRemoteAgents: async () => [agent('one'), agent('two')],
+    }),
+  });
+  await flush();
 
-  expect(container.children).toHaveLength(1);
-  const [section] = container.children;
-  expect(section.tagName).toBe('DETAILS');
-  expect(section.hasClass('grimoire-delegation-section')).toBe(true);
-  expect(section.getAttribute('open')).toBeNull();
-  expect(section.children[0].tagName).toBe('SUMMARY');
+  const boxes = container.querySelectorAll('.grimoire-delegation-agent');
+  expect(boxes).toHaveLength(3);
+  expect(boxes.map((box: any) => box.children[0].textContent))
+    .toEqual(['a2a:one', 'a2a:two', 'Add agent']);
+  expect(boxes.map((box: any) => box.getAttribute('open'))).toEqual([null, null, null]);
+});
+
+test('keeps open boxes open, and closed ones closed, across a redraw', async () => {
+  const agent = (name: string) => ({
+    name, agentId: `id-${name}`, roleId: 'r', cardUrl: `https://${name}.test`, endpointUrl: `https://${name}.test/a2a`,
+  });
+  let known = [agent('one'), agent('two')];
+  let settings = { enabled: true, shadow: false, allowFullAccess: true };
+  const toggles = jest.spyOn(ToggleComponent.prototype, 'onChange');
+  const container = createMockEl('div');
+  renderDelegationSettings(new App(), container as never, {
+    threadsAllowed: () => true,
+    allowThreads: jest.fn(),
+    connectCore: async () => ({
+      getA2aSettings: async () => settings,
+      setA2aSettings: async (next: CoreA2aSettings) => { settings = next; },
+      getRemoteAgents: async () => known,
+    }),
+  });
+  await flush();
+  const boxes = () => container.querySelectorAll('.grimoire-delegation-agent');
+  const open = () => boxes().map((box: any) => box.getAttribute('open') !== null);
+  const redraw = async () => { toggles.mock.calls.at(-1)![0](false); await flush(); };
+
+  // As the browser does on a click: the attribute changes at once, with no `toggle` event yet.
+  boxes()[0].setAttribute('open', '');
+  boxes()[2].setAttribute('open', '');
+  await redraw();
+  expect(open()).toEqual([true, false, true]);
+
+  boxes()[0].removeAttribute('open');
+  known = [...known, agent('three')];
+  await redraw();
+  expect(open()).toEqual([false, false, false, true]);
 });
 
 test('offers no choice of mode in a vault without Core', async () => {
