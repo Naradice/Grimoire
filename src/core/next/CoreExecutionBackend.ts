@@ -255,6 +255,7 @@ class CoreRun implements ExecutionRun {
   readonly events: AsyncIterable<ProviderExecutionEvent> = this.queue;
   private coreRunId: string | null = null;
   private cancelRequested = false;
+  private cancelCode: CancellationReason['code'] = 'user';
   private finished = false;
   /** Starts of this run that got no answer. */
   private unanswered = 0;
@@ -315,6 +316,7 @@ class CoreRun implements ExecutionRun {
       return;
     }
     this.cancelRequested = true;
+    this.cancelCode = reason?.code ?? 'user';
     if (!this.coreRunId) return;
     const client = await this.options.client();
     try {
@@ -359,11 +361,16 @@ class CoreRun implements ExecutionRun {
       if (turn.replayPrompt && input.resumeSessionId) {
         this.replay = { input, prompt: turn.replayPrompt };
       }
+      // Unloaded while the turn was being prepared: it is not sent.
+      if (this.leftBehind()) return;
       for (;;) {
         try {
           coreRunId = (await client.startRun(threadId, input)).run.id;
+          // An answer that comes after the unload is not this instance's to follow.
+          if (this.leftBehind()) return;
           break;
         } catch (error) {
+          let refused = false;
           if (!(error instanceof CoreHttpError)) {
             // Core may have recorded the run before the answer was lost. The same operation id
             // returns that run instead of starting a second one.
@@ -373,19 +380,15 @@ class CoreRun implements ExecutionRun {
             // Turns are taken one at a time: a background answer finishes first.
             await this.options.delay(BUSY_RETRY_MS);
           } else {
-            throw error;
+            refused = true;
           }
-          // Stopped or unloaded while waiting: nothing more is sent.
-          if (this.finished) return;
-          if (this.options.detaching?.()) {
-            this.detach();
-            return;
-          }
+          if (this.leftBehind()) return;
+          // A stop comes before a refusal: an earlier, unanswered start may have made a run.
           if (this.cancelRequested) {
             await this.abandonStart(client, threadId, input.operationId);
             return;
           }
-          if (this.unanswered > UNANSWERED_START_RETRIES) throw error;
+          if (refused || this.unanswered > UNANSWERED_START_RETRIES) throw error;
         }
       }
     } catch (error) {
@@ -409,6 +412,12 @@ class CoreRun implements ExecutionRun {
     await this.follow(client, coreRunId);
   }
 
+  /** Whether this instance has let go of the run, or is being unloaded and lets go of it now. */
+  private leftBehind(): boolean {
+    if (!this.finished && this.options.detaching?.()) this.detach();
+    return this.finished;
+  }
+
   /** Ends a run stopped before Core named it. */
   private async abandonStart(client: CoreBackendClient, threadId: string, operationId: string): Promise<void> {
     if (!this.unanswered) {
@@ -417,9 +426,16 @@ class CoreRun implements ExecutionRun {
       return;
     }
     try {
-      const { runId } = await client.withdrawRun(threadId, operationId);
+      const { runId, ended } = await client.withdrawRun(threadId, operationId, this.cancelCode === 'user');
+      if (runId && ended) {
+        // It was over before the stop: what it came to is shown, as after any late stop.
+        this.cancelRequested = false;
+        await this.follow(client, runId);
+        return;
+      }
       this.finish('cancelled', 'cancellation-confirmed', runId === null);
     } catch {
+      this.emit({ kind: 'provider-content', payload: { type: 'start-unanswered' } });
       this.finish('indeterminate', 'cancellation-unknown');
     }
   }
@@ -430,7 +446,7 @@ class CoreRun implements ExecutionRun {
     this.emit({ kind: 'run-started' });
     if (this.cancelRequested) {
       this.cancelRequested = false;
-      await this.cancel().catch(() => undefined);
+      await this.cancel({ code: this.cancelCode }).catch(() => undefined);
     }
     await this.watch(client, coreRunId);
   }
@@ -517,6 +533,7 @@ class CoreRun implements ExecutionRun {
         operationId: `${replay.input.operationId}-replay`,
         prompt: replay.prompt,
       });
+      if (this.leftBehind()) return undefined;
       this.session.nativeSessionRef = undefined;
       this.coreRunId = run.run.id;
       this.lastEventSeq = 0;

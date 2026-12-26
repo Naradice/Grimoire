@@ -1098,9 +1098,14 @@ export class CoreHttpClient {
   }
 
   /** Takes back a start that got no answer: the run it made is stopped, and none is made later. */
-  async withdrawRun(threadId: string, operationId: string): Promise<{ runId: string | null }> {
+  async withdrawRun(
+    threadId: string,
+    operationId: string,
+    byPerson = false,
+  ): Promise<{ runId: string | null; ended?: boolean }> {
     const encodedThreadId = assertNonEmptyPathSegment(threadId, 'threadId');
-    return this.requestJson('POST', `/threads/${encodedThreadId}/runs/withdraw`, { operationId });
+    const stop = byPerson ? '?stop=person' : '';
+    return this.requestJson('POST', `/threads/${encodedThreadId}/runs/withdraw${stop}`, { operationId });
   }
 
   async startRun(threadId: string, input: CoreStartRunInput): Promise<CoreThreadRun> {

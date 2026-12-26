@@ -903,7 +903,7 @@ describe('following what Grimoire Core does between turns', () => {
     await until(() => withdrawRun.mock.calls.length > 0);
 
     expect(startRun).toHaveBeenCalledTimes(1);
-    expect(withdrawRun).toHaveBeenCalledWith(startRun.mock.calls[0][0], startRun.mock.calls[0][1].operationId);
+    expect(withdrawRun).toHaveBeenCalledWith(startRun.mock.calls[0][0], startRun.mock.calls[0][1].operationId, true);
     await runtime.cleanup();
     await host.dispose();
   }, 15_000);
@@ -930,6 +930,112 @@ describe('following what Grimoire Core does between turns', () => {
 
     expect(startRun).toHaveBeenCalledTimes(1);
     expect(withdrawRun).not.toHaveBeenCalled();
+    await host.dispose();
+  }, 15_000);
+
+  it('withdraws the start when stopped while a resend is being refused', async () => {
+    const core = fakeCore();
+    let stop = () => {};
+    let calls = 0;
+    core.client.startRun = async () => {
+      if (++calls === 1) throw new Error('The operation timed out.');
+      stop();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      throw new CoreHttpError('changed', 409, { code: 'session_settings_changed' });
+    };
+    const withdrawRun = jest.fn(async () => ({ runId: 'core-run-1' }));
+    core.client.withdrawRun = withdrawRun;
+    const { host, runtime } = await createRuntime(core.client);
+    stop = () => runtime.cancel();
+
+    await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+    await until(() => withdrawRun.mock.calls.length > 0);
+
+    expect(calls).toBe(2);
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
+  it('leaves the end unknown when a stopped start cannot be withdrawn', async () => {
+    const core = fakeCore();
+    let stop = () => {};
+    core.client.startRun = async () => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      stop();
+      throw new Error('The operation timed out.');
+    };
+    core.client.withdrawRun = async () => { throw new Error('Core is gone.'); };
+    const { host, runtime } = await createRuntime(core.client);
+    stop = () => runtime.cancel();
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: 'notice', content: 'Grimoire could not establish whether this run completed.',
+    }));
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
+  it('shows the answer of a run that had ended before it could be withdrawn', async () => {
+    const core = quickCore();
+    let stop = () => {};
+    core.client.startRun = async () => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      stop();
+      throw new Error('The operation timed out.');
+    };
+    core.client.withdrawRun = jest.fn(async () => ({ runId: 'core-run-1', ended: true }));
+    const cancelRun = jest.fn(core.client.cancelRun);
+    core.client.cancelRun = cancelRun;
+    const { host, runtime } = await createRuntime(core.client);
+    stop = () => runtime.cancel();
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'hello' }));
+    expect(cancelRun).not.toHaveBeenCalled();
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
+  it.each([
+    ['the start is being prepared', 'createThread' as const, 0],
+    ['the start is being answered', 'startRun' as const, 1],
+  ])('neither follows nor records a run when the plugin unloads while %s', async (_when, during, sent) => {
+    const core = fakeCore();
+    let unloading = false;
+    let stop = () => {};
+    const unload = async () => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      unloading = true;
+      stop();
+    };
+    const saveLocalStorage = jest.fn();
+    const startRun = jest.fn(core.client.startRun);
+    core.client.startRun = startRun;
+    const getRun = jest.fn(core.client.getRun);
+    core.client.getRun = getRun;
+    if (during === 'createThread') {
+      core.client.createThread = async () => { await unload(); return { id: 'thread' }; };
+    } else {
+      startRun.mockImplementation(async (threadId: string) => {
+        await unload();
+        return { thread: { id: threadId }, run: { id: 'core-run-1', threadId } };
+      });
+    }
+    const { host, runtime } = await createRuntime(core.client, 'normal', {
+      app: { loadLocalStorage: () => null, saveLocalStorage },
+      isUnloadingPlugin: () => unloading,
+    });
+    stop = () => runtime.cancel();
+
+    void collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    expect(startRun).toHaveBeenCalledTimes(sent);
+    expect(getRun).not.toHaveBeenCalled();
+    expect(saveLocalStorage).not.toHaveBeenCalled();
     await host.dispose();
   }, 15_000);
 

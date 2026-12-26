@@ -2498,14 +2498,21 @@ fn a_withdrawn_start_runs_nothing_and_stops_what_it_started() {
     };
 
     // Before the start arrives: it is refused when it does.
-    assert_eq!(withdraw("early"), json!({ "runId": null }));
-    assert_eq!(withdraw("early"), json!({ "runId": null }));
+    assert_eq!(withdraw("early"), json!({ "runId": null, "ended": false }));
+    assert_eq!(withdraw("early"), json!({ "runId": null, "ended": false }));
     assert_eq!(turn(&core, &pm_thread, "early", "too late", json!({})).0, 409);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
 
     // After it: the run is stopped.
     let (status, started) = turn(&core, &pm_thread, "u1", "work on it [slow-cancel]", json!({}));
     assert_eq!(status, 201, "{started}");
-    assert_eq!(withdraw("u1"), json!({ "runId": started["run"]["id"] }));
+    assert_eq!(withdraw("u1"), json!({ "runId": started["run"]["id"], "ended": false }));
     assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'cancelled'"), 1);
+
+    // After it ended: said so, and left as it ended.
+    let (status, started) = turn(&core, &pm_thread, "u2", "quick work", json!({}));
+    assert_eq!(status, 201, "{started}");
+    wait_for("the turn to finish", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    assert_eq!(withdraw("u2"), json!({ "runId": started["run"]["id"], "ended": true }));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'"), 1);
 }

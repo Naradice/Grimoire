@@ -172,26 +172,34 @@ struct WithdrawRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Withdrawn {
-    /// The run the start had made, now stopped; `null` where it had made none.
+    /// The run the start had made; `null` where it had made none.
     run_id: Option<String>,
+    /// That run was over already, so it was left as it ended. Otherwise it is stopped now.
+    ended: bool,
 }
 
 async fn withdraw_start(
     State(state): State<Arc<AppState>>,
     Path(thread_id): Path<String>,
+    RawQuery(query): RawQuery,
     Json(req): Json<WithdrawRequest>,
 ) -> Result<Json<Withdrawn>, Response> {
     check_identifier(&state, &req.operation_id).map_err(IntoResponse::into_response)?;
     tokio::task::spawn_blocking(move || {
         let run_id = state.runs.withdraw_start(&thread_id, &req.operation_id)?;
+        let mut ended = false;
         if let Some(run) = &run_id {
-            // One that already ended has nothing left to stop.
+            // As `cancel_run`: a person's Stop cancels the task the run was doing.
+            if query.as_deref() == Some("stop=person") {
+                stop_task_of_run(&state, run);
+            }
             match stop_run(&state, run) {
-                Ok(_) | Err(crate::workflow::Error::Conflict) => {}
+                Ok(_) => {}
+                Err(crate::workflow::Error::Conflict) => ended = true,
                 Err(error) => return Err(error),
             }
         }
-        Ok(Json(Withdrawn { run_id }))
+        Ok(Json(Withdrawn { run_id, ended }))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
