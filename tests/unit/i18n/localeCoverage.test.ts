@@ -22,8 +22,6 @@ const LOCALES = ['de', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'] as 
 
 /** Keys whose value is expected to read the same in every language. */
 const SHARED_WITH_ENGLISH = new Set([
-  // A product name and a version number, with no words to translate.
-  'settings.claudeCli.version',
   // Product and protocol names.
   'settings.tabs.claude',
   'settings.tabs.codex',

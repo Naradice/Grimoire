@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { type ButtonComponent, Notice, Setting } from 'obsidian';
+import { Notice, Setting } from 'obsidian';
 
 import { ProviderSettingsCoordinator } from '../../../core/providers/ProviderSettingsCoordinator';
 import { renderAutoCompactSetting } from '../../../features/settings/ui/AutoCompactSetting';
@@ -12,12 +12,6 @@ import type {
 import { getHostnameKey } from '../../../utils/env';
 import { expandHomePath } from '../../../utils/path';
 import { getClaudeWorkspaceServices } from '../app/ClaudeWorkspaceServices';
-import {
-  type ClaudeCliVersionStatus,
-  getClaudeCliVersionStatus,
-  isClaudeCliUpdating,
-  updateClaudeCli,
-} from '../cli/claudeCliUpdate';
 import { getCurrentModelFromEnvironment } from '../env/claudeModelEnv';
 import { resolveClaudeModelSelection } from '../modelOptions';
 import {
@@ -178,124 +172,38 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
     // Background picker refreshes never re-probe a settled catalog, so this is
     // the one place a user can ask for the SDK's current list on demand - for
     // example after a CLI upgrade that Grimoire's binary fingerprint missed.
-    const refreshModelsDesc = t('settings.refreshModels.desc', { provider: 'Claude Code' });
-    const refreshModelsSetting = new Setting(container)
+    new Setting(container)
       .setName(t('settings.refreshModels.name'))
-      .setDesc(refreshModelsDesc);
-    let updateCliButton: ButtonComponent | null = null;
-    let shownCliStatus: ClaudeCliVersionStatus | null = null;
-
-    // A model the CLI is too old to know cannot be listed, so the row says which
-    // CLI answered and offers to update it. Updating stays a separate press: the
-    // CLI is shared with everything else on this computer.
-    const showCliStatus = (status: ClaudeCliVersionStatus | null): void => {
-      shownCliStatus = status;
-      updateCliButton?.buttonEl.toggleClass('grimoire-hidden', !status?.updateAvailable);
-      if (!status) {
-        refreshModelsSetting.setDesc(refreshModelsDesc);
-        return;
-      }
-
-      const params = { version: status.installed, latest: status.latest ?? '' };
-      const line = status.updateAvailable
-        ? t('settings.claudeCli.available', params)
-        : status.latest === status.installed
-          ? t('settings.claudeCli.latest', params)
-          : t('settings.claudeCli.version', params);
-      const note = status.updateAvailable ? ` ${t('settings.claudeCli.updateNote')}` : '';
-      refreshModelsSetting.setDesc(`${refreshModelsDesc} ${line}${note}`);
-    };
-
-    const refreshModelList = async (): Promise<void> => {
-      const catalog = claudeWorkspace?.modelCatalog;
-      if (!catalog) {
-        return;
-      }
-
-      try {
-        // What the catalog says, not what the settings hold. The persisted
-        // list still has the previous models when a refresh fails, so
-        // counting it reported "Model list refreshed: 12 models" for a
-        // refresh against a logged-out CLI.
-        const outcome = await catalog.refreshModels({
-          force: true,
-          plugin: context.plugin,
-          settings: settingsBag,
-        });
-        if (outcome === 'failed') {
-          new Notice(t('settings.provider.loadModelsFailed'));
-          return;
-        }
-        const modelCount = getClaudeProviderSettings(settingsBag).discoveredModels.length;
-        context.refreshModelSelectors();
-        new Notice(t('settings.refreshModels.done', { count: modelCount }));
-      } catch {
-        new Notice(t('settings.provider.loadModelsFailed'));
-      }
-    };
-
-    refreshModelsSetting
+      .setDesc(t('settings.refreshModels.desc', { provider: 'Claude Code' }))
       .addButton((button) => {
         button
           .setButtonText(t('settings.refreshModels.button'))
           .onClick(async () => {
-            // The model list comes from the CLI that is being replaced.
-            if (isClaudeCliUpdating()) {
-              new Notice(t('settings.claudeCli.updating'));
-              return;
-            }
-            button.setDisabled(true);
-            try {
-              const probedPath = context.plugin.getResolvedProviderCliPath?.('claude');
-              await refreshModelList();
-              const status = await getClaudeCliVersionStatus(context.plugin);
-              // A CLI chosen while the list was loading did not answer it.
-              showCliStatus(status?.cliPath === probedPath ? status : null);
-            } finally {
-              button.setDisabled(false);
-            }
-          });
-      })
-      .addButton((button) => {
-        updateCliButton = button;
-        button.buttonEl.toggleClass('grimoire-hidden', true);
-        button
-          .setButtonText(t('settings.claudeCli.update'))
-          .onClick(async () => {
-            if (!shownCliStatus) {
-              return;
-            }
-            // Replacing the program under an answering chat is not safe, and
-            // stopping the chat is not this button's to decide.
-            const isAnswering = (): boolean => context.plugin.getAllViews().some(view =>
-              view.getTabManager()?.getAllTabs().some(tab => tab.state.isStreaming));
-            if (isAnswering()) {
-              new Notice(t('settings.claudeCli.chatRunning'));
+            const catalog = claudeWorkspace?.modelCatalog;
+            if (!catalog) {
               return;
             }
 
             button.setDisabled(true);
             try {
-              new Notice(t('settings.claudeCli.updating'));
-              const result = await updateClaudeCli(
-                context.plugin,
-                shownCliStatus.cliPath,
-                () => !isAnswering(),
-              );
-              if (result.outcome === 'updated') {
-                new Notice(t('settings.claudeCli.updated', { version: result.version ?? '' }));
-                await refreshModelList();
-              } else {
-                const key = result.outcome === 'busy'
-                  ? 'updating'
-                  : result.outcome === 'running' ? 'chatRunning' : result.outcome;
-                new Notice(t(`settings.claudeCli.${key}`));
+              // What the catalog says, not what the settings hold. The persisted
+              // list still has the previous models when a refresh fails, so
+              // counting it reported "Model list refreshed: 12 models" for a
+              // refresh against a logged-out CLI.
+              const outcome = await catalog.refreshModels({
+                force: true,
+                plugin: context.plugin,
+                settings: settingsBag,
+              });
+              if (outcome === 'failed') {
+                new Notice(t('settings.provider.loadModelsFailed'));
+                return;
               }
-              if (result.outcome !== 'busy') {
-                showCliStatus(await getClaudeCliVersionStatus(context.plugin));
-              }
+              const modelCount = getClaudeProviderSettings(settingsBag).discoveredModels.length;
+              context.refreshModelSelectors();
+              new Notice(t('settings.refreshModels.done', { count: modelCount }));
             } catch {
-              new Notice(t('settings.claudeCli.failed'));
+              new Notice(t('settings.provider.loadModelsFailed'));
             } finally {
               button.setDisabled(false);
             }

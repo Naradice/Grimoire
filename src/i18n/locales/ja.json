@@ -1200,19 +1200,6 @@
       "button": "更新",
       "done": "モデル一覧を更新しました：{count} 件のモデル。"
     },
-    "claudeCli": {
-      "version": "Claude Code CLI {version}。",
-      "latest": "Claude Code CLI {version}（最新）。",
-      "available": "Claude Code CLI {version}。{latest} が利用できます。",
-      "update": "CLI を更新",
-      "updating": "Claude Code CLI を更新しています…",
-      "updated": "Claude Code CLI を {version} に更新しました。",
-      "unchanged": "Claude Code CLI は新しい版になりませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
-      "failed": "Claude Code CLI を更新できませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
-      "changed": "Claude Code CLI の設定が変わりました。もう一度「更新」を押してください。",
-      "chatRunning": "このウィンドウで Claude がまだ動いています。チャットのタブを閉じるか、終了を待ってからもう一度お試しください。",
-      "updateNote": "更新の前に、ターミナルや他の Obsidian ウィンドウなど、Claude Code を使っている他のプログラムを閉じてください。"
-    },
     "refreshCommands": {
       "name": "コマンドを更新",
       "desc": "Claude Code に現在のコマンドとスキルの一覧を問い合わせます。通常 Grimoire は、CLI やその環境が変わるまで既存の一覧を再利用します。",

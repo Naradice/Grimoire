@@ -2,13 +2,11 @@ import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sd
 import { spawn } from 'child_process';
 
 import { cliPathRequiresNode, findNodeExecutable } from '../../../utils/env';
-import { assertClaudeCliNotUpdating, trackClaudeProcess } from './claudeProcessGate';
 
 export function createCustomSpawnFunction(
   enhancedPath: string
 ): (options: SpawnOptions) => SpawnedProcess {
   return (options: SpawnOptions): SpawnedProcess => {
-    assertClaudeCliNotUpdating();
     let { command } = options;
     let { args } = options;
     const { cwd, env, signal } = options;
@@ -37,7 +35,6 @@ export function createCustomSpawnFunction(
       stdio: ['pipe', 'pipe', shouldPipeStderr ? 'pipe' : 'ignore'],
       windowsHide: true,
     });
-    trackClaudeProcess(child);
 
     if (signal) {
       if (signal.aborted) {

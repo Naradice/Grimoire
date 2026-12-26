@@ -4,10 +4,6 @@ User-facing changes by release.
 
 ## 2.0.17 - Unreleased
 
-### Claude Code CLI version
-
-- Refreshing Claude models now shows the version of the Claude Code CLI that answered. When a newer one is published, an **Update CLI** button runs `claude update` and lists the models again. A CLI older than a new model cannot list it.
-
 ### Fixed
 
 - Grimoire Core uses much less processor time while agents are open: it read the whole process list once per agent about seven times a second, and now reads it once for all of them.
