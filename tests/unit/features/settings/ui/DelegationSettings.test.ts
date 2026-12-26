@@ -56,16 +56,27 @@ beforeEach(() => {
   asked.mockReset().mockResolvedValue(true);
 });
 
-test('keeps the whole section in one box, folded until asked for', () => {
+test('gives each external agent, and the form for another, a folded box of its own', async () => {
+  const agent = (name: string) => ({
+    name, agentId: `id-${name}`, roleId: 'r', cardUrl: `https://${name}.test`, endpointUrl: `https://${name}.test/a2a`,
+  });
   const container = createMockEl('div');
-  renderDelegationSettings(new App(), container as never, { threadsAllowed: () => true, allowThreads: jest.fn() });
+  renderDelegationSettings(new App(), container as never, {
+    threadsAllowed: () => true,
+    allowThreads: jest.fn(),
+    connectCore: async () => ({
+      getA2aSettings: async () => ({ enabled: true, shadow: false, allowFullAccess: false }),
+      setA2aSettings: jest.fn(),
+      getRemoteAgents: async () => [agent('one'), agent('two')],
+    }),
+  });
+  await flush();
 
-  expect(container.children).toHaveLength(1);
-  const [section] = container.children;
-  expect(section.tagName).toBe('DETAILS');
-  expect(section.hasClass('grimoire-delegation-section')).toBe(true);
-  expect(section.getAttribute('open')).toBeNull();
-  expect(section.children[0].tagName).toBe('SUMMARY');
+  const boxes = container.querySelectorAll('.grimoire-delegation-agent');
+  expect(boxes).toHaveLength(3);
+  expect(boxes.map((box: any) => box.children[0].textContent))
+    .toEqual(['a2a:one', 'a2a:two', 'Add agent']);
+  expect(boxes.map((box: any) => box.getAttribute('open'))).toEqual([null, null, null]);
 });
 
 test('offers no choice of mode in a vault without Core', async () => {

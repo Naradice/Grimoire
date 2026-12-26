@@ -724,9 +724,8 @@ button.grimoire-settings-action-btn {
   margin-bottom: var(--grimoire-space-4);
 }
 
-.grimoire-sp-advanced-summary.grimoire-delegation-summary {
-  font-size: var(--grimoire-text-l);
-  font-weight: var(--grimoire-weight-semibold);
+.grimoire-sp-advanced-summary.grimoire-delegation-agent-name {
+  font-weight: var(--grimoire-weight-medium);
   color: var(--grimoire-ink);
 }
 

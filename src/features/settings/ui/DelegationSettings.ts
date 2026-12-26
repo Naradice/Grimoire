@@ -26,13 +26,10 @@ export interface DelegationSettingsHost {
  * managed tasks' answer are Core's; the threads' answer is the plugin's.
  */
 export function renderDelegationSettings(app: App, container: HTMLElement, host: DelegationSettingsHost): void {
-  // Folded until asked for, in a box of its own. Only the body is redrawn, so it stays as left.
-  const section = container.createEl('details', { cls: 'grimoire-sp-advanced-section grimoire-delegation-section' });
-  section.createEl('summary', {
-    cls: 'grimoire-sp-advanced-summary grimoire-delegation-summary',
-    text: t('settings.delegation.heading'),
-  });
-  const body = section.createDiv();
+  new Setting(container).setName(t('settings.delegation.heading')).setHeading();
+  const body = container.createDiv();
+  // The boxes left open, so a redraw does not fold them.
+  const opened = new Set<string>();
   let core: CoreA2aSettings | null = null;
   let unavailable = false;
   // Null where Core has no external agents to show (an older Core).
@@ -55,13 +52,26 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
     show();
   };
 
+  /** One external agent's settings, or the form for another: a box of its own, folded until asked for. */
+  const box = (key: string, title: string): HTMLElement => {
+    const details = body.createEl('details', { cls: 'grimoire-sp-advanced-section grimoire-delegation-agent' });
+    details.createEl('summary', { cls: 'grimoire-sp-advanced-summary grimoire-delegation-agent-name', text: title });
+    if (opened.has(key)) details.setAttribute('open', '');
+    details.addEventListener('toggle', () => {
+      if (details.open) opened.add(key);
+      else opened.delete(key);
+    });
+    return details.createDiv();
+  };
+
   const showAgents = (known: readonly CoreRemoteAgent[]) => {
     new Setting(body)
       .setName(t('settings.delegation.external.heading'))
       .setDesc(t('settings.delegation.external.desc'));
     for (const agent of known) {
-      new Setting(body)
-        .setName(`a2a:${agent.name}`)
+      const rows = box(agent.agentId, `a2a:${agent.name}`);
+      new Setting(rows).setName(t('settings.delegation.external.url')).setDesc(agent.cardUrl);
+      new Setting(rows)
         .setDesc(agent.description ? `${agent.endpointUrl} — ${agent.description}` : agent.endpointUrl)
         .addButton(button => {
           button.setButtonText(t('settings.delegation.external.remove')).onClick(async () => {
@@ -77,8 +87,10 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
     let cardUrl = '';
     let secret = '';
     let header = '';
+    // The key no agent can have: ids are Core's.
+    const form = box('', t('settings.delegation.external.add'));
     const field = (label: string, placeholder: string, keep: (value: string) => void, desc?: string) => {
-      const row = new Setting(body).setName(label);
+      const row = new Setting(form).setName(label);
       if (desc) row.setDesc(desc);
       row.addText(text => text.setPlaceholder(placeholder).onChange(value => keep(value.trim())));
     };
@@ -87,7 +99,7 @@ export function renderDelegationSettings(app: App, container: HTMLElement, host:
     field(t('settings.delegation.external.secret'), 'file:C:\\secrets\\agent.token', value => { secret = value; },
       t('settings.delegation.external.secretDesc'));
     field(t('settings.delegation.external.header'), 'Authorization', value => { header = value; });
-    new Setting(body).addButton(button => {
+    new Setting(form).addButton(button => {
       button.setButtonText(t('settings.delegation.external.add')).onClick(async () => {
         if (!name || !cardUrl) return;
         if (!await confirm(app, t('settings.delegation.external.confirmAdd', { url: cardUrl }), t('settings.delegation.confirm'))) return;
