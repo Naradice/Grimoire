@@ -1200,6 +1200,16 @@
       "button": "Refresh",
       "done": "Model list refreshed: {count} models."
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}.",
+      "latest": "Claude Code CLI {version} (latest).",
+      "available": "Claude Code CLI {version}. Version {latest} is available.",
+      "update": "Update CLI",
+      "updating": "Updating Claude Code CLI…",
+      "updated": "Claude Code CLI updated to {version}.",
+      "unchanged": "Claude Code CLI did not move to a newer version. Run \"claude update\" in a terminal to see why.",
+      "failed": "Could not update Claude Code CLI. Run \"claude update\" in a terminal to see why."
+    },
     "refreshCommands": {
       "name": "Refresh commands",
       "desc": "Ask Claude Code for its current command and skill list. Grimoire otherwise reuses the list it already has until the CLI or its environment changes.",

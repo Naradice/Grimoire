@@ -1200,6 +1200,16 @@
       "button": "Actualizar",
       "done": "Lista de modelos actualizada: {count} modelos."
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}.",
+      "latest": "Claude Code CLI {version} (la más reciente).",
+      "available": "Claude Code CLI {version}. La versión {latest} está disponible.",
+      "update": "Actualizar CLI",
+      "updating": "Actualizando Claude Code CLI…",
+      "updated": "Claude Code CLI se actualizó a {version}.",
+      "unchanged": "Claude Code CLI no pasó a una versión más reciente. Ejecuta \"claude update\" en una terminal para ver el motivo.",
+      "failed": "No se pudo actualizar Claude Code CLI. Ejecuta \"claude update\" en una terminal para ver el motivo."
+    },
     "refreshCommands": {
       "name": "Actualizar comandos",
       "desc": "Pedir a Claude Code su lista actual de comandos y habilidades. De lo contrario, Grimoire reutiliza la lista que ya tiene hasta que cambien la CLI o su entorno.",

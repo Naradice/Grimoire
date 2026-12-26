@@ -124,6 +124,14 @@ jest.mock('@/providers/claude/app/ClaudeWorkspaceServices', () => ({
   })),
 }));
 
+const mockGetCliStatus = jest.fn().mockResolvedValue(null);
+const mockUpdateCli = jest.fn();
+
+jest.mock('@/providers/claude/cli/claudeCliUpdate', () => ({
+  getClaudeCliVersionStatus: (...args: unknown[]) => mockGetCliStatus(...args),
+  updateClaudeCli: (...args: unknown[]) => mockUpdateCli(...args),
+}));
+
 jest.mock('@/providers/claude/ui/AgentSettings', () => ({
   AgentSettings: jest.fn(),
 }));
@@ -182,6 +190,7 @@ interface MockDropdownComponent {
 interface MockButtonComponent {
   disabled: boolean;
   text: string;
+  buttonEl: { toggleClass: jest.Mock };
   onClickCallback: (() => Promise<void> | void) | null;
   setButtonText: jest.MockedFunction<(value: string) => MockButtonComponent>;
   setDisabled: jest.MockedFunction<(value: boolean) => MockButtonComponent>;
@@ -285,6 +294,7 @@ function createButtonComponent(): MockButtonComponent {
   const component = {} as MockButtonComponent;
   component.disabled = false;
   component.text = '';
+  component.buttonEl = { toggleClass: jest.fn() };
   component.onClickCallback = null;
   component.setButtonText = jest.fn((value: string) => {
     component.text = value;
@@ -576,6 +586,50 @@ describe('ClaudeSettingsTab', () => {
     expect(context.refreshModelSelectors).toHaveBeenCalledTimes(1);
     expect(Notice).toHaveBeenCalledWith('settings.refreshModels.done:{"count":2}');
     expect(button.setDisabled).toHaveBeenLastCalledWith(false);
+  });
+
+  it('offers a CLI update only when a newer version is published', async () => {
+    mockGetCliStatus.mockResolvedValueOnce({
+      installed: '2.1.353',
+      latest: '2.1.358',
+      updateAvailable: true,
+    });
+    claudeSettingsTabRenderer.render(createContainer(), createContext(createPlugin()));
+
+    const setting = findSetting('settings.refreshModels.name');
+    const [refresh, update] = setting.buttonComponents;
+    expect(update.buttonEl.toggleClass).toHaveBeenLastCalledWith('grimoire-hidden', true);
+    expect(mockGetCliStatus).not.toHaveBeenCalled();
+
+    await refresh.onClickCallback?.();
+
+    expect(update.buttonEl.toggleClass).toHaveBeenLastCalledWith('grimoire-hidden', false);
+    expect(setting.desc).toContain('settings.claudeCli.available:{"version":"2.1.353","latest":"2.1.358"}');
+    expect(mockUpdateCli).not.toHaveBeenCalled();
+  });
+
+  it('updates the CLI on request and lists the models again', async () => {
+    const { Notice } = await import('obsidian');
+    mockUpdateCli.mockResolvedValueOnce({ outcome: 'updated', version: '2.1.358' });
+    claudeSettingsTabRenderer.render(createContainer(), createContext(createPlugin()));
+
+    await findSetting('settings.refreshModels.name').buttonComponents[1].onClickCallback?.();
+
+    expect(Notice).toHaveBeenCalledWith('settings.claudeCli.updated:{"version":"2.1.358"}');
+    expect(mockRefreshModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not list the models again when the CLI did not move', async () => {
+    const { Notice } = await import('obsidian');
+    mockUpdateCli.mockResolvedValueOnce({ outcome: 'unchanged', version: '2.1.353' });
+    claudeSettingsTabRenderer.render(createContainer(), createContext(createPlugin()));
+
+    const update = findSetting('settings.refreshModels.name').buttonComponents[1];
+    await update.onClickCallback?.();
+
+    expect(Notice).toHaveBeenCalledWith('settings.claudeCli.unchanged');
+    expect(mockRefreshModels).not.toHaveBeenCalled();
+    expect(update.setDisabled).toHaveBeenLastCalledWith(false);
   });
 
   it('lets the user ask the SDK for its current command list', async () => {

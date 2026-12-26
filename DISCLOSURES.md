@@ -36,6 +36,7 @@ Network use can happen when the user enables or configures external tools:
 - User-configured MCP servers may contact remote services depending on the MCP server configuration.
 - User-approved shell commands or provider tools may access the network if the command or tool does so.
 - Installation and updates happen through Obsidian, BRAT, npm, or GitHub Releases, depending on the user's installation path.
+- Pressing **Refresh** for Claude models asks the public npm registry for the latest Claude Code version number. No account or vault data is sent. **Update CLI**, shown when a newer version exists, runs the installed CLI's own `claude update` command, which downloads and replaces the CLI. It never runs without that press.
 - Grimoire Core, when the user registers an external A2A agent, sends the text of tasks delegated to it, with the configured credential, to that agent's address.
 - Grimoire Core accepts requests from external A2A clients only when the user starts it with a listening address on this computer, publishes an agent and issues a client token. What the published agent reports and produces is returned to that client. See `docs/a2a/19-phase5-server.md`.
 

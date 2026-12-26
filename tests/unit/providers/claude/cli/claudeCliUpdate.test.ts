@@ -1,0 +1,103 @@
+import { execFile } from 'child_process';
+import { requestUrl } from 'obsidian';
+
+import {
+  getClaudeCliVersionStatus,
+  isNewerClaudeCliVersion,
+  updateClaudeCli,
+} from '@/providers/claude/cli/claudeCliUpdate';
+
+jest.mock('child_process', () => ({ execFile: jest.fn() }));
+jest.mock('obsidian', () => ({ requestUrl: jest.fn() }));
+
+const mockExecFile = execFile as unknown as jest.Mock;
+const mockRequestUrl = requestUrl as unknown as jest.Mock;
+
+type ExecCallback = (error: Error | null, stdout: string, stderr: string) => void;
+
+/** Answers `--version` from a queue and lets every other command succeed or fail. */
+function answerCli(versions: string[], updateError: Error | null = null): void {
+  mockExecFile.mockImplementation((_file: string, args: string[], _options: unknown, done: ExecCallback) => {
+    if (args[args.length - 1] === '--version') {
+      done(null, `${versions.shift() ?? ''} (Claude Code)\n`, '');
+    } else {
+      done(updateError, '', '');
+    }
+  });
+}
+
+function createPlugin(cliPath: string | null = '/bin/claude'): any {
+  return {
+    getResolvedProviderCliPath: () => cliPath,
+    getActiveEnvironmentVariables: () => '',
+  };
+}
+
+describe('claudeCliUpdate', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRequestUrl.mockResolvedValue({ status: 200, json: { version: '2.1.358' } });
+  });
+
+  it('compares versions by number, not by text', () => {
+    expect(isNewerClaudeCliVersion('2.1.100', '2.1.99')).toBe(true);
+    expect(isNewerClaudeCliVersion('2.2.0', '2.1.999')).toBe(true);
+    expect(isNewerClaudeCliVersion('2.1.353', '2.1.353')).toBe(false);
+    expect(isNewerClaudeCliVersion('2.1.352', '2.1.353')).toBe(false);
+  });
+
+  it('reports the installed version and the published one', async () => {
+    answerCli(['2.1.353']);
+
+    await expect(getClaudeCliVersionStatus(createPlugin())).resolves.toEqual({
+      installed: '2.1.353',
+      latest: '2.1.358',
+      updateAvailable: true,
+    });
+  });
+
+  it('keeps the installed version when the registry cannot be reached', async () => {
+    answerCli(['2.1.353']);
+    mockRequestUrl.mockRejectedValue(new Error('offline'));
+
+    await expect(getClaudeCliVersionStatus(createPlugin())).resolves.toEqual({
+      installed: '2.1.353',
+      latest: null,
+      updateAvailable: false,
+    });
+  });
+
+  it('reports nothing when there is no CLI', async () => {
+    await expect(getClaudeCliVersionStatus(createPlugin(null))).resolves.toBeNull();
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(mockRequestUrl).not.toHaveBeenCalled();
+  });
+
+  it('runs the CLI update command and reports the version it moved to', async () => {
+    answerCli(['2.1.353', '2.1.358']);
+
+    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+      outcome: 'updated',
+      version: '2.1.358',
+    });
+    expect(mockExecFile.mock.calls[1][1]).toEqual(['update']);
+  });
+
+  it('does not claim an update that left the version where it was', async () => {
+    answerCli(['2.1.353', '2.1.353']);
+
+    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+      outcome: 'unchanged',
+      version: '2.1.353',
+    });
+  });
+
+  it('reports a failing update command', async () => {
+    answerCli(['2.1.353', '2.1.353'], new Error('denied'));
+
+    await expect(updateClaudeCli(createPlugin())).resolves.toEqual({
+      outcome: 'failed',
+      version: '2.1.353',
+    });
+  });
+});
