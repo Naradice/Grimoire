@@ -56,6 +56,18 @@ beforeEach(() => {
   asked.mockReset().mockResolvedValue(true);
 });
 
+test('keeps the whole section in one box, folded until asked for', () => {
+  const container = createMockEl('div');
+  renderDelegationSettings(new App(), container as never, { threadsAllowed: () => true, allowThreads: jest.fn() });
+
+  expect(container.children).toHaveLength(1);
+  const [section] = container.children;
+  expect(section.tagName).toBe('DETAILS');
+  expect(section.hasClass('grimoire-delegation-section')).toBe(true);
+  expect(section.getAttribute('open')).toBeNull();
+  expect(section.children[0].tagName).toBe('SUMMARY');
+});
+
 test('offers no choice of mode in a vault without Core', async () => {
   const view = setup('none');
   await flush();

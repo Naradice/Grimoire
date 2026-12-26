@@ -724,6 +724,12 @@ button.grimoire-settings-action-btn {
   margin-bottom: var(--grimoire-space-4);
 }
 
+.grimoire-sp-advanced-summary.grimoire-delegation-summary {
+  font-size: var(--grimoire-text-l);
+  font-weight: var(--grimoire-weight-semibold);
+  color: var(--grimoire-ink);
+}
+
 .grimoire-sp-modal .modal-content {
   max-width: 600px;
   width: auto;

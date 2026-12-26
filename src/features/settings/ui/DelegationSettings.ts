@@ -26,8 +26,13 @@ export interface DelegationSettingsHost {
  * managed tasks' answer are Core's; the threads' answer is the plugin's.
  */
 export function renderDelegationSettings(app: App, container: HTMLElement, host: DelegationSettingsHost): void {
-  new Setting(container).setName(t('settings.delegation.heading')).setHeading();
-  const body = container.createDiv();
+  // Folded until asked for, in a box of its own. Only the body is redrawn, so it stays as left.
+  const section = container.createEl('details', { cls: 'grimoire-sp-advanced-section grimoire-delegation-section' });
+  section.createEl('summary', {
+    cls: 'grimoire-sp-advanced-summary grimoire-delegation-summary',
+    text: t('settings.delegation.heading'),
+  });
+  const body = section.createDiv();
   let core: CoreA2aSettings | null = null;
   let unavailable = false;
   // Null where Core has no external agents to show (an older Core).

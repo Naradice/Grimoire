@@ -764,6 +764,10 @@ constraint worked around. The gate refuses any `.setting-item` selector not scop
 
 ---
 
+**Delegation** (General, advanced) is one bordered `<details>` box, folded by default, whose summary
+is the section heading. Its rows are ordinary settings rows; only the box and the summary are ours.
+The Nordic drawing does not show this section.
+
 ### The Agents panel
 
 A fourth segment on the panel switch, offered only where the tab's provider keeps a record of the
