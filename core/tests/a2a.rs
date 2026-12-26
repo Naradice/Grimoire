@@ -2450,3 +2450,66 @@ fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
     let (_, second) = external(at, "POST", "helper/message:send", &token, Some(next));
     assert_eq!(second["task"]["contextId"], first["task"]["contextId"], "{second}");
 }
+
+/// The launcher keeps no error output, so where Core was slow has to be on disk.
+#[test]
+fn a_slow_request_is_recorded_beside_the_database() {
+    let fixture = Fixture::new("slow-log");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let log = fixture.db.with_file_name("slow.log");
+
+    let lock = Connection::open(&fixture.db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        lock.execute_batch("COMMIT").unwrap();
+    });
+    assert_eq!(turn(&core, &pm_thread, "u1", "private words", json!({})).0, 201);
+    release.join().unwrap();
+
+    wait_for("the line", || {
+        fs::read_to_string(&log).is_ok_and(|lines| lines.contains("request POST /threads/{id}/runs took"))
+    });
+    let lines = fs::read_to_string(&log).unwrap();
+    assert!(lines.contains("held the database for"), "{lines}");
+    assert!(!lines.contains(&pm_thread) && !lines.contains("private words") && !lines.contains(TOKEN), "{lines}");
+}
+
+/// A second request queues behind the one the database holds up, and its caller leaves.
+#[test]
+fn a_wait_for_the_database_and_a_caller_that_left_are_recorded() {
+    let fixture = Fixture::new("slow-left");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let log = fixture.db.with_file_name("slow.log");
+
+    let lock = Connection::open(&fixture.db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let send = |operation: &str| {
+        let body = json!({ "operationId": operation, "providerId": "acp-synthetic", "prompt": "hello", "permissionMode": "read_only" }).to_string();
+        let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+        write!(
+            stream,
+            "POST /threads/{pm_thread}/runs HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            core.address,
+            body.len()
+        )
+        .unwrap();
+        stream
+    };
+    let first = send("u1");
+    let second = send("u2");
+    // The time the lines are about.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(first);
+    drop(second);
+    lock.execute_batch("COMMIT").unwrap();
+
+    wait_for("the lines", || {
+        fs::read_to_string(&log).is_ok_and(|lines| lines.contains("(caller left)") && lines.contains("for the database"))
+    });
+}

@@ -455,7 +455,8 @@ impl Services {
 }
 
 impl Runs {
-    pub(crate) fn services_db(&self) -> MutexGuard<'_, rusqlite::Connection> {
+    #[track_caller]
+    pub(crate) fn services_db(&self) -> crate::slow::TimedGuard<'_, rusqlite::Connection> {
         self.connection.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 }

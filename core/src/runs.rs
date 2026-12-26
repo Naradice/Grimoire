@@ -2,12 +2,12 @@ use crate::agents;
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
 use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
 use crate::provider::ProviderRegistry;
+use crate::slow::TimedMutex;
 use crate::{delivery, inbox_tools, sessions, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 const THREAD_ID: &str = "synthetic-thread";
@@ -110,7 +110,7 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) struct Runs {
-    pub(crate) connection: Mutex<Connection>,
+    pub(crate) connection: TimedMutex<Connection>,
     retention: i64,
     committed: broadcast::Sender<DurableEvent>,
 }
@@ -181,7 +181,7 @@ impl Runs {
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: TimedMutex::new(connection),
             retention,
             committed: broadcast::channel(512).0,
         })

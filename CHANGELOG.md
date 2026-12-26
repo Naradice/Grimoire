@@ -6,6 +6,8 @@ User-facing changes by release.
 
 ### Fixed
 
+- Grimoire Core uses much less processor time while agents are open: it read the whole process list once per agent about seven times a second, and now reads it once for all of them.
+- Grimoire Core records where it was slow (long requests, long waits for its database, a stalled server) in `slow.log` beside its database. The lines hold no prompts, paths or tokens.
 - Embeds in chat messages are unloaded when the message is drawn again or taken off screen. Each redraw used to leave the earlier ones loaded.
 - With Grimoire Core managed tasks, a notice for a thread that is still in a turn (for example, a finished task's report to a parent that is still working) waits until the turn ends. It was given up after about a minute and a half, and the thread never heard of it.
 

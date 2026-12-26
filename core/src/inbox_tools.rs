@@ -472,7 +472,8 @@ pub(crate) const KEY_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const ITEM: &str = "SELECT id, server_id, request, state FROM grimoire_tool_items";
 
 impl Runs {
-    fn db(&self) -> MutexGuard<'_, rusqlite::Connection> {
+    #[track_caller]
+    fn db(&self) -> crate::slow::TimedGuard<'_, rusqlite::Connection> {
         self.connection.lock().unwrap()
     }
 
