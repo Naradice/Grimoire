@@ -967,7 +967,9 @@
           "failed": "Falhou",
           "canceled": "Cancelada",
           "rejected": "Rejeitada"
-        }
+        },
+        "now": "A tarefa agora ({state})",
+        "artifactsNow": "Artefatos atuais da tarefa"
       }
     }
   },

@@ -134,6 +134,9 @@ pub(crate) struct ExternalReport {
     asked: String,
     /// The result, or the question the agent waits on.
     said: String,
+    /// Which of the task's messages `said` is: a later read is the same answer only by this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
     /// Whether `said` is only the start of it.
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,6 +189,7 @@ pub(crate) fn external_reports(tx: &Transaction<'_>, request: &DispatchRequest) 
             asked,
             truncated: answer.chars().count() > RESULT_CHARS,
             said: clip(&answer, RESULT_CHARS),
+            message_id: task.status_message.as_ref().map(|message| message.message_id.clone()),
             failure,
             artifacts,
         });

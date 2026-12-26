@@ -967,7 +967,9 @@
           "failed": "失败",
           "canceled": "已取消",
           "rejected": "已拒绝"
-        }
+        },
+        "now": "任务当前内容（{state}）",
+        "artifactsNow": "任务当前的产出物"
       }
     }
   },

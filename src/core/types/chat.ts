@@ -89,6 +89,8 @@ export interface ExternalAgentReport {
   asked: string;
   /** The result, or the question the agent waits on: its start where `truncated`. */
   said: string;
+  /** Which of the task's messages `said` is: a later read is the same answer only by this. */
+  messageId?: string;
   truncated: boolean;
   failure?: string;
   artifacts: number;
@@ -105,7 +107,7 @@ export interface ExternalAgentTaskPart {
 
 /** A task as Core holds it, as far as a report reads it. */
 export interface ExternalAgentTask {
-  status?: { state?: string; message?: { parts?: ExternalAgentTaskPart[] } };
+  status?: { state?: string; message?: { messageId?: string; parts?: ExternalAgentTaskPart[] } };
   artifacts?: { artifactId: string; name?: string; parts: ExternalAgentTaskPart[] }[];
 }
 

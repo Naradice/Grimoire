@@ -669,3 +669,25 @@ pub(crate) fn shadow_report(runs: &Runs) -> rusqlite::Result<Value> {
         .collect();
     Ok(json!({ "compared": tasks.len(), "differing": differing, "tasks": tasks }))
 }
+
+#[cfg(test)]
+mod external_column_tests {
+    #[test]
+    fn a_database_made_before_reports_gets_the_column_and_keeps_its_runs() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE a2a_runs (run_id TEXT PRIMARY KEY NOT NULL, display TEXT NOT NULL, owns_completion INTEGER NOT NULL);
+             INSERT INTO a2a_runs VALUES ('old', 'words', 0);",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let tx = db.transaction().unwrap();
+            super::initialize(&tx).unwrap();
+            tx.commit().unwrap();
+        }
+        let kept: (String, Option<String>) = db
+            .query_row("SELECT display, external_json FROM a2a_runs WHERE run_id = 'old'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(kept, ("words".to_owned(), None));
+    }
+}

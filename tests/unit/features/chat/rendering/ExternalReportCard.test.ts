@@ -9,13 +9,14 @@ const report: ExternalAgentReport = {
   agent: 'reviewer',
   state: 'TASK_STATE_COMPLETED',
   asked: 'Review the plan',
+  messageId: 'm1',
   said: '![img](https://example.com/x.png) start',
   truncated: true,
   artifacts: 1,
 };
 
 const whole: ExternalAgentTask = {
-  status: { state: 'TASK_STATE_COMPLETED', message: { parts: [{ text: 'the whole answer' }] } },
+  status: { state: 'TASK_STATE_COMPLETED', message: { messageId: 'm1', parts: [{ text: 'the whole answer' }] } },
   artifacts: [{
     artifactId: 'report',
     name: 'report.md',
@@ -62,12 +63,38 @@ describe('external agent report card', () => {
   it('keeps a question card as it was once the task has moved on', async () => {
     const container = createMockEl();
     const question = { ...report, state: 'TASK_STATE_INPUT_REQUIRED', said: 'which colour' };
-    renderExternalReports(container, [question], 'given', jest.fn().mockResolvedValue(whole));
+    renderExternalReports(container, [{ ...question, messageId: 'asked' }], 'given', jest.fn().mockResolvedValue(whole));
 
     buttons(container)[0].click();
     await settle();
 
     expect(texts(container, 'grimoire-external-report-text')[0]).toBe('which colour');
+  });
+
+  it('does not take a later question in the same state for its own', async () => {
+    const container = createMockEl();
+    const first = { ...report, state: 'TASK_STATE_INPUT_REQUIRED', said: 'question A' };
+    const later: ExternalAgentTask = {
+      status: { state: 'TASK_STATE_INPUT_REQUIRED', message: { messageId: 'm2', parts: [{ text: 'question B' }] } },
+    };
+    renderExternalReports(container, [first], 'given', jest.fn().mockResolvedValue(later));
+
+    buttons(container)[0].click();
+    await settle();
+
+    expect(texts(container, 'grimoire-external-report-text')).toEqual(['question A', 'question B', 'given']);
+    expect(texts(container, 'grimoire-external-report-label').join(' ')).toContain('The task now');
+  });
+
+  it('keeps the snapshot where the report does not say which message it was', async () => {
+    const container = createMockEl();
+    const { messageId: _, ...unnamed } = report;
+    renderExternalReports(container, [unnamed], 'given', jest.fn().mockResolvedValue(whole));
+
+    buttons(container)[0].click();
+    await settle();
+
+    expect(texts(container, 'grimoire-external-report-text')[0]).toBe(report.said);
   });
 
   it('says so and can be asked again when Core cannot be read', async () => {

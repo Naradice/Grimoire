@@ -967,7 +967,9 @@
           "failed": "Failed",
           "canceled": "Canceled",
           "rejected": "Rejected"
-        }
+        },
+        "now": "The task now ({state})",
+        "artifactsNow": "Artifacts the task holds now"
       }
     }
   },

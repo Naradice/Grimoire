@@ -42,7 +42,8 @@ person is told that the end is not confirmed. A send already under way when the 
 
 **What a person sees.** The turn that wakes the requester is drawn as a card per external task, from a
 snapshot Core keeps with that run (`external` on the thread's background runs: the first 4,000
-characters of the answer). "Show all" reads the task from Core (`GET /a2a/tasks/{id}`). The card is
+characters of the answer). "Show all" reads the task from Core (`GET /a2a/tasks/{id}`). Only the message the snapshot was made from
+(`messageId`) completes the card; a later message, and the artifacts, are shown as the task's present. The card is
 never sent to a model. A wake that does not happen (a `manual` group) draws none.
 
 ## 3. Not done

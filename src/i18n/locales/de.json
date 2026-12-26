@@ -967,7 +967,9 @@
           "failed": "Fehlgeschlagen",
           "canceled": "Abgebrochen",
           "rejected": "Abgelehnt"
-        }
+        },
+        "now": "Die Aufgabe jetzt ({state})",
+        "artifactsNow": "Artefakte der Aufgabe jetzt"
       }
     }
   },

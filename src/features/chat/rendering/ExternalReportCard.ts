@@ -88,13 +88,10 @@ function renderCard(
         if (!task) throw new Error('unavailable');
         status.remove();
         more.remove();
-        // The task may have moved on since this wake: its later words are not this card's.
-        const latest = textOf(task.status?.message?.parts);
-        if (report.truncated && task.status?.state === report.state && latest) {
+        renderNow(rest, task, report, (latest) => {
           whole = latest;
           said.setText(latest);
-        }
-        renderArtifacts(rest, task);
+        });
       }).catch(() => {
         more.disabled = false;
         status.setText(t('chat.ui.externalReport.unavailable'));
@@ -109,6 +106,34 @@ function renderCard(
       copy.setText(t('chat.ui.externalReport.copied'));
     }).catch(() => undefined);
   });
+}
+
+/**
+ * What Core holds of the task now. Only the very message this card was made from completes its
+ * answer: a task asked again stands in the same state with another question. Anything else, and
+ * the artifacts, which carry no date of their own, are shown as the task's present.
+ */
+function renderNow(
+  container: HTMLElement,
+  task: ExternalAgentTask,
+  report: ExternalAgentReport,
+  complete: (latest: string) => void,
+): void {
+  const latest = textOf(task.status?.message?.parts);
+  const same = report.messageId !== undefined && task.status?.message?.messageId === report.messageId;
+  if (same) {
+    if (report.truncated && latest) complete(latest);
+  } else if (latest) {
+    const state = STATES[task.status?.state ?? ''];
+    container.createDiv({
+      cls: 'grimoire-external-report-label',
+      text: t('chat.ui.externalReport.now', { state: state ? t(state) : task.status?.state ?? '?' }),
+    });
+    container.createEl('pre', { cls: 'grimoire-external-report-text', text: latest });
+  }
+  if (!task.artifacts?.length) return;
+  container.createDiv({ cls: 'grimoire-external-report-label', text: t('chat.ui.externalReport.artifactsNow') });
+  renderArtifacts(container, task);
 }
 
 function renderArtifacts(container: HTMLElement, task: ExternalAgentTask): void {

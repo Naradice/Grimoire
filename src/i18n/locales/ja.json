@@ -967,7 +967,9 @@
           "failed": "失敗",
           "canceled": "取消",
           "rejected": "拒否"
-        }
+        },
+        "now": "現在のタスクの内容（{state}）",
+        "artifactsNow": "現在のタスクの成果物"
       }
     }
   },

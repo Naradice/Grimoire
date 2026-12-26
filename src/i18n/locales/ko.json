@@ -967,7 +967,9 @@
           "failed": "실패",
           "canceled": "취소됨",
           "rejected": "거부됨"
-        }
+        },
+        "now": "현재 작업 내용 ({state})",
+        "artifactsNow": "현재 작업의 산출물"
       }
     }
   },
