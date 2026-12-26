@@ -1210,7 +1210,8 @@
       "unchanged": "Claude Code CLI 未升级到新版本。请在终端运行 \"claude update\" 查看原因。",
       "failed": "无法更新 Claude Code CLI。请在终端运行 \"claude update\" 查看原因。",
       "changed": "Claude Code CLI 设置已更改。请再次点击刷新。",
-      "chatRunning": "聊天仍在回答中。请等它结束后再更新 CLI。"
+      "chatRunning": "Claude 仍在此窗口中运行。请关闭聊天标签页或等待其结束，然后重试。",
+      "updateNote": "更新前，请关闭其他使用 Claude Code 的程序，例如终端和其他 Obsidian 窗口。"
     },
     "refreshCommands": {
       "name": "刷新命令",

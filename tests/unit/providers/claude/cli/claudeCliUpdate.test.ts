@@ -7,6 +7,7 @@ import {
   isNewerClaudeCliVersion,
   updateClaudeCli,
 } from '@/providers/claude/cli/claudeCliUpdate';
+import { assertClaudeCliNotUpdating, trackClaudeProcess } from '@/providers/claude/runtime/claudeProcessGate';
 
 jest.mock('child_process', () => ({ execFile: jest.fn() }));
 jest.mock('obsidian', () => ({ requestUrl: jest.fn() }));
@@ -147,5 +148,44 @@ describe('claudeCliUpdate', () => {
 
     expect(isClaudeCliUpdating()).toBe(false);
     await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'updated' });
+  });
+
+  it('does not update while a launched process is alive', async () => {
+    let close = (): void => {};
+    trackClaudeProcess({ once: (_event, listener) => { close = listener; } });
+
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude')).resolves.toMatchObject({ outcome: 'running' });
+    expect(mockExecFile).not.toHaveBeenCalled();
+    close();
+  });
+
+  it('blocks launches from the moment it is admitted until it ends', async () => {
+    const pending: ExecCallback[] = [];
+    mockExecFile.mockImplementation((_file: string, _args: string[], _options: unknown, done: ExecCallback) => {
+      pending.push(done);
+    });
+    const answer = async (stdout: string): Promise<void> => {
+      pending.shift()?.(null, stdout, '');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    const update = updateClaudeCli(createPlugin(), '/bin/claude');
+    expect(() => assertClaudeCliNotUpdating()).toThrow();
+    await answer('2.1.353');
+    expect(() => assertClaudeCliNotUpdating()).toThrow();
+    await answer('');
+    await answer('2.1.358');
+
+    await expect(update).resolves.toMatchObject({ outcome: 'updated' });
+    expect(() => assertClaudeCliNotUpdating()).not.toThrow();
+  });
+
+  it('asks again just before replacing the CLI', async () => {
+    answerCli(['2.1.353']);
+
+    await expect(updateClaudeCli(createPlugin(), '/bin/claude', () => false))
+      .resolves.toMatchObject({ outcome: 'running' });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(isClaudeCliUpdating()).toBe(false);
   });
 });

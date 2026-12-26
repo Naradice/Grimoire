@@ -1210,7 +1210,8 @@
       "unchanged": "Claude Code CLI wurde nicht auf eine neuere Version gebracht. Führen Sie „claude update“ in einem Terminal aus, um den Grund zu sehen.",
       "failed": "Claude Code CLI konnte nicht aktualisiert werden. Führen Sie „claude update“ in einem Terminal aus, um den Grund zu sehen.",
       "changed": "Die Einstellung für Claude Code CLI wurde geändert. Aktualisieren Sie die Modellliste erneut.",
-      "chatRunning": "Ein Chat antwortet noch. Aktualisieren Sie die CLI, wenn er fertig ist."
+      "chatRunning": "Claude läuft in diesem Fenster noch. Schließen Sie die Chat-Tabs oder warten Sie, bis er fertig ist, und versuchen Sie es erneut.",
+      "updateNote": "Schließen Sie vor dem Aktualisieren andere Programme, die Claude Code verwenden, etwa Terminals und andere Obsidian-Fenster."
     },
     "refreshCommands": {
       "name": "Befehle aktualisieren",

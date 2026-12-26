@@ -411,6 +411,7 @@ function createPlugin(overrides: Record<string, unknown> = {}): any {
       })),
     })),
     getAllViews: jest.fn(() => []),
+    getResolvedProviderCliPath: jest.fn(() => '/bin/claude'),
     app: {
       vault: {
         adapter: {
@@ -592,6 +593,7 @@ describe('ClaudeSettingsTab', () => {
 
   it('offers a CLI update only when a newer version is published', async () => {
     mockGetCliStatus.mockResolvedValueOnce({
+      cliPath: '/bin/claude',
       installed: '2.1.353',
       latest: '2.1.358',
       updateAvailable: true,
@@ -627,6 +629,23 @@ describe('ClaudeSettingsTab', () => {
     return update;
   }
 
+  it('discards the status of a CLI chosen while the list was loading', async () => {
+    const plugin = createPlugin();
+    mockRefreshModels.mockImplementationOnce(async () => {
+      plugin.getResolvedProviderCliPath.mockReturnValue('/other/claude');
+      return 'refreshed';
+    });
+    mockGetCliStatus.mockResolvedValueOnce({ ...outdated, cliPath: '/other/claude' });
+    claudeSettingsTabRenderer.render(createContainer(), createContext(plugin));
+    const setting = findSetting('settings.refreshModels.name');
+    const [refresh, update] = setting.buttonComponents;
+
+    await refresh.onClickCallback?.();
+
+    expect(update.buttonEl.toggleClass).toHaveBeenLastCalledWith('grimoire-hidden', true);
+    expect(setting.desc).not.toContain('settings.claudeCli.available');
+  });
+
   it('does not update while a chat is answering', async () => {
     const { Notice } = await import('obsidian');
     const plugin = createPlugin();
@@ -645,7 +664,7 @@ describe('ClaudeSettingsTab', () => {
     mockUpdateCli.mockResolvedValueOnce({ outcome: 'updated', version: '2.1.358' });
     await refreshThenPressUpdate();
 
-    expect(mockUpdateCli).toHaveBeenCalledWith(expect.anything(), '/bin/claude');
+    expect(mockUpdateCli).toHaveBeenCalledWith(expect.anything(), '/bin/claude', expect.any(Function));
     expect(Notice).toHaveBeenCalledWith('settings.claudeCli.updated:{"version":"2.1.358"}');
     expect(mockRefreshModels).toHaveBeenCalledTimes(1);
   });

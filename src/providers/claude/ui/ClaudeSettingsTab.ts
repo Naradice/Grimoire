@@ -202,7 +202,8 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
         : status.latest === status.installed
           ? t('settings.claudeCli.latest', params)
           : t('settings.claudeCli.version', params);
-      refreshModelsSetting.setDesc(`${refreshModelsDesc} ${line}`);
+      const note = status.updateAvailable ? ` ${t('settings.claudeCli.updateNote')}` : '';
+      refreshModelsSetting.setDesc(`${refreshModelsDesc} ${line}${note}`);
     };
 
     const refreshModelList = async (): Promise<void> => {
@@ -245,8 +246,11 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
             }
             button.setDisabled(true);
             try {
+              const probedPath = context.plugin.getResolvedProviderCliPath?.('claude');
               await refreshModelList();
-              showCliStatus(await getClaudeCliVersionStatus(context.plugin));
+              const status = await getClaudeCliVersionStatus(context.plugin);
+              // A CLI chosen while the list was loading did not answer it.
+              showCliStatus(status?.cliPath === probedPath ? status : null);
             } finally {
               button.setDisabled(false);
             }
@@ -263,9 +267,9 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
             }
             // Replacing the program under an answering chat is not safe, and
             // stopping the chat is not this button's to decide.
-            const isAnswering = context.plugin.getAllViews().some(view =>
+            const isAnswering = (): boolean => context.plugin.getAllViews().some(view =>
               view.getTabManager()?.getAllTabs().some(tab => tab.state.isStreaming));
-            if (isAnswering) {
+            if (isAnswering()) {
               new Notice(t('settings.claudeCli.chatRunning'));
               return;
             }
@@ -273,14 +277,19 @@ export const claudeSettingsTabRenderer: ProviderSettingsTabRenderer = {
             button.setDisabled(true);
             try {
               new Notice(t('settings.claudeCli.updating'));
-              const result = await updateClaudeCli(context.plugin, shownCliStatus.cliPath);
+              const result = await updateClaudeCli(
+                context.plugin,
+                shownCliStatus.cliPath,
+                () => !isAnswering(),
+              );
               if (result.outcome === 'updated') {
                 new Notice(t('settings.claudeCli.updated', { version: result.version ?? '' }));
                 await refreshModelList();
               } else {
-                new Notice(t(result.outcome === 'busy'
-                  ? 'settings.claudeCli.updating'
-                  : `settings.claudeCli.${result.outcome}`));
+                const key = result.outcome === 'busy'
+                  ? 'updating'
+                  : result.outcome === 'running' ? 'chatRunning' : result.outcome;
+                new Notice(t(`settings.claudeCli.${key}`));
               }
               if (result.outcome !== 'busy') {
                 showCliStatus(await getClaudeCliVersionStatus(context.plugin));

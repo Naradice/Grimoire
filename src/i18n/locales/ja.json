@@ -1210,7 +1210,8 @@
       "unchanged": "Claude Code CLI は新しい版になりませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
       "failed": "Claude Code CLI を更新できませんでした。ターミナルで \"claude update\" を実行して理由を確認してください。",
       "changed": "Claude Code CLI の設定が変わりました。もう一度「更新」を押してください。",
-      "chatRunning": "チャットが回答中です。終わってから CLI を更新してください。"
+      "chatRunning": "このウィンドウで Claude がまだ動いています。チャットのタブを閉じるか、終了を待ってからもう一度お試しください。",
+      "updateNote": "更新の前に、ターミナルや他の Obsidian ウィンドウなど、Claude Code を使っている他のプログラムを閉じてください。"
     },
     "refreshCommands": {
       "name": "コマンドを更新",

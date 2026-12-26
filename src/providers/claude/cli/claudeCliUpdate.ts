@@ -8,6 +8,9 @@ import {
   getEnhancedPath,
   parseEnvironmentVariables,
 } from '../../../utils/env';
+import { beginClaudeCliUpdate, isClaudeCliUpdating } from '../runtime/claudeProcessGate';
+
+export { isClaudeCliUpdating };
 
 const LATEST_VERSION_URL = 'https://registry.npmjs.org/@anthropic-ai/claude-code/latest';
 const LOOKUP_TIMEOUT_MS = 10_000;
@@ -23,7 +26,7 @@ export interface ClaudeCliVersionStatus {
 }
 
 export interface ClaudeCliUpdateResult {
-  outcome: 'updated' | 'unchanged' | 'failed' | 'changed' | 'busy';
+  outcome: 'updated' | 'unchanged' | 'failed' | 'changed' | 'busy' | 'running';
   version: string | null;
 }
 
@@ -111,13 +114,6 @@ export async function getClaudeCliVersionStatus(
   };
 }
 
-// Module-wide: a re-rendered settings tab gets new buttons, not a new CLI.
-let updating = false;
-
-export function isClaudeCliUpdating(): boolean {
-  return updating;
-}
-
 /**
  * Runs the CLI's own updater, which knows how it was installed. It can succeed
  * without moving (a release channel, a package manager), so only a newer version
@@ -126,15 +122,19 @@ export function isClaudeCliUpdating(): boolean {
 export async function updateClaudeCli(
   plugin: GrimoirePlugin,
   expectedCliPath: string,
+  /** Asked again just before the CLI is replaced, after the awaits above it. */
+  canStart: () => boolean = () => true,
 ): Promise<ClaudeCliUpdateResult> {
-  if (updating) return { outcome: 'busy', version: null };
+  if (isClaudeCliUpdating()) return { outcome: 'busy', version: null };
 
   const target = resolveTarget(plugin);
   if (target?.cliPath !== expectedCliPath) return { outcome: 'changed', version: null };
 
-  updating = true;
+  const release = beginClaudeCliUpdate();
+  if (!release) return { outcome: 'running', version: null };
   try {
     const before = await readInstalledVersion(target);
+    if (!canStart()) return { outcome: 'running', version: before };
     const output = await runCli(target, ['update'], UPDATE_TIMEOUT_MS);
     const version = await readInstalledVersion(target);
 
@@ -144,6 +144,6 @@ export async function updateClaudeCli(
     const failed = output === null || !before || !version;
     return { outcome: failed ? 'failed' : 'unchanged', version };
   } finally {
-    updating = false;
+    release();
   }
 }
