@@ -427,6 +427,7 @@ class CoreRun implements ExecutionRun {
     }
     try {
       const { runId, ended } = await client.withdrawRun(threadId, operationId, this.cancelCode === 'user');
+      if (this.leftBehind()) return;
       if (runId && ended) {
         // It was over before the stop: what it came to is shown, as after any late stop.
         this.cancelRequested = false;
@@ -435,6 +436,7 @@ class CoreRun implements ExecutionRun {
       }
       this.finish('cancelled', 'cancellation-confirmed', runId === null);
     } catch {
+      if (this.leftBehind()) return;
       this.emit({ kind: 'provider-content', payload: { type: 'start-unanswered' } });
       this.finish('indeterminate', 'cancellation-unknown');
     }

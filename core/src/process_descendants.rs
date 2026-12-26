@@ -59,7 +59,7 @@ fn times(handle: &OwnedHandle) -> Option<(u64, u64)> {
 }
 
 /// `(process id, parent process id)` of every process on the machine.
-fn snapshot() -> Vec<(u32, u32)> {
+pub(crate) fn snapshot() -> Vec<(u32, u32)> {
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Vec::new();
@@ -85,6 +85,13 @@ pub(crate) struct Descendants {
 impl Descendants {
     /// Records the job's current members and everything they have started.
     pub(crate) fn sample(&mut self, members: &[u32]) {
+        let finished = self.note(members);
+        self.follow(&snapshot(), finished);
+    }
+
+    /// Records the members and names what has exited. The snapshot given to `follow` is
+    /// taken after this, so it holds every child of those.
+    pub(crate) fn note(&mut self, members: &[u32]) -> Vec<u32> {
         for &pid in members {
             if !self.followed.contains_key(&pid)
                 && let Some(process) = Followed::open(pid)
@@ -92,17 +99,18 @@ impl Descendants {
                 self.followed.insert(pid, process);
             }
         }
-        // Noted before the snapshot: the children of these are all in it.
-        let finished: Vec<u32> = self
-            .followed
+        self.followed
             .iter()
             .filter(|(_, process)| process.exited())
             .map(|(&pid, _)| pid)
-            .collect();
-        let processes = snapshot();
+            .collect()
+    }
+
+    /// Adds what the followed processes started, then forgets the finished ones.
+    pub(crate) fn follow(&mut self, processes: &[(u32, u32)], finished: Vec<u32>) {
         loop {
             let mut grew = false;
-            for &(pid, parent) in &processes {
+            for &(pid, parent) in processes {
                 if self.followed.contains_key(&pid) || !self.followed.contains_key(&parent) {
                     continue;
                 }

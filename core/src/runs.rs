@@ -2,12 +2,12 @@ use crate::agents;
 use crate::events::{self, CatchUp, DurableEvent, EventWindow, ResyncRequired};
 use crate::profiles::{self, ResolveRunInput, ResolvedExecution};
 use crate::provider::ProviderRegistry;
+use crate::slow::TimedMutex;
 use crate::{delivery, inbox_tools, sessions, workflow};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 const THREAD_ID: &str = "synthetic-thread";
@@ -110,7 +110,7 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) struct Runs {
-    pub(crate) connection: Mutex<Connection>,
+    pub(crate) connection: TimedMutex<Connection>,
     retention: i64,
     committed: broadcast::Sender<DurableEvent>,
 }
@@ -181,7 +181,7 @@ impl Runs {
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {
-            connection: Mutex::new(connection),
+            connection: TimedMutex::new(connection),
             retention,
             committed: broadcast::channel(512).0,
         })
@@ -1142,22 +1142,43 @@ impl Runs {
             return Err(workflow::Error::Conflict);
         }
 
-        transaction.execute(
-            "UPDATE runs SET status = 'cancelled' WHERE id = ?1",
-            [run_id],
-        )?;
-        agents::release_session_lease_tx(&transaction, run_id)?;
-        workflow::close_run_questions(&transaction, run_id)?;
+        let event = mark_run_cancelled(&transaction, run_id, &state.run.thread_id)?;
         state.status = "cancelled".to_owned();
-        let event = events::append(
-            &transaction,
-            "run_status_changed",
-            &state.run.thread_id,
-            run_id,
-            json!({ "status": "cancelled" }),
-        )?;
         self.commit_with_event(transaction, event)?;
         Ok(state)
+    }
+
+    /// Cancels a run that is not over, together with what `also` changes; `false` where it
+    /// was over, and then nothing changes. A failure of `also` undoes its own changes only.
+    pub(crate) fn cancel_live_run<E: std::fmt::Debug>(
+        &self,
+        run_id: &str,
+        also: impl FnOnce(&Transaction<'_>) -> Result<Vec<DurableEvent>, E>,
+    ) -> workflow::Result<bool> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (thread_id, status): (String, String) = transaction
+            .query_row("SELECT thread_id, status FROM runs WHERE id = ?1", [run_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .ok_or(workflow::Error::NotFound)?;
+        if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
+            return Ok(false);
+        }
+        transaction.execute_batch("SAVEPOINT also")?;
+        let mut events = match also(&transaction) {
+            Ok(events) => events,
+            Err(error) => {
+                eprintln!("Could not cancel what a stopped run was doing: {error:?}");
+                transaction.execute_batch("ROLLBACK TO also")?;
+                Vec::new()
+            }
+        };
+        transaction.execute_batch("RELEASE also")?;
+        events.push(mark_run_cancelled(&transaction, run_id, &thread_id)?);
+        self.commit_with_events(transaction, events)?;
+        Ok(true)
     }
 
     /// Reconciles Provider Runs (`provider_id IS NOT NULL`) left in `queued` or `running`
@@ -1233,6 +1254,23 @@ pub(crate) fn read_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunSta
         },
         status: row.get(2)?,
     })
+}
+
+fn mark_run_cancelled(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    thread_id: &str,
+) -> workflow::Result<DurableEvent> {
+    transaction.execute("UPDATE runs SET status = 'cancelled' WHERE id = ?1", [run_id])?;
+    agents::release_session_lease_tx(transaction, run_id)?;
+    workflow::close_run_questions(transaction, run_id)?;
+    Ok(events::append(
+        transaction,
+        "run_status_changed",
+        thread_id,
+        run_id,
+        json!({ "status": "cancelled" }),
+    )?)
 }
 
 fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {

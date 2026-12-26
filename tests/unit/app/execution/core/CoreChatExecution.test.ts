@@ -1039,6 +1039,39 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   }, 15_000);
 
+  it('neither follows nor records an ended run when the plugin unloads while it is withdrawn', async () => {
+    const core = fakeCore();
+    let unloading = false;
+    let stop = () => {};
+    core.client.startRun = async () => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      stop();
+      throw new Error('The operation timed out.');
+    };
+    const withdrawRun = jest.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      unloading = true;
+      return { runId: 'core-run-1', ended: true };
+    });
+    core.client.withdrawRun = withdrawRun;
+    const getRun = jest.fn(core.client.getRun);
+    core.client.getRun = getRun;
+    const saveLocalStorage = jest.fn();
+    const { host, runtime } = await createRuntime(core.client, 'normal', {
+      app: { loadLocalStorage: () => null, saveLocalStorage },
+      isUnloadingPlugin: () => unloading,
+    });
+    stop = () => runtime.cancel();
+
+    void collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+    await until(() => withdrawRun.mock.calls.length > 0);
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    expect(getRun).not.toHaveBeenCalled();
+    expect(saveLocalStorage).not.toHaveBeenCalled();
+    await host.dispose();
+  }, 15_000);
+
   it('says why when running tasks keep a turn from being sent', async () => {
     const core = fakeCore();
     core.client.startRun = async () => {

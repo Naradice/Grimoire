@@ -238,7 +238,7 @@ impl Drop for ProcessRegistry {
 #[cfg(windows)]
 mod platform {
     use super::{SYNTHETIC_WORKER_ARG, TERMINATE_TIMEOUT, is_core_env_key};
-    use crate::process_descendants::Descendants;
+    use crate::process_descendants::{self, Descendants};
     use std::env;
     use std::ffi::OsStr;
     use std::fs::File;
@@ -250,7 +250,7 @@ mod platform {
     use std::path::Path;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Once, Weak};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, FILETIME, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
@@ -509,6 +509,54 @@ mod platform {
         }
     }
 
+    /// The processes the one sampling thread follows.
+    static WATCHED: Mutex<Vec<Weak<Watch>>> = Mutex::new(Vec::new());
+
+    /// Has `watch` sampled for as long as its control keeps it.
+    fn follow_in_background(watch: &Arc<Watch>) {
+        static SAMPLER: Once = Once::new();
+        watched().push(Arc::downgrade(watch));
+        SAMPLER.call_once(|| {
+            std::thread::spawn(|| {
+                loop {
+                    let live: Vec<Arc<Watch>> = {
+                        let mut all = watched();
+                        all.retain(|watch| watch.strong_count() > 0);
+                        all.iter().filter_map(Weak::upgrade).collect()
+                    };
+                    sample_together(&live, process_descendants::snapshot);
+                    drop(live);
+                    std::thread::sleep(Watch::INTERVAL);
+                }
+            });
+        });
+    }
+
+    fn watched() -> std::sync::MutexGuard<'static, Vec<Weak<Watch>>> {
+        WATCHED.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Samples every watch against one list of the machine's processes. Taking that list is
+    /// the costly part (tens of milliseconds with several hundred processes), so its cost
+    /// must not grow with the number of runs and sessions.
+    fn sample_together(watches: &[Arc<Watch>], snapshot: impl FnOnce() -> Vec<(u32, u32)>) {
+        if watches.is_empty() {
+            return;
+        }
+        let noted: Vec<_> = watches
+            .iter()
+            .map(|watch| {
+                let mut descendants = watch.descendants();
+                let finished = descendants.note(&watch.job.process_ids());
+                (descendants, finished)
+            })
+            .collect();
+        let processes = snapshot();
+        for (mut descendants, finished) in noted {
+            descendants.follow(&processes, finished);
+        }
+    }
+
     pub(crate) struct OwnedProcessControl {
         child_pid: u32,
         watch: Arc<Watch>,
@@ -684,14 +732,7 @@ mod platform {
             return Err(err);
         }
         // Ends with the control: it holds the only lasting reference.
-        let watched = Arc::downgrade(&watch);
-        std::thread::spawn(move || {
-            while let Some(watch) = watched.upgrade() {
-                watch.sample();
-                drop(watch);
-                std::thread::sleep(Watch::INTERVAL);
-            }
-        });
+        follow_in_background(&watch);
 
         let stdin = unsafe { File::from_raw_handle(stdin_write.into_raw().cast()) };
         let stdout = unsafe { File::from_raw_handle(stdout_read.into_raw().cast()) };
@@ -812,6 +853,25 @@ mod platform {
             on_exit(code);
         });
         Ok(ServiceProcess { pid, created })
+    }
+
+    #[cfg(test)]
+    mod sampling_tests {
+        use super::*;
+
+        #[test]
+        fn one_pass_takes_one_process_list_however_many_runs_it_follows() {
+            let watches: Vec<Arc<Watch>> = (0..3)
+                .map(|_| Arc::new(Watch { job: OwnedJob::new().unwrap(), descendants: Mutex::default() }))
+                .collect();
+            let mut taken = 0;
+            sample_together(&watches, || {
+                taken += 1;
+                process_descendants::snapshot()
+            });
+            assert_eq!(taken, 1);
+            sample_together(&[], || unreachable!("nothing to follow"));
+        }
     }
 
     /// When the process with this id was started, which with the id names it.
