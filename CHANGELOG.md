@@ -6,6 +6,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- With Grimoire Core, a turn Core was slow to accept is no longer lost. The plugin gave up after ten seconds and Core left the run waiting to start, which held every later turn of that conversation. Core now starts the run even when the caller has gone, and the plugin waits longer, asks again, and says so when the turn may or may not have started.
 - Embeds in chat messages are unloaded when the message is drawn again or taken off screen. Each redraw used to leave the earlier ones loaded.
 - With Grimoire Core managed tasks, a notice for a thread that is still in a turn (for example, a finished task's report to a parent that is still working) waits until the turn ends. It was given up after about a minute and a half, and the thread never heard of it.
 

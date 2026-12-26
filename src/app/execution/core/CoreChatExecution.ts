@@ -201,6 +201,8 @@ export class CoreChatExecution {
   private readonly turns = new Map<string, PendingTurn>();
   private readonly backend: CoreExecutionBackend;
   private refusal: string | undefined;
+  /** Whether the last start got no answer from Core, so its run may exist. */
+  private startUnanswered = false;
   /** What Core said about each thread's failed run, until the chat shows it. */
   private readonly runFailures = new Map<string, string>();
   /** Why the last turn's project folder could not be used, in words for the person. */
@@ -214,6 +216,7 @@ export class CoreChatExecution {
       coreProviderId: CORE_PROVIDER_IDS[options.providerId],
       client: () => this.client(),
       refused: code => { this.refusal = code; },
+      unanswered: () => { this.startUnanswered = true; },
       failed: (threadId, message) => { this.runFailures.set(threadId, message); },
       detaching: () => options.plugin.isUnloadingPlugin?.() === true,
       ledger: {
@@ -846,6 +849,11 @@ export class CoreChatExecution {
           const refusal = this.projectRefusal;
           this.projectRefusal = undefined;
           return refusal;
+        }
+        if (reason === 'spawn-failed' && this.startUnanswered) {
+          this.startUnanswered = false;
+          return 'Grimoire Core did not answer in time, so this turn may or may not have started. '
+            + 'Check Open Core workspace before sending it again, and that the Core launcher is running.';
         }
         if (reason === 'pre-dispatch-rejected' && this.refusal === 'session_settings_changed') {
           this.refusal = undefined;

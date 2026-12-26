@@ -2450,3 +2450,33 @@ fn two_clients_may_use_one_context_name_without_learning_of_each_other() {
     let (_, second) = external(at, "POST", "helper/message:send", &token, Some(next));
     assert_eq!(second["task"]["contextId"], first["task"]["contextId"], "{second}");
 }
+
+/// The plugin gives up on a slow answer and closes the connection. The run Core then records
+/// has to start all the same: left `queued`, it keeps every later turn off the thread.
+#[test]
+fn a_turn_whose_caller_hung_up_is_still_run() {
+    let fixture = Fixture::new("hang-up");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+
+    // Another writer holds the database, so the request is still in progress when the caller leaves.
+    let lock = Connection::open(&fixture.db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let body = json!({ "operationId": "u1", "providerId": "acp-synthetic", "prompt": "hello", "permissionMode": "read_only" }).to_string();
+    let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+    write!(
+        stream,
+        "POST /threads/{pm_thread}/runs HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        core.address,
+        body.len()
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(stream);
+    std::thread::sleep(Duration::from_millis(500));
+    lock.execute_batch("COMMIT").unwrap();
+
+    wait_for("the turn to finish", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+}

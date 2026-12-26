@@ -85,6 +85,8 @@ export interface CoreExecutionBackendOptions {
   readonly pollMs?: number;
   /** Told why Core refused to start a run. */
   refused?(code: string | undefined): void;
+  /** Told that Core never answered the start, so the run may or may not exist. */
+  unanswered?(): void;
   /** Told what Core recorded about a run that failed, before its terminal. */
   failed?(threadId: string, message: string): void;
 }
@@ -95,6 +97,8 @@ export interface CoreInteraction {
 
 /** How long to wait before asking again while Core answers a background task. */
 const BUSY_RETRY_MS = 1000;
+/** How often a start that got no answer is asked again. */
+const UNANSWERED_START_RETRIES = 2;
 
 /** One Core thread per conversation, so Core's history reads as the chat does. */
 export function coreThreadId(owner: { readonly kind: string; readonly ownerId: string }): string {
@@ -355,13 +359,24 @@ class CoreRun implements ExecutionRun {
       if (turn.replayPrompt && input.resumeSessionId) {
         this.replay = { input, prompt: turn.replayPrompt };
       }
+      let unanswered = 0;
       for (;;) {
         try {
           coreRunId = (await client.startRun(threadId, input)).run.id;
           break;
         } catch (error) {
+          if (!(error instanceof CoreHttpError)) {
+            // Core may have recorded the run before the answer was lost. The same operation id
+            // returns that run instead of starting a second one.
+            if (++unanswered > UNANSWERED_START_RETRIES) {
+              this.options.unanswered?.();
+              throw error;
+            }
+            await this.options.delay(BUSY_RETRY_MS);
+            continue;
+          }
           // Turns are taken one at a time: a background answer finishes first.
-          if (!(error instanceof CoreHttpError && error.code === 'session_busy')) throw error;
+          if (error.code !== 'session_busy') throw error;
           await this.options.delay(BUSY_RETRY_MS);
           if (this.cancelRequested || this.finished) {
             this.finish('cancelled', 'cancellation-confirmed', true);

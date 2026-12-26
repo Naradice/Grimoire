@@ -162,7 +162,20 @@ async fn create_thread(
 /// Why `start_run` creates no run on a thread held to a work place.
 const IN_A_PLACE: &str = "thread_in_a_place";
 
+/// Starts a turn in a task of its own. A caller that gives up closes its connection, which drops
+/// the request; the run it already recorded still has to be launched, or it stays `queued` and
+/// keeps every later turn off the thread.
 async fn start_run(
+    state: State<Arc<AppState>>,
+    thread_id: Path<String>,
+    input: Result<Json<StartRunRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ThreadRun>), Response> {
+    tokio::spawn(admit_and_launch(state, thread_id, input))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+}
+
+async fn admit_and_launch(
     State(state): State<Arc<AppState>>,
     Path(thread_id): Path<String>,
     input: Result<Json<StartRunRequest>, JsonRejection>,

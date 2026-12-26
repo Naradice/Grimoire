@@ -822,6 +822,43 @@ describe('following what Grimoire Core does between turns', () => {
     await host.dispose();
   }, 15_000);
 
+  it('asks again with the same operation when Core does not answer the start', async () => {
+    const core = fakeCore();
+    const startRun = core.client.startRun;
+    const operations: string[] = [];
+    core.client.startRun = async (...args) => {
+      operations.push(args[1].operationId);
+      if (operations.length === 1) throw new Error('Core HTTP POST failed: The operation timed out.');
+      return startRun(...args);
+    };
+    const { host, runtime } = await createRuntime(core.client);
+    runtime.installInteractions({ approval: async () => ({ type: 'select-option', value: 'allow' }) });
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'decision:allow' }));
+    expect(operations).toHaveLength(2);
+    expect(operations[1]).toBe(operations[0]);
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
+  it('says the turn may have started when Core never answers the start', async () => {
+    const core = fakeCore();
+    const startRun = jest.fn(async () => { throw new Error('The operation timed out.'); });
+    core.client.startRun = startRun;
+    const { host, runtime } = await createRuntime(core.client);
+
+    const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+    expect(startRun).toHaveBeenCalledTimes(3);
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: 'error', content: expect.stringContaining('may or may not have started'),
+    }));
+    await runtime.cleanup();
+    await host.dispose();
+  }, 15_000);
+
   it('says why when running tasks keep a turn from being sent', async () => {
     const core = fakeCore();
     core.client.startRun = async () => {
