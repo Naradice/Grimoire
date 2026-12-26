@@ -1200,6 +1200,19 @@
       "button": "Обновить",
       "done": "Список моделей обновлён: моделей — {count}."
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}.",
+      "latest": "Claude Code CLI {version} (последняя).",
+      "available": "Claude Code CLI {version}. Доступна версия {latest}.",
+      "update": "Обновить CLI",
+      "updating": "Claude Code CLI обновляется…",
+      "updated": "Claude Code CLI обновлён до {version}.",
+      "unchanged": "Claude Code CLI не перешёл на более новую версию. Выполните «claude update» в терминале, чтобы узнать причину.",
+      "failed": "Не удалось обновить Claude Code CLI. Выполните «claude update» в терминале, чтобы узнать причину.",
+      "changed": "Настройка Claude Code CLI изменилась. Обновите список моделей ещё раз.",
+      "chatRunning": "Claude всё ещё работает в этом окне. Закройте вкладки чатов или дождитесь завершения и повторите попытку.",
+      "updateNote": "Перед обновлением закройте другие программы, использующие Claude Code, например терминалы и другие окна Obsidian."
+    },
     "refreshCommands": {
       "name": "Обновить команды",
       "desc": "Запросить у Claude Code текущий список команд и навыков. Иначе Grimoire использует уже полученный список, пока не изменится CLI или его окружение.",

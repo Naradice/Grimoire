@@ -1200,6 +1200,19 @@
       "button": "Actualiser",
       "done": "Liste des modèles actualisée : {count} modèles."
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}.",
+      "latest": "Claude Code CLI {version} (dernière version).",
+      "available": "Claude Code CLI {version}. La version {latest} est disponible.",
+      "update": "Mettre à jour la CLI",
+      "updating": "Mise à jour de Claude Code CLI…",
+      "updated": "Claude Code CLI a été mise à jour vers {version}.",
+      "unchanged": "Claude Code CLI n’est pas passée à une version plus récente. Exécutez « claude update » dans un terminal pour en connaître la raison.",
+      "failed": "Impossible de mettre à jour Claude Code CLI. Exécutez « claude update » dans un terminal pour en connaître la raison.",
+      "changed": "Le réglage de Claude Code CLI a changé. Actualisez de nouveau la liste des modèles.",
+      "chatRunning": "Claude est encore en cours d’exécution dans cette fenêtre. Fermez ses onglets de conversation ou attendez qu’il ait terminé, puis réessayez.",
+      "updateNote": "Avant la mise à jour, fermez les autres programmes qui utilisent Claude Code, comme les terminaux et les autres fenêtres Obsidian."
+    },
     "refreshCommands": {
       "name": "Actualiser les commandes",
       "desc": "Demander à Claude Code sa liste actuelle de commandes et de compétences. Sinon, Grimoire réutilise la liste dont il dispose jusqu'à ce que la CLI ou son environnement change.",

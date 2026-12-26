@@ -1200,6 +1200,19 @@
       "button": "刷新",
       "done": "模型列表已刷新：共 {count} 个模型。"
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}。",
+      "latest": "Claude Code CLI {version}（最新）。",
+      "available": "Claude Code CLI {version}。可更新到 {latest}。",
+      "update": "更新 CLI",
+      "updating": "正在更新 Claude Code CLI…",
+      "updated": "Claude Code CLI 已更新到 {version}。",
+      "unchanged": "Claude Code CLI 未升级到新版本。请在终端运行 \"claude update\" 查看原因。",
+      "failed": "无法更新 Claude Code CLI。请在终端运行 \"claude update\" 查看原因。",
+      "changed": "Claude Code CLI 设置已更改。请再次点击刷新。",
+      "chatRunning": "Claude 仍在此窗口中运行。请关闭聊天标签页或等待其结束，然后重试。",
+      "updateNote": "更新前，请关闭其他使用 Claude Code 的程序，例如终端和其他 Obsidian 窗口。"
+    },
     "refreshCommands": {
       "name": "刷新命令",
       "desc": "向 Claude Code 请求当前的命令和技能列表。否则 Grimoire 会一直复用已有列表，直到 CLI 或其环境发生变化。",

@@ -1200,6 +1200,19 @@
       "button": "重新整理",
       "done": "模型清單已重新整理：共 {count} 個模型。"
     },
+    "claudeCli": {
+      "version": "Claude Code CLI {version}。",
+      "latest": "Claude Code CLI {version}（最新）。",
+      "available": "Claude Code CLI {version}。可更新至 {latest}。",
+      "update": "更新 CLI",
+      "updating": "正在更新 Claude Code CLI…",
+      "updated": "Claude Code CLI 已更新至 {version}。",
+      "unchanged": "Claude Code CLI 未升級到新版本。請在終端機執行 \"claude update\" 查看原因。",
+      "failed": "無法更新 Claude Code CLI。請在終端機執行 \"claude update\" 查看原因。",
+      "changed": "Claude Code CLI 設定已變更。請再次按下重新整理。",
+      "chatRunning": "Claude 仍在此視窗中執行。請關閉聊天分頁或等待其結束，然後再試一次。",
+      "updateNote": "更新前，請關閉其他使用 Claude Code 的程式，例如終端機和其他 Obsidian 視窗。"
+    },
     "refreshCommands": {
       "name": "重新整理命令",
       "desc": "向 Claude Code 要求目前的命令與技能清單。否則 Grimoire 會沿用既有清單，直到 CLI 或其環境變更為止。",
