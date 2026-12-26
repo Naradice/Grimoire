@@ -2476,3 +2476,40 @@ fn a_slow_request_is_recorded_beside_the_database() {
     assert!(lines.contains("held the database for"), "{lines}");
     assert!(!lines.contains(&pm_thread) && !lines.contains("private words") && !lines.contains(TOKEN), "{lines}");
 }
+
+/// A second request queues behind the one the database holds up, and its caller leaves.
+#[test]
+fn a_wait_for_the_database_and_a_caller_that_left_are_recorded() {
+    let fixture = Fixture::new("slow-left");
+    let core = fixture.start();
+    world(&core);
+    let pm_thread = thread(&core, "pm-a");
+    let log = fixture.db.with_file_name("slow.log");
+
+    let lock = Connection::open(&fixture.db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let send = |operation: &str| {
+        let body = json!({ "operationId": operation, "providerId": "acp-synthetic", "prompt": "hello", "permissionMode": "read_only" }).to_string();
+        let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+        write!(
+            stream,
+            "POST /threads/{pm_thread}/runs HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            core.address,
+            body.len()
+        )
+        .unwrap();
+        stream
+    };
+    let first = send("u1");
+    let second = send("u2");
+    // The time the lines are about.
+    std::thread::sleep(Duration::from_millis(2500));
+    drop(first);
+    drop(second);
+    lock.execute_batch("COMMIT").unwrap();
+
+    wait_for("the lines", || {
+        fs::read_to_string(&log).is_ok_and(|lines| lines.contains("(caller left)") && lines.contains("for the database"))
+    });
+}
