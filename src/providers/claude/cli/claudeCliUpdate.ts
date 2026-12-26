@@ -8,7 +8,7 @@ import {
   getEnhancedPath,
   parseEnvironmentVariables,
 } from '../../../utils/env';
-import { beginClaudeCliUpdate, isClaudeCliUpdating } from '../runtime/claudeProcessGate';
+import { beginClaudeCliUpdate, holdClaudeCli, isClaudeCliUpdating } from '../runtime/claudeProcessGate';
 
 export { isClaudeCliUpdating };
 
@@ -102,7 +102,11 @@ export async function getClaudeCliVersionStatus(
 ): Promise<ClaudeCliVersionStatus | null> {
   const target = resolveTarget(plugin);
   if (!target) return null;
-  const installed = await readInstalledVersion(target);
+  // Runs the CLI, so it counts like any other launch. The update's own version
+  // reads run under its exclusive hold instead.
+  const release = holdClaudeCli();
+  if (!release) return null;
+  const installed = await readInstalledVersion(target).finally(release);
   if (!installed) return null;
 
   const latest = await readLatestVersion();

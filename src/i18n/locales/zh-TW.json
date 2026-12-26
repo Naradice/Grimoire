@@ -1211,7 +1211,7 @@
       "failed": "無法更新 Claude Code CLI。請在終端機執行 \"claude update\" 查看原因。",
       "changed": "Claude Code CLI 設定已變更。請再次按下重新整理。",
       "chatRunning": "Claude 仍在此視窗中執行。請關閉聊天分頁或等待其結束，然後再試一次。",
-      "updateNote": "更新前，請關閉其他使用 Claude Code 的程式，例如終端機和其他 Obsidian 視窗。"
+      "updateNote": "更新前，請關閉其他使用 Claude Code 的程式，例如終端機、Grimoire Core 和其他 Obsidian 視窗。"
     },
     "refreshCommands": {
       "name": "重新整理命令",

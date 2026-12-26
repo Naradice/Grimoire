@@ -1211,7 +1211,7 @@
       "failed": "无法更新 Claude Code CLI。请在终端运行 \"claude update\" 查看原因。",
       "changed": "Claude Code CLI 设置已更改。请再次点击刷新。",
       "chatRunning": "Claude 仍在此窗口中运行。请关闭聊天标签页或等待其结束，然后重试。",
-      "updateNote": "更新前，请关闭其他使用 Claude Code 的程序，例如终端和其他 Obsidian 窗口。"
+      "updateNote": "更新前，请关闭其他使用 Claude Code 的程序，例如终端、Grimoire Core 和其他 Obsidian 窗口。"
     },
     "refreshCommands": {
       "name": "刷新命令",

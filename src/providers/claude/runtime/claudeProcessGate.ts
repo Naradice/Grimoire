@@ -20,6 +20,15 @@ export function beginClaudeCliUpdate(): (() => void) | null {
   };
 }
 
+/** For a run of the CLI outside the SDK. Null while an update runs. */
+export function holdClaudeCli(): (() => void) | null {
+  if (updating) return null;
+  liveProcesses += 1;
+  return () => {
+    liveProcesses -= 1;
+  };
+}
+
 export function assertClaudeCliNotUpdating(): void {
   if (updating) {
     throw new Error('Claude Code CLI is being updated. Try again when it finishes.');
