@@ -292,6 +292,16 @@ export class InputController {
   // Message Sending
   // ============================================
 
+  /** Takes out the turns that never reached the provider, so the chat shows what it was told. */
+  private async dropUndeliveredMessages(projection: ChatTabExecution): Promise<void> {
+    const { state, renderer } = this.deps;
+    const ids = state.messages.filter(message => message.undelivered).map(message => message.id);
+    if (!ids.length) return;
+    await projection.dropMessages(ids);
+    state.messages = state.messages.filter(message => !ids.includes(message.id));
+    for (const id of ids) renderer.removeMessage(id);
+  }
+
   async sendMessage(options?: {
     editorContextOverride?: EditorSelectionContext | null;
     browserContextOverride?: BrowserSelectionContext | null;
@@ -589,6 +599,7 @@ export class InputController {
     state.responseStartTime = performance.now();
 
     let wasInterrupted = false;
+    let undelivered = false;
     // `turnFailed` alone: the `wasInvalidated` flag beside it on `main` was
     // read by the legacy generator branch, and the generation is the whole of
     // it now — see the comment further down that says so.
@@ -665,6 +676,7 @@ export class InputController {
       // resumes at both travel with the command, because this path does not go
       // through the runtime's own session: a turn sent without them opens a
       // *new* provider session and abandons the conversation's thread.
+      if (!observedRunId) await this.dropUndeliveredMessages(projection);
       const submitted = await projection.send(turnRequest, userMsg, {
         queryOptions,
         ...(turnRequest.observedAnsweredAtMs !== undefined
@@ -699,6 +711,9 @@ export class InputController {
       // interleaves.
       await projection.settled();
       didEnqueueToSdk = completed.terminal.kind !== 'invalidated';
+      // Only what is certain: the other failures may come after the provider has the message.
+      undelivered = !observedRunId && (completed.terminal.kind === 'invalidated'
+        || completed.terminal.reason === 'spawn-failed');
       wasInterrupted = completed.terminal.kind === 'cancelled' || completed.terminal.kind === 'interrupted';
       turnFailed = completed.terminal.kind !== 'succeeded' && !wasInterrupted;
       planCompleted = completed.planCompleted === true;
@@ -838,6 +853,11 @@ export class InputController {
             `\n\n<span class="grimoire-interrupted">${t('chat.ui.messages.interrupted')}</span> `
             + `<span class="grimoire-interrupted-hint">${t('chat.ui.messages.interruptedHint')}</span>`,
           );
+        }
+        if (undelivered) {
+          await streamController.appendText(`\n\n_${t('chat.ui.messages.notDelivered')}_`);
+          userMsg.undelivered = true;
+          finalAssistantMsg.undelivered = true;
         }
         streamController.hideThinkingIndicator();
 

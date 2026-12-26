@@ -271,6 +271,72 @@ describe('InputController on the projection path', () => {
   });
 });
 
+describe('InputController - a message that never reached the provider', () => {
+  function setup(terminal: { kind: string; reason: string }) {
+    const deps = createSendableDeps();
+    const projection = {
+      send: jest.fn(async (_request: unknown, userMessage: ChatMessage) => {
+        // What the coordinator and the column do between them.
+        deps.state.addMessage(userMessage);
+        const answer: ChatMessage = {
+          id: `answer-${userMessage.id}`, role: 'assistant', content: '', timestamp: 1,
+        };
+        deps.state.addMessage(answer);
+        return {
+          ticket: {
+            started: Promise.resolve({}),
+            completion: Promise.resolve({ terminal, assistantMessageId: answer.id }),
+          },
+          userMessage: { content: userMessage.content },
+        };
+      }),
+      cancel: jest.fn(async () => undefined),
+      settled: jest.fn(async () => undefined),
+      dropMessages: jest.fn(async () => undefined),
+    };
+    deps.getProjectionExecution = () => projection as never;
+    const controller = new InputController(deps);
+    const send = async (text: string) => {
+      deps.getInputEl().value = text;
+      await controller.sendMessage();
+    };
+    const asked = () => deps.state.messages.filter(m => m.role === 'user').map(m => m.displayContent);
+    return { deps, projection, send, asked };
+  }
+
+  it.each([
+    ['invalidated', 'pre-dispatch-rejected'],
+    ['failed', 'spawn-failed'],
+  ])('is removed with its error when the next one is sent (%s, %s)', async (kind, reason) => {
+    const { deps, projection, send, asked } = setup({ kind, reason });
+
+    await send('first');
+    expect(asked()).toEqual(['first']);
+    expect(deps.state.messages.every(m => m.undelivered)).toBe(true);
+    const failed = deps.state.messages.map(m => m.id);
+
+    await send('second');
+
+    expect(projection.dropMessages).toHaveBeenCalledWith(failed);
+    expect(asked()).toEqual(['second']);
+    for (const id of failed) expect(deps.renderer.removeMessage).toHaveBeenCalledWith(id);
+  });
+
+  it.each([
+    ['succeeded', 'completed'],
+    ['failed', 'provider-failure'],
+    ['indeterminate', 'dispatch-unknown'],
+  ])('is not assumed where the provider may have had it (%s, %s)', async (kind, reason) => {
+    const { projection, send, asked } = setup({ kind, reason });
+
+    await send('first');
+    await send('second');
+
+    expect(projection.dropMessages).not.toHaveBeenCalled();
+    expect(asked()).toEqual(['first', 'second']);
+  });
+});
+
 describe('InputController - Message Queue', () => {
   let controller: InputController;
   let deps: ReturnType<typeof createSendableDeps>;

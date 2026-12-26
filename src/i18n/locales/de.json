@@ -518,6 +518,7 @@
       "messages": {
         "interrupted": "Unterbrochen",
         "interruptedHint": "· Was soll Grimoire stattdessen tun?",
+        "notDelivered": "Nicht gesendet. Diese Nachricht wird entfernt, wenn du die nächste sendest.",
         "historyUnavailable": "Die früheren Nachrichten dieser Unterhaltung sind nicht mehr verfügbar – der Anbieter hat die Sitzung, in der sie gespeichert waren, nicht mehr.",
         "historyPartial": "Ein Teil dieser Unterhaltung konnte nicht geladen werden, daher fehlen möglicherweise frühere Nachrichten.",
         "historyUnreadable": "Die früheren Nachrichten dieser Unterhaltung konnten nicht gelesen werden, daher ist das Folgende möglicherweise unvollständig.",

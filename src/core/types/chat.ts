@@ -126,6 +126,11 @@ export interface ChatMessage {
   images?: ImageAttachment[];
   /** True if this message represents a user interrupt (from SDK storage). */
   isInterrupt?: boolean;
+  /**
+   * The turn failed before anything was sent to the provider: its question and its error.
+   * Both are taken out of the chat when the next turn is sent.
+   */
+  undelivered?: boolean;
   /** True if this message is rebuilt context sent to SDK on session reset (should be hidden). */
   isRebuiltContext?: boolean;
   /** Duration in seconds from user send to response completion. */

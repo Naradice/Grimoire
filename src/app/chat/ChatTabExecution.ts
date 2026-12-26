@@ -181,6 +181,11 @@ export class ChatTabExecution {
     });
   }
 
+  /** Takes messages out of the stored conversation. */
+  async dropMessages(messageIds: readonly string[]): Promise<void> {
+    if (this.bound) await this.options.composition.coordinator.dropMessages(this.bound, messageIds);
+  }
+
   /**
    * Resolves when the column has drawn everything this turn produced.
    *
