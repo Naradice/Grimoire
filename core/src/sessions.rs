@@ -53,6 +53,16 @@ pub(crate) struct TaskRecord {
     pub status: String,
 }
 
+const OPEN_SESSIONS_OF: &str =
+    "SELECT id FROM provider_sessions WHERE thread_id = ?1 AND state != 'closed' ORDER BY rowid";
+const WOKEN_RUNS: &str =
+    "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms, runs.session_id, spawn_source,
+            a.display, COALESCE(a.owns_completion, 0), a.external_json
+     FROM runs JOIN run_snapshots ON run_snapshots.run_id = runs.id
+     LEFT JOIN a2a_runs a ON a.run_id = runs.id
+     WHERE runs.thread_id = ?1 AND spawn_source IN ('background_task', 'a2a')
+     ORDER BY runs.rowid";
+
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS provider_sessions (
@@ -211,18 +221,28 @@ impl Runs {
         ids.iter().map(|id| read(&db, id)).collect()
     }
 
+    /// The thread's sessions that are not closed. A chat asks for these every few seconds, so
+    /// this reads only the thread's own, by `one_live_session_per_thread`: closed sessions are
+    /// kept for good, and reading them all held the connection longer the more Core was used.
+    pub(crate) fn open_sessions_of(&self, thread_id: &str) -> rusqlite::Result<Vec<SessionRecord>> {
+        let db = self.connection.lock().unwrap();
+        let ids = db
+            .prepare(OPEN_SESSIONS_OF)?
+            .query_map([thread_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.iter().map(|id| read(&db, id)).collect()
+    }
+
+    /// The person's answer the thread's task waits for. It only reads, so it takes no write lock.
+    pub(crate) fn waiting_on(&self, thread_id: &str) -> rusqlite::Result<Option<serde_json::Value>> {
+        crate::a2a::human::waiting_on(&self.connection.lock().unwrap(), thread_id)
+    }
+
     pub(crate) fn woken_runs(&self, thread_id: &str) -> rusqlite::Result<Vec<WokenRun>> {
         self.connection
             .lock()
             .unwrap()
-            .prepare(
-                "SELECT runs.id, status, COALESCE(output_text, ''), created_at_ms, runs.session_id, spawn_source,
-                        a.display, COALESCE(a.owns_completion, 0), a.external_json
-                 FROM runs JOIN run_snapshots ON run_snapshots.run_id = runs.id
-                 LEFT JOIN a2a_runs a ON a.run_id = runs.id
-                 WHERE runs.thread_id = ?1 AND spawn_source IN ('background_task', 'a2a')
-                 ORDER BY runs.rowid",
-            )?
+            .prepare(WOKEN_RUNS)?
             .query_map([thread_id], |row| {
                 Ok(WokenRun {
                     id: row.get(0)?, status: row.get(1)?, output: row.get(2)?, created_at_ms: row.get(3)?,
@@ -510,5 +530,51 @@ impl Runs {
         )?;
         self.commit_with_event(tx, event)?;
         Ok(Some(run_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What every open chat asks for again and again must not read other threads' history.
+    #[test]
+    fn the_background_queries_search_by_thread_and_scan_no_table() {
+        let runs = Runs::open(std::path::Path::new(":memory:"), 1024).unwrap();
+        let db = runs.connection.lock().unwrap();
+        for query in [OPEN_SESSIONS_OF, WOKEN_RUNS] {
+            let plan = db
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map(["t"], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(plan.iter().any(|step| step.contains("(thread_id=?)")), "{plan:?}");
+            assert!(!plan.iter().any(|step| step.starts_with("SCAN")), "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn open_sessions_are_the_threads_own_with_their_tasks() {
+        let runs = Runs::open(std::path::Path::new(":memory:"), 1024).unwrap();
+        runs.connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO threads (id) VALUES ('mine'), ('other');
+                 INSERT INTO provider_sessions
+                     (id, thread_id, provider_id, settings, state, last_run_id, opened_at_ms) VALUES
+                     ('old', 'mine', 'p', '{}', 'closed', 'r1', 1),
+                     ('live', 'mine', 'p', '{}', 'waiting', 'r2', 2),
+                     ('theirs', 'other', 'p', '{}', 'active', 'r3', 3);
+                 INSERT INTO background_tasks (session_id, task_id, run_id, status, started_at_ms)
+                     VALUES ('live', 'task', 'r2', 'running', 2);",
+            )
+            .unwrap();
+        let open = runs.open_sessions_of("mine").unwrap();
+        assert_eq!(open.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["live"]);
+        assert_eq!(open[0].tasks.len(), 1);
+        assert!(runs.open_sessions_of("none").unwrap().is_empty());
     }
 }

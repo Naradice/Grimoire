@@ -797,10 +797,8 @@ fn stop(state: &AppState, key: &str) -> Result<Value, Refused> {
     if found["backgroundRunning"].as_i64().unwrap_or(0) > 0
         && let Some(thread) = found["threadId"].as_str()
     {
-        for session in state.runs.provider_sessions()? {
-            if session.thread_id == thread && session.state != "closed" {
-                sessions_http::end(state, &session.id, "stopped", "stopped");
-            }
+        for session in state.runs.open_sessions_of(thread)? {
+            sessions_http::end(state, &session.id, "stopped", "stopped");
         }
     }
     state.runs.with_transaction(|tx| Ok::<_, Refused>((view(tx, key)?, Vec::new())))

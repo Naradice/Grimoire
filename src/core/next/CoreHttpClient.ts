@@ -720,6 +720,14 @@ export class CoreHttpError extends Error {
   }
 }
 
+/** Core did not answer in time. It may be busy: this does not say that it is gone. */
+export class CoreTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CoreTimeoutError';
+  }
+}
+
 export function isResyncRequiredBody(value: unknown): value is CoreResyncRequired {
   if (!value || typeof value !== 'object') {
     return false;
@@ -1481,6 +1489,7 @@ export class CoreHttpClient {
       : undefined;
 
     let response: Response;
+    let rawText: string;
     try {
       response = await this.fetchImpl(this.buildUrl(route), {
         method,
@@ -1488,12 +1497,14 @@ export class CoreHttpClient {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal,
       });
+      rawText = await response.text();
     } catch (error) {
       const detail = error instanceof Error ? this.sanitizeMessage(error.message) : 'Unknown network error';
-      throw new Error(`Core HTTP ${method} ${route} failed: ${detail}`);
+      const message = `Core HTTP ${method} ${route} failed: ${detail}`;
+      // Only this client's own time limit aborts the signal.
+      throw signal?.aborted ? new CoreTimeoutError(message) : new Error(message);
     }
 
-    const rawText = await response.text();
     let parsed: unknown = null;
     if (rawText.length > 0) {
       try {

@@ -26,6 +26,7 @@ import {
   type CorePermissionMode,
   type CoreRunProject,
   type CoreStartRunInput,
+  CoreTimeoutError,
 } from './CoreHttpClient';
 
 /** What one chat turn asks Core to run. Resolved from the opaque request reference. */
@@ -103,7 +104,10 @@ export function coreThreadId(owner: { readonly kind: string; readonly ownerId: s
   return `chat-${`${owner.kind}-${owner.ownerId}`.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 128);
 }
 
-/** Consecutive failed polls after which the run's outcome is reported as unknown. */
+/**
+ * Consecutive failed polls after which the run's outcome is reported as unknown. A poll Core was
+ * too busy to answer in time is not one of them, unless the run is being stopped.
+ */
 const MAX_POLL_FAILURES = 25;
 
 /**
@@ -459,6 +463,7 @@ class CoreRun implements ExecutionRun {
     while (!this.finished) {
       try {
         const state = await client.getRun(coreRunId, this.lastEventSeq);
+        failures = 0;
         const sessionId = state.run.sessionId;
         if (sessionId && sessionId !== this.session.nativeSessionRef) {
           this.session.nativeSessionRef = sessionId;
@@ -515,9 +520,11 @@ class CoreRun implements ExecutionRun {
         } else {
           await this.relayQuestions(client, coreRunId);
         }
-        failures = 0;
-      } catch {
-        if (++failures >= MAX_POLL_FAILURES) this.finish('indeterminate', 'effects-unknown');
+      } catch (error) {
+        // A busy Core is still at work on the run, and giving up here would call it blocked. A
+        // person who asked for a stop is not left waiting for a Core that never answers.
+        const busy = error instanceof CoreTimeoutError && !this.cancelRequested;
+        if (!busy && ++failures >= MAX_POLL_FAILURES) this.finish('indeterminate', 'effects-unknown');
       }
       if (!this.finished) await this.options.delay(this.options.pollMs ?? 150);
     }

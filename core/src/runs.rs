@@ -158,7 +158,8 @@ impl Runs {
                 output_at INTEGER NOT NULL,
                 payload TEXT NOT NULL,
                 PRIMARY KEY (run_id, seq)
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS runs_by_thread ON runs (thread_id);",
         )?;
         workflow::initialize(&transaction)?;
         profiles::initialize(&transaction)?;

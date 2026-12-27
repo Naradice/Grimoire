@@ -258,13 +258,9 @@ async fn thread_background(
     blocking(move || {
         reap_exited(&state);
         let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
-        let mut sessions = state.runs.provider_sessions().map_err(failed)?;
-        sessions.retain(|session| session.thread_id == thread && session.state != "closed");
+        let sessions = state.runs.open_sessions_of(&thread).map_err(failed)?;
         let runs = state.runs.woken_runs(&thread).map_err(failed)?;
-        let waiting = state
-            .runs
-            .with_transaction(|tx| Ok::<_, rusqlite::Error>((crate::a2a::human::waiting_on(tx, &thread)?, Vec::new())))
-            .map_err(failed)?;
+        let waiting = state.runs.waiting_on(&thread).map_err(failed)?;
         Ok(Background { sessions, runs, waiting })
     })
     .await
