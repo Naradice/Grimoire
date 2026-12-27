@@ -207,7 +207,7 @@ Inheritance rules for routed tasks: doc 06 section 6.
 
 No second protocol. Ordinary communication is an A2A `Message` on an existing task (`taskId` required).
 Intent is a Grimoire hint in `metadata["grimoire.intent"]` (`question`, `answer`, `info`, `revision_request`,
-`artifact_ref`); A2A itself has no intent field, so this is a Grimoire extension that peers may ignore. Wake
+`stand_by`, `artifact_ref`); A2A itself has no intent field, so this is a Grimoire extension that peers may ignore. Wake
 rules are policy decisions in the same Scheduler (doc 06 section 8). A revision to a **terminal** task is a new
 task with `referenceTaskIds` (N: terminal tasks refuse messages, `UnsupportedOperationError`).
 

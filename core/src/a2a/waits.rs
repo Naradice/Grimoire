@@ -227,6 +227,9 @@ pub(crate) fn on_event(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, event: &super::m
     match event.kind.as_str() {
         "message" => {
             let intent = event.payload.get("intent").and_then(Value::as_str).unwrap_or("info").to_owned();
+            if intent == super::manager::STAND_BY {
+                return Ok(());
+            }
             for wait in load_active(tx, "AND task_id = ?1 AND kind = 'message_from'", &[&event.task_id])? {
                 let from_target = wait.target_ref.as_deref() == Some(event.source.as_str());
                 let intent_ok = wait

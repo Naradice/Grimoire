@@ -500,6 +500,93 @@ fn a_resumed_agent_is_told_what_is_new_first_and_is_not_given_the_task_again() {
     }
 }
 
+#[test]
+fn an_agent_resumed_after_a_silent_turn_is_told_why_and_how_to_end_the_task() {
+    let db = Db::new("e2e-stall-text");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    let mut request = dispatches(&runs, &id).last().unwrap().request();
+    let told = |request: &_| sql(&runs, |tx| crate::a2a_service::wake_context(tx, request, None));
+    const WHY: &str = "Your last turn ended with the task still open";
+
+    let first = told(&request);
+    assert!(!first.contains(WHY), "{first}");
+    request.reasons = vec![json!({ "purpose": "stall_resume", "event": "evt-x" })];
+    let resumed = told(&request);
+    assert!(resumed.contains(WHY), "{resumed}");
+    for text in [first, resumed] {
+        assert!(text.contains("told to stop or stand by, report TASK_STATE_COMPLETED"), "{text}");
+    }
+}
+
+#[test]
+fn a_waiting_task_told_to_stand_by_stays_waiting_until_something_else_is_said() {
+    let db = Db::new("stand-by-waiting");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    set(&runs, T0 + 10, &id, TaskState::InputRequired, None);
+    tick(&runs, &rt, &sink, T0 + 20);
+    let before = wakes(&runs, &id).len();
+
+    say(&runs, T0 + 30, &id, "pm-agent", "stop", "stand_by");
+    assert_eq!(row(&runs, &id).state, TaskState::InputRequired);
+    assert_eq!(wakes(&runs, &id).len(), before);
+
+    say(&runs, T0 + 40, &id, "pm-agent", "go", "answer");
+    assert_eq!(row(&runs, &id).state, TaskState::Working);
+    assert_eq!(wakes(&runs, &id).len(), before + 1);
+}
+
+#[test]
+fn a_working_task_told_to_stand_by_waits_when_its_turn_ends_and_is_not_resumed() {
+    let db = Db::new("stand-by-working");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    let before = wakes(&runs, &id).len();
+
+    // The turn still runs, and may yet report.
+    say(&runs, T0 + 10, &id, "pm-agent", "stop", "stand_by");
+    assert_eq!(row(&runs, &id).state, TaskState::Working);
+    let ended = run(&runs, T0 + 20, &PolicyDecider, |tx, ctx| manager::turn_ended(tx, ctx, &id, &limits())).unwrap();
+    assert_eq!(ended, Recovery::NotNeeded);
+    let task = row(&runs, &id);
+    assert_eq!((task.state, task.recovery_total), (TaskState::InputRequired, 0));
+    assert_eq!(wakes(&runs, &id).len(), before, "neither the agent nor the requester");
+}
+
+#[test]
+fn standing_by_drops_the_resume_of_a_stalled_task() {
+    let db = Db::new("stand-by-stalled");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    run(&runs, T0 + 10, &PolicyDecider, |tx, ctx| manager::turn_ended(tx, ctx, &id, &limits())).unwrap();
+    let started = rt.started_for("dev-agent");
+
+    say(&runs, T0 + 20, &id, "pm-agent", "stop", "stand_by");
+    assert_eq!(row(&runs, &id).state, TaskState::InputRequired);
+    tick(&runs, &rt, &sink, T0 + 10_000_000);
+    assert_eq!(rt.started_for("dev-agent"), started);
+    assert_eq!(rt.started_for("pm-agent"), 0);
+}
+
+#[test]
+fn a_task_not_yet_started_cannot_stand_by_and_an_assignee_cannot_say_it() {
+    let db = Db::new("stand-by-refused");
+    let runs = db.open();
+    world(&runs);
+    let id = job(&runs, T0);
+    for source in ["pm-agent", "dev-agent"] {
+        let refused = run(&runs, T0, &PolicyDecider, |tx, ctx| {
+            manager::send_message(tx, ctx, &id, message("m", "stand_by"), source, &Remote::default())
+        });
+        assert!(refused.is_err(), "{source}");
+    }
+}
+
 /// Records that a dispatch ran as a turn of `thread` in the provider session `session`.
 fn ran(runs: &Runs, dispatch_id: &str, thread_id: &str, session: &str) {
     thread(runs, thread_id);
