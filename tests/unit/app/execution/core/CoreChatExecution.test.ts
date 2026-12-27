@@ -9,7 +9,7 @@ import { TestDurableStorage } from '@test/unit/core/persistence/TestDurableStora
 import { CoreChatExecution, type CoreWokenAnswer, type CoreWorkingRun } from '@/app/execution/core/CoreChatExecution';
 import { ExecutionKernelHost } from '@/app/execution/ExecutionKernelHost';
 import type { CoreBackendClient } from '@/core/next/CoreExecutionBackend';
-import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground } from '@/core/next/CoreHttpClient';
+import { CoreHttpError, type CoreInboxQuestion, type CoreThreadBackground,CoreTimeoutError } from '@/core/next/CoreHttpClient';
 import type { ExecutionInteractionCallbacks } from '@/core/runtime/execution/ExecutionChatRuntimeAdapter';
 import type { StreamChunk } from '@/core/types';
 import { antigravityProviderModule } from '@/providers/antigravity/AntigravityProviderModule';
@@ -844,6 +844,79 @@ describe('following what Grimoire Core does between turns', () => {
     await runtime.cleanup();
     await host.dispose();
   }, 15_000);
+
+  describe('a Core that stops answering while a turn runs', () => {
+    /** A run whose first `count` polls fail with `error`, and which then turns out complete. */
+    const failingPolls = (error: () => Error, count: number) => {
+      const core = quickCore();
+      const getRun = core.client.getRun;
+      let polls = 0;
+      core.client.getRun = (async (...args: Parameters<typeof getRun>) => {
+        if (++polls <= count) throw error();
+        return getRun(...args);
+      });
+      return { ...core, polls: () => polls };
+    };
+    const unknownEnd = expect.objectContaining({
+      type: 'notice', content: 'Grimoire could not establish whether this run completed.',
+    });
+
+    it('keeps watching a run for as long as Core is only too busy to answer', async () => {
+      const core = failingPolls(() => new CoreTimeoutError('The operation timed out.'), 30);
+      const { host, runtime } = await createRuntime(core.client);
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'text', content: 'hello' }));
+      expect(chunks).not.toContainEqual(unknownEnd);
+      await runtime.cleanup();
+      await host.dispose();
+    }, 20_000);
+
+    it('gives up on a Core that is gone', async () => {
+      const core = failingPolls(() => new Error('connect ECONNREFUSED'), Infinity);
+      const { host, runtime } = await createRuntime(core.client);
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+      expect(core.polls()).toBe(25);
+      expect(chunks).toContainEqual(unknownEnd);
+      await runtime.cleanup();
+      await host.dispose();
+    }, 20_000);
+
+    it.each([
+      ['fails', () => new CoreHttpError('broken', 500)],
+      ['times out', () => new CoreTimeoutError('The operation timed out.')],
+    ])('gives up when the run is answered for but reading its questions always %s', async (_how, error) => {
+      const core = fakeCore();
+      const listInboxQuestions = jest.fn(async () => { throw error(); });
+      core.client.listInboxQuestions = listInboxQuestions;
+      const { host, runtime } = await createRuntime(core.client);
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+      expect(listInboxQuestions).toHaveBeenCalledTimes(25);
+      expect(chunks).toContainEqual(unknownEnd);
+      await runtime.cleanup();
+      await host.dispose();
+    }, 20_000);
+
+    it('gives up on a busy Core once the person has asked for a stop', async () => {
+      const core = failingPolls(() => new CoreTimeoutError('The operation timed out.'), Infinity);
+      core.client.cancelRun = async () => { throw new CoreTimeoutError('The operation timed out.'); };
+      const { host, runtime } = await createRuntime(core.client);
+
+      const turn = collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+      await until(() => core.polls() > 0);
+      runtime.cancel();
+      await turn;
+
+      expect(core.polls()).toBeLessThanOrEqual(30);
+      await runtime.cleanup();
+      await host.dispose();
+    }, 20_000);
+  });
 
   it('leaves the end of the turn unknown when Core never answers the start', async () => {
     const core = fakeCore();

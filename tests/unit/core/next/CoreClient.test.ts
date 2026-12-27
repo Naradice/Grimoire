@@ -7,6 +7,7 @@ import type { CoreDurableEvent, CoreSnapshot } from '@/core/next/CoreHttpClient'
 import {
   CoreHttpClient,
   CoreHttpError,
+  CoreTimeoutError,
   validateCoreToken,
   validateLoopbackBaseUrl,
 } from '@/core/next/CoreHttpClient';
@@ -1270,6 +1271,36 @@ describe('CoreClientSession projection and disconnect/reconnect', () => {
 });
 
 describe('the default loopback transport', () => {
+  it.each([
+    ['before it answers', false],
+    ['in the middle of its answer', true],
+  ])('says a request timed out when Core is too slow %s', async (_when, answers) => {
+    const server = createServer((_request, response) => {
+      if (answers) response.writeHead(200, { 'Content-Type': 'application/json' }).write('{');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = new CoreHttpClient({ baseUrl: `http://127.0.0.1:${port}`, token: TEST_TOKEN, timeoutMs: 200 });
+
+    await expect(client.getRun('run-1')).rejects.toBeInstanceOf(CoreTimeoutError);
+
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('does not call a Core that is not there slow', async () => {
+    const server = createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise(resolve => server.close(resolve));
+    const client = new CoreHttpClient({ baseUrl: `http://127.0.0.1:${port}`, token: TEST_TOKEN, timeoutMs: 5000 });
+
+    const error: unknown = await client.getRun('run-1').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(CoreTimeoutError);
+  });
+
   it('finishes a request Core answers with no content', async () => {
     const server = createServer((_request, response) => {
       response.writeHead(204).end();

@@ -5,7 +5,7 @@
 //! rows in the inbox queue, sent by the same retrying pass as questions; a task fails only after the
 //! server has accepted the question's withdrawal, which it refuses once an answer is recorded.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -340,8 +340,8 @@ fn remind(tx: &Transaction<'_>, wait: &Due, count: i64, now: i64) -> rusqlite::R
 }
 
 /// What a surface shows on a thread whose task waits for a person.
-pub(crate) fn waiting_on(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Option<Value>> {
-    tx.query_row(
+pub(crate) fn waiting_on(db: &Connection, thread: &str) -> rusqlite::Result<Option<Value>> {
+    db.query_row(
         "SELECT w.task_id, MIN(w.unreachable_since_ms) FROM human_waits w
            JOIN grimoire_tool_items i ON i.id = w.item_id
            JOIN tasks t ON t.task_id = w.task_id

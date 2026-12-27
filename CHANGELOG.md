@@ -13,6 +13,8 @@ User-facing changes by release.
 - A message that failed before it was sent to the provider is marked as not sent and removed, with its error, when you send the next one. It stayed in the chat as though the agent had read it.
 - With Grimoire Core, a turn Core was slow to accept is no longer lost. The plugin gave up after ten seconds and Core left the run waiting to start, which held every later turn of that conversation. Core now starts the run even when the caller has gone, and the plugin waits longer, asks again, and says so when the turn may or may not have started.
 - Grimoire Core uses much less processor time while agents are open: it read the whole process list once per agent about seven times a second, and now reads it once for all of them.
+- With Grimoire Core, chats no longer slow down as threads add up. Every open chat asked Core every two seconds for its background work, and Core read every session it had ever run to answer, which kept its database busy for everyone else.
+- With Grimoire Core, a turn is no longer shown as “Blocked: Grimoire could not establish what this run changed” because Core was too busy to answer. The chat keeps watching the run.
 - Grimoire Core records where it was slow (long requests, long waits for its database, a stalled server) in `slow.log` beside its database. The lines hold no prompts, paths or tokens.
 - Embeds in chat messages are unloaded when the message is drawn again or taken off screen. Each redraw used to leave the earlier ones loaded.
 - With Grimoire Core managed tasks, a notice for a thread that is still in a turn (for example, a finished task's report to a parent that is still working) waits until the turn ends. It was given up after about a minute and a half, and the thread never heard of it.
