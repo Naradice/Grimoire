@@ -134,6 +134,9 @@ async fn create(State(state): State<Arc<AppState>>, Json(req): Json<Create>) -> 
         if !a2a_service::managed(&state.runs)?.enabled {
             return Err(A2aError::Invalid("managed_tasks_are_off"));
         }
+        if !state.scheduler {
+            return Err(A2aError::Unsupported("scheduler_off"));
+        }
         let mut new = NewTask::new(Mechanism::Managed);
         new.requester_agent = req.requester_agent.clone();
         new.assignee_agent = Some(req.assignee_agent.clone());
@@ -554,6 +557,10 @@ fn delegate(
             }
             return Ok::<_, A2aError>((tasks, Vec::new()));
         }
+        if let Some(refused) = a2a_spawn::scheduler_refusal(state) {
+            limited = Some(refused);
+            return Err(A2aError::Denied);
+        }
         let group = group
             .as_ref()
             .map(|g| groups::open(tx, agent, &g.name, g.sync, g.fail_fast, ctx.now))
@@ -972,6 +979,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Respo
         Ok(Json(json!({
             "managed": a2a_service::managed(&state.runs)?,
             "paused": a2a_service::paused(&state.runs)?,
+            "scheduler": state.scheduler,
             "blocked": a2a_spawn::blocked(&state.runs)?,
         })))
     })

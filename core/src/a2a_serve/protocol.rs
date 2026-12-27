@@ -530,7 +530,7 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
         if message.to_string().contains(&state.token) {
             return Err(invalid("The message was not accepted."));
         }
-        if !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
+        if !state.scheduler || !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
             return Err(refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken."));
         }
         let task_id = with_caller(state, &caller, |tx, feed| {

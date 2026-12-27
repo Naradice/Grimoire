@@ -85,6 +85,8 @@ struct AppState {
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
+    /// Whether this Core runs the workers that start tasks and wakes: `GRIMOIRE_CORE_A2A` is not `0`.
+    scheduler: bool,
     launch_secrets: thread_execution::LaunchSecrets,
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
@@ -225,6 +227,7 @@ async fn serve() -> Result<(), &'static str> {
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
+        scheduler: env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"),
         launch_secrets: Default::default(),
         inbox_tools,
         services,
@@ -306,8 +309,9 @@ async fn serve() -> Result<(), &'static str> {
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));
     let retries = tokio::spawn(inbox_tools::keep_retrying(state.clone()));
     let watching = tokio::spawn(services_http::keep_watching(state.clone()));
-    // The one scheduler worker. `GRIMOIRE_CORE_A2A=0` keeps tasks recorded and wakes nobody.
-    let scheduling = (env::var_os("GRIMOIRE_CORE_A2A").is_none_or(|v| v != "0"))
+    // The one scheduler worker. `GRIMOIRE_CORE_A2A=0` keeps tasks recorded, wakes nobody, and has new
+    // delegated work refused (`a2a_spawn::scheduler_refusal`).
+    let scheduling = state.scheduler
         .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let waking = scheduling.is_some().then(|| tokio::spawn(task_waits::run_worker(state.clone())));
     let external = scheduling.is_some().then(|| tokio::spawn(a2a_remote::sync::run_worker(state.clone())));

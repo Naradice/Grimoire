@@ -112,6 +112,10 @@ impl Fixture {
 
     /// Nothing where Core could not start: another test may have taken the port since it was picked.
     fn try_listening(&self, address: SocketAddr) -> Option<Core> {
+        Self::try_spawned(self.listening(address))
+    }
+
+    fn listening(&self, address: SocketAddr) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -128,7 +132,7 @@ impl Fixture {
             .env_remove("GRIMOIRE_CORE_TOOLS_SCRIPT")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        Self::try_spawned(command)
+        command
     }
 
     fn spawned(command: Command) -> Core {
@@ -2118,6 +2122,21 @@ fn an_external_client_is_served_by_the_published_agent_and_sees_only_its_own_tas
 }
 
 #[test]
+fn an_external_client_is_told_no_tasks_are_taken_where_nothing_would_run_them() {
+    let fixture = Fixture::new("serve-no-scheduler");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    drop(core);
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let (status, answer) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "build it")));
+    assert_eq!(status, 503, "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+}
+
+#[test]
 fn an_external_client_stays_within_its_budget_and_can_cancel() {
     let fixture = Fixture::new("serve-budget");
     let (core, at) = start_serving(&fixture);
@@ -2611,4 +2630,47 @@ fn a_persons_withdrawal_cancels_the_task_only_of_a_run_it_stops() {
     fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE id = ?1", [&run]));
     assert_eq!(withdraw(&thread, &started_as), json!({ "runId": run, "ended": true }));
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+}
+
+#[test]
+fn without_a_scheduler_nothing_is_taken_that_nothing_would_run() {
+    let fixture = Fixture::new("no-scheduler");
+    let core = fixture.start();
+    world(&core);
+    assert_eq!(operator(&core, "GET", "/a2a/status", Value::Null)["scheduler"], true);
+    // Taken while there was a scheduler, and not started yet.
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let pm_thread = thread(&core, "pm-a");
+    let key = fixture.key_of(&pm_thread);
+    let delegate = |core: &Core, operation: &str| {
+        tool(core, &key, "delegate", json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "work" }))
+    };
+    let spawned = spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"].clone();
+    let given = delegate(&core, "give-1").1["task"]["id"].clone();
+    assert!(spawned.is_string() && given.is_string());
+    drop(core);
+
+    let mut command = fixture.command(None, None);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let core = Fixture::spawned(command);
+    let status = operator(&core, "GET", "/a2a/status", Value::Null);
+    assert_eq!((&status["scheduler"], &status["managed"]["enabled"]), (&json!(false), &json!(true)), "{status}");
+
+    let refused = |answer: &Value| {
+        assert_eq!(answer["refused"], "unavailable", "{answer}");
+        assert!(answer["message"].as_str().is_some_and(|text| text.contains("scheduler is off")), "{answer}");
+    };
+    refused(&spawn(&core, &pm_thread, "spawn-2", "child-2", "work"));
+    refused(&delegate(&core, "give-2").1);
+    refused(&tool(&core, &key, "delegate-many", json!({ "operationId": "many", "groupId": "g", "tasks": [{ "assigneeAgent": "dev-a", "text": "work" }] })).1);
+    let asked = http(core.address, "POST", "/a2a/tasks", TOKEN, Some(json!({
+        "assigneeAgent": "dev-a", "message": { "text": "work", "messageId": "m1" }
+    })));
+    assert_eq!((asked.0, asked.1["error"].as_str()), (409, Some("scheduler_off")), "{asked:?}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 2, "a refusal makes no task");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM threads WHERE id = 'child-2'"), 0, "nor a thread");
+
+    // An operation already taken is still answered with its task.
+    assert_eq!(spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"], spawned);
+    assert_eq!(delegate(&core, "give-1").1["task"]["id"], given);
 }
