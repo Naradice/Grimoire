@@ -69,6 +69,7 @@ class MockWordstationServer {
   public failNextDeliveryResultWith500 = 0;
   public failNextOrphanWith500 = 0;
   public failNextListWith500 = 0;
+  public failItemDetailWith500 = false;
   public echoAuthInError = false;
   public requests: RecordedRequest[] = [];
   public baseUrl = '';
@@ -363,6 +364,11 @@ class MockWordstationServer {
 
     const detailMatch = /^\/api\/v1\/items\/([^/]+)$/.exec(url.pathname);
     if (method === 'GET' && detailMatch) {
+      if (this.failItemDetailWith500) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'INTERNAL', message: 'Detail failed' } }));
+        return;
+      }
       const rec = this.records.get(decodeURIComponent(detailMatch[1]));
       if (!rec) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -781,6 +787,98 @@ describe('WordstationInboxStore', () => {
     } finally {
       deliverer.dispose();
       store.dispose();
+    }
+  });
+
+  it.each(['sse', 'resync'] as const)('leaves an answer for another vault to that vault (%s)', async via => {
+    const storeFor = (vaultName: string) => new WordstationInboxStore(
+      new VaultDurableStorage(createDurableInMemoryVaultAdapter()),
+      {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        vaultName,
+        ...(via === 'sse' ? { sseInitialReconnectMs: 50 } : { autoConnectSse: false }),
+      },
+    );
+    const owner = storeFor('notebooks');
+    const other = storeFor('vault');
+    const { tab, sentMessages } = createFakeTab(ORIGIN.conversationId);
+    const ownerDeliverer = createDelivererFor(owner, { tab });
+    const otherDeliverer = createDelivererFor(other, { tab: null, conversationExists: false });
+    const otherOutcomes: Array<Promise<string>> = [];
+    other.onDeliveryReady(itemId => { otherOutcomes.push(otherDeliverer.deliver(itemId)); });
+
+    try {
+      await owner.load();
+      await other.load();
+      if (via === 'sse') await waitFor(() => server.sseClientCount() === 2);
+      const reg = await owner.register({ kind: 'task', question: 'Two computers' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+
+      // The other vault hears of it first, and alone.
+      const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, via === 'sse');
+      if (via === 'resync') await other.resync();
+      await waitFor(() => otherOutcomes.length > 0);
+      expect(await Promise.all(otherOutcomes)).toEqual(['pending']);
+      await otherDeliverer.deliverWaiting();
+      expect(await other.beginDelivery(reg.id)).toMatchObject({ ok: false });
+      expect(await other.skipDelivery(reg.id)).toMatchObject({ ok: false });
+      expect(await other.markDeliveryFailed(reg.id, 'provider-off')).toMatchObject({ ok: false });
+      await other.orphanConversation(ORIGIN.conversationId);
+      expect(server.getDelivery(deliveryId)?.state).toBe('pending');
+      expect(server.getRecord(reg.id)?.item.status).toBe('answered');
+
+      await owner.resync();
+      expect(await ownerDeliverer.deliver(reg.id)).toBe('delivered');
+      expect(sentMessages).toHaveLength(1);
+      expect(server.getDelivery(deliveryId)?.state).toBe('delivered');
+    } finally {
+      ownerDeliverer.dispose();
+      otherDeliverer.dispose();
+      owner.dispose();
+      other.dispose();
+    }
+  });
+
+  it.each([
+    ['read on demand', false],
+    ['unreadable', true],
+  ] as const)('never skips or orphans an uncached item of another vault (%s)', async (_name, unreadable) => {
+    const storeFor = (vaultName: string) => new WordstationInboxStore(
+      new VaultDurableStorage(createDurableInMemoryVaultAdapter()),
+      { baseUrl: server.baseUrl, token: ADAPTER_TOKEN, vaultName, autoConnectSse: false },
+    );
+    const owner = storeFor('notebooks');
+    const other = storeFor('vault');
+    const { tab } = createFakeTab(ORIGIN.conversationId);
+    const deliverer = createDelivererFor(owner, { tab });
+    try {
+      await owner.load();
+      await other.load();
+      const reg = await owner.register({ kind: 'task', question: 'Not read yet' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+      const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, false);
+      expect(other.get(reg.id)).toBeUndefined();
+      expect(other.deliversHere(reg.id)).toBe(false);
+
+      server.failItemDetailWith500 = unreadable;
+      const from = server.requests.length;
+      expect(await other.skipDelivery(reg.id)).toMatchObject({ ok: false, reason: 'unavailable' });
+      expect(await other.markDeliveryFailed(reg.id, 'provider-off')).toMatchObject({ ok: false });
+      expect(await other.markDelivered(reg.id)).toMatchObject({ ok: false });
+      expect(await other.beginDelivery(reg.id)).toMatchObject({ ok: false });
+      expect(server.requests.slice(from).filter(r => r.method === 'POST')).toEqual([]);
+      server.failItemDetailWith500 = false;
+
+      await owner.resync();
+      expect(await deliverer.deliver(reg.id)).toBe('delivered');
+      expect(server.getDelivery(deliveryId)?.state).toBe('delivered');
+    } finally {
+      deliverer.dispose();
+      owner.dispose();
+      other.dispose();
     }
   });
 

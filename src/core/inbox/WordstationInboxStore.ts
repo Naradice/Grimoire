@@ -51,6 +51,7 @@ import {
   type WordstationItemDetailResponse,
   type WordstationItemEvent,
   type WordstationItemListEntry,
+  wordstationItemVault,
   type WordstationPendingDeliveriesResponse,
 } from './wordstationProtocol';
 
@@ -77,6 +78,8 @@ interface CachedRemoteEntry {
   readonly item: InboxItem;
   readonly updatedAt: number;
   readonly revision: number;
+  /** The vault the answer goes to, when the item names one. */
+  readonly vaultName?: string;
 }
 
 interface DeliveryLeaseState {
@@ -113,6 +116,10 @@ function registeredOutcome(item: InboxItem, duplicate: boolean): AskHumanOutcome
     duplicate,
     options: (item.options ?? []).map(option => ({ id: option.id, label: option.label })),
   };
+}
+
+function otherVaultResult(id: string): InboxChangeResult {
+  return { ok: false, reason: 'unavailable', message: `Inbox item ${id} belongs to another vault, which delivers it.` };
 }
 
 const PAIRING_NEEDED_MESSAGE =
@@ -412,10 +419,26 @@ export class WordstationInboxStore implements InboxBackend {
     return this.actAsPerson(id, 'withdraw', { by: 'person' });
   }
 
+  /**
+   * Every vault connected to the server hears of every Grimoire delivery. One
+   * for another vault is left alone: its conversation is not here, which would
+   * otherwise read as deleted, and the answer would be skipped for good. An
+   * item that names no vault is taken as this one's, as before; one not read
+   * yet is nobody's until it is.
+   */
+  deliversHere(id: string): boolean {
+    const entry = this.cache.get(id);
+    if (!entry) return false;
+    const target = entry.vaultName;
+    return target === undefined || this.vaultName === undefined || target === this.vaultName;
+  }
+
   async beginDelivery(id: string): Promise<InboxChangeResult> {
     if (!this.loaded) {
       return { ok: false, reason: 'unavailable', message: 'The inbox is not ready yet.' };
     }
+    const refused = await this.refuseUnlessHere(id);
+    if (refused) return refused;
     const deliveryId = await this.resolveDeliveryId(id);
     if (!deliveryId) {
       return { ok: false, reason: 'not-found', message: `No pending delivery found for inbox item ${id}.` };
@@ -455,7 +478,12 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   async skipDelivery(id: string): Promise<InboxChangeResult> {
+    const refused = await this.refuseUnlessHere(id);
+    if (refused) return refused;
     const deliveryResult = await this.reportDeliveryOutcome(id, 'skipped', 'target_missing');
+    // Orphaning is final, so the owner is checked again after the wait.
+    const refusedNow = await this.refuseUnlessHere(id);
+    if (refusedNow) return refusedNow;
     const orphanRes = await this.request<{ item: WordstationItem }>(
       'POST',
       `/api/v1/items/${encodeURIComponent(id)}/orphan`,
@@ -486,6 +514,7 @@ export class WordstationInboxStore implements InboxBackend {
         ...(existing?.item.delivery ? { delivery: existing.item.delivery } : {}),
       };
       this.cache.set(id, {
+        ...existing,
         item: merged,
         updatedAt: parseIsoMs(orphanRes.data.item.updatedAt, this.now()),
         revision: orphanRes.data.item.revision,
@@ -526,6 +555,7 @@ export class WordstationInboxStore implements InboxBackend {
 
     const targets = [...this.cache.values()].filter(entry => (
       entry.item.origin.conversationId === conversationId
+      && this.deliversHere(entry.item.id)
       && (entry.item.status === 'open' || entry.item.status === 'answered')
     ));
     for (const entry of targets) {
@@ -890,8 +920,10 @@ export class WordstationInboxStore implements InboxBackend {
     deliverySummary: WordstationDeliverySummary | null,
   ): InboxItem {
     const item = mapWordstationItemToInboxItem(wsItem, answerSummary, deliverySummary);
+    const vaultName = wordstationItemVault(wsItem);
     this.cache.set(item.id, {
       item,
+      ...(vaultName ? { vaultName } : {}),
       updatedAt: parseIsoMs(wsItem.updatedAt, this.now()),
       revision: wsItem.revision,
     });
@@ -926,6 +958,18 @@ export class WordstationInboxStore implements InboxBackend {
     return updatedItem;
   }
 
+  /**
+   * Null when this vault may change the item's delivery. An item not in the
+   * cache is read first; one that cannot be read is refused, since whose it is
+   * is not known.
+   */
+  private async refuseUnlessHere(id: string): Promise<InboxChangeResult | null> {
+    if (!this.cache.has(id) && !await this.refreshItemDetail(id)) {
+      return { ok: false, reason: 'unavailable', message: `Inbox item ${id} could not be read; nothing changed.` };
+    }
+    return this.deliversHere(id) ? null : otherVaultResult(id);
+  }
+
   private async resolveDeliveryId(itemId: string): Promise<string | null> {
     const known = this.deliveryByItemId.get(itemId);
     if (known) return known.deliveryId;
@@ -941,6 +985,8 @@ export class WordstationInboxStore implements InboxBackend {
     if (!this.loaded) {
       return { ok: false, reason: 'unavailable', message: 'The inbox is not ready yet.' };
     }
+    const refused = await this.refuseUnlessHere(itemId);
+    if (refused) return refused;
     let meta = this.deliveryByItemId.get(itemId);
     if (!meta) {
       const deliveryId = await this.resolveDeliveryId(itemId);

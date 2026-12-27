@@ -10,6 +10,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- With several vaults or computers connected to one wordstation server, a vault no longer takes an answer meant for a vault of another name. It could take the answer first, not find the thread, and drop it as `target_missing`. Update Grimoire on every connected computer, and give the vaults different names: vaults of the same name are not told apart.
 - A message that failed before it was sent to the provider is marked as not sent and removed, with its error, when you send the next one. It stayed in the chat as though the agent had read it.
 - With Grimoire Core, a turn Core was slow to accept is no longer lost. The plugin gave up after ten seconds and Core left the run waiting to start, which held every later turn of that conversation. Core now starts the run even when the caller has gone, and the plugin waits longer, asks again, and says so when the turn may or may not have started.
 - Grimoire Core uses much less processor time while agents are open: it read the whole process list once per agent about seven times a second, and now reads it once for all of them.

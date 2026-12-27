@@ -72,6 +72,13 @@ export interface InboxBackend {
   ): Promise<InboxChangeResult>;
   dismiss(id: string): Promise<InboxChangeResult>;
 
+  /**
+   * Whether this vault is the one to deliver the item's answer. A shared
+   * backend also lists items other vaults registered; their conversations are
+   * not here, and only their own vault may deliver, fail or skip them. Absent:
+   * every item is this vault's.
+   */
+  deliversHere?(id: string): boolean;
   beginDelivery(id: string): Promise<InboxChangeResult>;
   markDelivered(id: string): Promise<InboxChangeResult>;
   markDeliveryFailed(id: string, error: InboxDeliveryError): Promise<InboxChangeResult>;
