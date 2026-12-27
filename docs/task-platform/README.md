@@ -38,8 +38,18 @@ flowchart LR
 
 A person approves the overall plan, with what the PM may use. Inside that the PM details and starts the phases; **a phase
 waits for a person only where the person marked it as important** ([21](21-pm-delegation-design.md), decided on 2026-12-27,
-being implemented: until a project is left to its PM, each phase's detailed plan is approved before it starts). Acceptance at the end of a phase is
-needed only where the plan has an approval step.
+being implemented: until a project is left to its PM, each phase's detailed plan is approved before it starts).
+
+What still waits for a person in a project left to its PM:
+
+- a new revision of the overall plan;
+- a phase plan outside what the PM may use, where the PM gives a reason (else it is refused);
+- a change that redoes something already done outside the service, that touches a human or approval step, or that is of a run a
+  person approved;
+- every human or approval step of the approved human work, which only the person can take off;
+- a merge, as the merge policy says ([16](16-p2b-detailed-design.md)).
+
+Acceptance at the end of a phase is needed only where the plan has an approval step.
 
 ## Accepted trade-offs
 

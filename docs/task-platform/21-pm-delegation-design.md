@@ -1,8 +1,9 @@
 # D21. The PM runs a project inside an approved overall plan
 
-Status: **the owner decided the questions of 21.13 on 2026-12-27.** Increment 1 is in review
-([wordstation#49](https://github.com/Naradice-lab/wordstation/pull/49)); increment 2 is written and not yet proposed. Neither
-is merged or was tried with a real PM.
+Status: **the owner decided the questions of 21.13 on 2026-12-27.** Both increments are in review:
+[wordstation#49](https://github.com/Naradice-lab/wordstation/pull/49) and, on top of it,
+[wordstation#50](https://github.com/Naradice-lab/wordstation/pull/50). Neither is merged or was tried with a real PM. What the
+reviews changed in this document is listed in 21.14.
 
 Written against the Task service after D20. It takes the Agile part of P5 forward and replaces the rule "each phase's
 detailed plan is approved before that phase starts" as the default. Core is not expected to change (21.12).
@@ -70,7 +71,8 @@ gives, widens or restores one.
 | Bound to | The overall plan's id, revision and hash, and the PM thread |
 
 Proposed limits, prefilled and changeable: 40 runs per phase run, 60 in 24 hours, 300 in total, 30 minutes per attempt, 5
-rounds, 2 recoveries per step. The PM's own wakes count in the two project-wide limits.
+rounds, 2 recoveries per step. The PM's own wakes count in the two project-wide limits. How they are counted and kept: see
+"How the limits hold" below.
 
 **What it never covers**, whatever it says: the overall plan and its revisions; a human or approval step; accepting an
 unreviewed commit; the merge policy, allowed repositories, start rules, assignee definitions; cancelling the project.
@@ -83,10 +85,46 @@ Merging keeps its own rules (16.8).
 | Overall plan approved with "Leave it to the PM" | Given in the same transaction |
 | Given later, on a plan already approved | The same form on the overall page. A waiting phase proposal is judged by it at once; one outside is sent back to the PM with the reasons, not left to the person. (S0 as proposed has an approval step without `covers`, so it comes back once) |
 | New overall revision proposed | Nothing changes until a person decides |
-| New overall revision approved | The form is shown again, filled in; the approval gives a new version. Changed phases pause as in 18.7 |
-| Person changes values | A new version, for later decisions. A run keeps the version it started under; lowering a limit applies to it as well |
-| Person takes it back | Nothing further is approved by it. Runs go on, or are paused, as the person chooses there |
+| New overall revision approved | The form is shown again, filled in; the approval gives a new version. Changed phases pause as in 18.7. A finished phase of which it asks more is open again (21.7) |
+| Person changes values | A new version. Whatever it narrows holds for the next start of every step, also in a run under way ("What a change does to a run" below). What it widens is for later decisions |
+| Person takes it back | Nothing further is approved by it, and the PM can settle no trouble any more: that goes to the person. Runs go on, or are paused, as the person chooses there |
 | Plan moved to another thread | Taken back; the screen offers to give it to the new thread |
+
+### What a change does to a run
+
+| | Where the person narrows it, takes it back or pauses |
+|---|---|
+| An agent run that has started | Goes on. It is not cancelled; a lower limit of minutes holds for it too |
+| A step not started yet, a retry, a further round | Checked against the version in force right before it starts: assignee, permission, commands and folder. What is outside does not start; the step needs attention (`start`) and the PM picks from what is allowed, or changes the plan |
+| `resolve_step`, a change of the plan | Decided in one transaction that reads the version in force, the PM thread, the step's generation and the state of the run again. What the person did first wins; the PM's action is then refused, and nothing is stored |
+| A pause | Nothing starts. A retry is taken and waits; it is checked again when the pause ends |
+| The project taken back | It narrows nothing: its runs go on with what they have, or are paused, as the person chose |
+
+- A retry the person makes after the change is their own decision, and starts also outside.
+- The model is no bound. It is what the definition gave when the step was planned.
+- A mark "I approve this one" holds for plans and changes decided after it. Trouble of a run under way still goes to the PM.
+- A run a **person** approved stays theirs: its trouble and every change of it wait for them, and the project's limits do not
+  count it.
+
+### How the limits hold
+
+A check when a plan is decided cannot bound what starts later. So the project's limits and the phase run's are read again
+**before every single start, in the transaction that stores the attempt**. The stored attempt is the reservation: parallel
+phases, retries and rounds each find the ones before them, and after a restart the same rows are counted. An attempt has a key
+of its own, so one sent again after a restart is not a second one.
+
+| | |
+|---|---|
+| Counts | Every agent run that was started, also one that failed or was a retry, and every wake of the PM that was sent |
+| Does not count | An attempt that never ran, a wake that was dropped before it was sent, an inbox item |
+| 24 hours | A window that moves: what is older no longer counts |
+| Kept back | One run of the project's total for the report of each run under way, and one of the phase run's. It is let go when the wake is sent or dropped. A wake for trouble holds its place until it is sent |
+| Total used up | Nothing starts and the PM is not woken for trouble. **The person gets one inbox item**, which names the steps that stopped. It follows from the stored state, so a restart loses none. When the limit is raised, the PM is woken and the steps go on |
+| 24-hour limit reached | Nothing starts and nobody is asked; it goes on by itself when older runs are out of the window |
+| Limit lowered below what is used | Nothing further starts |
+| Exception | The report of a run that is over is always sent, and counts, at the 24-hour limit and under a lowered total too. The use can then lie above the limit |
+| Minutes per attempt | At the end of the time the attempt is cancelled and the step needs attention (`time`). It runs again only as a retry, which counts as a run, and as a recovery where the PM makes it |
+| Recoveries, rounds | Counted per step from what is stored. After the last one the person gets the step |
 
 ### Only the person makes a phase wait for approval
 
@@ -115,6 +153,7 @@ A PM left to choose tends to the safe side and asks. So a person is asked only w
 5. The steps, runs, minutes and rounds lie inside the limits.
 6. No blocker of today applies (waits that cannot run, areas, worktrees).
 7. Every human and approval step covers approved human work that was not struck (21.4).
+8. A change is of a run a delegation started. A change of a run a person approved waits for the person.
 
 A plan of a marked phase is stored as a proposal for the person instead; 1 to 3 still apply.
 
@@ -137,7 +176,7 @@ A start by a delegation writes no `role_choice`: that is what a person approved.
 **A change of a running phase** is judged the same way and applied at once with the effect computed in that transaction
 (18.6). Passed results are kept only where the PM names them and 18.6 allows it. A change goes to a person, whatever the
 delegation says, when it redoes or removes a step that already did something outside the service (a posted review request,
-a merge), or removes or changes a human or approval step.
+a merge), removes or changes a human or approval step, or is of a run a person approved.
 
 ## 21.6 Trouble goes to the PM first
 
@@ -175,8 +214,9 @@ A cause not in this table goes to the person.
 
 - **An answer goes to the PM, which then acts.** Nothing is retried by the answer itself. After "Decide this yourself" the PM
   cannot ask about the same trouble again.
-- While the run is stopped or paused the PM is not woken; it is told when the run goes on. When the project is taken back or
-  moved to another thread, what the PM had goes to the person.
+- While the run is stopped or paused, or the 24-hour limit is reached, the PM is not woken and nobody is asked; it is told when
+  that ends. At the project's total the person is told instead (21.4). When the project is taken back or moved to another
+  thread, what the PM had goes to the person.
 
 This replaces decision Q3 of 17.12 ("the PM is not woken by itself") for delegated runs only.
 
@@ -186,18 +226,28 @@ This replaces decision Q3 of 17.12 ("the PM is not woken by itself") for delegat
 approval steps get an optional field `covers: [n]`, the entries' numbers as shown. A phase plan need not cover all of them
 at once, as it may be one increment.
 
-**New tool `finish_phase`** `{planId, phaseId, criteria: [{n, evidence}], humanWorkNotNeeded?: [{n, why}]}`, for the PM
-thread. Refused unless:
+**New tool `finish_phase`** `{planId, phaseId, criteria: [{n, evidence}]}`, for the PM thread. Refused unless:
 
 - the phase has no unfinished run and no waiting proposal, and at least one finished run;
 - every exit criterion has evidence;
-- every `humanWork` entry was struck by the person, was covered by a step that passed, or is given in
-  `humanWorkNotNeeded`.
+- every `humanWork` entry was struck by the person, or was covered by a step that passed.
 
 The phase is then finished, phases that need it may start, and the person gets **one notice, not a question**: evidence per
-criterion, and first of all any human work the PM says was not needed. The person can **reopen** the phase with a comment,
-which wakes the PM; phases already running are not stopped by it, and the screen says so. After the last phase the notice
-says that the project is finished.
+criterion. The person can **reopen** the phase with a comment, which wakes the PM; phases already running are not stopped by
+it, and the screen says so. After the last phase the notice says that the project is finished.
+
+**Only the person takes human work off.** The PM cannot leave an entry out, also not with a reason. Where it finds one not
+needed, it says so in the step that covers it, or the person strikes the entry on the overall plan's page, at any time. Until
+then the phase is not finished and no phase that needs it starts.
+
+Entries are known by their words, not their numbers: a new overall revision that only moves them loses nothing, one that words
+an entry otherwise asks for it again. Of two entries with the same words, doing one does not do the other.
+
+**A finished phase that is asked for more.** When a new overall revision is approved, each finished phase is compared with what
+its finish accounted for, in the same transaction. Where the revision adds human work or an exit criterion, the phase is open
+again: the notice is withdrawn, the PM is told what was added, and it calls `finish_phase` again once that is met. Entries that
+only moved or went change nothing. As with a reopening by the person, phases already running go on; none that needs it starts
+anew.
 
 **What this guards, and what it does not.** The service can check that a person did a step. It cannot check that the step
 really is the human work it claims, that evidence is true, or that a dangerous action did not come before it. What an agent
@@ -255,14 +305,15 @@ change.
 | Table | Content |
 |---|---|
 | `delegation` | `plan_id`, `version`, `overall_number`, `overall_hash`, `thread_id`, `content` (values, limits, marked phases, struck human work), `given_by`, `given_at`, `ended_at`, `ended_by`. Content immutable by trigger, as `start_rule_version` |
-| `run_delegation` | `run_id`, `plan_id`, `version` |
+| `run_delegation` | `run_id`, `plan_id`, `version`. Only runs a delegation started have a row; they are what the project's limits count |
 | `phase_finish` | `plan_id`, `phase_id`, `overall_number`, `content`, `thread_id`, `at`, `reopened_at`, `reopened_by`, `comment` |
 | `proposal_reason` | `plan_id`, `number`, `kind` (`outside`, `queued`), `reasons`, `explanation` |
 | `pm_turn` | `run_id`, `wake_key`, the steps told with their generations, `closed_at` |
 | `step_trouble` | Per failure of a step: who has it (`pm`, `asked`, `person`), why, and the turn it was told in |
 | `pm_question` | What the PM asks, with its reason and options, and the answer |
 
-A finished phase and its notice are stored in one transaction. The human work a passed step covered is stored as text, so that a new overall revision that renumbers entries loses none.
+A finished phase and its notice are stored in one transaction. `phase_finish.reopened_by` is the
+person, or `revision <n>`. Human work is stored as text, so that a new overall revision that renumbers entries loses none.
 
 | Route (a person) | |
 |---|---|
@@ -296,7 +347,7 @@ steps have `covers` cannot be proposed again there until the field is removed, s
 | G5 | Taking it back, a pause, a lower limit or a new overall approval committed first wins over a start being decided |
 | G6 | A definition edited after the delegation was given changes nothing |
 | G7 | A second increment runs only its own Tasks; one naming a finished Task is refused |
-| G8 | A phase does not start before those it needs are finished; `finish_phase` refuses missing evidence and uncovered human work |
+| G8 | A phase does not start before those it needs are finished; `finish_phase` refuses missing evidence and human work neither covered nor struck, and nothing that needs the phase starts then. Entries keep their identity when a revision moves, words anew or doubles them; one that adds human work or a criterion opens the phase again |
 | G9 | Every attention code goes where 21.6 says; an unknown one goes to the person |
 | G10 | A PM that does nothing, cannot be woken, or has used its recoveries leaves an item for the person, once |
 | G11 | Person and PM acting on one step: the second is refused |
@@ -307,6 +358,10 @@ steps have `covers` cannot be proposed again there until the field is removed, s
 | G16 | A phase waits for approval only where a person marked it; no tool call can mark one or make an inside plan wait |
 | G17 | A human or approval step that covers no approved entry, or a struck one, is refused |
 | G18 | `ask_person` without an allowed reason is refused; "Decide this yourself" wakes the PM and counts no recovery |
+| G19 | Two phases at once get the project's last run once, also over a restart; retries count; a lowered total starts nothing more, and the report of a run that is over is still sent and counted |
+| G20 | With the total used up the PM is not woken and the person gets one item, also after a restart; raising it wakes the PM. A pause asks nobody |
+| G21 | After an assignee, a permission or a folder was taken out, no retry, further round or waiting step starts with it, also over a restart; what runs goes on |
+| G22 | A change of a run a person approved waits for the person |
 
 **Exit, by the owner:** increment 1 with a small project, then S0. After each: how often a person was asked and for what,
 how many of those the owner found needless, the PM's wakes and their tokens. The target is that a person is asked **only**
@@ -337,3 +392,15 @@ for listed human work and for what is outside the limits.
 
 Following from Q1, and written by the designer rather than asked for: a PM's own approval steps are refused, a person can
 strike human work, and `ask_person` needs a reason (21.4, 21.6).
+
+## 21.14 Changed by the reviews (2026-12-27)
+
+The owner's decisions in 21.13 stand. These are corrections of the design, not new decisions of the owner.
+
+| Point | Before | Now |
+|---|---|---|
+| Human work the PM finds not needed | The PM could leave it out with a reason, and the person was told | Only the person takes it off (21.7) |
+| A finished phase of which a revision asks more | Not said; it stayed finished | Open again (21.7) |
+| Values narrowed during a run | The run kept its version; only limits applied | Hold for the next start of every step (21.4) |
+| Limits | Said for the decision on a plan only | Read before every start, with the reports kept back (21.4) |
+| A run a person approved | Its changes were judged by the delegation | They wait for the person (21.4, 21.5) |
