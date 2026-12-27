@@ -105,8 +105,9 @@ export function coreThreadId(owner: { readonly kind: string; readonly ownerId: s
 }
 
 /**
- * Consecutive failed polls after which the run's outcome is reported as unknown. A poll Core was
- * too busy to answer in time is not one of them, unless the run is being stopped.
+ * Failed polls, with no whole one between them, after which the run's outcome is reported as
+ * unknown. Core being too busy to say in time how the run is doing is not one of them, unless the
+ * run is being stopped.
  */
 const MAX_POLL_FAILURES = 25;
 
@@ -461,9 +462,10 @@ class CoreRun implements ExecutionRun {
     let written = 0;
     let failures = 0;
     while (!this.finished) {
+      let answered = false;
       try {
         const state = await client.getRun(coreRunId, this.lastEventSeq);
-        failures = 0;
+        answered = true;
         const sessionId = state.run.sessionId;
         if (sessionId && sessionId !== this.session.nativeSessionRef) {
           this.session.nativeSessionRef = sessionId;
@@ -520,10 +522,12 @@ class CoreRun implements ExecutionRun {
         } else {
           await this.relayQuestions(client, coreRunId);
         }
+        // Only a whole pass counts: a run whose questions never arrive is not being watched.
+        failures = 0;
       } catch (error) {
         // A busy Core is still at work on the run, and giving up here would call it blocked. A
         // person who asked for a stop is not left waiting for a Core that never answers.
-        const busy = error instanceof CoreTimeoutError && !this.cancelRequested;
+        const busy = !answered && error instanceof CoreTimeoutError && !this.cancelRequested;
         if (!busy && ++failures >= MAX_POLL_FAILURES) this.finish('indeterminate', 'effects-unknown');
       }
       if (!this.finished) await this.options.delay(this.options.pollMs ?? 150);

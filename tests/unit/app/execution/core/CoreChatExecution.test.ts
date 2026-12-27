@@ -885,6 +885,23 @@ describe('following what Grimoire Core does between turns', () => {
       await host.dispose();
     }, 20_000);
 
+    it.each([
+      ['fails', () => new CoreHttpError('broken', 500)],
+      ['times out', () => new CoreTimeoutError('The operation timed out.')],
+    ])('gives up when the run is answered for but reading its questions always %s', async (_how, error) => {
+      const core = fakeCore();
+      const listInboxQuestions = jest.fn(async () => { throw error(); });
+      core.client.listInboxQuestions = listInboxQuestions;
+      const { host, runtime } = await createRuntime(core.client);
+
+      const chunks = await collect(runtime.query(runtime.prepareTurn({ text: 'next' })));
+
+      expect(listInboxQuestions).toHaveBeenCalledTimes(25);
+      expect(chunks).toContainEqual(unknownEnd);
+      await runtime.cleanup();
+      await host.dispose();
+    }, 20_000);
+
     it('gives up on a busy Core once the person has asked for a stop', async () => {
       const core = failingPolls(() => new CoreTimeoutError('The operation timed out.'), Infinity);
       core.client.cancelRun = async () => { throw new CoreTimeoutError('The operation timed out.'); };
