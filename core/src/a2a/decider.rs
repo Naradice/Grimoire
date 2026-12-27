@@ -197,6 +197,12 @@ impl Decider for PolicyDecider {
                     {
                         Ok(Vec::new())
                     }
+                    // It waits because its requester said so.
+                    "TASK_STATE_INPUT_REQUIRED"
+                        if event.source == "scheduler" && super::manager::standing_by(tx, task)? =>
+                    {
+                        Ok(Vec::new())
+                    }
                     // A wait holds the task: nothing is wanted of the requester.
                     "TASK_STATE_INPUT_REQUIRED" if crate::task_waits::held(tx, &task.task_id)? => Ok(Vec::new()),
                     "TASK_STATE_INPUT_REQUIRED" => Ok(notify(
@@ -246,6 +252,9 @@ impl Decider for PolicyDecider {
             }
             "message" => {
                 let intent = event.payload.get("intent").and_then(Value::as_str).unwrap_or("info");
+                if intent == super::manager::STAND_BY {
+                    return Ok(Vec::new());
+                }
                 // The other party of the task. A message between two agents outside it never
                 // reaches this event: the endpoint refuses it.
                 let (recipient, purpose) = message_recipient(task, &event.source);

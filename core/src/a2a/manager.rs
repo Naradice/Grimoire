@@ -541,6 +541,40 @@ pub(crate) enum MessageOutcome {
     Replayed(TaskRow),
 }
 
+/// The intent of a message that tells the assignee to do nothing until it hears more. It is the one
+/// message that neither wakes the assignee nor takes a waiting task up again.
+pub(crate) const STAND_BY: &str = "stand_by";
+
+/// Whether the last thing the assignee was told is to stand by.
+pub(crate) fn standing_by(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<bool> {
+    let last: Option<Option<String>> = tx
+        .query_row(
+            "SELECT json_extract(payload_json, '$.intent') FROM task_events
+              WHERE task_id = ?1 AND kind = 'message' AND source IS NOT ?2 ORDER BY seq DESC LIMIT 1",
+            params![task.task_id, task.assignee_agent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(last.flatten().as_deref() == Some(STAND_BY))
+}
+
+/// Leaves a working task waiting for its requester, keeping what it last said.
+fn park(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &TaskRow) -> Result<()> {
+    apply_status(
+        tx,
+        ctx,
+        ApplyStatus {
+            task_id: &task.task_id,
+            to: TaskState::InputRequired,
+            message: task.status_message.clone(),
+            source: "scheduler",
+            event_id: None,
+            failure_reason: None,
+        },
+    )?;
+    Ok(())
+}
+
 /// An ordinary message on a task. Terminal tasks refuse it (A2A 3.1.1); a message
 /// from the requester side resumes an interrupted task, as 3.4.3 describes.
 pub(crate) fn send_message(
@@ -577,13 +611,28 @@ pub(crate) fn send_message(
     }
     let event_id = stable_id("evt", &[task_id, "message", &message.message_id, source]);
     let intent = message.intent().to_owned();
+    let from_assignee = row.assignee_agent.as_deref() == Some(source);
+    let stand_by = intent == STAND_BY;
+    if stand_by {
+        if from_assignee {
+            return Err(A2aError::Invalid("stand_by is said to the assignee; report your own state with report_task"));
+        }
+        // Neither can be told to wait: one has not begun, the other works where Core cannot hold it.
+        let remote_assignee = match row.assignee_agent.as_deref() {
+            Some(agent) => crate::a2a_remote::is_remote(tx, agent)?,
+            None => false,
+        };
+        if row.state == TaskState::Submitted || remote_assignee {
+            return Err(A2aError::Unsupported("this task cannot stand by; use cancel_task to stop it"));
+        }
+    }
     let event = record_event(
         tx,
         ctx,
         task_id,
         "message",
         // `resumes`: said to a task that was waiting for somebody, by somebody other than its assignee.
-        json!({ "message": message, "intent": intent, "resumes": row.state.is_interrupted() && row.assignee_agent.as_deref() != Some(source) }),
+        json!({ "message": message, "intent": intent, "resumes": row.state.is_interrupted() && !from_assignee && !stand_by }),
         source,
         Some(event_id),
         remote,
@@ -591,9 +640,13 @@ pub(crate) fn send_message(
     let Some(event) = event else {
         return Ok(MessageOutcome::Replayed(row));
     };
-    let from_assignee = row.assignee_agent.as_deref() == Some(source);
     let mut resumed = false;
-    if row.state.is_interrupted() && !from_assignee {
+    // A turn still running may yet report a result, so its end parks the task (`turn_ended`). Between
+    // turns, only a resume is to come: it is dropped, and the task parked now.
+    if stand_by && row.state == TaskState::Working && outbox::drop_stall_resume(tx, task_id, ctx.now)? {
+        park(tx, ctx, &row)?;
+    }
+    if row.state.is_interrupted() && !from_assignee && !stand_by {
         let outcome = apply_status(
             tx,
             ctx,
@@ -937,6 +990,10 @@ pub(crate) fn turn_ended(
         return Ok(Recovery::NotNeeded);
     }
     if waits::has_active(tx, task_id)? {
+        return Ok(Recovery::NotNeeded);
+    }
+    if standing_by(tx, &task)? {
+        park(tx, ctx, &task)?;
         return Ok(Recovery::NotNeeded);
     }
     let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;

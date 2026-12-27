@@ -366,11 +366,23 @@ pub(crate) fn wake_context(
         return Ok(out);
     }
     if is_assignee {
-        out.push_str("Required: do the task. Report progress and the result with report_task.");
+        // Without a way to end it, an agent told to stop or stand by just ends its turn, and is
+        // resumed until the task fails as stalled.
+        if why.contains(&"stall_resume") {
+            out.push_str("Your last turn ended with the task still open and nothing it waits for.\n");
+        }
+        out.push_str(
+            "Required: do the task, as changed by any later message. Report progress and the result with report_task. \
+             If nothing is left to do, or you were told to stop or stand by, report TASK_STATE_COMPLETED and say so; \
+             if you cannot go on without an answer, report TASK_STATE_INPUT_REQUIRED.",
+        );
         return Ok(out);
     }
     let next = match task.state {
-        TaskState::InputRequired => "answer with message_task, or ask the person with ask_human",
+        TaskState::InputRequired => {
+            "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \
+             to leave it waiting, send intent stand_by or nothing; to call the work off, use cancel_task"
+        }
         _ => "decide the next step",
     };
     let more = if omitted || !artifacts.is_empty() {

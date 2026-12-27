@@ -140,8 +140,10 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         text: TEXT,
         intent: {
           type: 'string',
-          enum: ['question', 'answer', 'revision_request', 'info'],
-          description: 'question and revision_request wake the other side; answer wakes whoever asked; info waits to be read.',
+          enum: ['question', 'answer', 'revision_request', 'info', 'stand_by'],
+          description: 'question and revision_request wake the other side; answer wakes whoever asked; info waits to be read. '
+            + 'Whatever you send to a task that waits for input sets its agent to work again, except stand_by: '
+            + 'use it to say stop, hold or wait. The task then waits, waking nobody, until you send something else.',
         },
       },
       required: ['taskId', 'text'],
@@ -149,7 +151,7 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
   {
     name: 'cancel_task',
-    description: 'Cancel a task you delegated.',
+    description: 'Cancel a task you delegated. Use it when the work is no longer wanted; to pause it, send message_task with intent stand_by.',
     inputSchema: { type: 'object', properties: { taskId: TASK_ID }, required: ['taskId'] },
   },
 ];

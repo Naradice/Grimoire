@@ -149,6 +149,37 @@ describe('InputController on the projection path', () => {
     expect(stored.completedAt).toEqual(expect.any(Number));
   });
 
+  it('keeps the time of a run that was over before it was drawn', async () => {
+    const stored: ChatMessage = {
+      id: 'assistant-run-1', role: 'assistant', content: 'Done.', timestamp: 99,
+    };
+    const projection = projectionOf({
+      send: jest.fn().mockResolvedValue({
+        ticket: {
+          started: Promise.resolve({}),
+          completion: Promise.resolve({
+            terminal: { kind: 'succeeded', reason: 'completed' },
+            assistantMessageId: 'assistant-run-1',
+          }),
+        },
+        userMessage: { content: 'Build it', currentNote: undefined },
+      }),
+    });
+    deps.getProjectionExecution = () => projection as never;
+    deps.state.addMessage(stored);
+    const controller = new InputController(deps);
+
+    await controller.sendMessage({
+      content: 'Build it',
+      turnRequestOverride: {
+        text: 'Build it', observedRunId: 'run-1', observedAskedAtMs: 7, observedAnsweredAtMs: 7,
+      },
+    });
+
+    expect(stored).toMatchObject({ timestamp: 7, completedAt: 7 });
+    expect(stored.durationSeconds).toBeUndefined();
+  });
+
   it('names the conversation it starts, which the message count would have hidden', async () => {
     // Title generation fires on "this is the first turn", which the legacy path
     // reads as one message in state. On this path the question is not in state

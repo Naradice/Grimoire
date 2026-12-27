@@ -875,7 +875,9 @@ export class InputController {
 
         // Capture response duration before resetting state (skip for interrupted responses and compaction)
         const hasCompactBoundary = finalAssistantMsg.contentBlocks?.some(b => b.type === 'context_compacted');
-        if (!didCancelThisTurn && !hasCompactBoundary) {
+        // A run drawn after it had ended took as long as Core took, not as long as drawing it did.
+        const answeredAtMs = turnRequest.observedAnsweredAtMs;
+        if (!didCancelThisTurn && !hasCompactBoundary && answeredAtMs === undefined) {
           const durationSeconds = state.responseStartTime
             ? Math.floor((performance.now() - state.responseStartTime) / 1000)
             : 0;
@@ -891,7 +893,10 @@ export class InputController {
         streamController.finalizeRunningToolCalls();
         await streamController.finalizeCurrentThinkingBlock(finalAssistantMsg);
         await streamController.finalizeCurrentTextBlock(finalAssistantMsg);
-        finalAssistantMsg.completedAt = Date.now();
+        // This copy is the one saved below: dated by now, a run drawn late would replace the time
+        // it was stored with, and every run caught up on would seem to have just arrived.
+        finalAssistantMsg.completedAt = answeredAtMs ?? Date.now();
+        if (answeredAtMs !== undefined) finalAssistantMsg.timestamp = answeredAtMs;
         // After the blocks are closed, because the row carries what can be
         // copied and until then the answer's own text has not landed on the
         // message yet — which is why the live row had a duration and no copy.

@@ -201,6 +201,7 @@ child's task with the same arguments. Direction: requester <-> assignee, plus pe
 | `answer` | yes | **only if** an active wait of the recipient matches this sender/task, or the recipient's policy says so; otherwise stored | satisfies a matching wait (once) |
 | `info` | yes | **no** (visible via `get_task`, appears in the next wake's compact context) | none |
 | `revision_request` | yes | **yes**, and the assignee's task returns to `WORKING` if it was `INPUT_REQUIRED` | on a **terminal** task: refused as in A2A; the sender creates a new task referencing it |
+| `stand_by` | yes | **no**, and an `INPUT_REQUIRED` task stays so; a `WORKING` one becomes `INPUT_REQUIRED` when its turn ends without a result, instead of being resumed as stalled, and the requester is not told | none; refused for a task not yet started or a remote assignee (use `cancel_task`) |
 | `artifact_ref` | yes (artifact id + task reference in a part) | no | none; the recipient fetches the artifact |
 
 Rules shared by all: duplicates dropped by `messageId` (the sender's, scoped to the task); a wake is an
