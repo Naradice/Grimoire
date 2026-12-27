@@ -784,6 +784,57 @@ describe('WordstationInboxStore', () => {
     }
   });
 
+  it.each(['sse', 'resync'] as const)('leaves an answer for another vault to that vault (%s)', async via => {
+    const storeFor = (vaultName: string) => new WordstationInboxStore(
+      new VaultDurableStorage(createDurableInMemoryVaultAdapter()),
+      {
+        baseUrl: server.baseUrl,
+        token: ADAPTER_TOKEN,
+        vaultName,
+        ...(via === 'sse' ? { sseInitialReconnectMs: 50 } : { autoConnectSse: false }),
+      },
+    );
+    const owner = storeFor('notebooks');
+    const other = storeFor('vault');
+    const { tab, sentMessages } = createFakeTab(ORIGIN.conversationId);
+    const ownerDeliverer = createDelivererFor(owner, { tab });
+    const otherDeliverer = createDelivererFor(other, { tab: null, conversationExists: false });
+    const otherOutcomes: Array<Promise<string>> = [];
+    other.onDeliveryReady(itemId => { otherOutcomes.push(otherDeliverer.deliver(itemId)); });
+
+    try {
+      await owner.load();
+      await other.load();
+      if (via === 'sse') await waitFor(() => server.sseClientCount() === 2);
+      const reg = await owner.register({ kind: 'task', question: 'Two computers' }, ORIGIN, TODAY);
+      expect(reg.ok).toBe(true);
+      if (!reg.ok) return;
+
+      // The other vault hears of it first, and alone.
+      const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, via === 'sse');
+      if (via === 'resync') await other.resync();
+      await waitFor(() => otherOutcomes.length > 0);
+      expect(await Promise.all(otherOutcomes)).toEqual(['pending']);
+      await otherDeliverer.deliverWaiting();
+      expect(await other.beginDelivery(reg.id)).toMatchObject({ ok: false });
+      expect(await other.skipDelivery(reg.id)).toMatchObject({ ok: false });
+      expect(await other.markDeliveryFailed(reg.id, 'provider-off')).toMatchObject({ ok: false });
+      await other.orphanConversation(ORIGIN.conversationId);
+      expect(server.getDelivery(deliveryId)?.state).toBe('pending');
+      expect(server.getRecord(reg.id)?.item.status).toBe('answered');
+
+      await owner.resync();
+      expect(await ownerDeliverer.deliver(reg.id)).toBe('delivered');
+      expect(sentMessages).toHaveLength(1);
+      expect(server.getDelivery(deliveryId)?.state).toBe('delivered');
+    } finally {
+      ownerDeliverer.dispose();
+      otherDeliverer.dispose();
+      owner.dispose();
+      other.dispose();
+    }
+  });
+
   it('reports failed with mapped errorCode when provider is disabled', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);

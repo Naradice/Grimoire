@@ -768,6 +768,10 @@ revoking in the web UI, ends them.
   is not fully kept from a locally stored credential. The person chose this over a read-only view.
 - `dangerConfirmed` is never sent and the session has no `dangerous:approve`, so a high-danger item is
   decided in the web UI.
+- The server tells every connected vault of every Grimoire delivery. A vault takes, fails or skips only
+  one whose item names it (`deliverTo.target.vaultName`), and leaves the others pending for their own
+  vault (`deliversHere`). An item that names no vault is taken by whichever vault hears of it. Two
+  computers with vaults of the same name are not told apart.
 
 ## 8. The Todo notes: replaced, not synced
 

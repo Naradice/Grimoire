@@ -164,7 +164,7 @@ export class InboxDeliverer {
     if (!store?.isReady()) return;
     const ids = heldInboxItems(store.entries().map(entry => entry.item), conversationId)
       .map(item => item.id)
-      .filter(id => !this.inFlight.has(id));
+      .filter(id => !this.inFlight.has(id) && store.deliversHere?.(id) !== false);
     if (ids.length === 0) return;
     if (ids.length === 1) {
       await this.deliver(ids[0]);
@@ -274,6 +274,8 @@ export class InboxDeliverer {
     const store = this.host.inbox;
     const item = store?.get(id);
     if (!store || !item || !inboxItemAwaitsDelivery(item)) return item?.delivery?.state ?? 'none';
+    // Another vault's answer: not finding its conversation here says nothing about it.
+    if (store.deliversHere?.(id) === false) return item.delivery?.state ?? 'none';
     const conversationId = item.origin.conversationId;
 
     if (item.delivery?.state === 'delivering') {

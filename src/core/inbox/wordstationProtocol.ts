@@ -287,6 +287,11 @@ function mapWordstationLinkToVault(link: WordstationLink): string {
   return link.href;
 }
 
+/** The vault an item's answer goes to; undefined when the registration did not say. */
+export function wordstationItemVault(wsItem: WordstationItem): string | undefined {
+  return asOptionalString(wsItem.deliverTo.target?.vaultName) ?? asOptionalString(wsItem.source.ref?.vaultName);
+}
+
 /** Converts a wordstation item + optional latest answer & delivery into Grimoire's `InboxItem`. */
 export function mapWordstationItemToInboxItem(
   wsItem: WordstationItem,

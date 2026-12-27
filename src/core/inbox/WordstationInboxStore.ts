@@ -51,6 +51,7 @@ import {
   type WordstationItemDetailResponse,
   type WordstationItemEvent,
   type WordstationItemListEntry,
+  wordstationItemVault,
   type WordstationPendingDeliveriesResponse,
 } from './wordstationProtocol';
 
@@ -77,6 +78,8 @@ interface CachedRemoteEntry {
   readonly item: InboxItem;
   readonly updatedAt: number;
   readonly revision: number;
+  /** The vault the answer goes to, when the item names one. */
+  readonly vaultName?: string;
 }
 
 interface DeliveryLeaseState {
@@ -113,6 +116,10 @@ function registeredOutcome(item: InboxItem, duplicate: boolean): AskHumanOutcome
     duplicate,
     options: (item.options ?? []).map(option => ({ id: option.id, label: option.label })),
   };
+}
+
+function otherVaultResult(id: string): InboxChangeResult {
+  return { ok: false, reason: 'unavailable', message: `Inbox item ${id} belongs to another vault, which delivers it.` };
 }
 
 const PAIRING_NEEDED_MESSAGE =
@@ -412,11 +419,23 @@ export class WordstationInboxStore implements InboxBackend {
     return this.actAsPerson(id, 'withdraw', { by: 'person' });
   }
 
+  /**
+   * Every vault connected to the server hears of every Grimoire delivery. One
+   * for another vault is left alone: its conversation is not here, which would
+   * otherwise read as deleted, and the answer would be skipped for good. An
+   * item that names no vault is taken as this one's, as before.
+   */
+  deliversHere(id: string): boolean {
+    const target = this.cache.get(id)?.vaultName;
+    return target === undefined || this.vaultName === undefined || target === this.vaultName;
+  }
+
   async beginDelivery(id: string): Promise<InboxChangeResult> {
     if (!this.loaded) {
       return { ok: false, reason: 'unavailable', message: 'The inbox is not ready yet.' };
     }
     const deliveryId = await this.resolveDeliveryId(id);
+    if (!this.deliversHere(id)) return otherVaultResult(id);
     if (!deliveryId) {
       return { ok: false, reason: 'not-found', message: `No pending delivery found for inbox item ${id}.` };
     }
@@ -455,6 +474,7 @@ export class WordstationInboxStore implements InboxBackend {
   }
 
   async skipDelivery(id: string): Promise<InboxChangeResult> {
+    if (!this.deliversHere(id)) return otherVaultResult(id);
     const deliveryResult = await this.reportDeliveryOutcome(id, 'skipped', 'target_missing');
     const orphanRes = await this.request<{ item: WordstationItem }>(
       'POST',
@@ -486,6 +506,7 @@ export class WordstationInboxStore implements InboxBackend {
         ...(existing?.item.delivery ? { delivery: existing.item.delivery } : {}),
       };
       this.cache.set(id, {
+        ...existing,
         item: merged,
         updatedAt: parseIsoMs(orphanRes.data.item.updatedAt, this.now()),
         revision: orphanRes.data.item.revision,
@@ -526,6 +547,7 @@ export class WordstationInboxStore implements InboxBackend {
 
     const targets = [...this.cache.values()].filter(entry => (
       entry.item.origin.conversationId === conversationId
+      && this.deliversHere(entry.item.id)
       && (entry.item.status === 'open' || entry.item.status === 'answered')
     ));
     for (const entry of targets) {
@@ -890,8 +912,10 @@ export class WordstationInboxStore implements InboxBackend {
     deliverySummary: WordstationDeliverySummary | null,
   ): InboxItem {
     const item = mapWordstationItemToInboxItem(wsItem, answerSummary, deliverySummary);
+    const vaultName = wordstationItemVault(wsItem);
     this.cache.set(item.id, {
       item,
+      ...(vaultName ? { vaultName } : {}),
       updatedAt: parseIsoMs(wsItem.updatedAt, this.now()),
       revision: wsItem.revision,
     });
