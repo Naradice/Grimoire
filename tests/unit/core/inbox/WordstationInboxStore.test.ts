@@ -8,7 +8,7 @@ import { inboxMarker } from '@/core/inbox/delivery';
 import { INBOX_PATH, InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxOrigin } from '@/core/inbox/types';
 import { testWordstationConnection } from '@/core/inbox/wordstationClient';
-import { WordstationInboxStore } from '@/core/inbox/WordstationInboxStore';
+import { WordstationInboxStore, type WordstationInboxStoreOptions } from '@/core/inbox/WordstationInboxStore';
 import {
   INBOX_REMOTE_OUTBOX_PATH,
   INBOX_REMOTE_OUTBOX_QUARANTINE_DIR,
@@ -208,7 +208,7 @@ class MockWordstationServer {
     return this.sseClients.size;
   }
 
-  private emitSse(event: string, data: unknown): void {
+  emitSse(event: string, data: unknown): void {
     const id = ++this.eventId;
     const frame = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of this.sseClients) {
@@ -788,6 +788,74 @@ describe('WordstationInboxStore', () => {
       deliverer.dispose();
       store.dispose();
     }
+  });
+
+  describe('lists only the items of its own vault', () => {
+    const storeFor = (vaultName: string, vaultId?: string, extra: Partial<WordstationInboxStoreOptions> = {}) =>
+      new WordstationInboxStore(new VaultDurableStorage(createDurableInMemoryVaultAdapter()), {
+        baseUrl: server.baseUrl, token: ADAPTER_TOKEN, vaultName, vaultId, autoConnectSse: false, ...extra,
+      });
+    const questions = (store: WordstationInboxStore) => store.entries().map(entry => entry.item.question);
+
+    it.each([
+      ['another vault', ['notebooks', 'pc-1'], ['work', 'pc-1b'], []],
+      ['a vault of the same name on another computer', ['notebooks', 'pc-1'], ['notebooks', 'pc-2'], []],
+      ['the same vault, renamed since', ['notebooks', 'pc-1'], ['notes', 'pc-1'], ['Run this']],
+      ['an older build of the same name', ['notebooks', undefined], ['notebooks', 'pc-1'], ['Run this']],
+      ['an older build of another name', ['work', undefined], ['notebooks', 'pc-1'], []],
+    ] as const)('registered by %s', async (_name, by, here, expected) => {
+      const owner = storeFor(by[0], by[1]);
+      const store = storeFor(here[0], here[1]);
+      try {
+        await owner.load();
+        const reg = await owner.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        expect(questions(owner)).toEqual(['Run this']);
+        await store.load();
+        expect(questions(store)).toEqual(expected);
+        expect(reg.ok && store.deliversHere(reg.id)).toBe(expected.length > 0);
+      } finally {
+        owner.dispose();
+        store.dispose();
+      }
+    });
+
+    it('takes an item that names no vault by its conversation', async () => {
+      const unnamed = new WordstationInboxStore(new VaultDurableStorage(createDurableInMemoryVaultAdapter()), {
+        baseUrl: server.baseUrl, token: ADAPTER_TOKEN, autoConnectSse: false,
+      });
+      const here = storeFor('notebooks', 'pc-1', { conversationIds: () => new Set([ORIGIN.conversationId]) });
+      const elsewhere = storeFor('notebooks', 'pc-2', { conversationIds: () => new Set(['another']) });
+      try {
+        await unnamed.load();
+        await unnamed.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        await here.load();
+        await elsewhere.load();
+        expect(questions(here)).toEqual(['Run this']);
+        expect(questions(elsewhere)).toEqual([]);
+      } finally {
+        for (const store of [unnamed, here, elsewhere]) store.dispose();
+      }
+    });
+
+    it('announces a new item only in its own vault', async () => {
+      const owner = storeFor('notebooks', 'pc-1');
+      const watching = ['pc-1', 'pc-2']
+        .map(id => storeFor('notebooks', id, { autoConnectSse: true, sseInitialReconnectMs: 50 }));
+      const told: string[][] = [[], []];
+      watching.forEach((store, index) => store.onRegistered(item => told[index].push(item.question)));
+      try {
+        await owner.load();
+        for (const store of watching) await store.load();
+        await waitFor(() => server.sseClientCount() === 2);
+        const reg = await owner.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        if (!reg.ok) throw new Error(reg.message);
+        server.emitSse('item.registered', { itemId: reg.id });
+        await waitFor(() => watching.every(store => store.get(reg.id) !== undefined));
+        expect(told).toEqual([['Run this'], []]);
+      } finally {
+        for (const store of [owner, ...watching]) store.dispose();
+      }
+    });
   });
 
   it.each(['sse', 'resync'] as const)('leaves an answer for another vault to that vault (%s)', async via => {

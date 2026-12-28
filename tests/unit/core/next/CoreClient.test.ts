@@ -1301,6 +1301,33 @@ describe('the default loopback transport', () => {
     expect(error).not.toBeInstanceOf(CoreTimeoutError);
   });
 
+  it('describes a thread without the vault id to a Core from before it', async () => {
+    const thread = {
+      vaultName: 'notebooks',
+      vaultId: 'pc-1',
+      tools: ['ask_human'],
+      origin: { conversationId: 'c', providerId: 'claude' as const, threadTitle: 'T' },
+      openItems: [],
+      openInVault: 0,
+    };
+    const told: Record<string, unknown>[] = [];
+    const clientOf = (refuses: (body: Record<string, unknown>) => boolean) => new CoreHttpClient({
+      baseUrl: 'http://127.0.0.1:4817',
+      token: TEST_TOKEN,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init?.body as string) as Record<string, unknown>;
+        told.push(body);
+        return refuses(body) ? jsonResponse({}, 422) : jsonResponse({ key: 'k', servesTools: true });
+      },
+    });
+
+    expect(await clientOf(body => 'vaultId' in body).describeGrimoireTools('t', thread)).toMatchObject({ servesTools: true });
+    const { vaultId, ...known } = thread;
+    expect(told).toEqual([{ ...known, vaultId }, known]);
+    await expect(clientOf(() => true).describeGrimoireTools('t', known)).rejects.toMatchObject({ status: 422 });
+    expect(told).toHaveLength(3);
+  });
+
   it('finishes a request Core answers with no content', async () => {
     const server = createServer((_request, response) => {
       response.writeHead(204).end();

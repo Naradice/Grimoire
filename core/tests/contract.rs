@@ -5069,6 +5069,7 @@ fn start_core_with_kept_token(directory: &FixtureDirectory, server: SocketAddr) 
 fn grimoire_tools_key(address: SocketAddr, thread: &str, conversation: &str) -> String {
     let (status, body) = request_with_body(address, "PUT", &format!("/threads/{thread}/grimoire-tools"), Some(TOKEN), Some(json!({
         "vaultName": "notebooks",
+        "vaultId": "pc-1",
         "tools": ["ask_human", "withdraw_human_request"],
         "origin": { "conversationId": conversation, "providerId": "claude", "threadTitle": "A thread", "parentConversationId": "conv-parent" },
         "openItems": [],
@@ -5122,7 +5123,9 @@ fn a_thread_key_registers_a_question_in_the_threads_own_name() {
     assert_eq!(sent["source"]["displayName"], "A thread");
     assert_eq!(sent["source"]["parentRef"], "conv-parent");
     assert_eq!(sent["source"]["ref"]["conversationId"], "conv-a");
-    assert_eq!(sent["source"]["ref"]["vaultName"], "notebooks");
+    for place in [&sent["source"]["ref"], &sent["deliverTo"]["target"]] {
+        assert_eq!((&place["vaultName"], &place["vaultId"]), (&json!("notebooks"), &json!("pc-1")));
+    }
     assert_eq!(sent["deliverTo"]["adapter"], "grimoire");
     assert_eq!(sent["deliverTo"]["target"]["conversationId"], "conv-a");
     assert_eq!(sent["dangerLevel"], "normal");

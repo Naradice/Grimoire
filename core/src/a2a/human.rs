@@ -318,7 +318,7 @@ fn remind(tx: &Transaction<'_>, wait: &Due, count: i64, now: i64) -> rusqlite::R
     let thread = format!("a2a-notice:{}", wait.item);
     let key = format!("grimoire:a2a-notice:{}:{number}", wait.item);
     let target = json!({ "conversationId": thread });
-    let request = json!({
+    let mut request = json!({
         "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
         // Answering a reminder is not answering the question: Core takes it and does nothing.
         "deliverTo": {
@@ -331,6 +331,7 @@ fn remind(tx: &Transaction<'_>, wait: &Due, count: i64, now: i64) -> rusqlite::R
         "title": format!("Reminder {count} of {}: a task is waiting for your answer", wait.max),
         "question": format!("Task {} is waiting. Answer its question in the inbox; this reminder needs no answer.", wait.task),
     });
+    crate::inbox_tools::name_vault(tx, &thread, &mut request)?;
     tx.execute(
         "INSERT OR IGNORE INTO grimoire_tool_items (id, thread_id, operation_id, source_key, request, state, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",

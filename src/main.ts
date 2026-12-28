@@ -69,6 +69,7 @@ import { type DebugLogEvent, DebugLogService } from './core/debug/DebugLogServic
 import type { LocalShellInvocation } from './core/execution/local/LocalShellBackend';
 import type { InboxBackend } from './core/inbox/InboxBackend';
 import { InboxStore } from './core/inbox/InboxStore';
+import { inboxVaultId } from './core/inbox/vaultIdentity';
 import {
   testWordstationConnection,
   type WordstationConnectionTestResult,
@@ -2286,6 +2287,10 @@ export default class GrimoirePlugin extends Plugin {
         token: this.getWordstationToken(),
         getHumanToken: () => this.createWordstationHumanSessionStore().getToken(this.wordstationBaseUrl()),
         vaultName: this.app.vault.getName(),
+        vaultId: inboxVaultId(this.app),
+        // Core names a thread by an id made from its conversation's.
+        conversationIds: () => new Set(this.getConversationList().flatMap(({ id }) =>
+          [id, coreThreadId({ kind: 'conversation', ownerId: id })])),
       })
       : new InboxStore(durableStorage);
     if (generation !== this.inboxReloadGeneration) {

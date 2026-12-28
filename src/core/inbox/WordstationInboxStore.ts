@@ -51,6 +51,7 @@ import {
   type WordstationItemDetailResponse,
   type WordstationItemEvent,
   type WordstationItemListEntry,
+  type WordstationItemVault,
   wordstationItemVault,
   type WordstationPendingDeliveriesResponse,
 } from './wordstationProtocol';
@@ -64,6 +65,10 @@ export interface WordstationInboxStoreOptions {
    */
   readonly getHumanToken?: () => string;
   readonly vaultName?: string;
+  /** This vault on this computer, which its name alone does not tell from a copy elsewhere. */
+  readonly vaultId?: string;
+  /** The conversations of this vault, by every id an item may give, for items that name no vault. */
+  readonly conversationIds?: () => ReadonlySet<string>;
   readonly leaseOwner?: string;
   readonly now?: () => number;
   readonly newId?: () => string;
@@ -79,7 +84,7 @@ interface CachedRemoteEntry {
   readonly updatedAt: number;
   readonly revision: number;
   /** The vault the answer goes to, when the item names one. */
-  readonly vaultName?: string;
+  readonly vault?: WordstationItemVault;
 }
 
 interface DeliveryLeaseState {
@@ -142,6 +147,8 @@ export class WordstationInboxStore implements InboxBackend {
   private readonly getHumanToken: () => string;
   private readonly requestTimeoutMs: number | undefined;
   private readonly vaultName?: string;
+  private readonly vaultId?: string;
+  private readonly conversationIds?: () => ReadonlySet<string>;
   private readonly leaseOwner: string;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -173,6 +180,8 @@ export class WordstationInboxStore implements InboxBackend {
     this.getHumanToken = options.getHumanToken ?? (() => '');
     this.requestTimeoutMs = options.requestTimeoutMs;
     this.vaultName = options.vaultName;
+    this.vaultId = options.vaultId;
+    this.conversationIds = options.conversationIds;
     this.leaseOwner = options.leaseOwner ?? `grimoire-${this.newId().slice(0, 8)}`;
     this.outboxRetryMs = options.outboxRetryMs ?? DEFAULT_OUTBOX_RETRY_MS;
     this.connectionUpdatedAt = this.now();
@@ -246,9 +255,16 @@ export class WordstationInboxStore implements InboxBackend {
     return this.connectionStatus();
   }
 
+  /**
+   * This vault's items only. The server is shared with other vaults and computers, and an item of
+   * theirs read here asks for something, a command to run perhaps, in the wrong place. The
+   * wordstation web UI lists them all.
+   */
   entries(): InboxEntry[] {
     const result: InboxEntry[] = [];
+    let conversations: ReadonlySet<string> | undefined;
     for (const entry of this.cache.values()) {
+      if (!this.isOwn(entry, () => conversations ??= this.conversationIds?.())) continue;
       result.push({ item: entry.item, updatedAt: entry.updatedAt });
     }
     // Only pending (retrying) outbox items appear as open items; permanent 4xx
@@ -419,6 +435,21 @@ export class WordstationInboxStore implements InboxBackend {
     return this.actAsPerson(id, 'withdraw', { by: 'person' });
   }
 
+  private isOwn(
+    entry: CachedRemoteEntry,
+    conversations: () => ReadonlySet<string> | undefined = () => this.conversationIds?.(),
+  ): boolean {
+    if (entry.vault) return this.isThisVault(entry.vault);
+    // Registered by an older build: it is here when its conversation is.
+    return conversations()?.has(entry.item.origin.conversationId) ?? true;
+  }
+
+  private isThisVault(vault: WordstationItemVault): boolean {
+    // The id outlives a rename, and tells apart two computers' vaults of one name.
+    if (vault.id && this.vaultId) return vault.id === this.vaultId;
+    return !vault.name || this.vaultName === undefined || vault.name === this.vaultName;
+  }
+
   /**
    * Every vault connected to the server hears of every Grimoire delivery. One
    * for another vault is left alone: its conversation is not here, which would
@@ -429,8 +460,7 @@ export class WordstationInboxStore implements InboxBackend {
   deliversHere(id: string): boolean {
     const entry = this.cache.get(id);
     if (!entry) return false;
-    const target = entry.vaultName;
-    return target === undefined || this.vaultName === undefined || target === this.vaultName;
+    return !entry.vault || this.isThisVault(entry.vault);
   }
 
   async beginDelivery(id: string): Promise<InboxChangeResult> {
@@ -668,7 +698,7 @@ export class WordstationInboxStore implements InboxBackend {
     }
 
     let sourceKey = deriveSourceKey(origin.conversationId, value.question);
-    let payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName);
+    let payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName, this.vaultId);
     let idempotencyKey = `grimoire-reg-${this.newId()}`;
 
     let res = await this.request<{ item: WordstationItem; deduplicated: boolean }>(
@@ -680,7 +710,7 @@ export class WordstationInboxStore implements InboxBackend {
     // If an earlier item with the same deterministic key is already closed, re-key once.
     if (!res.ok && res.status === 409 && res.code === 'SOURCE_KEY_ALREADY_CLOSED') {
       sourceKey = deriveSourceKey(origin.conversationId, value.question, this.newId().slice(0, 8));
-      payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName);
+      payload = buildWordstationCreateItemPayload(value, origin, sourceKey, this.vaultName, this.vaultId);
       idempotencyKey = `grimoire-reg-${this.newId()}`;
       res = await this.request<{ item: WordstationItem; deduplicated: boolean }>(
         'POST',
@@ -880,7 +910,8 @@ export class WordstationInboxStore implements InboxBackend {
       const item = await this.refreshItemDetail(payload.itemId);
       if (this.disposed) return;
       this.notify();
-      if (item && !existed) {
+      const entry = this.cache.get(payload.itemId);
+      if (item && !existed && entry && this.isOwn(entry)) {
         this.notifyRegistered(item);
       }
       return;
@@ -920,10 +951,10 @@ export class WordstationInboxStore implements InboxBackend {
     deliverySummary: WordstationDeliverySummary | null,
   ): InboxItem {
     const item = mapWordstationItemToInboxItem(wsItem, answerSummary, deliverySummary);
-    const vaultName = wordstationItemVault(wsItem);
+    const vault = wordstationItemVault(wsItem);
     this.cache.set(item.id, {
       item,
-      ...(vaultName ? { vaultName } : {}),
+      ...(vault ? { vault } : {}),
       updatedAt: parseIsoMs(wsItem.updatedAt, this.now()),
       revision: wsItem.revision,
     });

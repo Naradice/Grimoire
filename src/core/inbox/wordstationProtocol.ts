@@ -205,6 +205,7 @@ export function buildWordstationCreateItemPayload(
   origin: InboxOrigin,
   sourceKey: string,
   vaultName?: string,
+  vaultId?: string,
 ): WordstationCreateItemRequest {
   const ref: Record<string, unknown> = {
     conversationId: origin.conversationId,
@@ -212,6 +213,7 @@ export function buildWordstationCreateItemPayload(
     ...(origin.projectId ? { projectId: origin.projectId } : {}),
     ...(origin.roleNotePath ? { roleNotePath: origin.roleNotePath } : {}),
     ...(vaultName ? { vaultName } : {}),
+    ...(vaultId ? { vaultId } : {}),
   };
   const target: Record<string, unknown> = {
     conversationId: origin.conversationId,
@@ -219,6 +221,7 @@ export function buildWordstationCreateItemPayload(
     ...(origin.projectId ? { projectId: origin.projectId } : {}),
     ...(origin.roleNotePath ? { roleNotePath: origin.roleNotePath } : {}),
     ...(vaultName ? { vaultName } : {}),
+    ...(vaultId ? { vaultId } : {}),
   };
 
   return {
@@ -287,9 +290,19 @@ function mapWordstationLinkToVault(link: WordstationLink): string {
   return link.href;
 }
 
+export interface WordstationItemVault {
+  readonly name?: string;
+  /** One vault on one computer. Absent from an item an older build registered. */
+  readonly id?: string;
+}
+
 /** The vault an item's answer goes to; undefined when the registration did not say. */
-export function wordstationItemVault(wsItem: WordstationItem): string | undefined {
-  return asOptionalString(wsItem.deliverTo.target?.vaultName) ?? asOptionalString(wsItem.source.ref?.vaultName);
+export function wordstationItemVault(wsItem: WordstationItem): WordstationItemVault | undefined {
+  const read = (key: string) =>
+    asOptionalString(wsItem.deliverTo.target?.[key]) ?? asOptionalString(wsItem.source.ref?.[key]);
+  const name = read('vaultName');
+  const id = read('vaultId');
+  return name || id ? { ...(name ? { name } : {}), ...(id ? { id } : {}) } : undefined;
 }
 
 /** Converts a wordstation item + optional latest answer & delivery into Grimoire's `InboxItem`. */

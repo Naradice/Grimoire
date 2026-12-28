@@ -1304,7 +1304,7 @@ describe('Grimoire tools for a Core run', () => {
     core.client.getRun = async () => ({ status: 'completed', run: { id: 'core-run-1', outputText: 'ok' } }) as never;
     const { host, runtime } = await createRuntime(core.client, 'normal', {
       settings: { permissionMode: 'normal', inboxBackend: backend },
-      app: { vault: { getName: () => 'notebooks' } },
+      app: { vault: { getName: () => 'notebooks' }, loadLocalStorage: () => 'pc-1' },
       inbox: { isReady: () => true, entries: () => [open('itm_1', 'conv-1'), open('itm_2', 'other')] },
       grimoireMcpServer: {
         start: async () => {},
@@ -1328,6 +1328,7 @@ describe('Grimoire tools for a Core run', () => {
 
     expect(describe).toHaveBeenCalledWith('chat-conversation-conv-1', {
       vaultName: 'notebooks',
+      vaultId: 'pc-1',
       pluginServerUrl: 'http://127.0.0.1:5/mcp',
       tools: ['ask_human', 'withdraw_human_request'],
       origin,
