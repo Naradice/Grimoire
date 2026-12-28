@@ -390,6 +390,14 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
     for party in [&new.requester_agent, &new.assignee_agent, &new.workflow_owner].into_iter().flatten() {
         super::resolver::bind_task_policy(tx, &task_id, party, ctx.now)?;
     }
+    // The parent now waits for this piece of it: a resume decided while it waited for nothing no
+    // longer applies. The end of the last piece brings its assignee back.
+    if let Some(parent) = new.parent_task_id.as_deref()
+        && new.requester_agent.is_some()
+        && read_task(tx, parent)?.assignee_agent == new.requester_agent
+    {
+        outbox::drop_stall_resume(tx, parent, "delegated", ctx.now)?;
+    }
     let source = new.requester_agent.clone().unwrap_or_else(|| "system".to_owned());
     let created = record_event(
         tx,
@@ -656,7 +664,7 @@ pub(crate) fn send_message(
     let mut resumed = false;
     // A turn still running may yet report a result, so its end parks the task (`turn_ended`). Between
     // turns, only a resume is to come: it is dropped, and the task parked now.
-    if stand_by && row.state == TaskState::Working && outbox::drop_stall_resume(tx, task_id, ctx.now)? {
+    if stand_by && row.state == TaskState::Working && outbox::drop_stall_resume(tx, task_id, STAND_BY, ctx.now)? {
         park(tx, ctx, &row)?;
     }
     if row.state.is_interrupted() && !from_assignee && !stand_by {

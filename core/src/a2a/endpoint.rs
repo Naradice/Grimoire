@@ -108,6 +108,10 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             let mut ctx = Ctx::new((self.clock)(), self.decider);
             let task = manager::read_task(tx, &report.task_id)?;
             authz::authorize_task(tx, caller, &task, Op::Report)?;
+            // What may be said of a task not yet begun, such as a rejection, is taken as it is.
+            if !super::state::allowed(task.state, report.to) {
+                crate::a2a_service::note_started(tx, &mut ctx, &task)?;
+            }
             let outcome = manager::apply_status(
                 tx,
                 &mut ctx,

@@ -964,18 +964,7 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
             let assignee = assignee && task.mechanism == manager::Mechanism::Managed;
             if assignee && task.state == TaskState::Submitted {
                 // Refused (for example, the thread already works on another task) is not an error.
-                let _ = manager::apply_status(
-                    tx,
-                    &mut ctx,
-                    ApplyStatus {
-                        task_id: &row.task_id,
-                        to: TaskState::Working,
-                        message: None,
-                        source: "scheduler",
-                        event_id: Some(format!("run-started:{}", row.dispatch_id)),
-                        failure_reason: None,
-                    },
-                );
+                let _ = run_started(tx, &mut ctx, &row.task_id, &row.dispatch_id);
                 // A turn can be over before the first pass sees it: what follows judges the task as
                 // it is now, not as it was while still only submitted.
                 task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -1001,6 +990,51 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
         settle_background(tx, &mut ctx, limits)?;
         Ok::<_, rusqlite::Error>((settled, ctx.feed))
     })
+}
+
+/// The assignee's run exists, so its task is `WORKING`.
+fn run_started(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str, dispatch_id: &str,
+) -> Result<manager::StatusOutcome, manager::A2aError> {
+    manager::apply_status(
+        tx,
+        ctx,
+        ApplyStatus {
+            task_id,
+            to: TaskState::Working,
+            message: None,
+            source: "scheduler",
+            event_id: Some(format!("run-started:{dispatch_id}")),
+            failure_reason: None,
+        },
+    )
+}
+
+/// An assignee can report before the scheduler has seen that its run started. Marks the task
+/// `WORKING` where such a run did start, over by now or not, so that the report is judged by what is so
+/// and not by how far the scheduler has got. A run that ended in the queue never started: its task stays
+/// `SUBMITTED`, and what becomes of it is `settle`'s to decide.
+pub(crate) fn note_started(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &manager::TaskRow,
+) -> Result<(), manager::A2aError> {
+    if task.state != TaskState::Submitted || task.mechanism != manager::Mechanism::Managed {
+        return Ok(());
+    }
+    let dispatch: Option<String> = tx
+        .query_row(
+            "SELECT d.dispatch_id FROM wake_dispatches d
+               JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+               JOIN runs r ON r.id = o.subject_id
+              WHERE d.task_id = ?1 AND d.agent_id = ?2 AND (r.started = 1 OR r.status = 'running')
+              ORDER BY r.rowid LIMIT 1",
+            rusqlite::params![task.task_id, task.assignee_agent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(dispatch) = dispatch {
+        run_started(tx, ctx, &task.task_id, &dispatch)?;
+    }
+    Ok(())
 }
 
 /// What the task last said, so that a change Core makes does not wipe it.

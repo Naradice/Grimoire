@@ -141,6 +141,8 @@ impl Runs {
             ("context_usage", "ALTER TABLE runs ADD COLUMN context_usage TEXT"),
             ("output_len", "ALTER TABLE runs ADD COLUMN output_len INTEGER NOT NULL DEFAULT 0"),
             ("usage", "ALTER TABLE runs ADD COLUMN usage TEXT"),
+            // Whether its provider was ever live: a run can fail or be cancelled straight from the queue.
+            ("started", "ALTER TABLE runs ADD COLUMN started INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
@@ -774,7 +776,7 @@ impl Runs {
             return Ok(false);
         };
         transaction.execute(
-            "UPDATE runs SET status = 'running' WHERE id = ?1 AND status = 'queued'",
+            "UPDATE runs SET status = 'running', started = 1 WHERE id = ?1 AND status = 'queued'",
             [run_id],
         )?;
         let event = events::append(
