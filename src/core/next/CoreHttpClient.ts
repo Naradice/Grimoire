@@ -499,6 +499,8 @@ export interface CoreA2aSettings {
 export interface CoreA2aStatus {
   readonly managed: CoreA2aSettings;
   readonly paused: boolean;
+  /** Whether this Core starts tasks at all; where not, it refuses new ones. An older Core does not say. */
+  readonly scheduler?: boolean;
   readonly blocked: readonly { readonly taskId: string; readonly threadId: string; readonly reason: string }[];
 }
 

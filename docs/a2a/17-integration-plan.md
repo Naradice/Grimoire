@@ -144,6 +144,9 @@ Deployed to the everyday version, then changed from what real use showed:
 * A role note over 16,000 bytes was refused, so its thread silently had no task tools. The limit is now 256 KiB and a
   failed registration is said to the thread.
 * A delegation from a chat without approvals was accepted and never started. It is now refused where it is asked for.
+* A Core started with `GRIMOIRE_CORE_A2A=0` has no scheduler, yet `start_thread` and delegations were accepted and
+  never ran. They are now refused, with no task made, and `GET /a2a/status` reports `scheduler`. Asking again for an
+  operation Core already took still answers with its task. Attempts and wakes of the Task service are still queued.
 * Tasks of one role shared one thread, so they queued behind each other and had no tab. Each task now has its own
   thread (`chat-conversation-conv-a2a-…`), and the plugin opens a tab for it (`GET /a2a/notices`, `taskThreads`).
 * Settings, Advanced chooses how delegated work runs, threads or managed tasks, and each mode has its own answer to

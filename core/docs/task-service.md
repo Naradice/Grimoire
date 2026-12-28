@@ -126,7 +126,10 @@ A wake resumes a thread's last provider session with `text`, outside any task st
   `waiting_for_settings`.
 - Also `registered`, with a reason, while Core is paused (`paused`) or the working folder is missing
   (`working_folder_unavailable`). `failed` reasons include `full_access_not_allowed`, `not_resumable` and, after five
-  refused attempts, the refusal's code. With `GRIMOIRE_CORE_A2A=0` nothing is woken.
+  refused attempts, the refusal's code. With `GRIMOIRE_CORE_A2A=0` nothing is woken: wakes and attempts are recorded
+  and start once Core runs without it. `start_thread`, `delegate_task(s)`, `POST /a2a/tasks` and external clients are
+  refused instead, since they would be told of work that nothing runs. An operation or an external client's message that
+  Core took before is still answered with its task. `GET /a2a/status` gives `"scheduler": false`.
 
 ### Who may be woken
 

@@ -282,4 +282,18 @@ describe('starting a thread where Core runs it', () => {
     expect(closeTab).toHaveBeenCalledWith('tab-child', true);
     expect(plugin.deleteConversation).toHaveBeenCalledWith('conv-child');
   });
+
+  it('passes on that Core has no scheduler, leaving no empty tab', async () => {
+    const message = 'Nothing was started: Core\'s scheduler is off, so no thread or task would run.';
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: false, reason: 'unavailable', message });
+    const { plugin, parent, closeTab, sendMessage } = managed();
+
+    await expect(spawnChildThread(plugin as never, parent as never, {
+      role: 'Roles/Developer', message: 'Build it',
+    })).resolves.toEqual({ ok: false, reason: 'unavailable', message });
+
+    expect(closeTab).toHaveBeenCalledWith('tab-child', true);
+    expect(plugin.deleteConversation).toHaveBeenCalledWith('conv-child');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
 });

@@ -120,6 +120,17 @@ pub(crate) fn full_access_refusal() -> Refusal {
     )
 }
 
+/// Said to new work where this Core runs no scheduler: a task nothing will ever start is not made.
+pub(crate) fn scheduler_refusal(state: &AppState) -> Option<Refusal> {
+    (!state.scheduler).then(|| {
+        refusal(
+            "unavailable",
+            "Nothing was started: Core's scheduler is off, so no thread or task would run. Do not try again. Tell \
+             the person: Grimoire Core was started with GRIMOIRE_CORE_A2A=0 and has to be restarted without it.",
+        )
+    })
+}
+
 fn budget_key(agent: &str) -> String {
     format!("a2a_spawned_since_human:{agent}")
 }
@@ -331,6 +342,10 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
     if exec(runs, |tx| Ok(manager::get_task(tx, &task_id, Some(0), false).is_ok()))? {
         let child = runs.thread_agent(&request.child_thread_id)?.unwrap_or_default();
         return Ok(Ok(answer(&child)));
+    }
+    if let Some(refused) = scheduler_refusal(state) {
+        record_refusal(runs, &parent, &refused)?;
+        return Ok(Err(refused));
     }
     if let Err(refused) = admit(runs, &parent, &request.child_role_id, true)? {
         record_refusal(runs, &parent, &refused)?;

@@ -575,6 +575,19 @@ fn park(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &TaskRow) -> Result<()> {
     Ok(())
 }
 
+fn message_event_id(task_id: &str, message_id: &str, source: &str) -> String {
+    stable_id("evt", &[task_id, "message", message_id, source])
+}
+
+/// Whether `send_message` already recorded this message, so that sending it again adds nothing.
+pub(crate) fn has_message(tx: &Transaction<'_>, task_id: &str, message_id: &str, source: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_events WHERE event_id = ?1)",
+        [message_event_id(task_id, message_id, source)],
+        |r| r.get(0),
+    )
+}
+
 /// An ordinary message on a task. Terminal tasks refuse it (A2A 3.1.1); a message
 /// from the requester side resumes an interrupted task, as 3.4.3 describes.
 pub(crate) fn send_message(
@@ -609,7 +622,7 @@ pub(crate) fn send_message(
             return Ok(MessageOutcome::Replayed(row));
         }
     }
-    let event_id = stable_id("evt", &[task_id, "message", &message.message_id, source]);
+    let event_id = message_event_id(task_id, &message.message_id, source);
     let intent = message.intent().to_owned();
     let from_assignee = row.assignee_agent.as_deref() == Some(source);
     let stand_by = intent == STAND_BY;

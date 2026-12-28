@@ -112,6 +112,10 @@ impl Fixture {
 
     /// Nothing where Core could not start: another test may have taken the port since it was picked.
     fn try_listening(&self, address: SocketAddr) -> Option<Core> {
+        Self::try_spawned(self.listening(address))
+    }
+
+    fn listening(&self, address: SocketAddr) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -128,7 +132,7 @@ impl Fixture {
             .env_remove("GRIMOIRE_CORE_TOOLS_SCRIPT")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        Self::try_spawned(command)
+        command
     }
 
     fn spawned(command: Command) -> Core {
@@ -2118,6 +2122,103 @@ fn an_external_client_is_served_by_the_published_agent_and_sees_only_its_own_tas
 }
 
 #[test]
+fn an_external_client_is_told_no_tasks_are_taken_where_nothing_would_run_them() {
+    let fixture = Fixture::new("serve-no-scheduler");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    drop(core);
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let (status, answer) = external(at, "POST", "helper/message:send", &token, Some(send_now("m1", "build it")));
+    assert_eq!(status, 503, "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+}
+
+#[test]
+fn an_external_client_repeating_an_accepted_message_is_answered_without_a_scheduler() {
+    let fixture = Fixture::new("serve-replay");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let send = |body: &Value| external(at, "POST", "helper/message:send", &token, Some(body.clone()));
+    let first = send_now("m1", "build it");
+    let (status, sent) = send(&first);
+    assert_eq!(status, 200, "{sent}");
+    let task = sent["task"]["id"].clone();
+    let more = |message_id: &str| {
+        let mut body = send_now(message_id, "and test it");
+        body["message"]["taskId"] = task.clone();
+        body
+    };
+    assert_eq!(send(&more("m2")).0, 200);
+    drop(core);
+
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let written = || (fixture.count("SELECT COUNT(*) FROM tasks"), fixture.count("SELECT COUNT(*) FROM task_events"));
+    let before = written();
+    // What was taken before is answered as it was: the client cannot know Core restarted in between.
+    for repeated in [first.clone(), more("m2")] {
+        let (status, answer) = send(&repeated);
+        assert_eq!((status, &answer["task"]["id"]), (200, &task), "{answer}");
+    }
+    // New work is not taken, whether it starts a task or adds to one.
+    for fresh in [send_now("m3", "build another"), more("m4")] {
+        let (status, answer) = send(&fresh);
+        assert_eq!(status, 503, "{answer}");
+    }
+    // A repeat still needs the client's own token.
+    assert_eq!(external(at, "POST", "helper/message:send", "nonsense", Some(first)).0, 401);
+    assert_eq!(written(), before, "nothing was written");
+}
+
+#[test]
+fn a_repeated_follow_up_is_answered_without_a_scheduler_at_the_cap_and_after_the_task_ended() {
+    let fixture = Fixture::new("serve-replay-limits");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let send = |body: Value| external(at, "POST", "helper/message:send", &token, Some(body));
+    let start = |message_id: &str| send(send_now(message_id, "build it")).1["task"]["id"].as_str().unwrap().to_owned();
+    let more = |task: &str, message_id: &str| {
+        let mut body = send_now(message_id, "and test it");
+        body["message"]["taskId"] = json!(task);
+        body
+    };
+    let (full, ended) = (start("full"), start("ended"));
+    for n in 1..20 {
+        assert_eq!(send(more(&full, &format!("more-{n}"))).0, 200);
+    }
+    assert_eq!(send(more(&full, "more-20")).0, 429, "the task is at its cap");
+    assert_eq!(send(more(&ended, "said")).0, 200);
+    let (_, cancelled) = external(at, "POST", &format!("helper/tasks/{ended}:cancel"), &token, None);
+    assert_eq!(cancelled["status"]["state"], "TASK_STATE_CANCELED", "{cancelled}");
+    drop(core);
+
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let written = || (fixture.count("SELECT COUNT(*) FROM tasks"), fixture.count("SELECT COUNT(*) FROM task_events"));
+    let before = written();
+    for (task, said) in [(&full, "more-19"), (&ended, "said")] {
+        let (status, answer) = send(more(task, said));
+        assert_eq!((status, answer["task"]["id"].as_str()), (200, Some(task.as_str())), "{answer}");
+        let (status, answer) = send(more(task, "fresh"));
+        assert_eq!(status, 503, "{answer}");
+        // A repeat is held to the task's own context, as it is with a scheduler.
+        let mut elsewhere = more(task, said);
+        elsewhere["message"]["contextId"] = json!("another");
+        assert_eq!(send(elsewhere).0, 400);
+    }
+    assert_eq!(written(), before, "nothing was written");
+}
+
+#[test]
 fn an_external_client_stays_within_its_budget_and_can_cancel() {
     let fixture = Fixture::new("serve-budget");
     let (core, at) = start_serving(&fixture);
@@ -2611,4 +2712,52 @@ fn a_persons_withdrawal_cancels_the_task_only_of_a_run_it_stops() {
     fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE id = ?1", [&run]));
     assert_eq!(withdraw(&thread, &started_as), json!({ "runId": run, "ended": true }));
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+}
+
+#[test]
+fn without_a_scheduler_nothing_is_taken_that_nothing_would_run() {
+    let fixture = Fixture::new("no-scheduler");
+    let core = fixture.start();
+    world(&core);
+    assert_eq!(operator(&core, "GET", "/a2a/status", Value::Null)["scheduler"], true);
+    // Taken while there was a scheduler, and not started yet.
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let pm_thread = thread(&core, "pm-a");
+    let key = fixture.key_of(&pm_thread);
+    let delegate = |core: &Core, operation: &str| {
+        tool(core, &key, "delegate", json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "work" }))
+    };
+    let spawned = spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"].clone();
+    let given = delegate(&core, "give-1").1["task"]["id"].clone();
+    let many = |core: &Core, operation: &str| {
+        tool(core, &key, "delegate-many", json!({ "operationId": operation, "groupId": operation, "tasks": [{ "assigneeAgent": "dev-a", "text": "work" }] })).1
+    };
+    let grouped = many(&core, "many-1")["tasks"][0]["id"].clone();
+    assert!(spawned.is_string() && given.is_string() && grouped.is_string());
+    drop(core);
+
+    let mut command = fixture.command(None, None);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let core = Fixture::spawned(command);
+    let status = operator(&core, "GET", "/a2a/status", Value::Null);
+    assert_eq!((&status["scheduler"], &status["managed"]["enabled"]), (&json!(false), &json!(true)), "{status}");
+
+    let refused = |answer: &Value| {
+        assert_eq!(answer["refused"], "unavailable", "{answer}");
+        assert!(answer["message"].as_str().is_some_and(|text| text.contains("scheduler is off")), "{answer}");
+    };
+    refused(&spawn(&core, &pm_thread, "spawn-2", "child-2", "work"));
+    refused(&delegate(&core, "give-2").1);
+    refused(&many(&core, "many-2"));
+    let asked = http(core.address, "POST", "/a2a/tasks", TOKEN, Some(json!({
+        "assigneeAgent": "dev-a", "message": { "text": "work", "messageId": "m1" }
+    })));
+    assert_eq!((asked.0, asked.1["error"].as_str()), (409, Some("scheduler_off")), "{asked:?}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 3, "a refusal makes no task");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM threads WHERE id = 'child-2'"), 0, "nor a thread");
+
+    // An operation already taken is still answered with its task.
+    assert_eq!(spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"], spawned);
+    assert_eq!(delegate(&core, "give-1").1["task"]["id"], given);
+    assert_eq!(many(&core, "many-1")["tasks"][0]["id"], grouped);
 }

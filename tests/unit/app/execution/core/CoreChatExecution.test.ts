@@ -124,6 +124,20 @@ function quickCore(contextUsage?: Record<string, number>, events?: unknown[], ou
 }
 
 describe('chat over Grimoire Core', () => {
+  it('gives the reason where Core refuses to start a child thread', async () => {
+    const spawnThread = jest.fn(async () => ({ refused: 'unavailable', message: 'Core\'s scheduler is off.' }));
+    const { host, chat } = await createRuntime({ ...quickCore().client, spawnThread });
+
+    await expect(chat.startChild({
+      parentConversationId: 'conv-1', conversationId: 'conv-2', rolePath: 'roles/developer.md', title: 'T',
+      message: 'Build it', projectId: undefined, model: undefined, reasoning: undefined, capabilities: undefined,
+      origin: undefined, operationId: 'spawn-1',
+    })).resolves.toEqual({ ok: false, reason: 'unavailable', message: 'Core\'s scheduler is off.' });
+
+    expect(spawnThread).toHaveBeenCalledTimes(1);
+    await host.dispose();
+  });
+
   it('asks the chat for approval and returns the choice to the Core run', async () => {
     const core = fakeCore();
     const { host, runtime } = await createRuntime(core.client);
