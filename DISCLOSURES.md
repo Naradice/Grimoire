@@ -116,13 +116,18 @@ Grimoire does not include closed-source Grimoire code. External provider CLIs, S
 
 ## Dependencies and known advisories
 
-The Obsidian community plugin review may report dependency warnings for packages such as `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `@anthropic-ai/sdk`, `ws`, and `brace-expansion`. They are resolved through the Model Context Protocol SDK (`@modelcontextprotocol/sdk`), provider SDKs, or development tooling. The table records the current lockfile graph; the audit and bundle checks are still rerun for every release.
+The Obsidian community plugin review may report dependency warnings for packages such as `cross-spawn`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`, `@anthropic-ai/sdk`, `ws`, and `brace-expansion`. They are resolved through the Model Context Protocol SDK (`@modelcontextprotocol/sdk`), provider SDKs, or development tooling. The table records the current lockfile graph; the audit and bundle checks are still rerun for every release.
 
 Grimoire keeps patched versions selected by the current dependency graph. Server packages such as `hono` and `@hono/node-server` are dependency-review inputs and are not imported as a Grimoire HTTP server. Bundle inclusion must be checked from the actual release build rather than inferred from a package name.
 
 The MCP SDK range is `^1.32.2`, whose dependency contract accepts `@hono/node-server` 2.x. Grimoire uses the npm lockfile plus a narrow override for `@hono/node-server` so a clean release graph can be verified without resolver bypasses or stale advisory assumptions. Vault YAML frontmatter uses the `yaml` package (not `js-yaml`).
 
-The 2026-11-17 dependency refresh selects Hono 4.13.16 for GHSA-46wx-v44x-9hh2, GHSA-4m76-xfj5-7975, GHSA-3gg2-335m-rxc6, GHSA-4h7h-rv7c-7m2v, and GHSA-h7mg-cq63-vhpq, and `@hono/node-server` 2.1.6 for GHSA-qv5m-9pm6-hqp3 and GHSA-jpvv-r467-5p4w. Both releases already satisfy the seven-day release-age policy and require no quarantine exception. Their server-side exploitation conditions are not established by their presence in the dependency graph.
+The 2026-11-17 dependency refresh selected Hono 4.13.16 for GHSA-46wx-v44x-9hh2, GHSA-4m76-xfj5-7975, GHSA-3gg2-335m-rxc6, GHSA-4h7h-rv7c-7m2v, and GHSA-h7mg-cq63-vhpq, and `@hono/node-server` 2.1.6 for GHSA-qv5m-9pm6-hqp3 and GHSA-jpvv-r467-5p4w. Both releases already satisfy the seven-day release-age policy and require no quarantine exception. Their server-side exploitation conditions are not established by their presence in the dependency graph.
+
+The 2026-12-28 lockfile update selects `cross-spawn` 7.1.2 for GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, and GHSA-w3gc-668g-rf8f, and Hono 4.13.27 for GHSA-fchq-xxfc-3c5m. Both satisfy the seven-day release-age policy.
+
+- `cross-spawn` is reachable on Windows. Testing a stdio MCP server in settings starts it through the MCP SDK, which uses `cross-spawn`. With 7.0.6, a crafted argument to a server launched by a batch file (`.cmd` or `.bat`) could run a second command, and arguments with repeated backslashes could be split or merged. The arguments come from the same MCP configuration that names the command to run, so an attacker able to write one can already choose the other.
+- The Hono advisory affects its AWS Lambda adapters, which Grimoire does not use.
 
 The development-only Obsidian SDK pins an older Moment version. A scoped `obsidian` → `moment` override selects 2.31.0 to resolve GHSA-4p3w-j4w9-5jqw without downgrading the SDK. Obsidian supplies the runtime module; this override applies to the development dependency graph.
 
@@ -147,7 +152,8 @@ The development-only NYC configuration loader uses `js-yaml.load()`. A scoped `@
 | `glob` | Jest / coverage tooling | Development dependency | 14.0.3 | `>=9.0.0 <=14.0.1` | Patched for [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) |
 | `minimatch` modern API | ESLint / Jest tooling | Development dependency | 11.0.3 | `<11.0.1` | Patched for [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) |
 | `minimatch` legacy API | Two reviewed ESLint paths | Development dependency | 3.1.5 | Broad `<11.0.1` range | Exact temporary exception described above; reported preprocessing algorithm is absent |
-| `hono` | MCP SDK | Verify from release bundle | 4.13.16 | `<4.13.16` | Patched for the five November advisories listed above, including [GHSA-46wx-v44x-9hh2](https://github.com/advisories/GHSA-46wx-v44x-9hh2) |
+| `cross-spawn` | MCP SDK (stdio client) / development tooling | Included | 7.1.2 | `<6.0.8`; `>=7.0.0 <7.1.1` | Patched for [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), [GHSA-m6qr-m48x-3xhh](https://github.com/advisories/GHSA-m6qr-m48x-3xhh), and [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f) |
+| `hono` | MCP SDK | Verify from release bundle | 4.13.27 | `<4.13.26` | Patched for [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) and the five November advisories listed above |
 | `@hono/node-server` | MCP SDK | Verify from release bundle | 2.1.6 | `<2.0.5`; `>=1.19.10 <=2.1.2`; `>=2.0.0 <2.1.6` | Patched for tracked ranges, including [GHSA-qv5m-9pm6-hqp3](https://github.com/advisories/GHSA-qv5m-9pm6-hqp3) and [GHSA-jpvv-r467-5p4w](https://github.com/advisories/GHSA-jpvv-r467-5p4w) |
 | `fast-uri` | MCP SDK / AJV | Verify from release bundle | 3.1.8 | `>=3.0.0 <=3.1.5`; `=2.4.5`, `=3.1.6`, `=4.1.3` | Above tracked ranges, including [GHSA-58mr-gqgx-xq4g](https://github.com/advisories/GHSA-58mr-gqgx-xq4g) |
 | `ip-address` | MCP SDK / Express rate limit | Verify from release bundle | 10.7.2 | `<=10.1.0`; `>=10.2.0 <=10.5.0` | Above tracked ranges, including [GHSA-2vr4-cq9g-pvrc](https://github.com/advisories/GHSA-2vr4-cq9g-pvrc) |
