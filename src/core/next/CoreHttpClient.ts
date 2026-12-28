@@ -1095,9 +1095,12 @@ export class CoreHttpClient {
     return this.requestJson('PUT', '/inbox-tools/wordstation', { url });
   }
 
-  /** Replaces the token Core registers with wordstation under. The value is never echoed back. */
-  async setWordstationRelayToken(token: string): Promise<void> {
-    await this.requestJson('PUT', '/inbox-tools/wordstation/token', { token });
+  /**
+   * Replaces the token Core registers with wordstation under. The value is never echoed back.
+   * Core answers 409 when it does not follow `url`, the server the token is for.
+   */
+  async setWordstationRelayToken(token: string, url: string): Promise<void> {
+    await this.requestJson('PUT', '/inbox-tools/wordstation/token', { token, url });
   }
 
   /** Where Core sends `ask_human` items, what has not got there, and why. */

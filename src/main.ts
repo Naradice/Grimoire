@@ -81,6 +81,7 @@ import { GrimoireMcpServer } from './core/mcp/GrimoireMcpServer';
 import { CoreHttpClient,type CoreShadowEvent, type CoreTaskThread } from './core/next/CoreHttpClient';
 import {
   assessWordstationRelay,
+  coreWordstationAddress,
   giveWordstationRelayToken,
   readWordstationRelay,
   syncWordstationRelay,
@@ -702,10 +703,11 @@ export default class GrimoirePlugin extends Plugin {
   async giveCoreWordstationToken(): Promise<WordstationRelayTokenResult> {
     if (!this.readCoreConnection) return 'unsupported';
     try {
-      return await giveWordstationRelayToken(
-        new CoreHttpClient(await this.readCoreConnection()),
-        this.getWordstationToken(),
-      );
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const url = this.wordstationBaseUrl();
+      // The stored token does not say whose it is; the pairing does. Another computer gets only its own.
+      const known = this.isWordstationPaired() || coreWordstationAddress(url)?.startsWith('http://');
+      return await giveWordstationRelayToken(client, known ? this.getWordstationToken() : '', url);
     } catch {
       return 'failed';
     }

@@ -141,9 +141,9 @@ describe('giveWordstationRelayToken', () => {
     const client = {
       setWordstationRelayUrl: async (url: string) => ({ url }),
       getWordstationRelay: async () => status(),
-      setWordstationRelayToken: async (token: string) => {
+      setWordstationRelayToken: async (token: string, url: string) => {
         if (fail) throw fail;
-        given.push(token);
+        given.push(`${token} for ${url}`);
       },
     };
     return { client, given };
@@ -151,22 +151,29 @@ describe('giveWordstationRelayToken', () => {
 
   it('hands Core the connection’s own token', async () => {
     const { client, given } = core();
-    expect(await giveWordstationRelayToken(client, 'ws_adp_secret')).toBe('given');
-    expect(given).toEqual(['ws_adp_secret']);
+    expect(await giveWordstationRelayToken(client, 'ws_adp_secret', 'http://localhost:3841')).toBe('given');
+    expect(given).toEqual(['ws_adp_secret for http://127.0.0.1:3841']);
   });
 
   it('has nothing to hand over without a connection', async () => {
     const { client, given } = core();
-    expect(await giveWordstationRelayToken(client, '')).toBe('no-token');
+    expect(await giveWordstationRelayToken(client, '', 'http://localhost:3841')).toBe('no-token');
     expect(given).toEqual([]);
   });
 
+  it('tells a Core that follows another server, or takes no server name, from a failure', async () => {
+    const give = (status: number) =>
+      giveWordstationRelayToken(core(new CoreHttpError('no', status)).client, 'ws_adp_secret', 'https://ws.example.com');
+    expect(await give(409)).toBe('mismatch');
+    expect(await give(422)).toBe('unsupported');
+  });
+
   it('reports a refusal or a Core that cannot be asked without repeating the token', async () => {
-    expect(await giveWordstationRelayToken(core(new CoreHttpError('ws_adp_secret', 503)).client, 'ws_adp_secret'))
+    expect(await giveWordstationRelayToken(core(new CoreHttpError('ws_adp_secret', 503)).client, 'ws_adp_secret', 'http://localhost:3841'))
       .toBe('not-configured');
-    expect(await giveWordstationRelayToken(core(new CoreHttpError('x', 404)).client, 'ws_adp_secret'))
+    expect(await giveWordstationRelayToken(core(new CoreHttpError('x', 404)).client, 'ws_adp_secret', 'http://localhost:3841'))
       .toBe('unsupported');
-    expect(await giveWordstationRelayToken(core(new Error('ws_adp_secret down')).client, 'ws_adp_secret'))
+    expect(await giveWordstationRelayToken(core(new Error('ws_adp_secret down')).client, 'ws_adp_secret', 'http://localhost:3841'))
       .toBe('failed');
   });
 });

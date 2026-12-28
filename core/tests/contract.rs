@@ -5047,14 +5047,22 @@ impl Wordstation {
 }
 
 fn start_core_with_inbox(directory: &FixtureDirectory, server: SocketAddr) -> (Core, SocketAddr) {
+    fs::write(directory.0.join("wordstation.token"), format!("{INBOX_TOKEN}\n")).unwrap();
+    start_core_with_kept_token(directory, server)
+}
+
+/// Core over whatever token file is there, trusting `TlsWordstation`'s certificate if one was made.
+fn start_core_with_kept_token(directory: &FixtureDirectory, server: SocketAddr) -> (Core, SocketAddr) {
     let db = directory.db_dir();
     fs::create_dir_all(&db).unwrap();
-    let token_file = directory.0.join("wordstation.token");
-    fs::write(&token_file, format!("{INBOX_TOKEN}\n")).unwrap();
     let mut command = directory.command("127.0.0.1:0");
     command
         .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{server}"))
-        .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", token_file);
+        .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", directory.0.join("wordstation.token"));
+    let trusted = directory.0.join("trusted.pem");
+    if trusted.exists() {
+        command.env("SSL_CERT_FILE", trusted).env_remove("SSL_CERT_DIR");
+    }
     spawn_core(command, &db.join("core.sqlite3"))
 }
 
@@ -5271,15 +5279,16 @@ fn the_plugin_hands_core_a_token_that_core_uses_at_once_and_never_repeats() {
     let key = grimoire_tools_key(address, "thread-a", "conv-a");
     let route = "/inbox-tools/wordstation/token";
     let fresh = "ws_adp_fresh_token_123";
+    let url = format!("http://{server}");
     let give = |token: Option<&str>, value: Value| request_with_body(address, "PUT", route, token, Some(value));
 
     for refused in [None, Some(WRONG_TOKEN), Some(key.as_str())] {
-        assert_eq!(give(refused, json!({ "token": fresh })).0, 401);
+        assert_eq!(give(refused, json!({ "token": fresh, "url": url })).0, 401);
     }
     for invalid in ["", "has space", "line\nbreak", &"x".repeat(600)] {
-        assert_eq!(give(Some(TOKEN), json!({ "token": invalid })).0, 400, "{invalid:?}");
+        assert_eq!(give(Some(TOKEN), json!({ "token": invalid, "url": url })).0, 400, "{invalid:?}");
     }
-    let (status, body) = give(Some(TOKEN), json!({ "token": fresh }));
+    let (status, body) = give(Some(TOKEN), json!({ "token": fresh, "url": url }));
     assert_eq!(status, 204, "{body}");
     assert!(!body.to_string().contains(fresh));
     assert!(!request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1.to_string().contains(fresh));
@@ -5288,50 +5297,198 @@ fn the_plugin_hands_core_a_token_that_core_uses_at_once_and_never_repeats() {
     request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(inbox_question("op-1", "conv-a")));
     let received = wordstation.received();
     assert!(received[0].1.contains(&format!("Authorization: Bearer {fresh}\r\n")), "{}", received[0].1);
-    assert_eq!(fs::read_to_string(directory.0.join("wordstation.token")).unwrap().trim(), fresh);
+    let kept: Value = serde_json::from_str(&fs::read_to_string(directory.0.join("wordstation.token")).unwrap()).unwrap();
+    assert_eq!(kept, json!({ "endpoint": url, "token": fresh }));
+}
+
+/// A certificate for this machine that the Cores of `directory` trust.
+fn trusted_tls(directory: &FixtureDirectory) -> std::sync::Arc<rustls::ServerConfig> {
+    let made = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+    fs::write(directory.0.join("trusted.pem"), made.cert.pem()).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.key_pair.serialize_der().into());
+    std::sync::Arc::new(rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap())
+}
+
+/// A wordstation over real TLS, recording the head of every request, that can answer with a redirect.
+struct TlsWordstation {
+    url: String,
+    heads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    redirect: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl TlsWordstation {
+    fn serve(tls: std::sync::Arc<rustls::ServerConfig>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let (heads, redirect) = (std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default(), std::sync::Arc::<std::sync::Mutex<Option<String>>>::default());
+        let (seen, elsewhere) = (heads.clone(), redirect.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let connection = rustls::ServerConnection::new(tls.clone()).unwrap();
+                let mut reader = BufReader::new(rustls::StreamOwned::new(connection, stream.unwrap()));
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                if head.is_empty() {
+                    continue;
+                }
+                let length = head.lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_owned))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let me = head.starts_with("GET /api/v1/me ");
+                seen.lock().unwrap().push(head);
+                let (status, body) = match elsewhere.lock().unwrap().clone() {
+                    Some(to) => (format!("302 Found\r\nLocation: {to}/api/v1/items"), json!({})),
+                    None if me => ("200 OK".to_owned(), json!({ "scopes": ["items:register", "items:read", "items:write", "deliveries:read", "deliveries:ack"] })),
+                    None => ("201 Created".to_owned(), json!({ "item": { "id": "itm_1" } })),
+                };
+                let body = body.to_string();
+                let _ = write!(reader.get_mut(), "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                reader.get_mut().conn.send_close_notify();
+                let _ = reader.get_mut().flush();
+            }
+        });
+        Self { url, heads, redirect }
+    }
+
+    fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
+    }
+
+    /// How often it was asked, every time with `token` and no other.
+    fn asked_with(&self, token: &str) -> usize {
+        let heads = self.heads();
+        for head in &heads {
+            assert!(head.to_ascii_lowercase().contains(&format!("authorization: bearer {token}\r\n")), "{head}");
+        }
+        heads.len()
+    }
+}
+
+fn follow(address: SocketAddr, url: &str) {
+    let (status, body) = request_with_body(address, "PUT", "/inbox-tools/wordstation", Some(TOKEN), Some(json!({ "url": url })));
+    assert_eq!((status, &body["url"]), (200, &json!(url)));
+}
+
+fn give_token(address: SocketAddr, url: &str, token: &str) -> u16 {
+    request_with_body(address, "PUT", "/inbox-tools/wordstation/token", Some(TOKEN), Some(json!({ "token": token, "url": url }))).0
+}
+
+fn access(address: SocketAddr) -> Value {
+    request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1["access"]["state"].clone()
 }
 
 #[test]
-fn a_remote_wordstation_gets_only_a_token_given_for_it_and_only_over_tls() {
+fn each_server_is_shown_only_the_token_given_for_it() {
     let directory = FixtureDirectory::new();
+    let tls = trusted_tls(&directory);
+    let (a, b) = (TlsWordstation::serve(tls.clone()), TlsWordstation::serve(tls));
+    // Core's first server, on this machine. Its listener is only ever connected to by mistake.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let untouched = || assert!(listener.accept().is_err(), "the local server was sent something");
+    let (core, address) = start_core_with_inbox(&directory, local);
+
+    // The local server's token is not for A.
+    follow(address, &a.url);
+    assert_eq!(access(address), "token-missing");
+    assert!(a.heads().is_empty());
+    assert_eq!(give_token(address, &a.url, "token-a"), 204);
+    assert_eq!(access(address), "ok");
+
+    // A caller that still thinks Core follows A cannot leave A's token with B.
+    follow(address, &b.url);
+    assert_eq!(give_token(address, &a.url, "token-a"), 409);
+    assert_eq!(access(address), "token-missing");
+    assert!(b.heads().is_empty());
+    assert_eq!(give_token(address, &b.url, "token-b"), 204);
+    assert_eq!(access(address), "ok");
+
+    // Back to A: B's token stays B's, also in a Core started again over the same files.
+    let asked = a.asked_with("token-a");
+    follow(address, &a.url);
+    assert_eq!(access(address), "token-missing");
+    drop(core);
+    let (core, address) = start_core_with_kept_token(&directory, local);
+    assert_eq!(access(address), "token-missing");
+    assert_eq!(a.asked_with("token-a"), asked);
+    follow(address, &b.url);
+    assert_eq!(access(address), "ok");
+
+    // Nor is it for a server on this machine, before or after a restart.
+    follow(address, &format!("http://{local}"));
+    assert_eq!(access(address), "token-missing");
+    drop(core);
+    let (core, address) = start_core_with_kept_token(&directory, local);
+    assert_eq!(access(address), "token-missing");
+
+    // The address Core was following cannot be read: it falls back to the environment's, without B's token.
+    follow(address, &b.url);
+    drop(core);
+    fs::remove_dir_all(directory.db_dir()).unwrap();
+    let (_core, address) = start_core_with_kept_token(&directory, local);
+    assert_eq!(request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1["url"], format!("http://{local}"));
+    assert_eq!(access(address), "token-missing");
+    untouched();
+    assert!(b.asked_with("token-b") > 0);
+
+    // A file replaced by hand names no server, so no other computer gets it.
+    fs::write(directory.0.join("wordstation.token"), "bare-token").unwrap();
+    let asked = b.asked_with("token-b");
+    follow(address, &b.url);
+    assert_eq!(access(address), "token-missing");
+    assert_eq!(b.asked_with("token-b"), asked);
+}
+
+#[test]
+fn a_question_reaches_a_remote_wordstation_and_outlives_a_redirect_and_a_restart() {
+    let directory = FixtureDirectory::new();
+    let tls = trusted_tls(&directory);
+    let (server, elsewhere) = (TlsWordstation::serve(tls.clone()), TlsWordstation::serve(tls));
     let local = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let (core, address) = start_core_with_inbox(&directory, local);
-    // Not a TLS server: it records what arrives and hangs up.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let remote = format!("https://{}", listener.local_addr().unwrap());
-    let (seen, arrived) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut bytes = vec![0; 4096];
-            let read = stream.unwrap().read(&mut bytes).unwrap_or(0);
-            bytes.truncate(read);
-            let _ = seen.send(bytes);
-        }
-    });
+    follow(address, &server.url);
+    assert_eq!(give_token(address, &server.url, "token-a"), 204);
 
-    let (status, body) = request_with_body(address, "PUT", "/inbox-tools/wordstation", Some(TOKEN), Some(json!({ "url": format!("{remote}/") })));
-    assert_eq!((status, &body["url"]), (200, &json!(remote)));
-    // The local server's token is not offered to it.
-    let body = request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1;
-    assert_eq!(body["access"]["state"], "token-missing");
-    assert!(arrived.try_recv().is_err());
+    *server.redirect.lock().unwrap() = Some(elsewhere.url.clone());
+    let key = grimoire_tools_key(address, "thread-a", "conv-a");
+    request_with_body(address, "POST", "/tools/inbox/items", Some(&key), Some(inbox_question("op-1", "conv-a")));
+    let body = wait_for_status(address, |body| body["lastAttempt"]["outcome"] == "unavailable");
+    assert_eq!(body["waiting"]["queued"], 1);
 
-    let fresh = "ws_adp_remote_token_123";
-    assert_eq!(request_with_body(address, "PUT", "/inbox-tools/wordstation/token", Some(TOKEN), Some(json!({ "token": fresh }))).0, 204);
-    let check = |address| {
-        let body = request(address, "GET", "/inbox-tools/wordstation", Some(TOKEN)).1;
-        assert_eq!((&body["url"], &body["access"]["state"]), (&json!(remote), &json!("unreachable")));
-        let bytes = arrived.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(bytes.first(), Some(&0x16), "a TLS handshake comes first");
-        assert!(!String::from_utf8_lossy(&bytes).contains(fresh));
-    };
-    check(address);
-
-    // Both the address and whose token it is outlive a restart.
     drop(core);
+    let (_core, address) = start_core_with_kept_token(&directory, local);
+    *server.redirect.lock().unwrap() = None;
+    let body = wait_for_status(address, |body| body["waiting"]["queued"] == 0);
+    assert_eq!((&body["lastAttempt"]["outcome"], &body["access"]["state"]), (&json!("ok"), &json!("ok")));
+    assert!(elsewhere.heads().is_empty(), "the redirect was followed");
+    server.asked_with("token-a");
+    let registered: Vec<String> = server.heads().into_iter().filter(|head| head.starts_with("POST /api/v1/items ")).collect();
+    let idempotency = |head: &String| head.lines().find(|line| line.to_ascii_lowercase().starts_with("idempotency-key: ")).unwrap().to_owned();
+    assert!(registered.len() >= 2, "refused by the redirect, then taken");
+    assert!(registered.iter().all(|head| idempotency(head) == idempotency(&registered[0])), "one question, asked again");
+}
+
+#[test]
+fn a_server_whose_certificate_is_not_trusted_is_sent_nothing() {
+    let (directory, stranger) = (FixtureDirectory::new(), FixtureDirectory::new());
+    let server = TlsWordstation::serve(trusted_tls(&stranger));
+    let local = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let (_core, address) = start_core_with_inbox(&directory, local);
-    // `start_core_with_inbox` writes the token file again; what it is for is still remembered.
-    check(address);
+    follow(address, &server.url);
+    assert_eq!(give_token(address, &server.url, "token-a"), 204);
+    assert_eq!(access(address), "unreachable");
+    assert!(server.heads().is_empty());
 }
 
 #[test]
@@ -5340,7 +5497,7 @@ fn a_token_cannot_be_given_where_core_has_no_wordstation() {
     let db = directory.db_dir();
     fs::create_dir_all(&db).unwrap();
     let (_core, address) = start_core(&directory, &db.join("core.sqlite3"));
-    let (status, _) = request_with_body(address, "PUT", "/inbox-tools/wordstation/token", Some(TOKEN), Some(json!({ "token": "ws_adp_x" })));
+    let (status, _) = request_with_body(address, "PUT", "/inbox-tools/wordstation/token", Some(TOKEN), Some(json!({ "token": "ws_adp_x", "url": "http://127.0.0.1:3841" })));
     assert_eq!(status, 503);
 }
 

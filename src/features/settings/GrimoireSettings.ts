@@ -2172,6 +2172,11 @@ export class GrimoireSettingTab extends PluginSettingTab {
             button.setDisabled(true);
             const result = await this.plugin.giveCoreWordstationToken?.();
             button.setDisabled(false);
+            if (result === 'mismatch') {
+              // Core follows another server than this row showed; say which.
+              await refreshRelay(false);
+              return;
+            }
             if (result !== 'given') {
               relaySetting?.setDesc(this.wordstationRelayTokenFailure(result));
               return;

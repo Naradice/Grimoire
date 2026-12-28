@@ -32,12 +32,36 @@ const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 struct Server {
     endpoint: Endpoint,
     token_file: PathBuf,
-    /// The server the token file was filled for.
-    token_for: String,
+}
+
+/// The token file as Core writes it. The server a token was made for is in the same file, so the
+/// two are replaced together and a crash cannot leave one server's token under another's name.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredToken {
+    endpoint: String,
+    token: String,
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn store_token(file: &std::path::Path, stored: &StoredToken) -> io::Result<()> {
+    let temporary = file.with_extension(format!("{}.tmp", random_hex(4)?));
+    // Pretty, because a Core from before this format reads a line break as no token at all.
+    let written = serde_json::to_string_pretty(stored).map_err(io::Error::other).and_then(|text| {
+        let mut out = std::fs::File::create(&temporary)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    }).and_then(|()| std::fs::rename(&temporary, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 const WORDSTATION_ADDRESS: &str = "wordstation_address";
-const WORDSTATION_TOKEN_FOR: &str = "wordstation_token_for";
 
 /// Where wordstation answers: this machine in plain HTTP, or any host over HTTPS.
 #[derive(Clone, PartialEq, Eq)]
@@ -250,8 +274,7 @@ impl InboxTools {
                 if !token_file.is_absolute() {
                     return Err(INVALID);
                 }
-                let token_for = endpoint.to_string();
-                Some(Server { endpoint, token_file, token_for })
+                Some(Server { endpoint, token_file })
             }
             _ => return Err(INVALID),
         };
@@ -295,15 +318,6 @@ impl InboxTools {
             .and_then(|url| Endpoint::parse(&url));
         if let Some(endpoint) = kept {
             self.set_endpoint(endpoint);
-        }
-        if let Some(token_for) = runs.setting(WORDSTATION_TOKEN_FOR).ok().flatten() {
-            self.set_token_for(token_for);
-        }
-    }
-
-    fn set_token_for(&self, token_for: String) {
-        if let Some(server) = self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
-            server.token_for = token_for;
         }
     }
 
@@ -416,16 +430,25 @@ impl Server {
     }
 
     fn token(&self) -> io::Result<String> {
-        // A token made for one server is not shown to another computer.
-        if matches!(self.endpoint, Endpoint::Remote(_)) && self.token_for != self.endpoint.to_string() {
+        let kept = std::fs::read_to_string(&self.token_file)?;
+        let kept = kept.trim();
+        let token = if kept.starts_with('{') {
+            let stored: StoredToken = serde_json::from_str(kept).map_err(|_| io::ErrorKind::InvalidData)?;
+            // A token made for one server is shown to no other, on this machine or elsewhere.
+            if stored.endpoint != self.endpoint.to_string() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            stored.token
+        } else if matches!(self.endpoint, Endpoint::Local(_)) {
+            // A bare token, written by hand or before the format: from when only this machine was served.
+            kept.to_owned()
+        } else {
             return Err(io::ErrorKind::NotFound.into());
-        }
-        let token = std::fs::read_to_string(&self.token_file)?;
-        let token = token.trim();
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        };
+        if !valid_token(&token) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(token.to_owned())
+        Ok(token)
     }
 
     fn post(&self, token: &str, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
@@ -923,6 +946,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 #[serde(deny_unknown_fields)]
 struct WordstationToken {
     token: String,
+    /// The server the token is for. Core may have been pointed elsewhere since the caller looked.
+    url: String,
 }
 
 /// Replaces the file Core reads its wordstation token from. Every request reads
@@ -933,7 +958,8 @@ async fn set_wordstation_token(
     Json(input): Json<WordstationToken>,
 ) -> Result<StatusCode, StatusCode> {
     let token = input.token;
-    if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+    let meant = Endpoint::parse(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
+    if !valid_token(&token) {
         return Err(StatusCode::BAD_REQUEST);
     }
     if !state.inbox_tools.configured() {
@@ -942,16 +968,11 @@ async fn set_wordstation_token(
     blocking(move || {
         let _sending = state.inbox_tools.lock();
         let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let temporary = server.token_file.with_extension(format!("{}.tmp", random_hex(4).map_err(internal)?));
-        let written = std::fs::write(&temporary, format!("{token}\n"))
-            .and_then(|()| std::fs::rename(&temporary, &server.token_file));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        if server.endpoint != meant {
+            return Err(StatusCode::CONFLICT);
         }
-        let token_for = server.endpoint.to_string();
-        state.runs.keep_setting(WORDSTATION_TOKEN_FOR, &token_for).map_err(internal)?;
-        state.inbox_tools.set_token_for(token_for);
+        store_token(&server.token_file, &StoredToken { endpoint: meant.to_string(), token })
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(StatusCode::NO_CONTENT)
     }).await
 }
@@ -1239,6 +1260,45 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_is_read_only_for_the_server_it_was_stored_with() {
+        let directory = env::temp_dir().join(format!("grimoire-token-{}", random_hex(8).unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("wordstation.token");
+        let read = |url: &str| {
+            Server { endpoint: Endpoint::parse(url).unwrap(), token_file: file.clone() }.token().ok()
+        };
+        let stored = |url: &str, token: &str| StoredToken { endpoint: url.to_owned(), token: token.to_owned() };
+        let (a, b, local) = ("https://a.example.com", "https://b.example.com", "http://127.0.0.1:3841");
+
+        // A bare token is from when only this machine was served.
+        std::fs::write(&file, "bare\n").unwrap();
+        assert_eq!((read(local).as_deref(), read(a)), (Some("bare"), None));
+
+        store_token(&file, &stored(a, "token-a")).unwrap();
+        assert_eq!((read(a).as_deref(), read(b), read(local)), (Some("token-a"), None, None));
+
+        // Stopped before the rename: B's token lies beside the file and A's is untouched.
+        std::fs::write(file.with_extension("dead.tmp"), serde_json::to_string_pretty(&stored(b, "token-b")).unwrap()).unwrap();
+        assert_eq!((read(a).as_deref(), read(b)), (Some("token-a"), None));
+        // Stopped after it: B's token is B's, and going back to A does not send it there.
+        std::fs::rename(file.with_extension("dead.tmp"), &file).unwrap();
+        assert_eq!((read(a), read(b).as_deref(), read(local)), (None, Some("token-b"), None));
+
+        // Damaged, or written for no server that can be read.
+        for damaged in ["{", "{\"endpoint\": \"https://b.exam", "{ \"token\": \"token-b\" }", ""] {
+            std::fs::write(&file, damaged).unwrap();
+            assert_eq!((read(a), read(b), read(local)), (None, None, None), "{damaged}");
+        }
+
+        // A write that cannot finish reports it and leaves no token lying about.
+        let blocked = directory.join("blocked");
+        std::fs::create_dir_all(blocked.join("in-use")).unwrap();
+        assert!(store_token(&blocked, &stored(a, "token-a")).is_err());
+        assert!(std::fs::read_dir(&directory).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn plain_http_stays_on_this_machine_and_https_goes_anywhere() {

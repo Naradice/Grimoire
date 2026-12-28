@@ -20,10 +20,10 @@ export interface CoreWordstationRelayStatus {
 export interface WordstationRelayClient {
   setWordstationRelayUrl(url: string): Promise<{ url: string }>;
   getWordstationRelay(): Promise<CoreWordstationRelayStatus>;
-  setWordstationRelayToken?(token: string): Promise<void>;
+  setWordstationRelayToken?(token: string, url: string): Promise<void>;
 }
 
-export type WordstationRelayTokenResult = 'given' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
+export type WordstationRelayTokenResult = 'given' | 'mismatch' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
 
 export type WordstationRelayReading =
   | { readonly kind: 'status'; readonly status: CoreWordstationRelayStatus }
@@ -91,18 +91,24 @@ export async function syncWordstationRelay(
  * connection code serves both and nobody writes Core's token file by hand. It
  * is the same adapter principal, which holds the scopes Core registers with.
  * The value goes to Core over loopback and is never put in a result or message.
+ * It goes with the server it is for, so a Core that follows another refuses it.
  */
 export async function giveWordstationRelayToken(
   client: WordstationRelayClient,
   token: string,
+  pluginUrl: string,
 ): Promise<WordstationRelayTokenResult> {
+  const address = coreWordstationAddress(pluginUrl);
+  if (!address) return 'failed';
   if (!token || !client.setWordstationRelayToken) return token ? 'unsupported' : 'no-token';
   try {
-    await client.setWordstationRelayToken(token);
+    await client.setWordstationRelayToken(token, address);
     return 'given';
   } catch (error) {
     if (error instanceof CoreHttpError && error.status === 503) return 'not-configured';
-    if (error instanceof CoreHttpError && (error.status === 404 || error.status === 405)) return 'unsupported';
+    if (error instanceof CoreHttpError && error.status === 409) return 'mismatch';
+    // 422: a Core from before a token named its server.
+    if (error instanceof CoreHttpError && [404, 405, 422].includes(error.status ?? 0)) return 'unsupported';
     return 'failed';
   }
 }
