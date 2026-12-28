@@ -621,6 +621,16 @@ mod platform {
         args: &[String],
         working_dir: Option<&Path>,
     ) -> io::Result<OwnedStdioProcess> {
+        spawn_owned_stdio_process_with(exe, args, working_dir, &[])
+    }
+
+    /// The same, with variables set over the ones the process inherits.
+    pub(crate) fn spawn_owned_stdio_process_with(
+        exe: &Path,
+        args: &[String],
+        working_dir: Option<&Path>,
+        set: &[(&str, &str)],
+    ) -> io::Result<OwnedStdioProcess> {
         let working_dir_wide = match working_dir {
             Some(dir) => {
                 if !dir.is_absolute() {
@@ -648,7 +658,7 @@ mod platform {
 
         let exe_wide = to_wide_null(exe.as_os_str());
         let mut cmdline_wide = build_command_line_args(exe.as_os_str(), args);
-        let env_block = build_sanitized_env_block();
+        let env_block = build_env_block(set);
         let current_dir_ptr = working_dir_wide
             .as_ref()
             .map_or(null(), |wide| wide.as_ptr());
@@ -1165,8 +1175,14 @@ mod platform {
     }
 
     fn build_sanitized_env_block() -> Vec<u16> {
+        build_env_block(&[])
+    }
+
+    fn build_env_block(set: &[(&str, &str)]) -> Vec<u16> {
         let mut entries: Vec<(Vec<u16>, Vec<u16>)> = env::vars_os()
             .filter(|(key, _)| !is_core_env_key(key))
+            .filter(|(key, _)| !set.iter().any(|(name, _)| key.eq_ignore_ascii_case(name)))
+            .chain(set.iter().map(|(name, value)| (name.into(), value.into())))
             .map(|(key, val)| {
                 let sort_key: Vec<u16> = key
                     .to_string_lossy()
@@ -1242,9 +1258,18 @@ mod platform {
     }
 
     pub(crate) fn spawn_owned_stdio_process(
+        exe: &Path,
+        args: &[String],
+        working_dir: Option<&Path>,
+    ) -> io::Result<OwnedStdioProcess> {
+        spawn_owned_stdio_process_with(exe, args, working_dir, &[])
+    }
+
+    pub(crate) fn spawn_owned_stdio_process_with(
         _exe: &Path,
         _args: &[String],
         _working_dir: Option<&Path>,
+        _set: &[(&str, &str)],
     ) -> io::Result<OwnedStdioProcess> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -1305,8 +1330,8 @@ mod platform {
 }
 
 pub(crate) use platform::{
-    OwnedProcessControl, created_time, service_alive, spawn_owned_stdio_process, spawn_service,
-    stop_service,
+    OwnedProcessControl, OwnedStdioProcess, created_time, service_alive, spawn_owned_stdio_process,
+    spawn_owned_stdio_process_with, spawn_service, stop_service,
 };
 use platform::{OwnedWorker, current_process_handle_count};
 

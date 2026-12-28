@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 
 import type { InboxOrigin } from '@/core/inbox/types';
+import type { CorePlanUsage } from '@/core/threads/threadUsage';
 
 import type { CoreWordstationRelayStatus } from './wordstationRelay';
 
@@ -26,6 +27,14 @@ export interface CoreProviderCapabilities {
   sessionIsolation: boolean;
   supportsResume: boolean;
   allowedPermissionModes: CorePermissionMode[];
+}
+
+export interface CorePlanUsageResponse {
+  /** `off` where the person turned reading the plans off; absent from an older Core. */
+  readonly mode?: 'off' | 'display';
+  readonly plans?: Readonly<Record<string, CorePlanUsage>>;
+  /** What of Core's `usage.json` could not be read. */
+  readonly settingsProblem?: string;
 }
 
 export interface CoreProviderDescriptor {
@@ -938,6 +947,14 @@ export class CoreHttpClient {
       providers: Record<string, Array<{ payload: unknown; observedAt: number }>>;
     }>('GET', '/provider-usage');
     return response.providers;
+  }
+
+  /**
+   * What is left of each plan, by Core provider id. Core first reads again what is over a minute
+   * old, for a few seconds at most. An older Core answers without `mode` and `plans`.
+   */
+  async getPlanUsage(): Promise<CorePlanUsageResponse> {
+    return this.requestJson<CorePlanUsageResponse>('GET', '/provider-usage?fresh=1');
   }
 
   async listProviders(): Promise<CoreProviderDescriptor[]> {

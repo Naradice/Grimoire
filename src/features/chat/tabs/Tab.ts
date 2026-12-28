@@ -53,7 +53,7 @@ import { childInboxReaderFor, humanAskerFor, inboxOriginOf } from '../inbox/regi
 import { MessageRenderer } from '../rendering/MessageRenderer';
 import { cleanupThinkingBlock } from '../rendering/ThinkingBlockRenderer';
 import { findRewindContext } from '../rewind';
-import { readEnabledUsage } from '../roles/childUsage';
+import { readEnabledPlans } from '../roles/childUsage';
 import { closeChildThread } from '../roles/closeChildThread';
 import { describeChildModels } from '../roles/resolveChildModel';
 import { sendToChildThread } from '../roles/sendToChildThread';
@@ -2051,7 +2051,7 @@ export function setupServiceCallbacks(tab: TabData, plugin: GrimoirePlugin): voi
           listModels: async () => describeChildModels(plugin, {
             providerId: tab.providerId,
             projectId: tab.projectId ?? null,
-          }, await readEnabledUsage(plugin)),
+          }, await readEnabledPlans(plugin)),
         },
       )
       : null,

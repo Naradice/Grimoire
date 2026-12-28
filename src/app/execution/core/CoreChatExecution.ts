@@ -37,6 +37,7 @@ import {
   type CoreLaunchSettings,
   type CoreMcpServer,
   type CorePermissionMode,
+  type CorePlanUsageResponse,
   type CoreRoleChoice,
   type CoreRunEvent,
 } from '@/core/next/CoreHttpClient';
@@ -280,6 +281,20 @@ export class CoreChatExecution {
   async rateLimits(): Promise<unknown[]> {
     const usage = await (await this.client()).getProviderUsage?.();
     return usage?.[CORE_PROVIDER_IDS[this.options.providerId]]?.map(entry => entry.payload) ?? [];
+  }
+
+  /** What Core read of every plan, by the plugin's provider ids. */
+  async planUsage(): Promise<CorePlanUsageResponse | null> {
+    const usage = await (await this.client()).getPlanUsage?.();
+    if (!usage) return null;
+    const { plans } = usage;
+    return {
+      ...usage,
+      ...(plans ? {
+        plans: Object.fromEntries(Object.entries(CORE_PROVIDER_IDS)
+          .flatMap(([providerId, coreId]) => plans[coreId] ? [[providerId, plans[coreId]]] : [])),
+      } : {}),
+    };
   }
 
   private async client(): Promise<CoreBackendClient> {

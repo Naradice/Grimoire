@@ -14,6 +14,7 @@ import type {
 } from '@/core/agents/AgentContracts';
 import { AgentCoordinator } from '@/core/agents/AgentCoordinator';
 import type { ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
+import type { CorePlanUsageResponse } from '@/core/next/CoreHttpClient';
 import { UnreadableControlRecordError } from '@/core/persistence/VersionedRecord';
 import { providerCatalog } from '@/core/providers/ProviderCatalog';
 import type { ProviderWorkspaceSlots } from '@/core/providers/ProviderModule';
@@ -176,6 +177,16 @@ export class ApplicationRuntime {
 
   runsOnCore(providerId: ProviderId): boolean {
     return this.coreChat.has(providerId);
+  }
+
+  /** What Core knows of the plans; null where it cannot be asked, which must stop nothing. */
+  async corePlanUsage(): Promise<CorePlanUsageResponse | null> {
+    const [core] = this.coreChat.values();
+    try {
+      return await core?.planUsage() ?? null;
+    } catch {
+      return null;
+    }
   }
 
   constructor(private readonly options: ApplicationRuntimeOptions) {

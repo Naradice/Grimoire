@@ -67,6 +67,41 @@ A provider that supports background tasks keeps its process while any task is ru
 later turns of the thread go to that process. See `docs/background-work.md`. Only the
 Claude adapter and the synthetic `session-synthetic` provider do so for now.
 
+## Plan usage
+
+`GET /provider-usage` returns `providers`, what turns reported in the provider's own words, and
+`plans`, what is left of each plan window as Core read it. `?fresh=1` first reads again what is
+over a minute old, for three seconds at most.
+
+| Provider | How Core knows |
+| --- | --- |
+| Codex | A `codex app-server` of its own, asked `account/rateLimits/read` with no thread open; also what turns report. |
+| Antigravity | `agy --print /usage --output-format json`. |
+| Claude | Only what its turns report. There is no way to ask. |
+
+Each asked provider has one thread, which nothing in Core waits for. It asks at start, then every
+five minutes; every minute while a window is within 15 points of its floor; just after a reset;
+and, while it fails, at 5, 10, 20, 40 and then 60 minutes. A command that does not answer in 15
+seconds is ended. A failure leaves the last windows, with the time they were read, and the reason.
+Several Cores of one account need not agree on anything: each reads the account's own numbers.
+
+The optional `usage.json` beside the database is read again each time, so it needs no restart:
+
+```json
+{
+  "mode": "display",
+  "floors": {
+    "codex": { "5h": 30, "weekly": 15 },
+    "claude": { "5h": 10, "Opus weekly": 10 },
+    "antigravity": { "5h": 10, "Gemini weekly": 10 }
+  }
+}
+```
+
+A floor is the percent the person wants left. It is only shown: nothing is refused or warned about.
+`"mode": "off"` stops the asking and leaves `plans` out. A value that cannot be read is named in
+`settingsProblem` instead of being ignored in silence. Nothing is stored in the database.
+
 ## Windows process ownership and handle audit
 
 Core owns synthetic worker process trees via per-worker Windows Job Objects (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Each owned worker is spawned with `CREATE_SUSPENDED`, assigned to its dedicated Job Object via `AssignProcessToJobObject` before `ResumeThread` (terminated immediately if assignment fails), and launched with a sanitized environment block that strips all `GRIMOIRE_CORE_*` variables (including the Bearer token and DB path). Self-re-exec modes `--synthetic-worker` (which spawns `--synthetic-leaf`, reports `<childPid> <grandchildPid>` on stdout, and waits) and `--synthetic-leaf` avoid external shell dependencies.

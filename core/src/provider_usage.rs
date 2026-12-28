@@ -1,22 +1,49 @@
 //! What each provider last said about the account's rate limits.
 //!
-//! Core keeps the provider's own words and reads none of them: the plugin already
-//! parses them for its usage meter. In memory only, so a restarted Core knows
-//! nothing until a provider speaks again.
+//! Two records are kept, both in memory only. `entries` holds the provider's own words from
+//! the turns Core ran; the plugin parses them for its meters and for a role's `spawn_max_usage`.
+//! `plans` holds what is left of each window, read by Core and shown to the thread choosing where
+//! to start another; it is also filled by asking the provider while no turn runs.
+//!
+//! Asking is done by a thread per provider that nothing in Core waits for. When it fails, hangs
+//! or stops, the plan is unknown or old, and that is all that happens.
 
 use crate::AppState;
-use crate::provider_session::lock;
-use axum::extract::State;
+use crate::plan_limits::{self, PlanWindow, Settings, Windows};
+use crate::process_ownership::{OwnedStdioProcess, TERMINATE_TIMEOUT, spawn_owned_stdio_process_with};
+use crate::provider_session::{json_frames, lock};
+use axum::extract::{RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::env;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Windows one provider may name; far above what any reports.
 const MAX_WINDOWS: usize = 16;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const OUTPUT_LIMIT: u64 = 128_000;
+const USUAL_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The wait close to a floor, and the least between two attempts whatever asks for them.
+const SHORT_WAIT: Duration = Duration::from_secs(60);
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+/// Points above a floor from which the plan is read more often.
+const NEAR_FLOOR: u8 = 15;
+/// How long a request for a fresh plan may be held; what is known then is the answer.
+const FRESH_WAIT: Duration = Duration::from_secs(3);
+
+const SYNTHETIC_USAGE_ARG: &str = "--synthetic-usage-provider";
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,20 +54,71 @@ pub(crate) struct UsageEntry {
 }
 
 #[derive(Default)]
+struct Plan {
+    /// Codex's last full answer with its updates merged in.
+    codex: Option<Value>,
+    windows: Windows,
+}
+
+/// Where the thread asking one provider stands.
+#[derive(Default)]
+struct Asking {
+    attempted: Option<Instant>,
+    busy: bool,
+    wanted: bool,
+    failures: u32,
+    failure: Option<&'static str>,
+}
+
+impl Asking {
+    fn may_ask(&self) -> bool {
+        self.attempted.is_none_or(|at| at.elapsed() >= SHORT_WAIT)
+    }
+}
+
+#[derive(Default)]
+struct Plans {
+    plans: BTreeMap<String, Plan>,
+    asking: BTreeMap<String, Asking>,
+}
+
 pub(crate) struct ProviderUsage {
     /// By provider id, then by the window the provider names.
     entries: Mutex<BTreeMap<String, BTreeMap<String, UsageEntry>>>,
+    plans: Mutex<Plans>,
+    wake: Condvar,
+    settings: PathBuf,
 }
 
 impl ProviderUsage {
-    pub(crate) fn record(&self, provider_id: &str, window: &str, payload: &Value) {
-        let observed_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
-        let mut entries = lock(&self.entries);
-        let windows = entries.entry(provider_id.to_owned()).or_default();
-        if windows.len() < MAX_WINDOWS || windows.contains_key(window) {
-            windows.insert(window.to_owned(), UsageEntry { payload: payload.clone(), observed_at });
+    /// `settings` is where `usage.json` would be; it need not exist.
+    pub(crate) fn new(settings: PathBuf) -> Self {
+        Self { entries: Mutex::default(), plans: Mutex::default(), wake: Condvar::new(), settings }
+    }
+
+    /// Keeps what a turn's process said. `partial` is a notice that names only what changed.
+    pub(crate) fn record(&self, provider_id: &str, window: &str, payload: &Value, partial: bool) {
+        let observed_at = now_ms();
+        {
+            let mut entries = lock(&self.entries);
+            let windows = entries.entry(provider_id.to_owned()).or_default();
+            if let Some(known) = windows.get_mut(window).filter(|_| partial) {
+                plan_limits::merge_codex_update(&mut known.payload, payload);
+                known.observed_at = observed_at;
+            } else if windows.len() < MAX_WINDOWS || windows.contains_key(window) {
+                windows.insert(window.to_owned(), UsageEntry { payload: payload.clone(), observed_at });
+            }
+        }
+        let mut plans = lock(&self.plans);
+        let plan = plans.plans.entry(provider_id.to_owned()).or_default();
+        if payload["rateLimits"].is_object() {
+            plan.read_codex(payload, partial, observed_at);
+        } else {
+            for (key, window) in plan_limits::claude_windows(payload, observed_at) {
+                if plan_limits::says_more(&window, plan.windows.get(&key)) {
+                    plan.windows.insert(key, window);
+                }
+            }
         }
     }
 
@@ -55,17 +133,435 @@ impl ProviderUsage {
             })
             .collect()
     }
+
+    fn shown(&self, settings: &Settings) -> BTreeMap<String, ShownPlan> {
+        let plans = lock(&self.plans);
+        plans.plans.iter().map(|(provider, plan)| {
+            let windows = plan.windows.values()
+                .map(|window| ShownWindow {
+                    floor: settings.floor(settings_name(provider), window),
+                    window: window.clone(),
+                })
+                .collect();
+            let failure = plans.asking.get(provider).and_then(|asking| asking.failure);
+            (provider.clone(), ShownPlan { windows, failure })
+        }).collect()
+    }
+
+    /// Asks for plans older than `SHORT_WAIT` to be read again; several askers share one read.
+    fn want_fresh(&self) {
+        for asking in lock(&self.plans).asking.values_mut() {
+            asking.wanted |= !asking.busy && asking.may_ask();
+        }
+        self.wake.notify_all();
+    }
+
+    /// Whether a read is under way that is worth waiting for: one that failed last time is not.
+    fn reading(&self) -> bool {
+        lock(&self.plans).asking.values().any(|asking| {
+            let busy = asking.busy && asking.attempted.is_some_and(|at| at.elapsed() < PROBE_TIMEOUT);
+            (busy || asking.wanted) && asking.failures == 0
+        })
+    }
+
+    /// Reads one provider's plan now and then, for as long as Core runs.
+    fn keep_asking(&self, provider: &str, source: &Source) {
+        loop {
+            let settings = Settings::read(&self.settings);
+            let mut wait = SHORT_WAIT;
+            if !settings.off {
+                self.asking(provider, |asking| {
+                    asking.busy = true;
+                    asking.wanted = false;
+                    asking.attempted = Some(Instant::now());
+                });
+                let answer = source.ask();
+                let mut plans = lock(&self.plans);
+                let plan = plans.plans.entry(provider.to_owned()).or_default();
+                let failure = answer.and_then(|answer| plan.take(source.kind, &answer, now_ms())).err();
+                let windows: Vec<PlanWindow> = plan.windows.values().cloned().collect();
+                let asking = plans.asking.entry(provider.to_owned()).or_default();
+                asking.busy = false;
+                asking.failure = failure;
+                asking.failures = if failure.is_some() { asking.failures.saturating_add(1) } else { 0 };
+                wait = next_wait(&windows, |window| settings.floor(settings_name(provider), window),
+                    asking.failures, now_ms());
+            } else {
+                self.asking(provider, |asking| asking.wanted = false);
+            }
+            let plans = lock(&self.plans);
+            let _ = self.wake.wait_timeout_while(plans, wait, |plans| {
+                !plans.asking.get(provider).is_some_and(|asking| asking.wanted)
+            });
+        }
+    }
+
+    fn asking(&self, provider: &str, change: impl FnOnce(&mut Asking)) {
+        change(lock(&self.plans).asking.entry(provider.to_owned()).or_default());
+    }
+}
+
+impl Plan {
+    fn read_codex(&mut self, payload: &Value, partial: bool, now: u64) {
+        let known = match (&mut self.codex, partial) {
+            (Some(known), true) => {
+                plan_limits::merge_codex_update(known, payload);
+                known
+            }
+            (known, _) => known.insert(payload.clone()),
+        };
+        let mut windows = plan_limits::codex_windows(known, now);
+        if partial {
+            // A window the notice left out was last heard of earlier.
+            let named = plan_limits::codex_windows(payload, now);
+            let limit = payload["rateLimits"]["limitId"].as_str();
+            let main = known["rateLimits"]["limitId"].as_str();
+            let prefix = limit.filter(|limit| main.is_some_and(|main| main != *limit))
+                .map_or(String::new(), |limit| format!("~{limit}/"));
+            for (key, window) in &mut windows {
+                let heard = key.strip_prefix(&prefix).is_some_and(|slot| named.contains_key(slot));
+                if let Some(before) = self.windows.get(key).filter(|_| !heard) {
+                    window.observed_at = before.observed_at;
+                }
+            }
+        }
+        self.windows = windows;
+    }
+
+    fn take(&mut self, kind: Kind, answer: &Value, now: u64) -> Result<(), &'static str> {
+        const UNREADABLE: &str = "the answer could not be read";
+        match kind {
+            Kind::Codex if answer["rateLimits"].is_object() => self.read_codex(answer, false, now),
+            Kind::Codex => return Err(UNREADABLE),
+            Kind::Antigravity => {
+                self.windows = plan_limits::antigravity_windows(answer, now).ok_or(UNREADABLE)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How long until a plan is read again.
+fn next_wait(
+    windows: &[PlanWindow], floor: impl Fn(&PlanWindow) -> Option<u8>, failures: u32, now: u64,
+) -> Duration {
+    if failures > 0 {
+        return USUAL_WAIT.saturating_mul(1 << (failures - 1).min(8)).min(LONGEST_WAIT);
+    }
+    let near = windows.iter().any(|window| {
+        matches!((window.remaining, floor(window)), (Some(left), Some(floor)) if left <= floor.saturating_add(NEAR_FLOOR))
+    });
+    let usual = if near { SHORT_WAIT } else { USUAL_WAIT };
+    // A little after the reset, so that the answer is of the new period.
+    windows.iter().filter_map(|window| window.resets_at)
+        .map(|at| Duration::from_millis(at.saturating_sub(now)) + Duration::from_secs(5))
+        .fold(usual, Duration::min)
+        .max(SHORT_WAIT)
+}
+
+/// The provider as `usage.json` names it.
+fn settings_name(provider: &str) -> &str {
+    if provider == "acp-agy" { "antigravity" } else { provider }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Codex,
+    Antigravity,
+}
+
+/// How one provider is asked for its plan without running a turn.
+struct Source {
+    kind: Kind,
+    executable: PathBuf,
+    args: Vec<String>,
+    working_dir: Option<PathBuf>,
+}
+
+impl Source {
+    fn ask(&self) -> Result<Value, &'static str> {
+        // `agy` draws its terminal screen unless told that nobody is looking.
+        let quiet: &[(&str, &str)] = match self.kind {
+            Kind::Codex => &[],
+            Kind::Antigravity => &[("CI", "1"), ("TERM", "dumb")],
+        };
+        let process = spawn_owned_stdio_process_with(
+            &self.executable, &self.args, self.working_dir.as_deref(), quiet,
+        ).map_err(|_| "its command could not be started")?;
+        let control = process.control.clone();
+        let answer = match self.kind {
+            Kind::Codex => ask_codex(process),
+            Kind::Antigravity => read_json(process),
+        };
+        control.terminate_and_reap(TERMINATE_TIMEOUT);
+        answer
+    }
+}
+
+const NO_ANSWER: &str = "it did not answer in time";
+const ENDED: &str = "its command ended without an answer";
+
+/// Asks a `codex app-server` of its own, which is given no thread and so runs no turn.
+fn ask_codex(process: OwnedStdioProcess) -> Result<Value, &'static str> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut stdin = process.stdin;
+    let frames = json_frames(process.stdout);
+    let mut send = |message: Value| {
+        writeln!(stdin, "{message}").and_then(|()| stdin.flush()).map_err(|_| ENDED)
+    };
+    let answer = |id: u32| -> Result<Value, &'static str> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let frame = frames.recv_timeout(left).map_err(|error| match error {
+                std::sync::mpsc::RecvTimeoutError::Timeout => NO_ANSWER,
+                std::sync::mpsc::RecvTimeoutError::Disconnected => ENDED,
+            })?;
+            if frame.get("method").is_none() && frame["id"] == id {
+                // The provider's own message is not kept: it may name the account.
+                return frame.get("result").cloned().ok_or("it answered with an error");
+            }
+        }
+    };
+    send(json!({ "id": 1, "method": "initialize", "params": {
+        "clientInfo": { "name": "grimoire-core", "version": env!("CARGO_PKG_VERSION") } } }))?;
+    answer(1)?;
+    send(json!({ "method": "initialized" }))?;
+    send(json!({ "id": 2, "method": "account/rateLimits/read", "params": {} }))?;
+    answer(2)
+}
+
+/// Reads the one JSON document a command prints before it ends.
+fn read_json(process: OwnedStdioProcess) -> Result<Value, &'static str> {
+    drop(process.stdin);
+    let (sender, printed) = std::sync::mpsc::channel();
+    let stdout = process.stdout;
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = stdout.take(OUTPUT_LIMIT).read_to_end(&mut text);
+        let _ = sender.send(read.map(|_| text));
+    });
+    let text = printed.recv_timeout(PROBE_TIMEOUT).map_err(|_| NO_ANSWER)?.map_err(|_| ENDED)?;
+    if text.iter().all(u8::is_ascii_whitespace) {
+        return Err(ENDED);
+    }
+    serde_json::from_slice(&text).map_err(|_| "the answer could not be read")
+}
+
+/// The providers that can be asked, from the same settings that let Core run them.
+fn sources() -> Vec<(String, Source)> {
+    if let Ok(fixture) = env::var("GRIMOIRE_CORE_FIXTURE_USAGE") {
+        return fixture.split(',').filter_map(|one| {
+            let (provider, scenario) = one.split_once('=')?;
+            Some((provider.to_owned(), Source {
+                kind: if provider == "acp-agy" { Kind::Antigravity } else { Kind::Codex },
+                executable: env::current_exe().ok()?,
+                args: [SYNTHETIC_USAGE_ARG, provider, scenario].map(str::to_owned).to_vec(),
+                working_dir: None,
+            }))
+        }).collect();
+    }
+    let working_dir = env::var_os("GRIMOIRE_CORE_WORK_DIR").map(PathBuf::from);
+    let mut sources = Vec::new();
+    let mut add = |provider: &str, bin: &str, kind: Kind, args: &[&str]| {
+        if let Some(executable) = env::var_os(bin).map(PathBuf::from) {
+            let args = args.iter().map(|&arg| arg.to_owned()).collect();
+            sources.push((provider.to_owned(), Source { kind, executable, args, working_dir: working_dir.clone() }));
+        }
+    };
+    add("codex", "GRIMOIRE_CORE_CODEX_BIN", Kind::Codex, &["app-server", "--listen", "stdio://"]);
+    if env::var("GRIMOIRE_CORE_ENABLE_AGY_ACP").is_ok_and(|value| value == "1") {
+        add("acp-agy", "GRIMOIRE_CORE_AGY_BIN", Kind::Antigravity,
+            &["--print", "/usage", "--output-format", "json", "--print-timeout", "10s"]);
+    }
+    sources
+}
+
+/// Starts asking the configured providers. Never fails: without a thread a plan stays unknown.
+/// The threads are not waited for at shutdown; the job of a command they run ends with Core.
+pub(crate) fn start(usage: &Arc<ProviderUsage>) {
+    if env::var_os("GRIMOIRE_CORE_CLAUDE_BIN").is_some() {
+        // Claude has no way to be asked; its plan is known once a turn of it has run.
+        lock(&usage.plans).plans.entry("claude".to_owned()).or_default();
+    }
+    for (provider, source) in sources() {
+        let asked = usage.clone();
+        lock(&usage.plans).plans.entry(provider.clone()).or_default();
+        usage.asking(&provider, |asking| asking.wanted = true);
+        let name = provider.clone();
+        let started = std::thread::Builder::new()
+            .name(format!("usage-{provider}"))
+            .spawn(move || asked.keep_asking(&name, &source));
+        if started.is_err() {
+            usage.asking(&provider, |asking| {
+                asking.wanted = false;
+                asking.failure = Some("Core could not start asking");
+            });
+        }
+    }
 }
 
 #[derive(Serialize)]
-struct UsageResponse {
-    providers: BTreeMap<String, Vec<UsageEntry>>,
+struct ShownWindow {
+    #[serde(flatten)]
+    window: PlanWindow,
+    /// Percent to be left, as the person set it; null where none is.
+    floor: Option<u8>,
 }
 
-async fn read(State(state): State<Arc<AppState>>) -> Json<UsageResponse> {
-    Json(UsageResponse { providers: state.usage.snapshot() })
+#[derive(Serialize)]
+struct ShownPlan {
+    windows: Vec<ShownWindow>,
+    /// Why the last attempt to read the plan failed; the windows are then of an earlier one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageResponse {
+    providers: BTreeMap<String, Vec<UsageEntry>>,
+    mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plans: Option<BTreeMap<String, ShownPlan>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_problem: Option<String>,
+}
+
+/// `?fresh=1` has plans older than a minute read again first, for at most `FRESH_WAIT`.
+async fn read(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -> Json<UsageResponse> {
+    let usage = &state.usage;
+    let settings = Settings::read(&usage.settings);
+    if !settings.off && query.is_some_and(|query| query.split('&').any(|part| part == "fresh=1")) {
+        usage.want_fresh();
+        let deadline = Instant::now() + FRESH_WAIT;
+        while usage.reading() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    Json(UsageResponse {
+        providers: usage.snapshot(),
+        mode: if settings.off { "off" } else { "display" },
+        plans: (!settings.off).then(|| usage.shown(&settings)),
+        settings_problem: settings.problem,
+    })
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/provider-usage", get(read))
+}
+
+/// Stands in for `codex app-server` and `agy --print /usage`, well behaved or not.
+pub(crate) fn maybe_run_synthetic_usage() -> Option<ExitCode> {
+    let mut args = env::args().skip(1);
+    if args.next()? != SYNTHETIC_USAGE_ARG {
+        return None;
+    }
+    let (provider, scenario) = (args.next()?, args.next()?);
+    if crate::process_ownership::has_sensitive_core_env() {
+        return Some(ExitCode::FAILURE);
+    }
+    match scenario.as_str() {
+        "crash" => return Some(ExitCode::FAILURE),
+        "hang" => std::thread::sleep(Duration::from_secs(600)),
+        "garbage" => {
+            println!("not json");
+            return Some(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    if provider == "acp-agy" {
+        println!("{:#}", json!({ "command": { "data": { "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "window": "5h", "remaining_fraction": 0.0, "reset_time": "2099-01-01T00:00:00Z" },
+                { "window": "weekly", "remaining_fraction": 0.5, "reset_time": "2099-01-02T00:00:00Z" } ] },
+            { "name": "Claude and GPT models", "buckets": [
+                { "window": "5h", "remaining_fraction": 0.8, "reset_time": "2099-01-01T00:00:00Z" } ] },
+        ] } } }));
+        return Some(ExitCode::SUCCESS);
+    }
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let answer = match message["method"].as_str() {
+            Some("initialize") => json!({ "id": message["id"], "result": {} }),
+            Some("account/rateLimits/read") if scenario == "error" => {
+                json!({ "id": message["id"], "error": { "message": "secret@example.test has no plan" } })
+            }
+            Some("account/rateLimits/read") => json!({ "id": message["id"], "result": { "rateLimits": {
+                "limitId": "codex",
+                "primary": { "usedPercent": 1, "windowDurationMins": 300, "resetsAt": 4_070_908_800u64 },
+                "secondary": { "usedPercent": 100, "windowDurationMins": 10_080, "resetsAt": null },
+            } } }),
+            _ => continue,
+        };
+        println!("{answer}");
+    }
+    Some(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage() -> ProviderUsage {
+        ProviderUsage::new(PathBuf::from("no-such-folder/usage.json"))
+    }
+
+    fn window(left: u8, resets_at: Option<u64>) -> PlanWindow {
+        PlanWindow { group: None, window: "5h".to_owned(), remaining: Some(left), resets_at, observed_at: 0 }
+    }
+
+    #[test]
+    fn a_partial_notice_keeps_the_weekly_window_and_when_it_was_heard() {
+        let usage = usage();
+        usage.record("codex", "account", &json!({ "rateLimits": { "limitId": "codex",
+            "primary": { "usedPercent": 10, "windowDurationMins": 300, "resetsAt": 4_070_908_800u64 },
+            "secondary": { "usedPercent": 92, "windowDurationMins": 10_080, "resetsAt": 4_070_908_800u64 } } }), false);
+        std::thread::sleep(Duration::from_millis(20));
+        usage.record("codex", "account", &json!({ "rateLimits": {
+            "primary": { "usedPercent": 11, "windowDurationMins": 300 } } }), true);
+
+        let said = &usage.snapshot()["codex"][0].payload["rateLimits"];
+        assert_eq!((&said["primary"]["usedPercent"], &said["secondary"]["usedPercent"]), (&json!(11), &json!(92)));
+        let plans = lock(&usage.plans);
+        let windows = &plans.plans["codex"].windows;
+        assert_eq!((windows["primary"].remaining, windows["secondary"].remaining), (Some(89), Some(8)));
+        assert!(windows["primary"].observed_at > windows["secondary"].observed_at);
+        drop(plans);
+
+        // A full answer is the whole truth: a window it no longer has is gone.
+        usage.record("codex", "account", &json!({ "rateLimits": {
+            "secondary": { "usedPercent": 93, "windowDurationMins": 10_080 } } }), false);
+        assert_eq!(lock(&usage.plans).plans["codex"].windows.len(), 1);
+    }
+
+    #[test]
+    fn a_plan_is_read_more_often_near_a_floor_and_less_often_while_it_fails() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let floor = |_: &PlanWindow| Some(30);
+        assert_eq!(next_wait(&[window(9, None)], |_| None, 0, 0), minutes(5));
+        assert_eq!(next_wait(&[window(46, None)], floor, 0, 0), minutes(5));
+        assert_eq!(next_wait(&[window(45, None)], floor, 0, 0), minutes(1));
+        assert_eq!(next_wait(&[window(80, Some(120_000))], floor, 0, 0), Duration::from_secs(125));
+        // A reset that has passed is asked about soon, but not without pause.
+        assert_eq!(next_wait(&[window(80, Some(1))], floor, 0, 9_000), minutes(1));
+        let failing: Vec<Duration> = [1, 2, 3, 4, 5, 90].map(|failures| next_wait(&[], floor, failures, 0)).to_vec();
+        assert_eq!(failing, [5, 10, 20, 40, 60, 60].map(minutes));
+    }
+
+    #[test]
+    fn askers_share_one_read_and_none_follows_within_a_minute() {
+        let usage = usage();
+        usage.asking("codex", |asking| asking.busy = true);
+        usage.want_fresh();
+        assert!(!lock(&usage.plans).asking["codex"].wanted);
+        usage.asking("codex", |asking| *asking = Asking { attempted: Some(Instant::now()), ..Asking::default() });
+        usage.want_fresh();
+        assert!(!usage.reading());
+        usage.asking("codex", |asking| asking.attempted = Instant::now().checked_sub(SHORT_WAIT));
+        usage.want_fresh();
+        assert!(usage.reading());
+        // One that keeps failing is asked again, but nobody waits for it.
+        usage.asking("codex", |asking| asking.failures = 1);
+        assert!(lock(&usage.plans).asking["codex"].wanted && !usage.reading());
+    }
 }

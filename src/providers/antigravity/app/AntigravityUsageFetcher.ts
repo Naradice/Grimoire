@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 
 import { getVaultPath } from '../../../utils/path';
 import { isRecord } from '../../../utils/records';
+import { UNKNOWN_PLAN_RESET } from '../../shared/planUsageReset';
 import type { ProviderPlanUsage, ProviderPlanUsageContext } from '../../shared/providerHostContracts';
 import { buildAntigravityProcessLaunch } from '../runtime/AntigravityProcessLaunch';
 import { buildAntigravityRuntimeEnv } from '../runtime/AntigravityRuntimeEnvironment';
@@ -40,13 +41,12 @@ export function parseAntigravityUsageResponse(value: unknown): ProviderPlanUsage
       const resetAt = readResetDate(
         blockedByWeekly && isRecord(weeklyReset) ? weeklyReset.reset_time : bucketValue.reset_time,
       );
-      if (!resetAt) continue;
       windows.push({
         label: `${groupLabel} ${bucketValue.window === '5h' ? '5h' : 'Weekly'}`,
         pct: blockedByWeekly ? 0 : Math.round((1 - remaining) * 100),
         ...(blockedByWeekly ? { pctKnown: false } : {}),
-        reset: formatResetLabel(resetAt),
-        resetAt: resetAt.getTime(),
+        reset: resetAt ? formatResetLabel(resetAt) : UNKNOWN_PLAN_RESET,
+        ...(resetAt ? { resetAt: resetAt.getTime() } : {}),
       });
     }
   }

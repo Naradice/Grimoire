@@ -348,7 +348,7 @@ describe('ClaudePlanUsageStore', () => {
     });
   });
 
-  it('falls back to the event window when unifiedWindows is unusable', () => {
+  it('falls back to the event window where unifiedWindows has none, and keeps one without a reset', () => {
     const store = new ClaudePlanUsageStore();
 
     const changed = store.recordSdkMessage({
@@ -372,6 +372,7 @@ describe('ClaudePlanUsageStore', () => {
     })).toEqual({
       plan: 'Claude Code',
       windows: [
+        { label: 'Weekly', pct: 50, reset: 'unknown' },
         { label: '5-hr', pct: 0, pctKnown: false, reset: '5:50 PM' },
       ],
     });

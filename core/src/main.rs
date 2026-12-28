@@ -37,6 +37,7 @@ mod provider_http;
 mod provider_sdk_worker;
 mod provider_session;
 mod provider_usage;
+mod plan_limits;
 mod sessions;
 mod slow;
 mod thread_execution;
@@ -81,7 +82,7 @@ struct AppState {
     knowledge: knowledge::KnowledgeStore,
     processes: ProcessRegistry,
     sessions: provider_session::LiveSessions,
-    usage: provider_usage::ProviderUsage,
+    usage: Arc<provider_usage::ProviderUsage>,
     providers: provider::ProviderRegistry,
     run_cancels: provider_http::ActiveRunCancels,
     delivery_backend: &'static str,
@@ -136,6 +137,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = provider_acp_session::maybe_run_synthetic_acp_session() {
+        return code;
+    }
+    if let Some(code) = provider_usage::maybe_run_synthetic_usage() {
         return code;
     }
     if let Some(code) = provider_session::maybe_run_synthetic_session_provider() {
@@ -223,7 +227,7 @@ async fn serve() -> Result<(), &'static str> {
         knowledge: knowledge::KnowledgeStore::new(),
         processes: ProcessRegistry::new(),
         sessions: provider_session::LiveSessions::default(),
-        usage: provider_usage::ProviderUsage::default(),
+        usage: Arc::new(provider_usage::ProviderUsage::new(db_path.with_file_name("usage.json"))),
         providers,
         run_cancels: provider_http::ActiveRunCancels::new(),
         delivery_backend: backends.selected(),
@@ -304,6 +308,7 @@ async fn serve() -> Result<(), &'static str> {
         .local_addr()
         .map_err(|_| "Could not read the listener address.")?;
     println!("{bound}");
+    provider_usage::start(&state.usage);
     // Not awaited: it ends with the runtime.
     tokio::spawn(slow::watch_runtime());
     let worker = tokio::spawn(reconcile_deliveries(state.clone(), backends));

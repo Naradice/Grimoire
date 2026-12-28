@@ -699,7 +699,7 @@ export class CodexExecution {
     codexPlanUsageStore.setRateLimitsReader(reader);
     const unsubscribe = connection.onNotification((method: string, params: unknown) => {
       if (method === 'account/rateLimits/updated') {
-        codexPlanUsageStore.updateFromRateLimits(params);
+        codexPlanUsageStore.updateFromRateLimits(params, { partial: true });
       }
     });
     // The store is process-wide and this composition is not: on unload there is

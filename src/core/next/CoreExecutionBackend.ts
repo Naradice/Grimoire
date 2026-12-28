@@ -59,7 +59,7 @@ export type CoreBackendClient = Pick<CoreHttpClient,
   'createThread' | 'describeGrimoireTools' | 'startRun' | 'withdrawRun' | 'getRun' | 'cancelRun' | 'listInboxQuestions' | 'answerInboxQuestion'
   | 'getThreadBackground' | 'stopBackgroundTask'>
   // Only the meters ask for it, so a stand-in client need not answer.
-  & Partial<Pick<CoreHttpClient, 'getProviderUsage'>>
+  & Partial<Pick<CoreHttpClient, 'getPlanUsage' | 'getProviderUsage'>>
   // Managed tasks, which a stand-in without them simply does not have.
   & Partial<CoreManagedClient>
   & Partial<Pick<CoreHttpClient, 'getThreadNotices' | 'markNoticeDelivered' | 'cancelTask' | 'getTask'>>;

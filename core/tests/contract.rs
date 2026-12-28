@@ -54,6 +54,9 @@ impl FixtureDirectory {
             .env_remove("GRIMOIRE_CORE_EVENT_RETENTION")
             .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_BACKEND")
             .env_remove("GRIMOIRE_CORE_FIXTURE_DELIVERY_FAULTS")
+            .env_remove("GRIMOIRE_CORE_FIXTURE_USAGE")
+            .env_remove("GRIMOIRE_CORE_CODEX_BIN")
+            .env_remove("GRIMOIRE_CORE_CLAUDE_BIN")
             .env_remove("GRIMOIRE_CORE_DB_PATH")
             .env_remove("GRIMOIRE_CORE_ENABLE_AGY_ACP")
             .env_remove("GRIMOIRE_CORE_AGY_BIN")
@@ -4392,6 +4395,100 @@ fn codex_account_limits_are_read_and_followed() {
 
     codex_turn(address, "codex", "cx-update", "[limit] go");
     assert_eq!(used(address), 95);
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_codex_notice_about_one_window_keeps_the_other() {
+    let (directory, db) = session_fixture("codex-rate-limit-partial");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    codex_turn(address, "codex", "cx-partial", "[limit] go");
+
+    let limits = provider_usage(address)["codex-session-synthetic"][0]["payload"]["rateLimits"].clone();
+    assert_eq!(limits["primary"]["usedPercent"], 95, "{limits}");
+    assert_eq!(limits["secondary"]["usedPercent"], 92, "{limits}");
+    stop_core(&mut core, address);
+}
+
+/// A Core that asks stand-ins for the providers' plans: `codex=ok,acp-agy=hang`.
+fn start_asking(directory: &FixtureDirectory, db: &Path, sources: &str) -> (Core, SocketAddr) {
+    let mut command = directory.command("127.0.0.1:0");
+    command.env("GRIMOIRE_CORE_FIXTURE_USAGE", sources);
+    spawn_core(command, db)
+}
+
+fn fresh_usage(address: SocketAddr) -> Value {
+    let (status, body) = call(address, "GET", "/provider-usage?fresh=1");
+    assert_eq!(status, 200);
+    body
+}
+
+#[cfg(windows)]
+#[test]
+fn plans_are_known_without_a_turn_and_shown_with_their_floors() {
+    let (directory, db) = session_fixture("plans-ok");
+    fs::write(db.with_file_name("usage.json"),
+        r#"{ "floors": { "codex": { "5h": 30 }, "antigravity": { "Gemini 5h": 10 } } }"#).unwrap();
+    let (mut core, address) = start_asking(&directory, &db, "codex=ok,acp-agy=ok");
+
+    let body = fresh_usage(address);
+    assert_eq!(body["mode"], "display");
+    let codex = &body["plans"]["codex"]["windows"];
+    assert_eq!((&codex[0]["window"], &codex[0]["remaining"], &codex[0]["floor"]), (&json!("5h"), &json!(99), &json!(30)), "{body}");
+    assert_eq!((&codex[1]["remaining"], &codex[1]["floor"], &codex[1]["resetsAt"]), (&json!(0), &Value::Null, &Value::Null), "{body}");
+    assert!(codex[0]["observedAt"].as_u64().unwrap() > 0);
+    let agy = &body["plans"]["acp-agy"]["windows"];
+    assert_eq!((&agy[0]["group"], &agy[0]["remaining"], &agy[0]["floor"]), (&json!("Gemini"), &json!(0), &json!(10)), "{body}");
+    assert_eq!((&agy[2]["group"], &agy[2]["remaining"], &agy[2]["floor"]), (&json!("Claude/GPT"), &json!(80), &Value::Null), "{body}");
+    // What a role's limit is judged by holds only what turns reported, as before.
+    assert_eq!(body["providers"], json!({}));
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_provider_that_fails_to_give_its_plan_stops_nothing() {
+    let (directory, db) = session_fixture("plans-broken");
+    let sources = "codex=hang,b=crash,c=garbage,d=error,acp-agy=garbage";
+    let (mut core, address) = start_asking(&directory, &db, sources);
+
+    // While one hangs, Core works and an answer is held only for a while.
+    create_thread_named(address, "beside");
+    completed_turn(address, "beside", "beside-1", "go", json!({}));
+    let asked = Instant::now();
+    let body = fresh_usage(address);
+    assert!(asked.elapsed() < Duration::from_secs(8), "{:?}", asked.elapsed());
+    for provider in ["b", "c", "d", "acp-agy"] {
+        assert_eq!(body["plans"][provider]["windows"], json!([]), "{body}");
+        assert!(body["plans"][provider]["failure"].is_string(), "{provider}: {body}");
+    }
+    assert!(!body.to_string().contains("secret@"), "{body}");
+    // Neither does it hold up the end of Core.
+    let stopping = Instant::now();
+    stop_core(&mut core, address);
+    assert!(stopping.elapsed() < Duration::from_secs(5), "{:?}", stopping.elapsed());
+}
+
+#[cfg(windows)]
+#[test]
+fn turned_off_core_asks_nobody_and_answers_as_it_did() {
+    let (directory, db) = session_fixture("plans-off");
+    let settings = db.with_file_name("usage.json");
+    fs::write(&settings, r#"{ "mode": "off" }"#).unwrap();
+    let (mut core, address) = start_asking(&directory, &db, "codex=ok");
+
+    let body = fresh_usage(address);
+    assert_eq!(body, json!({ "providers": {}, "mode": "off" }));
+
+    // Read again each time: turning it on needs no restart, and nothing had been asked before.
+    fs::write(&settings, r#"{ "mode": "display", "floors": { "codex": { "5h": "30" } } }"#).unwrap();
+    let body = fresh_usage(address);
+    assert_eq!(body["plans"]["codex"]["windows"][0]["remaining"], 99, "{body}");
+    assert_eq!(body["plans"]["codex"]["windows"][0]["floor"], Value::Null, "{body}");
+    assert!(body["settingsProblem"].as_str().unwrap().contains("codex 5h"), "{body}");
     stop_core(&mut core, address);
 }
 
