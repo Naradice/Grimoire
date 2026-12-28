@@ -58,6 +58,21 @@ const advisories = [
     isVulnerable: (version) => lessThan(version, "4.13.16"),
   },
   {
+    packageName: "hono",
+    vulnerableRange: "<4.13.26",
+    advisory: "GHSA-fchq-xxfc-3c5m",
+    isVulnerable: (version) => lessThan(version, "4.13.26"),
+  },
+  {
+    packageName: "cross-spawn",
+    vulnerableRange: "<6.0.8 || >=7.0.0 <7.1.1",
+    advisory: "GHSA-ghv9-86vm-4v8m / GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f",
+    isVulnerable: (version) => (
+      lessThan(version, "6.0.8")
+      || (greaterThanOrEqual(version, "7.0.0") && lessThan(version, "7.1.1"))
+    ),
+  },
+  {
     packageName: "@hono/node-server",
     vulnerableRange: ">=2.0.0 <2.1.6",
     advisory: "GHSA-qv5m-9pm6-hqp3 / GHSA-jpvv-r467-5p4w",
@@ -100,9 +115,9 @@ const advisories = [
   },
   {
     packageName: "ws",
-    vulnerableRange: ">=8.0.0 <8.20.1",
-    advisory: "GHSA-58qx-3vcg-4xpx",
-    isVulnerable: (version) => greaterThanOrEqual(version, "8.0.0") && lessThan(version, "8.20.1"),
+    vulnerableRange: ">=8.0.0 <8.23.0",
+    advisory: "GHSA-58qx-3vcg-4xpx / GHSA-37g9-w4hg-h9qr",
+    isVulnerable: (version) => greaterThanOrEqual(version, "8.0.0") && lessThan(version, "8.23.0"),
   },
   {
     packageName: "@anthropic-ai/sdk",

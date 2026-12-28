@@ -104,7 +104,9 @@ describe('Obsidian review gate', () => {
   it('accepts patched hoisted, scoped, and nested lockfile packages', () => {
     const result = runDependencyGate({
       '': { version: '1.0.0' },
-      'node_modules/hono': { version: '4.13.16' },
+      'node_modules/hono': { version: '4.13.26' },
+      'node_modules/cross-spawn': { version: '7.1.1' },
+      'node_modules/example/node_modules/cross-spawn': { version: '6.0.8' },
       'node_modules/@hono/node-server': { version: '2.1.6' },
       'node_modules/fast-uri': { version: '3.1.7' },
       'node_modules/qs': { version: '6.16.0' },
@@ -123,6 +125,11 @@ describe('Obsidian review gate', () => {
     ['hono', '4.13.15', 'GHSA-3gg2-335m-rxc6'],
     ['hono', '4.13.15', 'GHSA-4h7h-rv7c-7m2v'],
     ['hono', '4.13.15', 'GHSA-h7mg-cq63-vhpq'],
+    ['hono', '4.13.25', 'GHSA-fchq-xxfc-3c5m'],
+    ['cross-spawn', '6.0.7', 'GHSA-w3gc-668g-rf8f'],
+    ['cross-spawn', '7.0.6', 'GHSA-ghv9-86vm-4v8m'],
+    ['cross-spawn', '7.0.6', 'GHSA-m6qr-m48x-3xhh'],
+    ['cross-spawn', '7.1.0', 'GHSA-w3gc-668g-rf8f'],
     ['@hono/node-server', '2.1.5', 'GHSA-qv5m-9pm6-hqp3'],
     ['@hono/node-server', '2.1.5', 'GHSA-jpvv-r467-5p4w'],
     ['@hono/node-server', '2.1.2', 'GHSA-rmxm-3fg6-px4f'],

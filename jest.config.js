@@ -10,7 +10,7 @@ const baseConfig = {
   transform: {
     '^.+\\.tsx?$': ['ts-jest', { tsconfig: 'tsconfig.jest.json' }],
     // ESM-only packages, compiled to CommonJS for Jest.
-    '^.+(@opencode[/\\\\]client|@naradice[/\\\\]inbox)[/\\\\].+\\.js$': ['ts-jest', {
+    '^.+[/\\\\](@opencode[/\\\\]client|@naradice[/\\\\]inbox|parse5|entities)[/\\\\].+\\.js$': ['ts-jest', {
       tsconfig: { allowJs: true, esModuleInterop: true, module: 'CommonJS', target: 'ES2022' },
     }],
   },
@@ -27,7 +27,7 @@ const baseConfig = {
     '^@modelcontextprotocol/sdk/(.*)$': '<rootDir>/node_modules/@modelcontextprotocol/sdk/dist/cjs/$1',
   },
   transformIgnorePatterns: [
-    'node_modules/(?!(@anthropic-ai/claude-agent-sdk|@opencode/client|@naradice/inbox)/)',
+    'node_modules/(?!(@anthropic-ai/claude-agent-sdk|@opencode/client|@naradice/inbox|parse5|entities)/)',
   ],
 };
 
