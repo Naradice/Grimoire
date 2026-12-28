@@ -471,8 +471,16 @@ fn take(
         if view(tx, caller, &id, Some(0), false)?.is_none() {
             return Ok(Err(missing()));
         }
-        if !scheduler && !manager::has_message(tx, &id, &message_id, &requester)? {
-            return Ok(Err(not_taking()));
+        if !scheduler {
+            if !manager::has_message(tx, &id, &message_id, &requester)? {
+                return Ok(Err(not_taking()));
+            }
+            let context = manager::read_task(tx, &id)?.context_id;
+            if message.context_id.is_some_and(|said| said != context) {
+                return Err(A2aError::Invalid("contextId does not match"));
+            }
+            // It adds nothing, so neither the limit on messages nor the task's end refuses it.
+            return Ok(Ok(id));
         }
         // Each message can cost a turn: the number a client may add to one task is part of the budget.
         let said: i64 = tx.query_row(

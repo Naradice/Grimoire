@@ -2177,6 +2177,48 @@ fn an_external_client_repeating_an_accepted_message_is_answered_without_a_schedu
 }
 
 #[test]
+fn a_repeated_follow_up_is_answered_without_a_scheduler_at_the_cap_and_after_the_task_ended() {
+    let fixture = Fixture::new("serve-replay-limits");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let send = |body: Value| external(at, "POST", "helper/message:send", &token, Some(body));
+    let start = |message_id: &str| send(send_now(message_id, "build it")).1["task"]["id"].as_str().unwrap().to_owned();
+    let more = |task: &str, message_id: &str| {
+        let mut body = send_now(message_id, "and test it");
+        body["message"]["taskId"] = json!(task);
+        body
+    };
+    let (full, ended) = (start("full"), start("ended"));
+    for n in 1..20 {
+        assert_eq!(send(more(&full, &format!("more-{n}"))).0, 200);
+    }
+    assert_eq!(send(more(&full, "more-20")).0, 429, "the task is at its cap");
+    assert_eq!(send(more(&ended, "said")).0, 200);
+    let (_, cancelled) = external(at, "POST", &format!("helper/tasks/{ended}:cancel"), &token, None);
+    assert_eq!(cancelled["status"]["state"], "TASK_STATE_CANCELED", "{cancelled}");
+    drop(core);
+
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let written = || (fixture.count("SELECT COUNT(*) FROM tasks"), fixture.count("SELECT COUNT(*) FROM task_events"));
+    let before = written();
+    for (task, said) in [(&full, "more-19"), (&ended, "said")] {
+        let (status, answer) = send(more(task, said));
+        assert_eq!((status, answer["task"]["id"].as_str()), (200, Some(task.as_str())), "{answer}");
+        let (status, answer) = send(more(task, "fresh"));
+        assert_eq!(status, 503, "{answer}");
+        // A repeat is held to the task's own context, as it is with a scheduler.
+        let mut elsewhere = more(task, said);
+        elsewhere["message"]["contextId"] = json!("another");
+        assert_eq!(send(elsewhere).0, 400);
+    }
+    assert_eq!(written(), before, "nothing was written");
+}
+
+#[test]
 fn an_external_client_stays_within_its_budget_and_can_cancel() {
     let fixture = Fixture::new("serve-budget");
     let (core, at) = start_serving(&fixture);
