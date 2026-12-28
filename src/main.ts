@@ -702,10 +702,10 @@ export default class GrimoirePlugin extends Plugin {
   async giveCoreWordstationToken(): Promise<WordstationRelayTokenResult> {
     if (!this.readCoreConnection) return 'unsupported';
     try {
-      return await giveWordstationRelayToken(
-        new CoreHttpClient(await this.readCoreConnection()),
-        this.getWordstationToken(),
-      );
+      const client = new CoreHttpClient(await this.readCoreConnection());
+      const url = this.wordstationBaseUrl();
+      const token = this.createWordstationHumanSessionStore().getAdapterTokenFor(url);
+      return await giveWordstationRelayToken(client, token, url);
     } catch {
       return 'failed';
     }

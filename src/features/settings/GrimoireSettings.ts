@@ -2172,6 +2172,11 @@ export class GrimoireSettingTab extends PluginSettingTab {
             button.setDisabled(true);
             const result = await this.plugin.giveCoreWordstationToken?.();
             button.setDisabled(false);
+            if (result === 'mismatch') {
+              // Core follows another server than this row showed; say which.
+              await refreshRelay(false);
+              return;
+            }
             if (result !== 'given') {
               relaySetting?.setDesc(this.wordstationRelayTokenFailure(result));
               return;
@@ -2862,6 +2867,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
   private wordstationRelayTokenFailure(result: WordstationRelayTokenResult | undefined): string {
     switch (result) {
       case 'no-token': return t('settings.wordstationRelay.noToken');
+      case 'unbound': return t('settings.wordstationRelay.tokenUnbound');
       case 'not-configured': return t('settings.wordstationRelay.notConfigured');
       case 'unsupported': return t('settings.wordstationRelay.unsupported');
       default: return t('settings.wordstationRelay.tokenFailed');
@@ -2878,7 +2884,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
       case 'missingScopes': return t('settings.wordstationRelay.missingScopes', params);
       case 'unsupported': return t('settings.wordstationRelay.unsupported', params);
       case 'notConfigured': return t('settings.wordstationRelay.notConfigured', params);
-      case 'notLocal': return t('settings.wordstationRelay.notLocal', params);
+      case 'insecure': return t('settings.wordstationRelay.insecure', params);
     }
   }
 

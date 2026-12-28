@@ -1966,10 +1966,11 @@
       "missingScopes": "Le jeton de Grimoire Core pour {url} n’a pas : {missing}. Les réponses à ses tâches n’arrivent pas. Dans les réglages de Grimoire, appuyez sur « Donner à Core le jeton de cette connexion » ; les réponses en attente seront alors remises.",
       "unsupported": "Ce Grimoire Core est trop ancien pour suivre cette adresse. Mettez-le à jour et redémarrez-le.",
       "notConfigured": "Grimoire Core a démarré sans wordstation, ses questions ne peuvent donc pas atteindre ce serveur. Définissez wordstationUrl dans ops.json, ajoutez un fichier de jeton et redémarrez Core.",
-      "notLocal": "Grimoire Core ne peut envoyer qu’à un wordstation de cet ordinateur (http://127.0.0.1:port), pas à {url}.",
+      "insecure": "Grimoire Core ne peut pas envoyer à {url}. Utilisez https:// pour un wordstation sur un autre ordinateur, ou http://127.0.0.1:port pour un wordstation sur cet ordinateur.",
       "useToken": "Donner à Core le jeton de cette connexion",
       "tokenGiven": "Core a le jeton et réessaiera dans quelques secondes.",
       "noToken": "Cet appareil n’est pas encore connecté à wordstation. Connectez-le d’abord avec un code de connexion.",
+      "tokenUnbound": "Grimoire ne peut pas vérifier que le jeton enregistré appartient à ce serveur ; il n’a pas été donné à Core. Déconnectez-vous, puis reconnectez-vous avec un code de connexion.",
       "tokenFailed": "Core n’a pas pu prendre le jeton. Vérifiez que Grimoire Core fonctionne."
     },
     "wordstationConnectionTest": {

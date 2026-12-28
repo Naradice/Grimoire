@@ -572,13 +572,14 @@ fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
         )
     });
     let access = |core: &Core| operator(core, "GET", "/inbox-tools/wordstation", Value::Null)["access"].clone();
-    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "narrow-token" }));
+    let url = operator(&core, "GET", "/inbox-tools/wordstation", Value::Null)["url"].clone();
+    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "narrow-token", "url": url }));
     *waiting.lock().unwrap() = Some(task.clone());
     // A token that may not read answers is said to be so, and the answer waits rather than being lost.
     assert_eq!(access(&core), json!({ "state": "missing-scopes", "missing": ["items:read", "deliveries:read", "deliveries:ack"] }));
     std::thread::sleep(QUIET);
     assert!(waiting.lock().unwrap().is_some(), "nothing may take the answer yet");
-    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "full-token" }));
+    operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "full-token", "url": url }));
     assert_eq!(access(&core), json!({ "state": "ok" }));
     wait_for("the answer to be delivered", || posted.lock().unwrap().iter().any(|p| p.contains("\"delivered\"")));
     wait_for("the resumed turn to be shown the answer", || {

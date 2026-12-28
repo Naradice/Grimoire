@@ -7,6 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use reqwest::Url;
+use reqwest::blocking::Client;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,11 +16,13 @@ use std::env;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A refused loopback connection takes about two seconds on Windows.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Another computer: name resolution and a TLS handshake over a VPN or the internet.
+const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
@@ -26,13 +30,88 @@ const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 /// The wordstation server, and the file holding Core's own token for it.
 #[derive(Clone)]
 struct Server {
-    address: SocketAddr,
+    endpoint: Endpoint,
     token_file: PathBuf,
+}
+
+/// The token file as Core writes it. The server a token was made for is in the same file, so the
+/// two are replaced together and a crash cannot leave one server's token under another's name.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredToken {
+    endpoint: String,
+    token: String,
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn store_token(file: &std::path::Path, stored: &StoredToken) -> io::Result<()> {
+    let temporary = file.with_extension(format!("{}.tmp", random_hex(4)?));
+    // Pretty, because a Core from before this format reads a line break as no token at all.
+    let written = serde_json::to_string_pretty(stored).map_err(io::Error::other).and_then(|text| {
+        let mut out = std::fs::File::create(&temporary)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    }).and_then(|()| std::fs::rename(&temporary, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 const WORDSTATION_ADDRESS: &str = "wordstation_address";
 
-/// `http://127.0.0.1:<port>` and nothing else: Core's token goes only to this machine.
+/// Where wordstation answers: this machine in plain HTTP, or any host over HTTPS.
+#[derive(Clone, PartialEq, Eq)]
+enum Endpoint {
+    Local(SocketAddr),
+    Remote(Url),
+}
+
+impl Endpoint {
+    fn parse(url: &str) -> Option<Self> {
+        if let Some(address) = parse_address(url) {
+            return Some(Self::Local(address));
+        }
+        let url = Url::parse(url).ok()?;
+        let plain = url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none();
+        (url.scheme() == "https" && url.has_host() && plain).then_some(Self::Remote(url))
+    }
+}
+
+impl std::fmt::Display for Endpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(address) => write!(formatter, "http://{address}"),
+            Self::Remote(url) => formatter.write_str(url.as_str().trim_end_matches('/')),
+        }
+    }
+}
+
+/// Built at the first remote request and kept: loading the system's certificates is slow.
+fn remote_client() -> io::Result<&'static Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = Client::builder()
+        .https_only(true)
+        .connect_timeout(REMOTE_CONNECT_TIMEOUT)
+        .timeout(IO_TIMEOUT)
+        // A redirect would take the token somewhere the person did not choose.
+        .redirect(reqwest::redirect::Policy::none())
+        // The plugin's own connection uses no proxy either.
+        .no_proxy()
+        .user_agent("grimoire-core")
+        .build()
+        .map_err(io::Error::other)?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
+/// `http://127.0.0.1:<port>` and nothing else: plain HTTP stays on this machine.
 pub(crate) fn parse_address(url: &str) -> Option<SocketAddr> {
     url.strip_prefix("http://")
         .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
@@ -183,19 +262,19 @@ impl InboxTools {
     }
 
     pub(crate) fn from_env() -> Result<Self, &'static str> {
-        const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port>) \
-            and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
+        const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port> or \
+            https://<host>) and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
         let url = env::var_os("GRIMOIRE_CORE_WORDSTATION_URL");
         let token_file = env::var_os("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE");
         let server = match (url, token_file) {
             (None, None) => None,
             (Some(url), Some(token_file)) => {
-                let address = url.to_str().and_then(parse_address).ok_or(INVALID)?;
+                let endpoint = url.to_str().and_then(Endpoint::parse).ok_or(INVALID)?;
                 let token_file = PathBuf::from(token_file);
                 if !token_file.is_absolute() {
                     return Err(INVALID);
                 }
-                Some(Server { address, token_file })
+                Some(Server { endpoint, token_file })
             }
             _ => return Err(INVALID),
         };
@@ -220,13 +299,13 @@ impl InboxTools {
     /// Points Core at another server, keeping its token file. A token made for
     /// one server is not taken by another, which the next attempt will report.
     /// False when Core was started with no wordstation to follow.
-    fn set_address(&self, address: SocketAddr) -> bool {
+    fn set_endpoint(&self, endpoint: Endpoint) -> bool {
         let mut server = self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(server) = server.as_mut() else {
             return false;
         };
-        if server.address != address {
-            server.address = address;
+        if server.endpoint != endpoint {
+            server.endpoint = endpoint;
             // What was learned about the old server says nothing of this one.
             *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
@@ -236,9 +315,9 @@ impl InboxTools {
     /// The address kept from the plugin's last word, over what the environment says.
     pub(crate) fn restore(&self, runs: &Runs) {
         let kept = runs.setting(WORDSTATION_ADDRESS).ok().flatten()
-            .and_then(|url| parse_address(&url));
-        if let Some(address) = kept {
-            self.set_address(address);
+            .and_then(|url| Endpoint::parse(&url));
+        if let Some(endpoint) = kept {
+            self.set_endpoint(endpoint);
         }
     }
 
@@ -281,7 +360,8 @@ impl InboxTools {
                 self.record("unauthorized");
                 Sent::Later
             }
-            Ok((408 | 429 | 500.., _)) => {
+            // A redirect comes from something in front of the server, not from the server.
+            Ok((300..=399 | 408 | 429 | 500.., _)) => {
                 self.record("unavailable");
                 Sent::Later
             }
@@ -350,12 +430,25 @@ impl Server {
     }
 
     fn token(&self) -> io::Result<String> {
-        let token = std::fs::read_to_string(&self.token_file)?;
-        let token = token.trim();
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        let kept = std::fs::read_to_string(&self.token_file)?;
+        let kept = kept.trim();
+        let token = if kept.starts_with('{') {
+            let stored: StoredToken = serde_json::from_str(kept).map_err(|_| io::ErrorKind::InvalidData)?;
+            // A token made for one server is shown to no other, on this machine or elsewhere.
+            if stored.endpoint != self.endpoint.to_string() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            stored.token
+        } else if matches!(self.endpoint, Endpoint::Local(_)) {
+            // A bare token, written by hand or before the format: from when only this machine was served.
+            kept.to_owned()
+        } else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        if !valid_token(&token) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(token.to_owned())
+        Ok(token)
     }
 
     fn post(&self, token: &str, path: &str, idempotency_key: &str, body: &Value) -> io::Result<(u16, Value)> {
@@ -363,7 +456,11 @@ impl Server {
     }
 
     fn request(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
-        let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
+        let address = match &self.endpoint {
+            Endpoint::Local(address) => address,
+            Endpoint::Remote(_) => return self.request_remote(method, token, path, idempotency_key, body),
+        };
+        let mut stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         // HTTP/1.0: the answer is never chunked and ends with the connection.
@@ -372,7 +469,7 @@ impl Server {
             "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
              Idempotency-Key: {idempotency_key}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
-            self.address,
+            address,
             body.len(),
         )?;
         let mut response = Vec::new();
@@ -383,6 +480,22 @@ impl Server {
             .and_then(|status| status.parse().ok())
             .ok_or(io::ErrorKind::InvalidData)?;
         Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+    }
+
+    fn request_remote(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(io::Error::other)?;
+        let response = remote_client()?
+            .request(method, format!("{}{path}", self.endpoint))
+            .bearer_auth(token)
+            .header("Idempotency-Key", idempotency_key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_owned())
+            .send()
+            .map_err(io::Error::other)?;
+        let status = response.status().as_u16();
+        let mut body = Vec::new();
+        response.take(MAX_RESPONSE_BYTES).read_to_end(&mut body)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 }
 
@@ -833,6 +946,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 #[serde(deny_unknown_fields)]
 struct WordstationToken {
     token: String,
+    /// The server the token is for. Core may have been pointed elsewhere since the caller looked.
+    url: String,
 }
 
 /// Replaces the file Core reads its wordstation token from. Every request reads
@@ -843,19 +958,21 @@ async fn set_wordstation_token(
     Json(input): Json<WordstationToken>,
 ) -> Result<StatusCode, StatusCode> {
     let token = input.token;
-    if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+    let meant = Endpoint::parse(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
+    if !valid_token(&token) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if !state.inbox_tools.configured() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     blocking(move || {
         let _sending = state.inbox_tools.lock();
-        let temporary = server.token_file.with_extension(format!("{}.tmp", random_hex(4).map_err(internal)?));
-        let written = std::fs::write(&temporary, format!("{token}\n"))
-            .and_then(|()| std::fs::rename(&temporary, &server.token_file));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        if server.endpoint != meant {
+            return Err(StatusCode::CONFLICT);
         }
+        store_token(&server.token_file, &StoredToken { endpoint: meant.to_string(), token })
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(StatusCode::NO_CONTENT)
     }).await
 }
@@ -873,7 +990,7 @@ async fn wordstation_status(State(state): State<Arc<AppState>>) -> Result<Json<V
         let last = *state.inbox_tools.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Json(json!({
             "configured": state.inbox_tools.configured(),
-            "url": state.inbox_tools.current().map(|server| format!("http://{}", server.address)),
+            "url": state.inbox_tools.current().map(|server| server.endpoint.to_string()),
             "waiting": { "queued": queued, "withdrawals": withdrawals, "since": since },
             "lastAttempt": last.map(|attempt| json!({ "outcome": attempt.outcome, "at": attempt.at })),
             "access": state.inbox_tools.current().map(|server| server.access()),
@@ -886,15 +1003,16 @@ async fn set_wordstation(
     State(state): State<Arc<AppState>>,
     Json(input): Json<WordstationAddress>,
 ) -> Result<Json<Value>, StatusCode> {
-    let address = parse_address(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
+    let endpoint = Endpoint::parse(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
     if !state.inbox_tools.configured() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     blocking(move || {
         let _sending = state.inbox_tools.lock();
-        state.runs.keep_setting(WORDSTATION_ADDRESS, &format!("http://{address}")).map_err(internal)?;
-        state.inbox_tools.set_address(address);
-        Ok(Json(json!({ "url": format!("http://{address}") })))
+        let url = endpoint.to_string();
+        state.runs.keep_setting(WORDSTATION_ADDRESS, &url).map_err(internal)?;
+        state.inbox_tools.set_endpoint(endpoint);
+        Ok(Json(json!({ "url": url })))
     }).await
 }
 
@@ -1142,6 +1260,64 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_is_read_only_for_the_server_it_was_stored_with() {
+        let directory = env::temp_dir().join(format!("grimoire-token-{}", random_hex(8).unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("wordstation.token");
+        let read = |url: &str| {
+            Server { endpoint: Endpoint::parse(url).unwrap(), token_file: file.clone() }.token().ok()
+        };
+        let stored = |url: &str, token: &str| StoredToken { endpoint: url.to_owned(), token: token.to_owned() };
+        let (a, b, local) = ("https://a.example.com", "https://b.example.com", "http://127.0.0.1:3841");
+
+        // A bare token is from when only this machine was served.
+        std::fs::write(&file, "bare\n").unwrap();
+        assert_eq!((read(local).as_deref(), read(a)), (Some("bare"), None));
+
+        store_token(&file, &stored(a, "token-a")).unwrap();
+        assert_eq!((read(a).as_deref(), read(b), read(local)), (Some("token-a"), None, None));
+
+        // Stopped before the rename: B's token lies beside the file and A's is untouched.
+        std::fs::write(file.with_extension("dead.tmp"), serde_json::to_string_pretty(&stored(b, "token-b")).unwrap()).unwrap();
+        assert_eq!((read(a).as_deref(), read(b)), (Some("token-a"), None));
+        // Stopped after it: B's token is B's, and going back to A does not send it there.
+        std::fs::rename(file.with_extension("dead.tmp"), &file).unwrap();
+        assert_eq!((read(a), read(b).as_deref(), read(local)), (None, Some("token-b"), None));
+
+        // Damaged, or written for no server that can be read.
+        for damaged in ["{", "{\"endpoint\": \"https://b.exam", "{ \"token\": \"token-b\" }", ""] {
+            std::fs::write(&file, damaged).unwrap();
+            assert_eq!((read(a), read(b), read(local)), (None, None, None), "{damaged}");
+        }
+
+        // A write that cannot finish reports it and leaves no token lying about.
+        let blocked = directory.join("blocked");
+        std::fs::create_dir_all(blocked.join("in-use")).unwrap();
+        assert!(store_token(&blocked, &stored(a, "token-a")).is_err());
+        assert!(std::fs::read_dir(&directory).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn plain_http_stays_on_this_machine_and_https_goes_anywhere() {
+        let taken = |url: &str| Endpoint::parse(url).map(|endpoint| endpoint.to_string());
+        for (url, expected) in [
+            ("http://127.0.0.1:3841/", "http://127.0.0.1:3841"),
+            ("https://ws.example.ts.net/", "https://ws.example.ts.net"),
+            ("https://WS.example.com:443", "https://ws.example.com"),
+            ("https://ws.example.com:8443/inbox/", "https://ws.example.com:8443/inbox"),
+        ] {
+            assert_eq!(taken(url).as_deref(), Some(expected));
+        }
+        for url in [
+            "http://ws.example.com:3841", "http://100.64.0.1:3841", "ftp://ws.example.com", "ws.example.com",
+            "https://user:pass@ws.example.com", "https://ws.example.com/?a=b", "https://ws.example.com/#a", "https://",
+        ] {
+            assert_eq!(taken(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn a_run_starts_the_tool_script_with_its_threads_key() {

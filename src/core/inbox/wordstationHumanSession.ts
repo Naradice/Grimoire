@@ -9,6 +9,8 @@
  * fallback, which every process an agent starts would inherit.
  */
 
+import { createHash } from 'node:crypto';
+
 import { sanitizeWordstationDisplayUrl, WordstationHttpClient } from './wordstationClient';
 import { type SecretStorageLike, WordstationTokenStore } from './wordstationTokenStore';
 
@@ -17,6 +19,12 @@ export const WORDSTATION_HUMAN_SECRET_ID = 'grimoire-wordstation-human-session';
 export interface WordstationHumanSession {
   readonly baseUrl: string;
   readonly token: string;
+  /** Which adapter token the same pairing issued. Absent from a pairing made before this was kept. */
+  readonly adapterTokenSha256?: string;
+}
+
+function fingerprint(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
 export type WordstationPairResult =
@@ -47,6 +55,21 @@ export class WordstationHumanSessionStore {
   getToken(baseUrl: string): string {
     const session = this.read();
     return session && sameServer(session.baseUrl, baseUrl) ? session.token : '';
+  }
+
+  /**
+   * The adapter token, when it is known to be the one this server issued: '' when not paired with
+   * the server, null when paired but the stored token cannot be told to be that pairing's. The
+   * environment's token names no server, so it is never the answer.
+   */
+  getAdapterTokenFor(baseUrl: string): string | null {
+    const session = this.read();
+    if (!session || !sameServer(session.baseUrl, baseUrl)) return '';
+    const token = new WordstationTokenStore({ secretStorage: this.secretStorage, env: {} }).getToken();
+    if (!token) return '';
+    // A record without the hash proves nothing: pairing stores the token first, so one that was
+    // interrupted leaves the new server's token beside the old server's record.
+    return session.adapterTokenSha256 === fingerprint(token) ? token : null;
   }
 
   async pair(baseUrl: string, code: string, deviceName: string): Promise<WordstationPairResult> {
@@ -87,7 +110,11 @@ export class WordstationHumanSessionStore {
 
     if (
       !new WordstationTokenStore({ secretStorage: this.secretStorage }).setToken(adapterToken)
-      || !this.write({ baseUrl: sanitizeWordstationDisplayUrl(baseUrl), token })
+      || !this.write({
+        baseUrl: sanitizeWordstationDisplayUrl(baseUrl),
+        token,
+        adapterTokenSha256: fingerprint(adapterToken.trim()),
+      })
     ) {
       await this.logout(baseUrl, token, adapterToken);
       return { ok: false, reason: 'storage', message: 'The session could not be saved.' };
@@ -121,7 +148,11 @@ export class WordstationHumanSessionStore {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<WordstationHumanSession>;
       return typeof parsed.baseUrl === 'string' && typeof parsed.token === 'string' && parsed.token
-        ? { baseUrl: parsed.baseUrl, token: parsed.token }
+        ? {
+          baseUrl: parsed.baseUrl,
+          token: parsed.token,
+          adapterTokenSha256: parsed.adapterTokenSha256,
+        }
         : null;
     } catch {
       return null;

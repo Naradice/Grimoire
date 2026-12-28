@@ -1164,6 +1164,19 @@ describe('GrimoireSettingTab settings hub', () => {
         expect(collectText(container)).toContain('Core has the token');
       });
 
+      it('says where Core sends when it follows another server than the token is for', async () => {
+        const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
+        plugin.readCoreWordstation = jest.fn()
+          .mockResolvedValueOnce(status({ access: { state: 'unauthorized' } }))
+          .mockResolvedValue(status({ url: 'http://127.0.0.1:3840' }));
+        plugin.giveCoreWordstationToken = jest.fn().mockResolvedValue('mismatch');
+        const container = render(plugin);
+        await waitFor(() => collectText(container).includes('does not accept Core’s token'));
+        container.querySelector('.grimoire-wordstation-relay-token-btn').dispatchEvent('click');
+        await waitFor(() => collectText(container).includes('sends its questions to http://127.0.0.1:3840'));
+        expect(collectText(container)).toContain('not http://127.0.0.1:3841');
+      });
+
       it('offers no token button while Core is sending fine', async () => {
         const plugin = createSettingsPlugin({ inboxBackend: 'wordstation', wordstationUrl: 'http://127.0.0.1:3841' });
         plugin.readCoreWordstation = jest.fn().mockResolvedValue(status());

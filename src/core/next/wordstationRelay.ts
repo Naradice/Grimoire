@@ -1,3 +1,4 @@
+import { validateWordstationBaseUrl } from '../inbox/wordstationClient';
 import { CoreHttpError } from './CoreHttpClient';
 
 /**
@@ -19,10 +20,10 @@ export interface CoreWordstationRelayStatus {
 export interface WordstationRelayClient {
   setWordstationRelayUrl(url: string): Promise<{ url: string }>;
   getWordstationRelay(): Promise<CoreWordstationRelayStatus>;
-  setWordstationRelayToken?(token: string): Promise<void>;
+  setWordstationRelayToken?(token: string, url: string): Promise<void>;
 }
 
-export type WordstationRelayTokenResult = 'given' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
+export type WordstationRelayTokenResult = 'given' | 'mismatch' | 'unbound' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
 
 export type WordstationRelayReading =
   | { readonly kind: 'status'; readonly status: CoreWordstationRelayStatus }
@@ -30,12 +31,12 @@ export type WordstationRelayReading =
   | { readonly kind: 'not-configured' }
   /** A Core from before the address could be set. */
   | { readonly kind: 'unsupported' }
-  /** The setting names a server Core's token may not be sent to. */
-  | { readonly kind: 'not-local' };
+  /** The setting names a server Core's token may not be sent to: plain HTTP to another computer, or no URL. */
+  | { readonly kind: 'insecure' };
 
 export type WordstationRelayKey =
   | 'inSync' | 'mismatch' | 'unreachable' | 'unauthorized' | 'tokenMissing' | 'missingScopes'
-  | 'unsupported' | 'notConfigured' | 'notLocal';
+  | 'unsupported' | 'notConfigured' | 'insecure';
 
 export interface WordstationRelayAssessment {
   readonly ok: boolean;
@@ -45,8 +46,9 @@ export interface WordstationRelayAssessment {
 }
 
 /**
- * The address as Core takes it: `http://<loopback ip>:<port>`. Core's token
- * goes only to this machine, so another host has no such address.
+ * The address as Core takes and repeats it: `http://<loopback ip>:<port>` on
+ * this machine, or `https://<host>` anywhere. Core's token never crosses a
+ * network in plain HTTP, so another host has no such address without TLS.
  */
 export function coreWordstationAddress(url: string): string | null {
   let parsed: URL;
@@ -54,6 +56,9 @@ export function coreWordstationAddress(url: string): string | null {
     parsed = new URL(url.trim());
   } catch {
     return null;
+  }
+  if (parsed.protocol === 'https:') {
+    return validateWordstationBaseUrl(url).ok ? `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '') : null;
   }
   if (parsed.protocol !== 'http:') return null;
   const host = parsed.hostname === 'localhost' ? '127.0.0.1' : parsed.hostname;
@@ -67,12 +72,13 @@ export async function syncWordstationRelay(
   pluginUrl: string,
 ): Promise<WordstationRelayReading | null> {
   const address = coreWordstationAddress(pluginUrl);
-  if (!address) return { kind: 'not-local' };
+  if (!address) return { kind: 'insecure' };
   try {
     await client.setWordstationRelayUrl(address);
   } catch (error) {
     if (error instanceof CoreHttpError && error.status === 503) return { kind: 'not-configured' };
-    if (error instanceof CoreHttpError && (error.status === 404 || error.status === 405)) {
+    // 400: a Core from before HTTPS takes only an address on this machine.
+    if (error instanceof CoreHttpError && [400, 404, 405].includes(error.status ?? 0)) {
       return { kind: 'unsupported' };
     }
     return null;
@@ -85,18 +91,26 @@ export async function syncWordstationRelay(
  * connection code serves both and nobody writes Core's token file by hand. It
  * is the same adapter principal, which holds the scopes Core registers with.
  * The value goes to Core over loopback and is never put in a result or message.
+ * It goes with the server it is for, so a Core that follows another refuses it.
+ * Null is a token that cannot be told to be that server's, which is not given.
  */
 export async function giveWordstationRelayToken(
   client: WordstationRelayClient,
-  token: string,
+  token: string | null,
+  pluginUrl: string,
 ): Promise<WordstationRelayTokenResult> {
+  if (token === null) return 'unbound';
+  const address = coreWordstationAddress(pluginUrl);
+  if (!address) return 'failed';
   if (!token || !client.setWordstationRelayToken) return token ? 'unsupported' : 'no-token';
   try {
-    await client.setWordstationRelayToken(token);
+    await client.setWordstationRelayToken(token, address);
     return 'given';
   } catch (error) {
     if (error instanceof CoreHttpError && error.status === 503) return 'not-configured';
-    if (error instanceof CoreHttpError && (error.status === 404 || error.status === 405)) return 'unsupported';
+    if (error instanceof CoreHttpError && error.status === 409) return 'mismatch';
+    // 422: a Core from before a token named its server.
+    if (error instanceof CoreHttpError && [404, 405, 422].includes(error.status ?? 0)) return 'unsupported';
     return 'failed';
   }
 }
@@ -121,8 +135,8 @@ export function assessWordstationRelay(
   pluginUrl: string,
 ): WordstationRelayAssessment {
   const address = coreWordstationAddress(pluginUrl);
-  if (reading.kind === 'not-local' || !address) {
-    return { ok: false, key: 'notLocal', params: { url: pluginUrl.trim() } };
+  if (reading.kind === 'insecure' || !address) {
+    return { ok: false, key: 'insecure', params: { url: pluginUrl.trim() } };
   }
   if (reading.kind === 'unsupported') return { ok: false, key: 'unsupported', params: {} };
   if (reading.kind === 'not-configured' || !reading.status.configured) {
