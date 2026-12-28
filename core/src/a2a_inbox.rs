@@ -48,6 +48,14 @@ fn answer_text(detail: &Value, answer_id: Option<&str>) -> String {
 /// The most waiting deliveries the server lists. It has no way to ask for those after them.
 const PENDING_LIMIT: usize = 200;
 
+/// A cursor as a query value. What it is made of is the server's own business.
+fn encoded(cursor: &str) -> String {
+    cursor.bytes().map(|byte| match byte {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    }).collect()
+}
+
 /// The waiting deliveries of the items this Core registered.
 ///
 /// Another computer's Core on the same server hears of ours too, and we of its. Taken here, an
@@ -73,7 +81,7 @@ fn waiting(get: impl Fn(&str) -> Option<Value>, registered: impl Fn(&str) -> boo
         let mut cursor = String::new();
         loop {
             let Some(page) =
-                get(&format!("/api/v1/items?sourceSystem=grimoire&deliveryState={state}&limit=200{cursor}"))
+                get(&format!("/api/v1/items?sourceSystem=grimoire&deliveryState={state}&limit=50{cursor}"))
             else {
                 return found;
             };
@@ -96,8 +104,9 @@ fn waiting(get: impl Fn(&str) -> Option<Value>, registered: impl Fn(&str) -> boo
                                 && delivery["nextRetryAt"].is_string())
                 }).cloned());
             }
-            match page["nextCursor"].as_str().filter(|next| inbox_tools::safe_id(next)) {
-                Some(next) if cursor != format!("&cursor={next}") => cursor = format!("&cursor={next}"),
+            let next = page["nextCursor"].as_str().map(|next| format!("&cursor={}", encoded(next)));
+            match next {
+                Some(next) if next != cursor => cursor = next,
                 _ => break,
             }
         }
@@ -217,11 +226,15 @@ mod tests {
                 }
                 if let Some(query) = path.strip_prefix("/api/v1/items?") {
                     let of = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)).unwrap_or_default();
-                    let from: usize = of("cursor=").parse().unwrap_or(0);
+                    // A cursor that only comes back whole when it is encoded.
+                    let from: usize = match of("cursor=") {
+                        "" => 0,
+                        cursor => cursor.strip_prefix("a%2Bb%26c%3D%2F%20").unwrap().parse().unwrap(),
+                    };
                     let matching: Vec<_> = all.iter().filter(|d| d["state"] == of("deliveryState=")).collect();
-                    let items: Vec<_> = matching.iter().skip(from).take(200)
+                    let items: Vec<_> = matching.iter().skip(from).take(50)
                         .map(|d| json!({ "item": { "id": d["itemId"] } })).collect();
-                    let next = (from + 200 < matching.len()).then(|| (from + 200).to_string());
+                    let next = (from + 50 < matching.len()).then(|| format!("a+b&c=/ {}", from + 50));
                     return Some(json!({ "items": items, "nextCursor": next }));
                 }
                 let id = path.strip_prefix("/api/v1/items/")?;

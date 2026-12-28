@@ -554,6 +554,127 @@ fn one_thread_runs_one_turn_whether_the_plugin_or_a_wake_asked_first() {
     operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
 }
 
+/// An inbox server that keeps one item per source key and answers a repeated request as before, as
+/// wordstation does. Gives the source keys of its items; `itm_1` is the first.
+fn inbox_with_keys() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let keys: Arc<Mutex<Vec<String>>> = Arc::default();
+    let held = keys.clone();
+    std::thread::spawn(move || {
+        let mut answered = std::collections::HashMap::new();
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length, mut request) = (String::new(), 0usize, String::new());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                } else if let Some(value) = lower.strip_prefix("idempotency-key:") {
+                    request = value.trim().to_owned();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let answer = if head.starts_with("POST /api/v1/items ") {
+                let asked: Value = serde_json::from_slice(&body).unwrap();
+                let key = asked["source"]["key"].as_str().unwrap().to_owned();
+                let mut held = held.lock().unwrap();
+                let id = answered.entry(request).or_insert_with(|| {
+                    let at = held.iter().position(|known| *known == key).unwrap_or_else(|| {
+                        held.push(key);
+                        held.len() - 1
+                    });
+                    format!("itm_{}", at + 1)
+                });
+                json!({ "item": { "id": id, "status": "open" } })
+            } else if head.starts_with("GET /api/v1/items/") {
+                json!({ "item": { "status": "open" } })
+            } else {
+                json!({ "deliveries": [] })
+            }
+            .to_string();
+            let _ = write!(reader.get_mut(), "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+        }
+    });
+    (address, keys)
+}
+
+/// An escalation as another pass left it: about to be told to the person.
+fn escalation(fixture: &Fixture, id: &str) {
+    fixture.sql(|db| {
+        db.execute_batch("PRAGMA foreign_keys = OFF")?;
+        db.execute(
+            "INSERT OR REPLACE INTO escalations (escalation_id, action_id, task_id, destination, reason, detail_json, status, next_attempt_at_ms, created_ms)
+             VALUES (?1, ?1, 'task_same', 'person', 'input_required', '{}', 'queued', 0, 0)",
+            [id],
+        )
+    });
+}
+
+fn item_of(fixture: &Fixture, escalation: &str) -> Option<String> {
+    fixture.sql(|db| {
+        let mut found = db.prepare("SELECT server_id FROM grimoire_tool_items WHERE operation_id = ?1")?;
+        let ids = found.query_map([escalation], |r| r.get::<_, Option<String>>(0))?.collect::<Result<Vec<_>, _>>()?;
+        assert!(ids.len() < 2, "one item for one escalation: {ids:?}");
+        Ok(ids.into_iter().next().flatten())
+    })
+}
+
+#[test]
+fn two_cores_with_the_same_escalation_have_an_item_each_and_find_it_again_after_a_crash_or_an_update() {
+    let (address, keys) = inbox_with_keys();
+    let (one, two) = (Fixture::new("keys-one"), Fixture::new("keys-two"));
+    let (first, second) = (one.start_with_inbox(Some(address)), two.start_with_inbox(Some(address)));
+    for (fixture, core) in [(&one, &first), (&two, &second)] {
+        world(core);
+        escalation(fixture, "esc_same");
+        wait_for("the escalation to be an item", || item_of(fixture, "esc_same").is_some());
+    }
+    let (ours, theirs) = (item_of(&one, "esc_same").unwrap(), item_of(&two, "esc_same").unwrap());
+    assert_ne!(ours, theirs, "{:?}", keys.lock().unwrap());
+    drop(first);
+
+    // The server took the item, and Core ended before it kept the item's id. An older Core's request
+    // is sent again as it was, with the key it had then.
+    let request = |key: &str| json!({ "source": { "key": key } }).to_string();
+    let held = keys.lock().unwrap()[0].clone();
+    keys.lock().unwrap().push("grimoire:a2a:a2a-esc_old".to_owned());
+    let known = keys.lock().unwrap().len();
+    one.sql(|db| {
+        db.execute(
+            "UPDATE grimoire_tool_items SET state = 'queued', server_id = NULL, request = ?1 WHERE operation_id = 'esc_same'",
+            [request(&held)],
+        )?;
+        db.execute(
+            "INSERT INTO grimoire_tool_items (id, thread_id, operation_id, source_key, request, state, created_at)
+             VALUES ('0123456789abcdef', 'a2a', 'esc_old', 'grimoire:a2a:a2a-esc_old', ?1, 'queued', 0)",
+            [request("grimoire:a2a:a2a-esc_old")],
+        )?;
+        // This one an older Core had finished with.
+        db.execute(
+            "INSERT INTO grimoire_tool_items (id, thread_id, operation_id, source_key, server_id, state, created_at)
+             VALUES ('fedcba9876543210', 'a2a', 'esc_sent', 'grimoire:a2a:a2a-esc_sent', 'itm_sent', 'sent', 0)",
+            [],
+        )
+    });
+    for id in ["esc_same", "esc_old", "esc_sent"] {
+        escalation(&one, id);
+    }
+    let _again = one.start_with_inbox(Some(address));
+    wait_for("both to be found again", || item_of(&one, "esc_same").is_some() && item_of(&one, "esc_old").is_some());
+    wait_for("every escalation to be told", || one.count("SELECT COUNT(*) FROM escalations WHERE status = 'delivered'") == 3);
+    assert_eq!(item_of(&one, "esc_same").as_ref(), Some(&ours));
+    assert_eq!(item_of(&one, "esc_old").as_deref(), Some(format!("itm_{known}").as_str()));
+    assert_eq!(item_of(&one, "esc_sent").as_deref(), Some("itm_sent"));
+    assert_eq!(keys.lock().unwrap().len(), known, "nothing is asked twice");
+}
+
 #[test]
 fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
     let fixture = Fixture::new("answer");

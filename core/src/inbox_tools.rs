@@ -25,7 +25,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
-const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+/// A longer answer is cut off and reads as none, so it holds a full page of the longest items.
+const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The wordstation server, and the file holding Core's own token for it.
 #[derive(Clone)]
