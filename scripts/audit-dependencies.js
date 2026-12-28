@@ -20,8 +20,12 @@ if (require.main === module) {
       encoding: 'utf8', maxBuffer: 10 * 1024 * 1024,
     });
     if (result.error) throw result.error;
-    if (result.status !== 0 && result.status !== 1) throw new Error(`npm audit exited ${result.status}: ${result.stderr}`);
     process.stdout.write(result.stdout);
+    // The report names the findings, but only npm's own success passes the gate.
+    if (result.status !== 0) {
+      process.stderr.write(`npm audit exited ${result.status}: ${result.stderr}\n`);
+      process.exitCode = 1;
+    }
     evaluateAudit(JSON.parse(result.stdout));
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
