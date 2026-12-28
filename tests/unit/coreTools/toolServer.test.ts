@@ -129,6 +129,17 @@ describe('the grimoire tool script of a Core run', () => {
     });
   });
 
+  it('asks in the name of its vault, so a synced copy of the conversation asks its own question', async () => {
+    const keyOf = async (vaultId: string) => {
+      context = { ...context, vaultId };
+      await ask({ kind: 'task', question: 'Sign in.' });
+      return posted()[posted().length - 1].body.request.source.key as string;
+    };
+    const first = await keyOf('pc-1');
+    expect(await keyOf('pc-1')).toBe(first);
+    expect(await keyOf('pc-2')).not.toBe(first);
+  });
+
   it('says so when the question is kept in Core', async () => {
     answers['POST /tools/inbox/items'] = { status: 'queued', id: 'local1' };
 

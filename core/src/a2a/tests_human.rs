@@ -100,6 +100,37 @@ fn a_question_on_a_task_thread_gets_a_wait_and_one_on_any_other_thread_does_not(
 }
 
 #[test]
+fn a_reminder_is_for_the_vault_of_its_question_or_of_who_asked_for_the_task() {
+    // Both known vaults have one name. The thread that asked is described, or only the one above it.
+    for (name, described) in [("own", "t-dev"), ("requester", "t-pm"), ("neither", "t-other")] {
+        let db = Db::new(&format!("human-vault-{name}"));
+        let runs = db.open();
+        let id = task(&runs);
+        super::tests::thread(&runs, "t-pm");
+        sql(&runs, |tx| {
+            // Two threads may say whose it is: the one the question came from, and the one above it.
+            tx.execute("UPDATE tasks SET requester_thread = 't-pm' WHERE task_id = ?1", [&id])?;
+            for (thread, vault) in [(described, "pc-1"), ("t-elsewhere", "pc-2")] {
+                tx.execute(
+                    "INSERT INTO grimoire_tool_threads VALUES (?1, ?1, json_object('vaultName', 'notebooks', 'vaultId', ?2), 0)",
+                    [thread, vault],
+                )?;
+            }
+            Ok(())
+        });
+        ask(&runs, "q1", "t-dev", Times::default());
+        waiting(&runs, &id);
+        tick(&runs, &Server::default(), T0 + DAY);
+        let vault: Option<String> = sql(&runs, |tx| tx.query_row(
+            "SELECT json_extract(request, '$.deliverTo.target.vaultId') FROM grimoire_tool_items WHERE thread_id = 'a2a-notice:q1'",
+            [],
+            |r| r.get(0),
+        ));
+        assert_eq!(vault.as_deref(), (name != "neither").then_some("pc-1"), "{name}");
+    }
+}
+
+#[test]
 fn three_reminders_then_one_escalation_then_failure_each_once_across_restarts() {
     let db = Db::new("human-clock");
     let server = Server::default();

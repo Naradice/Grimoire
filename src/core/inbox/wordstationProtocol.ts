@@ -106,6 +106,7 @@ export interface WordstationDeliverySummary {
   readonly retryPolicy?: 'auto' | 'manual_only';
   readonly waitsForPerson?: boolean;
   readonly attemptCount: number;
+  readonly nextRetryAt?: string | null;
   readonly lastErrorCode: string | null;
   readonly lastAttemptAt?: string | null;
   readonly deliveredAt?: string | null;
@@ -168,10 +169,19 @@ export interface WordstationDeliveryEvent {
   readonly lastErrorCode?: string | null;
 }
 
-/** Deterministic source.key for a Grimoire conversation + normalized question. */
-export function deriveSourceKey(conversationId: string, question: string, suffix?: string): string {
+/**
+ * Deterministic source.key for a vault's Grimoire conversation + normalized question. The server
+ * keeps one item per key, whoever registers it, and a synced vault has the same conversations on
+ * every computer: without `vaultId` one computer's question would answer to another's item.
+ */
+export function deriveSourceKey(
+  conversationId: string,
+  question: string,
+  vaultId: string | undefined,
+  suffix?: string,
+): string {
   const hash = createHash('sha256')
-    .update(`${conversationId}\0${normalizeQuestion(question)}`, 'utf8')
+    .update(`${conversationId}\0${normalizeQuestion(question)}${vaultId ? `\0${vaultId}` : ''}`, 'utf8')
     .digest('hex')
     .slice(0, 16);
   return suffix ? `grimoire:${conversationId}:${hash}:${suffix}` : `grimoire:${conversationId}:${hash}`;
@@ -205,6 +215,7 @@ export function buildWordstationCreateItemPayload(
   origin: InboxOrigin,
   sourceKey: string,
   vaultName?: string,
+  vaultId?: string,
 ): WordstationCreateItemRequest {
   const ref: Record<string, unknown> = {
     conversationId: origin.conversationId,
@@ -212,6 +223,7 @@ export function buildWordstationCreateItemPayload(
     ...(origin.projectId ? { projectId: origin.projectId } : {}),
     ...(origin.roleNotePath ? { roleNotePath: origin.roleNotePath } : {}),
     ...(vaultName ? { vaultName } : {}),
+    ...(vaultId ? { vaultId } : {}),
   };
   const target: Record<string, unknown> = {
     conversationId: origin.conversationId,
@@ -219,6 +231,7 @@ export function buildWordstationCreateItemPayload(
     ...(origin.projectId ? { projectId: origin.projectId } : {}),
     ...(origin.roleNotePath ? { roleNotePath: origin.roleNotePath } : {}),
     ...(vaultName ? { vaultName } : {}),
+    ...(vaultId ? { vaultId } : {}),
   };
 
   return {
@@ -287,9 +300,19 @@ function mapWordstationLinkToVault(link: WordstationLink): string {
   return link.href;
 }
 
+export interface WordstationItemVault {
+  readonly name?: string;
+  /** One vault on one computer. Absent from an item an older build registered. */
+  readonly id?: string;
+}
+
 /** The vault an item's answer goes to; undefined when the registration did not say. */
-export function wordstationItemVault(wsItem: WordstationItem): string | undefined {
-  return asOptionalString(wsItem.deliverTo.target?.vaultName) ?? asOptionalString(wsItem.source.ref?.vaultName);
+export function wordstationItemVault(wsItem: WordstationItem): WordstationItemVault | undefined {
+  const read = (key: string) =>
+    asOptionalString(wsItem.deliverTo.target?.[key]) ?? asOptionalString(wsItem.source.ref?.[key]);
+  const name = read('vaultName');
+  const id = read('vaultId');
+  return name || id ? { ...(name ? { name } : {}), ...(id ? { id } : {}) } : undefined;
 }
 
 /** Converts a wordstation item + optional latest answer & delivery into Grimoire's `InboxItem`. */

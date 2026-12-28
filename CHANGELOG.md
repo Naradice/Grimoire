@@ -10,6 +10,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- With Grimoire Core on several computers sharing one wordstation, an answer to a managed task no longer goes missing: a Core took the answers to another computer's tasks and reported them as answers to a task that was gone. Update Grimoire Core on every computer.
 - With several vaults or computers connected to one wordstation server, a vault no longer takes an answer meant for a vault of another name. It could take the answer first, not find the thread, and drop it as `target_missing`. Update Grimoire on every connected computer, and give the vaults different names: vaults of the same name are not told apart.
 - A message that failed before it was sent to the provider is marked as not sent and removed, with its error, when you send the next one. It stayed in the chat as though the agent had read it.
 - With Grimoire Core, a turn Core was slow to accept is no longer lost. The plugin gave up after ten seconds and Core left the run waiting to start, which held every later turn of that conversation. Core now starts the run even when the caller has gone, and the plugin waits longer, asks again, and says so when the turn may or may not have started.
@@ -23,6 +24,7 @@ User-facing changes by release.
 
 ### Changed
 
+- With a wordstation shared by several vaults or computers, the Inbox shows, counts and announces only the questions of its own vault on its own computer, also where two vaults have the same name. The wordstation web UI still lists them all. Update Grimoire on every computer, and Grimoire Core, for this to hold.
 - Long chats stay responsive. While an answer is being written only its unfinished end is drawn again, and an unfinished code block or very long table shows as plain text until it ends; the finished answer is drawn as before. A column left at its end goes back to the latest 20 messages (scrolling up draws the older ones again), which keeps switching tabs and resizing quick.
 - In a Claude chat run by Grimoire Core with “Enable Chrome extension” on, Claude is told to open a page straight away instead of leaving an empty tab, and the tool that only creates a blank tab is turned off (opening a URL in a new tab still works). Core's Claude process exits when a turn ends, and Chrome then removes a tab group holding only an empty tab, so Claude could report a tab you could not see.
 - In a chat run by Grimoire Core, the context meter empties after `/compact` instead of keeping the size from before it, and the next message shows the real one. If the provider has lost the session a chat was resuming, the message is sent again in a new session with the recent messages in front of it, and the chat says so, instead of ending in an error.

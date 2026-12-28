@@ -592,6 +592,8 @@ export interface CoreCreateThreadInput {
 /** A thread as Core's `grimoire` tool server needs to know it. */
 export interface CoreGrimoireThread {
   vaultName?: string;
+  /** The vault on this computer, for a wordstation shared with others. */
+  vaultId?: string;
   pluginServerUrl?: string;
   /** None takes the server back from the thread. */
   tools: string[];
@@ -976,7 +978,15 @@ export class CoreHttpClient {
     threadId: string,
     thread: CoreGrimoireThread,
   ): Promise<{ key: string; servesTools: boolean }> {
-    return this.requestJson('PUT', `/threads/${encodeURIComponent(threadId)}/grimoire-tools`, thread);
+    const path = `/threads/${encodeURIComponent(threadId)}/grimoire-tools`;
+    try {
+      return await this.requestJson('PUT', path, thread);
+    } catch (error) {
+      // A Core from before the id refuses it, and the thread would lose its tools.
+      if (!thread.vaultId || !(error instanceof CoreHttpError) || error.status !== 422) throw error;
+      const { vaultId: _unknown, ...known } = thread;
+      return this.requestJson('PUT', path, known);
+    }
   }
 
   /** External A2A agents Core can delegate to. An older Core has no such route. */

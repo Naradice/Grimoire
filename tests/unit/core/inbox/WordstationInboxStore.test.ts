@@ -8,7 +8,7 @@ import { inboxMarker } from '@/core/inbox/delivery';
 import { INBOX_PATH, InboxStore } from '@/core/inbox/InboxStore';
 import type { InboxOrigin } from '@/core/inbox/types';
 import { testWordstationConnection } from '@/core/inbox/wordstationClient';
-import { WordstationInboxStore } from '@/core/inbox/WordstationInboxStore';
+import { WordstationInboxStore, type WordstationInboxStoreOptions } from '@/core/inbox/WordstationInboxStore';
 import {
   INBOX_REMOTE_OUTBOX_PATH,
   INBOX_REMOTE_OUTBOX_QUARANTINE_DIR,
@@ -208,7 +208,7 @@ class MockWordstationServer {
     return this.sseClients.size;
   }
 
-  private emitSse(event: string, data: unknown): void {
+  emitSse(event: string, data: unknown): void {
     const id = ++this.eventId;
     const frame = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of this.sseClients) {
@@ -292,6 +292,16 @@ class MockWordstationServer {
       }
 
       const input = body as WordstationCreateItemRequest;
+      // One item per source key, whoever registers it, as the server's unique index has it.
+      const existing = [...this.records.values()].find(rec => rec.item.source.key === input.source.key);
+      if (existing) {
+        const open = existing.item.status === 'open';
+        res.writeHead(open ? 200 : 409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(open
+          ? { item: existing.item, deduplicated: true }
+          : { error: { code: 'SOURCE_KEY_ALREADY_CLOSED', message: 'Use a new source.key.' } }));
+        return;
+      }
       const nowIso = new Date().toISOString();
       const itemId = `itm_${this.nextItemNum++}`;
       const item: WordstationItem = {
@@ -329,13 +339,19 @@ class MockWordstationServer {
         res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'List unavailable' } }));
         return;
       }
+      const state = url.searchParams.get('deliveryState');
+      const from = Number(url.searchParams.get('cursor') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 50);
       const items = [...this.records.values()].map(rec => ({
         item: rec.item,
         answerSummary: rec.answers.length > 0 ? rec.answers[rec.answers.length - 1] : null,
         deliverySummary: rec.deliveries.length > 0 ? rec.deliveries[rec.deliveries.length - 1] : null,
-      }));
+      })).filter(entry => !state || entry.deliverySummary?.state === state);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ items, nextCursor: null }));
+      res.end(JSON.stringify({
+        items: items.slice(from, from + limit),
+        nextCursor: from + limit < items.length ? String(from + limit) : null,
+      }));
       return;
     }
 
@@ -431,7 +447,8 @@ class MockWordstationServer {
     if (method === 'GET' && url.pathname === '/api/v1/deliveries/pending') {
       const pending = [...this.deliveries.values()]
         .map(entry => entry.delivery)
-        .filter(delivery => delivery.state === 'pending');
+        .filter(delivery => delivery.state === 'pending')
+        .slice(0, Number(url.searchParams.get('limit') ?? 50));
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ deliveries: pending }));
       return;
@@ -547,6 +564,13 @@ function createFakeTab(conversationId: string, initialMessages: Array<{ role: st
   return { tab, sentMessages };
 }
 
+/** A vault that has the conversation the tests ask from. */
+function openStore(storage: VaultDurableStorage, options: WordstationInboxStoreOptions): WordstationInboxStore {
+  return new WordstationInboxStore(storage, {
+    conversationIds: () => new Set([ORIGIN.conversationId]), ...options,
+  });
+}
+
 function createDelivererFor(
   store: WordstationInboxStore,
   options: {
@@ -593,7 +617,7 @@ describe('WordstationInboxStore', () => {
   it('registers ask_human via POST /api/v1/items with source/deliverTo/links and never writes .grimoire/inbox/', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       vaultName: 'notebooks',
@@ -641,7 +665,7 @@ describe('WordstationInboxStore', () => {
     const storage = new VaultDurableStorage(adapter);
     server.failNextPostsWith500 = 1;
 
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       vaultName: 'notebooks',
@@ -683,7 +707,7 @@ describe('WordstationInboxStore', () => {
   it('receives SSE delivery.ready -> begin -> injects answer -> reports result(delivered) without waitsForPerson', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       vaultName: 'notebooks',
@@ -728,7 +752,7 @@ describe('WordstationInboxStore', () => {
   it('delivers person_dismiss via SSE delivery.ready and reports delivered', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
     });
@@ -761,7 +785,7 @@ describe('WordstationInboxStore', () => {
   it('reports skipped + orphan when the origin conversation has been deleted', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -790,8 +814,178 @@ describe('WordstationInboxStore', () => {
     }
   });
 
+  describe('lists only the items of its own vault', () => {
+    const storeFor = (vaultName: string, vaultId?: string, extra: Partial<WordstationInboxStoreOptions> = {}) =>
+      new WordstationInboxStore(new VaultDurableStorage(createDurableInMemoryVaultAdapter()), {
+        baseUrl: server.baseUrl, token: ADAPTER_TOKEN, vaultName, vaultId, autoConnectSse: false, ...extra,
+      });
+    const questions = (store: WordstationInboxStore) => store.entries().map(entry => entry.item.question);
+
+    it.each([
+      ['another vault', ['notebooks', 'pc-1'], ['work', 'pc-1b'], []],
+      ['a vault of the same name on another computer', ['notebooks', 'pc-1'], ['notebooks', 'pc-2'], []],
+      ['the same vault, renamed since', ['notebooks', 'pc-1'], ['notes', 'pc-1'], ['Run this']],
+      ['an older build of the same name', ['notebooks', undefined], ['notebooks', 'pc-1'], ['Run this']],
+      ['an older build of another name', ['work', undefined], ['notebooks', 'pc-1'], []],
+    ] as const)('registered by %s', async (_name, by, here, expected) => {
+      const owner = storeFor(by[0], by[1]);
+      const store = storeFor(here[0], here[1]);
+      try {
+        await owner.load();
+        const reg = await owner.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        expect(questions(owner)).toEqual(['Run this']);
+        await store.load();
+        expect(questions(store)).toEqual(expected);
+        expect(reg.ok && store.deliversHere(reg.id)).toBe(expected.length > 0);
+      } finally {
+        owner.dispose();
+        store.dispose();
+      }
+    });
+
+    it('takes an item that names no vault by its conversation', async () => {
+      const unnamed = openStore(new VaultDurableStorage(createDurableInMemoryVaultAdapter()), {
+        baseUrl: server.baseUrl, token: ADAPTER_TOKEN, autoConnectSse: false,
+      });
+      const here = storeFor('notebooks', 'pc-1', { conversationIds: () => new Set([ORIGIN.conversationId]) });
+      const elsewhere = storeFor('notebooks', 'pc-2', { conversationIds: () => new Set(['another']) });
+      try {
+        await unnamed.load();
+        await unnamed.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        await here.load();
+        await elsewhere.load();
+        expect(questions(here)).toEqual(['Run this']);
+        expect(questions(elsewhere)).toEqual([]);
+      } finally {
+        for (const store of [unnamed, here, elsewhere]) store.dispose();
+      }
+    });
+
+    it('delivers the answer to an item that names no vault only where its conversation is', async () => {
+      const unnamed = storeFor('', undefined, { vaultName: undefined });
+      const here = storeFor('notebooks', 'pc-1', { conversationIds: () => new Set([ORIGIN.conversationId]) });
+      const elsewhere = storeFor('notebooks', 'pc-2', { conversationIds: () => new Set(['another']) });
+      const unsure = storeFor('notebooks', 'pc-3');
+      const { tab } = createFakeTab(ORIGIN.conversationId);
+      const deliverer = createDelivererFor(here, { tab });
+      const others = [elsewhere, unsure].map(store => ({
+        store, deliverer: createDelivererFor(store, { tab: null, conversationExists: false }),
+      }));
+      try {
+        await unnamed.load();
+        const reg = await unnamed.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        if (!reg.ok) throw new Error(reg.message);
+        const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, false);
+
+        // The others hear of it first.
+        for (const other of others) {
+          await other.store.load();
+          expect(await other.deliverer.deliver(reg.id)).toBe('pending');
+          expect(await other.store.skipDelivery(reg.id)).toMatchObject({ ok: false });
+        }
+        expect(server.getDelivery(deliveryId)?.state).toBe('pending');
+        expect(server.getRecord(reg.id)?.item.status).toBe('answered');
+
+        await here.load();
+        expect(await deliverer.deliver(reg.id)).toBe('delivered');
+      } finally {
+        deliverer.dispose();
+        others.forEach(other => other.deliverer.dispose());
+        for (const store of [unnamed, here, elsewhere, unsure]) store.dispose();
+      }
+    });
+
+    it('keeps the same question of a synced conversation apart on each computer, and one on a retry', async () => {
+      const ask = (store: WordstationInboxStore) =>
+        store.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+      const stores = [storeFor('notebooks', 'pc-1'), storeFor('notebooks', 'pc-2')];
+      const again = storeFor('notebooks', 'pc-1');
+      try {
+        for (const store of stores) await store.load();
+        const [one, two] = [await ask(stores[0]), await ask(stores[1])];
+        if (!one.ok || !two.ok) throw new Error('not registered');
+        expect(two.id).not.toBe(one.id);
+        expect(stores.map(questions)).toEqual([['Run this'], ['Run this']]);
+
+        // The same owner, before it has read its items back.
+        server.failNextListWith500 = 1;
+        await again.load();
+        expect(await ask(again)).toMatchObject({ ok: true, id: one.id, duplicate: true });
+      } finally {
+        for (const store of [...stores, again]) store.dispose();
+      }
+    });
+
+    it('finds its own answer behind more abandoned ones than the server lists', async () => {
+      const abandoned = storeFor('notebooks', 'gone');
+      const store = storeFor('notebooks', 'pc-1');
+      const ready: string[] = [];
+      store.onDeliveryReady(id => { if (store.deliversHere(id)) ready.push(id); });
+      try {
+        await abandoned.load();
+        await store.load();
+        for (let index = 0; index < 205; index += 1) {
+          const reg = await abandoned.register(
+            { kind: 'task', question: `Old ${index}` }, { ...ORIGIN, conversationId: `old-${index}` }, TODAY);
+          if (!reg.ok) throw new Error(reg.message);
+          server.seedAnswerAndDelivery(reg.id, { text: 'Done' }, false);
+          // It learns that they are answered, or it reaches its limit of open ones.
+          if (index % 40 === 39) await abandoned.resync();
+        }
+        const own = await store.register({ kind: 'task', question: 'New' }, ORIGIN, TODAY);
+        if (!own.ok) throw new Error(own.message);
+        server.seedAnswerAndDelivery(own.id, { text: 'Done' }, false);
+        await store.resync();
+        expect(ready).toEqual([own.id]);
+        expect(await store.beginDelivery(own.id)).toMatchObject({ ok: true });
+      } finally {
+        abandoned.dispose();
+        store.dispose();
+      }
+    });
+
+    it('leaves the answer to an item Core raised to Core', async () => {
+      const store = storeFor('notebooks', 'pc-1');
+      try {
+        await store.load();
+        const reg = await store.register({ kind: 'task', question: 'Task needs you' }, ORIGIN, TODAY);
+        if (!reg.ok) throw new Error(reg.message);
+        const record = server.getRecord(reg.id)!;
+        record.item = { ...record.item, deliverTo: { ...record.item.deliverTo, adapter: 'grimoire-core' } };
+        const deliveryId = server.seedAnswerAndDelivery(reg.id, { text: 'Yes' }, false);
+        await store.resync();
+        expect(questions(store)).toEqual(['Task needs you']);
+        expect(store.deliversHere(reg.id)).toBe(false);
+        expect(await store.skipDelivery(reg.id)).toMatchObject({ ok: false });
+        expect(server.getDelivery(deliveryId)?.state).toBe('pending');
+      } finally {
+        store.dispose();
+      }
+    });
+
+    it('announces a new item only in its own vault', async () => {
+      const owner = storeFor('notebooks', 'pc-1');
+      const watching = ['pc-1', 'pc-2']
+        .map(id => storeFor('notebooks', id, { autoConnectSse: true, sseInitialReconnectMs: 50 }));
+      const told: string[][] = [[], []];
+      watching.forEach((store, index) => store.onRegistered(item => told[index].push(item.question)));
+      try {
+        await owner.load();
+        for (const store of watching) await store.load();
+        await waitFor(() => server.sseClientCount() === 2);
+        const reg = await owner.register({ kind: 'task', question: 'Run this' }, ORIGIN, TODAY);
+        if (!reg.ok) throw new Error(reg.message);
+        server.emitSse('item.registered', { itemId: reg.id });
+        await waitFor(() => watching.every(store => store.get(reg.id) !== undefined));
+        expect(told).toEqual([['Run this'], []]);
+      } finally {
+        for (const store of [owner, ...watching]) store.dispose();
+      }
+    });
+  });
+
   it.each(['sse', 'resync'] as const)('leaves an answer for another vault to that vault (%s)', async via => {
-    const storeFor = (vaultName: string) => new WordstationInboxStore(
+    const storeFor = (vaultName: string) => openStore(
       new VaultDurableStorage(createDurableInMemoryVaultAdapter()),
       {
         baseUrl: server.baseUrl,
@@ -845,7 +1039,7 @@ describe('WordstationInboxStore', () => {
     ['read on demand', false],
     ['unreadable', true],
   ] as const)('never skips or orphans an uncached item of another vault (%s)', async (_name, unreadable) => {
-    const storeFor = (vaultName: string) => new WordstationInboxStore(
+    const storeFor = (vaultName: string) => openStore(
       new VaultDurableStorage(createDurableInMemoryVaultAdapter()),
       { baseUrl: server.baseUrl, token: ADAPTER_TOKEN, vaultName, autoConnectSse: false },
     );
@@ -885,7 +1079,7 @@ describe('WordstationInboxStore', () => {
   it('reports failed with mapped errorCode when provider is disabled', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -918,7 +1112,7 @@ describe('WordstationInboxStore', () => {
   it('prevents duplicate injection when [Grimoire inbox <id>] is already in the transcript', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -954,7 +1148,7 @@ describe('WordstationInboxStore', () => {
   it('reconnects after SSE disconnect, handles resyncRequired: true, and recovers pending deliveries', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       sseInitialReconnectMs: 40,
@@ -997,7 +1191,7 @@ describe('WordstationInboxStore', () => {
     const storage = new VaultDurableStorage(adapter);
 
     // 1. Wordstation mode: register, childStatus, withdraw -> never touches .grimoire/inbox/
-    const remote = new WordstationInboxStore(storage, {
+    const remote = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1032,7 +1226,7 @@ describe('WordstationInboxStore', () => {
       [INBOX_REMOTE_OUTBOX_PATH]: rawCorrupt,
     });
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1091,7 +1285,7 @@ describe('WordstationInboxStore', () => {
     const storage = new VaultDurableStorage(adapter);
     // Keep server failing so validEntry stays in outbox and we can inspect recovery
     server.failNextPostsWith500 = 1;
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1129,7 +1323,7 @@ describe('WordstationInboxStore', () => {
       [INBOX_REMOTE_OUTBOX_PATH]: rawNestedCorrupt,
     });
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1203,7 +1397,7 @@ describe('WordstationInboxStore', () => {
       [INBOX_REMOTE_OUTBOX_PATH]: rawInvalid,
     });
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1232,7 +1426,7 @@ describe('WordstationInboxStore', () => {
     // Initial register hits 500 -> queued to outbox
     server.failNextPostsWith500 = 1;
 
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1291,7 +1485,7 @@ describe('WordstationInboxStore', () => {
   it('decouples skipDelivery delivery-result failure from orphan success (never forges skipped)', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1322,7 +1516,7 @@ describe('WordstationInboxStore', () => {
   it('decouples skipDelivery delivery-result success from orphan failure (never forges orphaned)', async () => {
     const adapter = createDurableInMemoryVaultAdapter();
     const storage = new VaultDurableStorage(adapter);
-    const store = new WordstationInboxStore(storage, {
+    const store = openStore(storage, {
       baseUrl: server.baseUrl,
       token: ADAPTER_TOKEN,
       autoConnectSse: false,
@@ -1356,7 +1550,7 @@ describe('WordstationInboxStore', () => {
       const storage = new VaultDurableStorage(adapter);
       server.failNextListWith500 = 1;
 
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: server.baseUrl,
         token: ADAPTER_TOKEN,
         autoConnectSse: false,
@@ -1391,7 +1585,7 @@ describe('WordstationInboxStore', () => {
     it('transitions to disconnected on SSE disconnect and back to connected after SSE reconnects', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: server.baseUrl,
         token: ADAPTER_TOKEN,
         autoConnectSse: true,
@@ -1426,7 +1620,7 @@ describe('WordstationInboxStore', () => {
       const wrongSecret = 'ws_adp_wrong_super_secret_token_999';
       server.echoAuthInError = true;
 
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: server.baseUrl,
         token: wrongSecret,
         autoConnectSse: false,
@@ -1446,7 +1640,7 @@ describe('WordstationInboxStore', () => {
     it('reports pending outbox count in connectionStatus while server is unreachable', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: server.baseUrl,
         token: ADAPTER_TOKEN,
         autoConnectSse: false,
@@ -1495,7 +1689,7 @@ describe('WordstationInboxStore', () => {
     it('rejects embedded URL credentials and omits them from connectionStatus targetUrl and reason', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: 'https://alice:supersecret@wordstation.example.com/',
         token: ADAPTER_TOKEN,
         autoConnectSse: false,
@@ -1521,7 +1715,7 @@ describe('WordstationInboxStore', () => {
     it('rejects URL query parameters and fragments and strips them from connectionStatus targetUrl', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: 'http://127.0.0.1:3840/?api_key=secret_query_param#secret_fragment',
         token: ADAPTER_TOKEN,
         autoConnectSse: false,
@@ -1547,7 +1741,7 @@ describe('WordstationInboxStore', () => {
     it('suppresses notifications after dispose() even when async load/resync finishes later', async () => {
       const adapter = createDurableInMemoryVaultAdapter();
       const storage = new VaultDurableStorage(adapter);
-      const store = new WordstationInboxStore(storage, {
+      const store = openStore(storage, {
         baseUrl: server.baseUrl,
         token: ADAPTER_TOKEN,
         autoConnectSse: false,

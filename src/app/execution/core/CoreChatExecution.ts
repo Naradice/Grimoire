@@ -15,6 +15,7 @@ import {
 } from '@/core/execution/ExecutionIds';
 import type { BackendLifecycleRegistration, ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
 import type { InboxOrigin } from '@/core/inbox/types';
+import { inboxVaultId } from '@/core/inbox/vaultIdentity';
 import {
   ASK_HUMAN_TOOL_NAME,
   CLARIFY_HUMAN_REQUEST_TOOL_NAME,
@@ -708,6 +709,7 @@ export class CoreChatExecution {
     const open = wanted && inbox
       ? inbox.entries().map(entry => entry.item).filter(item => item.status === 'open')
       : [];
+    const vaultId = wanted ? inboxVaultId(plugin.app) : undefined;
     try {
       const client = await this.client();
       // Told with no tools too: Core would go on serving what it was told before.
@@ -715,6 +717,7 @@ export class CoreChatExecution {
         coreThreadId({ kind: 'conversation', ownerId: conversationId }),
         {
           ...(wanted ? { vaultName: plugin.app.vault.getName() } : {}),
+          ...(vaultId ? { vaultId } : {}),
           ...(wanted && pluginServerUrl ? { pluginServerUrl } : {}),
           tools: wanted ? tools.filter(name => name !== CLARIFY_HUMAN_REQUEST_TOOL_NAME) : [],
           origin: origin ?? { conversationId, providerId, threadTitle: '' },

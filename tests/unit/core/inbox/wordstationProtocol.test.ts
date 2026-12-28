@@ -66,7 +66,7 @@ describe('wordstationProtocol', () => {
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
 
-    const sourceKey = deriveSourceKey(ORIGIN.conversationId, validated.value.question);
+    const sourceKey = deriveSourceKey(ORIGIN.conversationId, validated.value.question, undefined);
     const payload = buildWordstationCreateItemPayload(validated.value, ORIGIN, sourceKey, 'notebooks');
 
     expect(payload).toEqual({
@@ -130,7 +130,7 @@ describe('wordstationProtocol', () => {
     const payload = buildWordstationCreateItemPayload(
       validated.value,
       noParentOrigin,
-      deriveSourceKey(noParentOrigin.conversationId, validated.value.question),
+      deriveSourceKey(noParentOrigin.conversationId, validated.value.question, undefined),
     );
     expect('parentRef' in payload.source).toBe(false);
   });

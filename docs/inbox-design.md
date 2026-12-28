@@ -768,13 +768,33 @@ revoking in the web UI, ends them.
   is not fully kept from a locally stored credential. The person chose this over a read-only view.
 - `dangerConfirmed` is never sent and the session has no `dangerous:approve`, so a high-danger item is
   decided in the web UI.
+- The Inbox view, its counts, the open-item limit and the new-item notice take only this vault's items;
+  a request to run something, read in another vault or on another computer, would be carried out in the
+  wrong place. The wordstation web UI lists every item. An item names its vault by `vaultName` and by
+  `vaultId`, a random id in Obsidian's local storage, which is per vault and per computer and does not
+  sync, so vaults of one name on two computers are told apart and a renamed vault keeps its items. The id
+  decides when both sides have one, the name otherwise. Items Core raises itself (a task that needs a
+  person, a reminder, a stopped service) name the vault of the thread they came from, or of the nearest
+  thread that asked for the task or for one above it, or the only vault Core knows. With several it does
+  not guess, and one name with an id and without one counts as two.
+- An item that names no vault, from an older build, is listed where its conversation is, and otherwise
+  only in the web UI. If the local id is lost (the vault folder was opened anew, or app data cleared),
+  the items registered under the old one are in the web UI only, and their answers stay pending.
 - The server tells every connected vault of every Grimoire delivery. A vault takes, fails or skips only
-  one whose item names it (`deliverTo.target.vaultName`), and leaves the others pending for their own
-  vault (`deliversHere`). An item that names no vault is taken by whichever vault hears of it, and
-  one whose details cannot be read is left alone.
-- This needs every connected computer on a build that checks, and vaults with different names: an older
-  build still takes any delivery, and vaults of the same name are not told apart. An answer to an item
-  registered before its vault was renamed stays pending.
+  one whose item names it, by the same rule, and leaves the others pending for their own
+  vault (`deliversHere`). An item that names no vault is taken only where its conversation is, and
+  one whose details cannot be read is left alone. A vault never takes an answer addressed to Core.
+- The server keeps one item per source key, whoever registers it, and a synced vault has the same
+  conversations on every computer. The key's hash therefore includes `vaultId`, and that of a task that
+  needs a person includes an id of the Core that raised it.
+- The server's list of waiting deliveries stops at 200, oldest first, with no cursor. When it is full,
+  the plugin and Core look through the items instead, which are listed to the end, so answers nobody
+  takes any more cannot hide a newer one.
+- Core takes the answers to its own items (a task that needs a person) by the same principle: only an item
+  it registered itself, by the server's item id. A task id would not do, since it is made from names an
+  agent chose and may be the same on another computer.
+- This needs every connected computer on a build that checks: an older build still takes any delivery, and
+  its items carry no id, so vaults of the same name are not told apart until it is updated.
 
 ## 8. The Todo notes: replaced, not synced
 

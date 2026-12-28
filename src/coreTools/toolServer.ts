@@ -21,6 +21,7 @@ import { callTaskTool, isTaskTool, TASK_TOOL_DEFINITIONS } from './taskTools';
 /** Core's description of the calling thread (`GET /tools/inbox/context`). */
 interface ThreadContext {
   readonly vaultName?: string;
+  readonly vaultId?: string;
   readonly pluginServerUrl?: string;
   readonly tools: readonly string[];
   readonly origin: InboxOrigin;
@@ -225,7 +226,7 @@ function plan(args: AskHumanArgs, context: ThreadContext, now: Date):
   if (duplicate) {
     return { ok: true, id: duplicate.id, title: value.title, duplicate: true, options };
   }
-  const sourceKey = deriveSourceKey(context.origin.conversationId, value.question);
+  const sourceKey = deriveSourceKey(context.origin.conversationId, value.question, context.vaultId);
   const known = new Set(context.openItems.map(item => item.id));
   const added = context.added.filter(item => !known.has(item.id) && item.sourceKey !== sourceKey).length;
   if (context.openItems.length + added >= INBOX_LIMITS.openPerConversation) {
@@ -245,7 +246,7 @@ function plan(args: AskHumanArgs, context: ThreadContext, now: Date):
     };
   }
   return {
-    request: buildWordstationCreateItemPayload(value, context.origin, sourceKey, context.vaultName),
+    request: buildWordstationCreateItemPayload(value, context.origin, sourceKey, context.vaultName, context.vaultId),
     title: value.title,
     options,
   };
