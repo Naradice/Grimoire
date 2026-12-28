@@ -242,6 +242,9 @@ impl Services {
         if let Some(vault) = notify["vaultName"].as_str() {
             target.insert("vaultName".to_owned(), json!(vault));
         }
+        if let Some(vault) = notify["vaultId"].as_str() {
+            target.insert("vaultId".to_owned(), json!(vault));
+        }
         let key = format!("grimoire:{target_conversation}:service-{}", service.id);
         let how = match service.exit_code {
             Some(code) => format!("exited with code {code}"),
@@ -266,7 +269,7 @@ impl Services {
         if let Some(parent) = parent.filter(|_| !starter.is_empty()) {
             request["source"]["parentRef"] = json!(parent);
         }
-        register_notice(state, thread, &format!("service-exit-{}", service.id), &key, &request)
+        register_notice(state, thread, None, &format!("service-exit-{}", service.id), &key, &request)
     }
 
     fn live(&self, runs: &Runs, project: &str, name: &str) -> rusqlite::Result<Option<Row>> {

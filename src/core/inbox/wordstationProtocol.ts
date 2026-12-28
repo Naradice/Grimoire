@@ -106,6 +106,7 @@ export interface WordstationDeliverySummary {
   readonly retryPolicy?: 'auto' | 'manual_only';
   readonly waitsForPerson?: boolean;
   readonly attemptCount: number;
+  readonly nextRetryAt?: string | null;
   readonly lastErrorCode: string | null;
   readonly lastAttemptAt?: string | null;
   readonly deliveredAt?: string | null;
@@ -168,10 +169,19 @@ export interface WordstationDeliveryEvent {
   readonly lastErrorCode?: string | null;
 }
 
-/** Deterministic source.key for a Grimoire conversation + normalized question. */
-export function deriveSourceKey(conversationId: string, question: string, suffix?: string): string {
+/**
+ * Deterministic source.key for a vault's Grimoire conversation + normalized question. The server
+ * keeps one item per key, whoever registers it, and a synced vault has the same conversations on
+ * every computer: without `vaultId` one computer's question would answer to another's item.
+ */
+export function deriveSourceKey(
+  conversationId: string,
+  question: string,
+  vaultId: string | undefined,
+  suffix?: string,
+): string {
   const hash = createHash('sha256')
-    .update(`${conversationId}\0${normalizeQuestion(question)}`, 'utf8')
+    .update(`${conversationId}\0${normalizeQuestion(question)}${vaultId ? `\0${vaultId}` : ''}`, 'utf8')
     .digest('hex')
     .slice(0, 16);
   return suffix ? `grimoire:${conversationId}:${hash}:${suffix}` : `grimoire:${conversationId}:${hash}`;

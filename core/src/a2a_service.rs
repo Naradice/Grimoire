@@ -899,7 +899,10 @@ impl EscalationSink for InboxSink {
                 Ok::<_, rusqlite::Error>(((thread.unwrap_or_else(|| "a2a".to_owned()), said), Vec::<DurableEvent>::new()))
             })
             .map_err(|e| SinkError::Transient(e.to_string()))?;
-        let key = format!("grimoire:{thread}:a2a-{}", item.escalation_id);
+        // The server keeps one item per key. An escalation's id is made from names agents chose, so
+        // another computer's Core may have the same one, and would be given this item for its own.
+        let core = self.state.runs.core_id().map_err(|e| SinkError::Transient(e.to_string()))?;
+        let key = format!("grimoire:{thread}:a2a-{core}-{}", item.escalation_id);
         let target = json!({ "conversationId": thread });
         // What the agent said is what the person decides on; the reason code alone asks nothing.
         let mut question = format!("Task {} needs you: {}.", item.task_id, item.reason);
@@ -921,7 +924,9 @@ impl EscalationSink for InboxSink {
             "question": question,
             "detail": clip(&item.detail.to_string(), 2000),
         });
-        match inbox_tools::register_notice(&self.state, &thread, &item.escalation_id, &key, &request) {
+        match inbox_tools::register_notice(
+            &self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request,
+        ) {
             Ok(true) => Ok(()),
             Ok(false) => Err(SinkError::Transient("no inbox is configured".to_owned())),
             Err(error) => Err(SinkError::Transient(error.to_string())),

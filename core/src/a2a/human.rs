@@ -331,7 +331,11 @@ fn remind(tx: &Transaction<'_>, wait: &Due, count: i64, now: i64) -> rusqlite::R
         "title": format!("Reminder {count} of {}: a task is waiting for your answer", wait.max),
         "question": format!("Task {} is waiting. Answer its question in the inbox; this reminder needs no answer.", wait.task),
     });
-    crate::inbox_tools::name_vault(tx, &thread, &mut request)?;
+    // The notice's thread is made up. The question's own, or its task, says whose it is.
+    let asked_from: Option<String> = tx
+        .query_row("SELECT thread_id FROM grimoire_tool_items WHERE id = ?1", [&wait.item], |r| r.get(0))
+        .optional()?;
+    crate::inbox_tools::name_vault(tx, asked_from.as_deref().unwrap_or(&thread), Some(&wait.task), &mut request)?;
     tx.execute(
         "INSERT OR IGNORE INTO grimoire_tool_items (id, thread_id, operation_id, source_key, request, state, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",

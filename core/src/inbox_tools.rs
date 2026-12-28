@@ -723,6 +723,17 @@ impl Runs {
         ).map(drop)
     }
 
+    /// This Core, told apart from every other one on the same inbox server.
+    pub(crate) fn core_id(&self) -> rusqlite::Result<String> {
+        let made = random_hex(16).map_err(rusqlite_io)?;
+        let db = self.db();
+        db.execute(
+            "INSERT INTO grimoire_tool_settings (name, value) VALUES ('core-id', ?1) ON CONFLICT (name) DO NOTHING",
+            [made],
+        )?;
+        db.query_row("SELECT value FROM grimoire_tool_settings WHERE name = 'core-id'", [], |row| row.get(0))
+    }
+
     /// How many items wait to reach the server, and since when the oldest has.
     fn waiting_summary(&self) -> rusqlite::Result<(i64, i64, Option<i64>)> {
         self.db().query_row(
@@ -814,6 +825,7 @@ pub(crate) fn project_of(state: &AppState, headers: &HeaderMap) -> Result<(Strin
         "providerId": origin.provider_id,
         "threadTitle": origin.thread_title,
         "vaultName": context.vault_name,
+        "vaultId": context.vault_id,
     });
     Ok((thread, origin.project_id.clone(), notify))
 }
@@ -874,38 +886,70 @@ pub(crate) fn describe_a2a_thread(runs: &Runs, thread: &str, title: &str) -> rus
     Ok(())
 }
 
-/// The vault `thread` is of: the one it was described with, or else the only one Core was ever
-/// told of. With several, which one is not guessed.
-fn vault_of(db: &rusqlite::Connection, thread: &str) -> rusqlite::Result<Option<(String, Option<String>)>> {
-    let own = db.query_row(
+/// A vault by its name and, from a plugin that says it, its id.
+type Vault = (String, Option<String>);
+
+/// The vault `thread` was described with. A thread only Core described has none.
+fn described_vault(db: &rusqlite::Connection, thread: &str) -> rusqlite::Result<Option<Vault>> {
+    let found = db.query_row(
         "SELECT json_extract(context, '$.vaultName'), json_extract(context, '$.vaultId')
            FROM grimoire_tool_threads WHERE thread_id = ?1",
         [thread],
         |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?)),
     ).optional()?;
-    if let Some((Some(name), id)) = own {
-        return Ok(Some((name, id)));
+    Ok(found.and_then(|(name, id)| Some((name?, id))))
+}
+
+/// The vault something is for: that of `thread`, or else of the nearest thread that asked for
+/// `task` or for a task above it, or else the only one Core was ever told of. Which of several is
+/// not guessed, and a name with an id and the same name without one may be two computers' vaults.
+fn vault_of(db: &rusqlite::Connection, thread: &str, task: Option<&str>) -> rusqlite::Result<Option<Vault>> {
+    if let Some(vault) = described_vault(db, thread)? {
+        return Ok(Some(vault));
     }
-    db.query_row(
-        "SELECT MAX(json_extract(context, '$.vaultName')), MAX(json_extract(context, '$.vaultId')),
-                COUNT(DISTINCT json_extract(context, '$.vaultName')), COUNT(DISTINCT json_extract(context, '$.vaultId'))
-           FROM grimoire_tool_threads",
-        [],
-        |row| {
-            let (name, id): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
-            let (names, ids): (i64, i64) = (row.get(2)?, row.get(3)?);
-            Ok(name.filter(|_| names == 1 && ids <= 1).map(|name| (name, id)))
-        },
-    )
+    let mut above = task.map(str::to_owned);
+    // Tasks nest far less deep; the bound is for a damaged record.
+    for _ in 0..64 {
+        let Some(id) = above.take() else { break };
+        let Some((requester, serving, parent)) = db.query_row(
+            "SELECT requester_thread, serving_thread, parent_task_id FROM tasks WHERE task_id = ?1",
+            [&id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?)),
+        ).optional()? else { break };
+        for thread in [requester, serving].into_iter().flatten() {
+            if let Some(vault) = described_vault(db, &thread)? {
+                return Ok(Some(vault));
+            }
+        }
+        above = parent;
+    }
+    // A thread a surface described without saying its vault is of one that is not known.
+    let mut statement = db.prepare(
+        "SELECT DISTINCT json_extract(context, '$.vaultName'), json_extract(context, '$.vaultId')
+           FROM grimoire_tool_threads
+          WHERE json_extract(context, '$.vaultName') IS NOT NULL OR json_extract(context, '$.vaultId') IS NOT NULL
+             OR json_extract(context, '$.origin.providerId') IS NOT 'core'
+          LIMIT 2",
+    )?;
+    let mut known = statement
+        .query_map([], |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(match (known.pop(), known.is_empty()) {
+        (Some((Some(name), id)), true) => Some((name, id)),
+        _ => None,
+    })
 }
 
 /// Says in an item Core itself raises which vault it is for, so that the inbox of every other
 /// vault and computer on the same wordstation leaves it out.
-pub(crate) fn name_vault(db: &rusqlite::Connection, thread: &str, request: &mut Value) -> rusqlite::Result<()> {
-    let Some((name, id)) = vault_of(db, thread)? else { return Ok(()) };
+pub(crate) fn name_vault(
+    db: &rusqlite::Connection, thread: &str, task: Option<&str>, request: &mut Value,
+) -> rusqlite::Result<()> {
+    let Some((name, id)) = vault_of(db, thread, task)? else { return Ok(()) };
     for part in ["/source/ref", "/deliverTo/target"] {
         let Some(place) = request.pointer_mut(part).and_then(Value::as_object_mut) else { continue };
-        if place.get("vaultName").is_some_and(|named| *named != name.as_str()) {
+        let other = |key: &str, ours: Option<&str>| place.get(key).is_some_and(|named| named.as_str() != ours);
+        if other("vaultName", Some(&name)) || other("vaultId", id.as_deref()) {
             continue;
         }
         place.insert("vaultName".to_owned(), json!(name));
@@ -918,9 +962,9 @@ pub(crate) fn name_vault(db: &rusqlite::Connection, thread: &str, request: &mut 
 
 /// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for
 /// nothing, so the item is addressed by `target` and the thread only keeps it from repeating.
-/// `Ok(false)` when there is no inbox to put it in.
+/// `task` is the task it is about. `Ok(false)` when there is no inbox to put it in.
 pub(crate) fn register_notice(
-    state: &AppState, thread: &str, operation: &str, source_key: &str, request: &Value,
+    state: &AppState, thread: &str, task: Option<&str>, operation: &str, source_key: &str, request: &Value,
 ) -> rusqlite::Result<bool> {
     if !state.inbox_tools.configured() {
         return Ok(false);
@@ -930,7 +974,7 @@ pub(crate) fn register_notice(
         return Ok(true);
     }
     let mut request = request.clone();
-    name_vault(&state.runs.db(), thread, &mut request)?;
+    name_vault(&state.runs.db(), thread, task, &mut request)?;
     let id = random_hex(16).map_err(rusqlite_io)?;
     state.runs.queue_item(&id, thread, Some(operation), Some(source_key), Some(&request.to_string()), None, "queued")?;
     match state.inbox_tools.register(&id, &request) {
@@ -1332,7 +1376,7 @@ mod tests {
         };
         let named = |thread: &str, target: Value| {
             let mut request = json!({ "source": { "ref": target }, "deliverTo": { "target": target } });
-            name_vault(&db, thread, &mut request).unwrap();
+            name_vault(&db, thread, None, &mut request).unwrap();
             assert_eq!(request["source"]["ref"], request["deliverTo"]["target"]);
             request["deliverTo"]["target"].clone()
         };
@@ -1340,17 +1384,28 @@ mod tests {
         assert_eq!(named("task", plain.clone()), plain, "Core was told of no vault");
 
         // A task's thread is described by Core alone, which knows of one vault.
-        describe("task", json!({ "tools": [] }));
-        describe("old", json!({ "vaultName": "notebooks" }));
+        describe("task", json!({ "tools": [], "origin": { "providerId": "core" } }));
         describe("chat", json!({ "vaultName": "notebooks", "vaultId": "pc-1" }));
         let ours = json!({ "conversationId": "c", "vaultName": "notebooks", "vaultId": "pc-1" });
         assert_eq!(named("task", plain.clone()), ours);
         assert_eq!(named("chat", json!({ "conversationId": "c", "vaultName": "notebooks" })), ours);
 
-        // With a second vault, only a thread's own description says which.
-        describe("elsewhere", json!({ "vaultName": "other", "vaultId": "pc-2" }));
-        assert_eq!(named("task", plain.clone()), plain);
-        assert_eq!(named("chat", plain), ours);
+        // With another that may be a second vault, only a thread's own description says which. The
+        // same name without an id may be the same vault before an update, or another computer's.
+        for (name, other) in [
+            ("old", json!({ "vaultName": "notebooks" })),
+            ("unnamed", json!({ "origin": { "providerId": "claude" } })),
+            ("same name", json!({ "vaultName": "notebooks", "vaultId": "pc-2" })),
+            ("elsewhere", json!({ "vaultName": "other", "vaultId": "pc-2" })),
+        ] {
+            describe(name, other);
+            assert_eq!(named("task", plain.clone()), plain, "{name}");
+            assert_eq!(named("chat", plain.clone()), ours, "{name}");
+            db.execute("DELETE FROM grimoire_tool_threads WHERE thread_id = ?1", [name]).unwrap();
+        }
+        // What an item says already is kept.
+        let theirs = json!({ "conversationId": "c", "vaultName": "notebooks", "vaultId": "pc-2" });
+        assert_eq!(named("chat", theirs.clone()), theirs);
     }
 
     #[test]

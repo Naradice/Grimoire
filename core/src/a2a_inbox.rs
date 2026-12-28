@@ -45,26 +45,78 @@ fn answer_text(detail: &Value, answer_id: Option<&str>) -> String {
     chosen.map_or_else(|| "The person marked this as done.".to_owned(), str::to_owned)
 }
 
+/// The most waiting deliveries the server lists. It has no way to ask for those after them.
+const PENDING_LIMIT: usize = 200;
+
+/// The waiting deliveries of the items this Core registered.
+///
+/// Another computer's Core on the same server hears of ours too, and we of its. Taken here, an
+/// answer to its task would be reported as one for a task that is gone, and never reach it. The task
+/// id does not tell: it is made from names an agent chose, which may be the same there.
+///
+/// The server lists deliveries oldest first and cuts the list off, so enough answers that nobody
+/// takes, for a computer no longer in use, would hide every newer one. A full list is therefore
+/// completed from the items, which are listed to the end.
+fn waiting(get: impl Fn(&str) -> Option<Value>, registered: impl Fn(&str) -> bool) -> Vec<Value> {
+    let ours = |id: &Value| id.as_str().is_some_and(|id| inbox_tools::safe_id(id) && registered(id));
+    let Some(pending) = get(&format!(
+        "/api/v1/deliveries/pending?adapter={ADAPTER}&includeFailedAutoRetryable=true&limit={PENDING_LIMIT}"
+    )) else {
+        return Vec::new();
+    };
+    let listed = pending["deliveries"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut found: Vec<Value> = listed.iter().filter(|delivery| ours(&delivery["itemId"])).cloned().collect();
+    if listed.len() < PENDING_LIMIT {
+        return found;
+    }
+    for state in ["pending", "failed"] {
+        let mut cursor = String::new();
+        loop {
+            let Some(page) =
+                get(&format!("/api/v1/items?sourceSystem=grimoire&deliveryState={state}&limit=200{cursor}"))
+            else {
+                return found;
+            };
+            for entry in page["items"].as_array().into_iter().flatten() {
+                let item = &entry["item"]["id"];
+                if !ours(item) || found.iter().any(|delivery| delivery["itemId"] == *item) {
+                    continue;
+                }
+                let detail = get(&format!("/api/v1/items/{}", item.as_str().unwrap_or_default()));
+                // An agent's own question is registered here too, and its answer is the plugin's to
+                // take. A failed one is taken again only when the server would list it; whether its
+                // time has come is for the server to say, when it is begun.
+                let delivery = detail.as_ref().and_then(|detail| detail["deliveries"].as_array()?.last());
+                found.extend(delivery.filter(|delivery| {
+                    delivery["adapter"] == ADAPTER
+                        && delivery["state"] == state
+                        && (state == "pending"
+                            || delivery["retryPolicy"] == "auto"
+                                && delivery["waitsForPerson"] != true
+                                && delivery["nextRetryAt"].is_string())
+                }).cloned());
+            }
+            match page["nextCursor"].as_str().filter(|next| inbox_tools::safe_id(next)) {
+                Some(next) if cursor != format!("&cursor={next}") => cursor = format!("&cursor={next}"),
+                _ => break,
+            }
+        }
+    }
+    found
+}
+
 /// Delivers every waiting answer. Returns how many reached their task.
 pub(crate) fn pull(state: &AppState) -> usize {
-    let Some(pending) = inbox_tools::core_get(
-        state,
-        &format!("/api/v1/deliveries/pending?adapter={ADAPTER}&includeFailedAutoRetryable=true&limit=200"),
-    ) else {
-        return 0;
-    };
+    let pending = waiting(
+        |path| inbox_tools::core_get(state, path),
+        |item| matches!(state.runs.registered_item(item), Ok(true)),
+    );
     let mut delivered = 0;
-    for delivery in pending["deliveries"].as_array().into_iter().flatten() {
+    for delivery in &pending {
         let (Some(id), Some(item)) = (delivery["id"].as_str(), delivery["itemId"].as_str()) else {
             continue;
         };
-        if !inbox_tools::safe_id(id) || !inbox_tools::safe_id(item) {
-            continue;
-        }
-        // Another computer's Core on the same server hears of this one too. Taken here, an answer to
-        // its task would be reported as one for a task that is gone, and never reach it. The task id
-        // does not tell: it is made from names an agent chose, which may be the same there.
-        if !matches!(state.runs.registered_item(item), Ok(true)) {
+        if !inbox_tools::safe_id(id) {
             continue;
         }
         // An earlier pass may hold it.
@@ -133,4 +185,52 @@ pub(crate) fn pull(state: &AppState) -> usize {
         );
     }
     delivered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn our_answers_are_found_behind_more_foreign_ones_than_the_server_lists() {
+        // Newest first, as the server lists items: ours last, behind 250 of a Core no longer in use.
+        let delivery = |item: &str, adapter: &str, state: &str| json!({
+            "id": format!("dlv_{item}"), "itemId": item, "adapter": adapter, "state": state,
+            "retryPolicy": "auto", "waitsForPerson": item == "ours_held", "nextRetryAt": "2026-01-01T00:00:00Z",
+        });
+        let ours = [
+            delivery("ours_pending", ADAPTER, "pending"),
+            delivery("ours_question", "grimoire", "pending"),
+            delivery("ours_failed", ADAPTER, "failed"),
+            delivery("ours_held", ADAPTER, "failed"),
+        ];
+        let all = |foreign: usize| -> Vec<Value> {
+            (0..foreign).map(|n| delivery(&format!("theirs_{n}"), ADAPTER, "pending")).chain(ours.clone()).collect()
+        };
+        let found = |foreign: usize| {
+            let all = all(foreign);
+            let get = |path: &str| {
+                if path.starts_with("/api/v1/deliveries/pending?") {
+                    let listed: Vec<_> = all.iter()
+                        .filter(|d| d["adapter"] == ADAPTER && d["waitsForPerson"] != true).take(200).collect();
+                    return Some(json!({ "deliveries": listed }));
+                }
+                if let Some(query) = path.strip_prefix("/api/v1/items?") {
+                    let of = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)).unwrap_or_default();
+                    let from: usize = of("cursor=").parse().unwrap_or(0);
+                    let matching: Vec<_> = all.iter().filter(|d| d["state"] == of("deliveryState=")).collect();
+                    let items: Vec<_> = matching.iter().skip(from).take(200)
+                        .map(|d| json!({ "item": { "id": d["itemId"] } })).collect();
+                    let next = (from + 200 < matching.len()).then(|| (from + 200).to_string());
+                    return Some(json!({ "items": items, "nextCursor": next }));
+                }
+                let id = path.strip_prefix("/api/v1/items/")?;
+                Some(json!({ "deliveries": [all.iter().find(|d| d["itemId"] == id)?] }))
+            };
+            let found = waiting(get, |item| item.starts_with("ours_"));
+            found.iter().map(|d| d["itemId"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(found(3), ["ours_pending", "ours_failed"]);
+        assert_eq!(found(250), ["ours_pending", "ours_failed"]);
+    }
 }
