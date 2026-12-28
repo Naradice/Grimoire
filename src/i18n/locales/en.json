@@ -1319,6 +1319,7 @@
       "useToken": "Give Core this connection’s token",
       "tokenGiven": "Core has the token and will retry within seconds.",
       "noToken": "This device is not connected to wordstation yet. Connect it with a connection code first.",
+      "tokenUnbound": "Grimoire cannot tell that its saved token belongs to this server, so it was not given to Core. Disconnect, then connect again with a connection code.",
       "tokenFailed": "Core could not take the token. Check that Grimoire Core is running."
     },
     "wordstationConnectionTest": {

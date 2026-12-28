@@ -1970,6 +1970,7 @@
       "useToken": "Donner à Core le jeton de cette connexion",
       "tokenGiven": "Core a le jeton et réessaiera dans quelques secondes.",
       "noToken": "Cet appareil n’est pas encore connecté à wordstation. Connectez-le d’abord avec un code de connexion.",
+      "tokenUnbound": "Grimoire ne peut pas vérifier que le jeton enregistré appartient à ce serveur ; il n’a pas été donné à Core. Déconnectez-vous, puis reconnectez-vous avec un code de connexion.",
       "tokenFailed": "Core n’a pas pu prendre le jeton. Vérifiez que Grimoire Core fonctionne."
     },
     "wordstationConnectionTest": {

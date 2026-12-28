@@ -1970,6 +1970,7 @@
       "useToken": "把此連線的權杖交給 Core",
       "tokenGiven": "Core 已收到權杖，數秒內會重試。",
       "noToken": "此裝置尚未連線到 wordstation。請先用連線碼連線。",
+      "tokenUnbound": "無法確認已儲存的權杖屬於此伺服器，因此未交給 Core。請中斷連線，再用連線碼重新連線。",
       "tokenFailed": "Core 無法接收權杖。請檢查 Grimoire Core 是否在執行。"
     },
     "wordstationConnectionTest": {

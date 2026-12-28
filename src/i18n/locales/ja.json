@@ -1319,6 +1319,7 @@
       "useToken": "この接続のトークンを Core に渡す",
       "tokenGiven": "Core にトークンを渡しました。数秒以内に再送します。",
       "noToken": "この端末はまだ wordstation に接続されていません。先に接続コードで接続してください。",
+      "tokenUnbound": "保存済みのトークンがこのサーバーのものか確認できないため、Core に渡していません。接続を解除し、接続コードで接続し直してください。",
       "tokenFailed": "Core がトークンを受け取れませんでした。Grimoire Core が動いているか確認してください。"
     },
     "wordstationConnectionTest": {

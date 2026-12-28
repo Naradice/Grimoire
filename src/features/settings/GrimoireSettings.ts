@@ -2867,6 +2867,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
   private wordstationRelayTokenFailure(result: WordstationRelayTokenResult | undefined): string {
     switch (result) {
       case 'no-token': return t('settings.wordstationRelay.noToken');
+      case 'unbound': return t('settings.wordstationRelay.tokenUnbound');
       case 'not-configured': return t('settings.wordstationRelay.notConfigured');
       case 'unsupported': return t('settings.wordstationRelay.unsupported');
       default: return t('settings.wordstationRelay.tokenFailed');

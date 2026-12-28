@@ -23,7 +23,7 @@ export interface WordstationRelayClient {
   setWordstationRelayToken?(token: string, url: string): Promise<void>;
 }
 
-export type WordstationRelayTokenResult = 'given' | 'mismatch' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
+export type WordstationRelayTokenResult = 'given' | 'mismatch' | 'unbound' | 'no-token' | 'not-configured' | 'unsupported' | 'failed';
 
 export type WordstationRelayReading =
   | { readonly kind: 'status'; readonly status: CoreWordstationRelayStatus }
@@ -92,12 +92,14 @@ export async function syncWordstationRelay(
  * is the same adapter principal, which holds the scopes Core registers with.
  * The value goes to Core over loopback and is never put in a result or message.
  * It goes with the server it is for, so a Core that follows another refuses it.
+ * Null is a token that cannot be told to be that server's, which is not given.
  */
 export async function giveWordstationRelayToken(
   client: WordstationRelayClient,
-  token: string,
+  token: string | null,
   pluginUrl: string,
 ): Promise<WordstationRelayTokenResult> {
+  if (token === null) return 'unbound';
   const address = coreWordstationAddress(pluginUrl);
   if (!address) return 'failed';
   if (!token || !client.setWordstationRelayToken) return token ? 'unsupported' : 'no-token';

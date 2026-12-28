@@ -9,7 +9,9 @@
  * fallback, which every process an agent starts would inherit.
  */
 
-import { sanitizeWordstationDisplayUrl, WordstationHttpClient } from './wordstationClient';
+import { createHash } from 'node:crypto';
+
+import { isLoopbackHostname, sanitizeWordstationDisplayUrl, WordstationHttpClient } from './wordstationClient';
 import { type SecretStorageLike, WordstationTokenStore } from './wordstationTokenStore';
 
 export const WORDSTATION_HUMAN_SECRET_ID = 'grimoire-wordstation-human-session';
@@ -17,6 +19,21 @@ export const WORDSTATION_HUMAN_SECRET_ID = 'grimoire-wordstation-human-session';
 export interface WordstationHumanSession {
   readonly baseUrl: string;
   readonly token: string;
+  /** Which adapter token the same pairing issued. Absent from a pairing made before this was kept. */
+  readonly adapterTokenSha256?: string;
+}
+
+function fingerprint(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+function isLocal(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export type WordstationPairResult =
@@ -47,6 +64,23 @@ export class WordstationHumanSessionStore {
   getToken(baseUrl: string): string {
     const session = this.read();
     return session && sameServer(session.baseUrl, baseUrl) ? session.token : '';
+  }
+
+  /**
+   * The adapter token, when it is known to be the one this server issued: '' when not paired with
+   * the server, null when paired but the stored token cannot be told to be that pairing's. The
+   * environment's token names no server, so it is never the answer.
+   */
+  getAdapterTokenFor(baseUrl: string): string | null {
+    const session = this.read();
+    if (!session || !sameServer(session.baseUrl, baseUrl)) return '';
+    const token = new WordstationTokenStore({ secretStorage: this.secretStorage, env: {} }).getToken();
+    if (!token) return '';
+    // An older pairing with a server on this machine is taken at its word; no other is.
+    const known = session.adapterTokenSha256 === undefined
+      ? isLocal(session.baseUrl)
+      : session.adapterTokenSha256 === fingerprint(token);
+    return known ? token : null;
   }
 
   async pair(baseUrl: string, code: string, deviceName: string): Promise<WordstationPairResult> {
@@ -87,7 +121,11 @@ export class WordstationHumanSessionStore {
 
     if (
       !new WordstationTokenStore({ secretStorage: this.secretStorage }).setToken(adapterToken)
-      || !this.write({ baseUrl: sanitizeWordstationDisplayUrl(baseUrl), token })
+      || !this.write({
+        baseUrl: sanitizeWordstationDisplayUrl(baseUrl),
+        token,
+        adapterTokenSha256: fingerprint(adapterToken.trim()),
+      })
     ) {
       await this.logout(baseUrl, token, adapterToken);
       return { ok: false, reason: 'storage', message: 'The session could not be saved.' };
@@ -121,7 +159,12 @@ export class WordstationHumanSessionStore {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<WordstationHumanSession>;
       return typeof parsed.baseUrl === 'string' && typeof parsed.token === 'string' && parsed.token
-        ? { baseUrl: parsed.baseUrl, token: parsed.token }
+        ? {
+          baseUrl: parsed.baseUrl,
+          token: parsed.token,
+          // Kept as it is, so that a damaged one matches nothing instead of passing for an older pairing.
+          ...(parsed.adapterTokenSha256 === undefined ? {} : { adapterTokenSha256: parsed.adapterTokenSha256 }),
+        }
         : null;
     } catch {
       return null;

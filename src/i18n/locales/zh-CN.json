@@ -1970,6 +1970,7 @@
       "useToken": "把此连接的令牌交给 Core",
       "tokenGiven": "Core 已收到令牌，几秒内会重试。",
       "noToken": "此设备尚未连接 wordstation。请先用连接码连接。",
+      "tokenUnbound": "无法确认已保存的令牌属于此服务器，因此未交给 Core。请断开连接，然后用连接码重新连接。",
       "tokenFailed": "Core 无法接收令牌。请检查 Grimoire Core 是否在运行。"
     },
     "wordstationConnectionTest": {

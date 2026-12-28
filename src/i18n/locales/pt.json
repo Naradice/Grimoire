@@ -1970,6 +1970,7 @@
       "useToken": "Dar ao Core o token desta conexão",
       "tokenGiven": "O Core recebeu o token e tentará de novo em segundos.",
       "noToken": "Este dispositivo ainda não está conectado ao wordstation. Conecte-o primeiro com um código de conexão.",
+      "tokenUnbound": "O Grimoire não consegue confirmar que o token salvo pertence a este servidor, por isso não o deu ao Core. Desconecte e conecte novamente com um código de conexão.",
       "tokenFailed": "O Core não conseguiu aceitar o token. Verifique se o Grimoire Core está em execução."
     },
     "wordstationConnectionTest": {
