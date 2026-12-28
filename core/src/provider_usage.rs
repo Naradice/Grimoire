@@ -114,15 +114,16 @@ impl ProviderUsage {
         {
             let mut entries = lock(&self.entries);
             let windows = entries.entry(provider_id.to_owned()).or_default();
-            if let Some(known) = windows.get_mut(window).filter(|_| partial) {
-                let mut merged = known.payload.clone();
+            let kept = if partial {
+                let mut merged = windows.get(window).map_or(Value::Null, |known| known.payload.clone());
                 plan_limits::merge_codex_update(&mut merged, payload);
-                // Notices that each name another limit must not add up without end.
-                if plan_limits::is_small(&merged) {
-                    *known = UsageEntry { payload: merged, observed_at };
-                }
-            } else if windows.len() < MAX_WINDOWS || windows.contains_key(window) {
-                windows.insert(window.to_owned(), UsageEntry { payload: payload.clone(), observed_at });
+                merged
+            } else {
+                payload.clone()
+            };
+            // Notices that each name another limit must not add up without end.
+            if plan_limits::is_small(&kept) && (windows.len() < MAX_WINDOWS || windows.contains_key(window)) {
+                windows.insert(window.to_owned(), UsageEntry { payload: kept, observed_at });
             }
         }
         let mut plans = lock(&self.plans);
@@ -223,13 +224,12 @@ impl Plan {
         if !plan_limits::is_small(payload) {
             return false;
         }
-        let known = match &self.codex {
-            Some(known) if partial => {
-                let mut merged = known.clone();
-                plan_limits::merge_codex_update(&mut merged, payload);
-                merged
-            }
-            _ => payload.clone(),
+        let known = if partial {
+            let mut merged = self.codex.clone().unwrap_or(Value::Null);
+            plan_limits::merge_codex_update(&mut merged, payload);
+            merged
+        } else {
+            payload.clone()
         };
         let mut windows = plan_limits::codex_windows(&known, now);
         if windows.len() > MAX_PLAN_WINDOWS || !plan_limits::is_small(&known) {
@@ -238,9 +238,7 @@ impl Plan {
         if partial {
             // A window the notice left out was last heard of earlier.
             let named = plan_limits::codex_windows(payload, now);
-            let limit = payload["rateLimits"]["limitId"].as_str();
-            let main = known["rateLimits"]["limitId"].as_str();
-            let prefix = limit.filter(|limit| main.is_some_and(|main| main != *limit))
+            let prefix = plan_limits::other_limit(&known, payload)
                 .map_or(String::new(), |limit| format!("~{limit}/"));
             for (key, window) in &mut windows {
                 let heard = key.strip_prefix(&prefix).is_some_and(|slot| named.contains_key(slot));
@@ -657,6 +655,46 @@ mod tests {
         // The plan's own window is still followed.
         usage.record("codex", "account", &json!({ "rateLimits": { "primary": { "usedPercent": 12 } } }), true);
         assert_eq!(lock(&usage.plans).plans["codex"].windows["primary"].remaining, Some(88));
+    }
+
+    #[test]
+    fn another_limits_notice_is_never_the_plans_own() {
+        let notice = |limit: Value, used: u8| json!({ "rateLimits": { "limitId": limit,
+            "primary": { "usedPercent": used, "windowDurationMins": 300 } } });
+        let left = |usage: &ProviderUsage| -> Vec<(Option<String>, String, Option<u8>)> {
+            lock(&usage.plans).plans["codex"].windows.values()
+                .map(|one| (one.group.clone(), one.window.clone(), one.remaining)).collect()
+        };
+        let own = |window: &str, left| (None, window.to_owned(), left);
+        let extra = |left| (Some("extra".to_owned()), "5h".to_owned(), Some(left));
+        let said = |usage: &ProviderUsage| usage.snapshot()["codex"][0].payload["rateLimits"].clone();
+
+        // First of all, before any full answer: the plan's own windows are unknown, not used up.
+        let usage = usage();
+        usage.record("codex", "account", &notice(json!("extra"), 100), true);
+        assert_eq!(left(&usage), [own("5h", None), own("weekly", None), extra(0)]);
+        assert_eq!(said(&usage), json!({}));
+        // A notice that names no limit, or an empty one, is about the plan's own.
+        usage.record("codex", "account", &notice(Value::Null, 10), true);
+        assert_eq!(left(&usage), [own("5h", Some(90)), extra(0)]);
+        usage.record("codex", "account", &notice(json!(""), 11), true);
+        usage.record("codex", "account", &notice(json!("extra"), 99), true);
+        assert_eq!(left(&usage), [own("5h", Some(89)), extra(1)]);
+        assert_eq!(said(&usage)["primary"]["usedPercent"], 11);
+
+        // After a full answer that does not name its limit.
+        usage.record("codex", "account", &json!({ "rateLimits": {
+            "primary": { "usedPercent": 20, "windowDurationMins": 300 } } }), false);
+        usage.record("codex", "account", &notice(json!("extra"), 100), true);
+        assert_eq!(left(&usage), [own("5h", Some(80)), extra(0)]);
+        assert_eq!(said(&usage)["primary"]["usedPercent"], 20);
+        usage.record("codex", "account", &notice(json!("codex"), 21), true);
+        assert_eq!(left(&usage), [own("5h", Some(79)), extra(0)]);
+
+        // A full answer may name another limit as the plan's own.
+        usage.record("codex", "account", &notice(json!("extra"), 30), false);
+        usage.record("codex", "account", &notice(json!("codex"), 100), true);
+        assert_eq!(left(&usage), [own("5h", Some(70)), (Some("codex".to_owned()), "5h".to_owned(), Some(0))]);
     }
 
     #[test]

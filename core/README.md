@@ -84,6 +84,8 @@ five minutes; every minute while a window is within 15 points of its floor; just
 and, while it fails, at 5, 10, 20, 40 and then 60 minutes. A command that does not answer in 15
 seconds is ended, and so is one whose answer is too large: `codex` may print 256 KB in one line and
 1 MB in all, `agy` 128 KB, and a plan may have 64 windows. A failure leaves the last windows, with the time they were read, and the reason.
+A Codex notice about another `limitId` than the plan's own (`codex`, unless a full answer names
+another) is listed as a group of its own; the plan's windows stay unknown until something is said of them.
 Several Cores of one account need not agree on anything: each reads the account's own numbers.
 
 The optional `usage.json` beside the database is read again each time, so it needs no restart:

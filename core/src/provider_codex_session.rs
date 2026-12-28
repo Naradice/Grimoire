@@ -693,6 +693,10 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                     send(json!({ "method": "account/rateLimits/updated",
                         "params": { "rateLimits": { "primary": { "usedPercent": 95 } } } }));
                 }
+                if prompt.contains("[other-limit]") {
+                    send(json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": {
+                        "limitId": "extra", "primary": { "usedPercent": 100, "windowDurationMins": 300 } } } }));
+                }
                 if prompt.contains("[tools]") {
                     let mut item = |method: &str, body: Value| send(json!({ "method": method,
                         "params": { "threadId": thread, "turnId": "turn-1", "item": body } }));

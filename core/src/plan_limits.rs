@@ -95,17 +95,28 @@ fn rfc3339_ms(text: &str) -> Option<u64> {
     u64::try_from((days * 86_400 + hour * 3600 + (minute - offset) * 60 + second) * 1000).ok()
 }
 
-/// Puts a rolling `account/rateLimits/updated` onto what was known before. Such a notice carries
-/// only what changed: a window it leaves out, or a field it leaves null, still stands.
+/// The limit the plan's own windows belong to, unless a full answer names another.
+const DEFAULT_LIMIT_ID: &str = "codex";
+
+fn limit_id(payload: &Value) -> Option<&str> {
+    payload["rateLimits"]["limitId"].as_str().map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// The limit an update is about, where that is not the plan's own.
+pub(crate) fn other_limit<'a>(known: &Value, update: &'a Value) -> Option<&'a str> {
+    limit_id(update).filter(|id| *id != limit_id(known).unwrap_or(DEFAULT_LIMIT_ID))
+}
+
+/// Puts a rolling `account/rateLimits/updated` onto what was known before; null where nothing
+/// was. Such a notice carries only what changed: a window it leaves out, or a field it leaves
+/// null, still stands.
 pub(crate) fn merge_codex_update(known: &mut Value, update: &Value) {
     let Some(changed) = update["rateLimits"].as_object() else { return };
     if !known["rateLimits"].is_object() {
-        *known = update.clone();
-        return;
+        *known = serde_json::json!({ "rateLimits": {} });
     }
-    let limit = changed.get("limitId").and_then(Value::as_str);
-    let main = known["rateLimits"]["limitId"].as_str();
-    let other = limit.filter(|limit| main.is_some_and(|main| main != *limit));
+    let limit = limit_id(update);
+    let other = other_limit(known, update);
     if let Some(limit) = limit
         && (other.is_some() || known["rateLimitsByLimitId"][limit].is_object())
     {
@@ -144,14 +155,29 @@ fn merge_known(target: &mut Value, changed: &Map<String, Value>) {
 }
 
 /// The windows of an `account/rateLimits/read` answer, or of one with updates merged into it.
+/// Where only other limits are known, the plan's own windows are there as unknown, so that
+/// another's share is not read as theirs.
 pub(crate) fn codex_windows(payload: &Value, now: u64) -> Windows {
     let mut windows = Windows::new();
     let main = &payload["rateLimits"];
     read_codex_limit(&mut windows, "", None, main, now);
+    let main_known = !windows.is_empty();
+    let main_id = limit_id(payload).unwrap_or(DEFAULT_LIMIT_ID);
     for (id, limit) in payload["rateLimitsByLimitId"].as_object().into_iter().flatten() {
-        if main["limitId"].as_str() != Some(id.as_str()) {
+        if !main_known || id != main_id {
             let name = limit["limitName"].as_str().unwrap_or(id);
             read_codex_limit(&mut windows, &format!("~{id}/"), Some(name), limit, now);
+        }
+    }
+    if !main_known && !windows.is_empty() {
+        for (slot, window) in [("primary", "5h"), ("secondary", "weekly")] {
+            windows.insert(slot.to_owned(), PlanWindow {
+                group: None,
+                window: window.to_owned(),
+                remaining: None,
+                resets_at: None,
+                observed_at: now,
+            });
         }
     }
     windows

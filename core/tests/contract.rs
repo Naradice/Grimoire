@@ -4296,10 +4296,14 @@ fn sessions(address: SocketAddr) -> Vec<Value> {
     body["sessions"].as_array().unwrap().clone()
 }
 
-fn provider_usage(address: SocketAddr) -> Value {
+fn provider_usage_body(address: SocketAddr) -> Value {
     let (status, body) = call(address, "GET", "/provider-usage");
     assert_eq!(status, 200);
-    body["providers"].clone()
+    body
+}
+
+fn provider_usage(address: SocketAddr) -> Value {
+    provider_usage_body(address)["providers"].clone()
 }
 
 #[test]
@@ -4410,6 +4414,24 @@ fn a_codex_notice_about_one_window_keeps_the_other() {
     let limits = provider_usage(address)["codex-session-synthetic"][0]["payload"]["rateLimits"].clone();
     assert_eq!(limits["primary"]["usedPercent"], 95, "{limits}");
     assert_eq!(limits["secondary"]["usedPercent"], 92, "{limits}");
+    stop_core(&mut core, address);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_codex_notice_about_another_limit_leaves_the_plans_own() {
+    let (directory, db) = session_fixture("codex-rate-limit-other");
+    let (mut core, address) = start_core(&directory, &db);
+    create_thread_named(address, "codex");
+
+    codex_turn(address, "codex", "cx-other", "[other-limit] go");
+
+    let body = provider_usage_body(address);
+    let said = &body["providers"]["codex-session-synthetic"][0]["payload"];
+    assert_eq!(said["rateLimits"]["primary"]["usedPercent"], 40, "{body}");
+    let windows = &body["plans"]["codex-session-synthetic"]["windows"];
+    assert_eq!((&windows[0]["remaining"], windows[0].get("group")), (&json!(60), None), "{body}");
+    assert_eq!((&windows[2]["remaining"], &windows[2]["group"]), (&json!(0), &json!("extra")), "{body}");
     stop_core(&mut core, address);
 }
 

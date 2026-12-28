@@ -62,6 +62,16 @@ describe('CodexPlanUsageStore', () => {
     expect(windowsOf(store)).toEqual([['5-hr', 21]]);
   });
 
+  it("shows nothing where Core knows only another limit's windows", () => {
+    const store = new CodexPlanUsageStore();
+    store.updateFromRateLimits({
+      rateLimits: {},
+      rateLimitsByLimitId: { extra: { limitId: 'extra', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: later } } },
+    });
+
+    expect(windowsOf(store)).toBeUndefined();
+  });
+
   it('returns no usage until account rate-limit windows arrive', () => {
     const store = new CodexPlanUsageStore();
 
