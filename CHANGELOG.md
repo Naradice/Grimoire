@@ -10,6 +10,7 @@ User-facing changes by release.
 
 ### Fixed
 
+- With Grimoire Core on several computers sharing one wordstation, an answer to a managed task no longer goes missing: a Core took the answers to another computer's tasks and reported them as answers to a task that was gone. Update Grimoire Core on every computer.
 - With several vaults or computers connected to one wordstation server, a vault no longer takes an answer meant for a vault of another name. It could take the answer first, not find the thread, and drop it as `target_missing`. Update Grimoire on every connected computer, and give the vaults different names: vaults of the same name are not told apart.
 - A message that failed before it was sent to the provider is marked as not sent and removed, with its error, when you send the next one. It stayed in the chat as though the agent had read it.
 - With Grimoire Core, a turn Core was slow to accept is no longer lost. The plugin gave up after ten seconds and Core left the run waiting to start, which held every later turn of that conversation. Core now starts the run even when the caller has gone, and the plugin waits longer, asks again, and says so when the turn may or may not have started.

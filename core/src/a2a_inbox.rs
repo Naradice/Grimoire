@@ -49,7 +49,7 @@ fn answer_text(detail: &Value, answer_id: Option<&str>) -> String {
 pub(crate) fn pull(state: &AppState) -> usize {
     let Some(pending) = inbox_tools::core_get(
         state,
-        &format!("/api/v1/deliveries/pending?adapter={ADAPTER}&includeFailedAutoRetryable=true&limit=50"),
+        &format!("/api/v1/deliveries/pending?adapter={ADAPTER}&includeFailedAutoRetryable=true&limit=200"),
     ) else {
         return 0;
     };
@@ -61,7 +61,13 @@ pub(crate) fn pull(state: &AppState) -> usize {
         if !inbox_tools::safe_id(id) || !inbox_tools::safe_id(item) {
             continue;
         }
-        // Another Core, or an earlier pass, may hold it.
+        // Another computer's Core on the same server hears of this one too. Taken here, an answer to
+        // its task would be reported as one for a task that is gone, and never reach it. The task id
+        // does not tell: it is made from names an agent chose, which may be the same there.
+        if !matches!(state.runs.registered_item(item), Ok(true)) {
+            continue;
+        }
+        // An earlier pass may hold it.
         if inbox_tools::core_post(
             state,
             &format!("/api/v1/deliveries/{id}/begin"),

@@ -782,6 +782,9 @@ revoking in the web UI, ends them.
   one whose item names it, by the same rule, and leaves the others pending for their own
   vault (`deliversHere`). An item that names no vault is taken by whichever vault hears of it, and
   one whose details cannot be read is left alone.
+- Core takes the answers to its own items (a task that needs a person) by the same principle: only an item
+  it registered itself, by the server's item id. A task id would not do, since it is made from names an
+  agent chose and may be the same on another computer.
 - This needs every connected computer on a build that checks: an older build still takes any delivery, and
   its items carry no id, so vaults of the same name are not told apart until it is updated.
 

@@ -366,12 +366,16 @@ fn an_agent_that_ends_its_turn_without_reporting_is_resumed_without_waking_the_p
     assert_eq!(fixture.runs_of("pm-a"), 0);
 }
 
+/// Longer than Core goes between two looks for answers.
+const ANSWERS_PULLED: Duration = Duration::from_secs(7);
+
 /// Stands in for the inbox server: records what is posted and accepts it.
 fn inbox() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     inbox_answering(Arc::default())
 }
 
-/// A task id here has one answer waiting for it, until its delivery is reported.
+/// A task id here has one answer waiting for it, until its delivery is reported. With `itm_other/`
+/// before it, the answer is to an item another Core registered.
 type Answer = Arc<Mutex<Option<String>>>;
 
 fn inbox_answering(answer_for: Answer) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
@@ -412,7 +416,8 @@ fn inbox_answering(answer_for: Answer) -> (SocketAddr, Arc<Mutex<Vec<String>>>) 
                 json!({ "scopes": scopes }).to_string()
             } else if head.starts_with("GET /api/v1/deliveries/pending?adapter=grimoire-core&") {
                 let waiting: Vec<Value> = answer_for.lock().unwrap().iter()
-                    .map(|task| json!({ "id": "dlv_1", "itemId": "itm_1", "answerId": "ans_1", "attemptCount": 0, "target": { "taskId": task } }))
+                    .map(|task| task.split_once('/').unwrap_or(("itm_1", task)))
+                    .map(|(item, task)| json!({ "id": "dlv_1", "itemId": item, "answerId": "ans_1", "attemptCount": 0, "target": { "taskId": task } }))
                     .collect();
                 json!({ "deliveries": waiting }).to_string()
             } else if head.starts_with("GET /api/v1/items/itm_1 ") {
@@ -569,12 +574,26 @@ fn the_persons_inbox_answer_reaches_the_waiting_agent_once() {
     fixture.sql(|db| {
         db.execute_batch("PRAGMA foreign_keys = OFF")?;
         db.execute("UPDATE task_events SET payload_json = replace(payload_json, '[slow-cancel]', '')", [])?;
+        // As registering the escalation leaves it.
+        db.execute(
+            "INSERT INTO grimoire_tool_items (id, thread_id, operation_id, server_id, state, created_at)
+             VALUES ('i1', 'pm', 'e1', 'itm_1', 'sent', 0)",
+            [],
+        )?;
         db.execute(
             "INSERT INTO escalations (escalation_id, action_id, task_id, destination, reason, detail_json, status, next_attempt_at_ms, created_ms)
              VALUES ('e1', 'a1', ?1, 'person', 'input', '{}', 'delivered', 0, 0)",
             [&task],
         )
     });
+    // Another computer's Core shares the server. Its answers are left to it, even one for a task that
+    // has the same id here: ids are made from the names an agent chose.
+    for theirs in ["itm_other/task_elsewhere".to_owned(), format!("itm_other/{task}")] {
+        *waiting.lock().unwrap() = Some(theirs.clone());
+        std::thread::sleep(ANSWERS_PULLED);
+        assert_eq!(waiting.lock().unwrap().as_ref(), Some(&theirs), "taken from the Core it was for");
+    }
+    *waiting.lock().unwrap() = None;
     let access = |core: &Core| operator(core, "GET", "/inbox-tools/wordstation", Value::Null)["access"].clone();
     let url = operator(&core, "GET", "/inbox-tools/wordstation", Value::Null)["url"].clone();
     operator(&core, "PUT", "/inbox-tools/wordstation/token", json!({ "token": "narrow-token", "url": url }));

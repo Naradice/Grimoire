@@ -644,6 +644,15 @@ impl Runs {
         })))?.collect()
     }
 
+    /// Whether this Core registered the server's item `server_id`.
+    pub(crate) fn registered_item(&self, server_id: &str) -> rusqlite::Result<bool> {
+        self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM grimoire_tool_items WHERE server_id = ?1)",
+            [server_id],
+            |row| row.get(0),
+        )
+    }
+
     /// The item an earlier call with this operation made, or one still waiting
     /// to be sent that asks the same question.
     fn known_item(&self, thread: &str, operation: &str, source_key: &str) -> rusqlite::Result<Option<Item>> {
