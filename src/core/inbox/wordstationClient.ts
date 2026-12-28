@@ -38,7 +38,7 @@ export type WordstationUrlValidation =
   | { readonly ok: true; readonly url: URL }
   | { readonly ok: false; readonly code: 'INVALID_URL' | 'INSECURE_URL'; readonly message: string };
 
-export function isLoopbackHostname(hostname: string): boolean {
+function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return normalized === 'localhost'
     || normalized === '127.0.0.1'

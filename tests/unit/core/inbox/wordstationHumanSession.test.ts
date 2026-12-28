@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -96,13 +97,51 @@ describe('the adapter token and the server that issued it', () => {
     }
   });
 
-  it('is given for an older pairing only on this computer, and not where the record is damaged', async () => {
-    pairedWith(LOCAL, { adapterTokenSha256: undefined });
-    expect((await give(store, LOCAL)).result).toBe('given');
-    expect((await give(store, REMOTE_A)).result).toBe('no-token');
-    pairedWith(REMOTE_A);
-    expect(await give(store, REMOTE_A)).toEqual({ result: 'unbound', given: [] });
-    pairedWith(LOCAL, { adapterTokenSha256: null });
-    expect(await give(store, LOCAL)).toEqual({ result: 'unbound', given: [] });
+  it.each([
+    ['from before the hash was kept', undefined],
+    ['with a damaged hash', null],
+  ])('is not given for a pairing %s', async (_name, adapterTokenSha256) => {
+    for (const url of [LOCAL, REMOTE_A]) {
+      pairedWith(url, { adapterTokenSha256 });
+      expect(await give(store, url)).toEqual({ result: 'unbound', given: [] });
+    }
+  });
+
+  describe.each([
+    ['from before the hash was kept', { adapterTokenSha256: undefined }],
+    ['that has it', { adapterTokenSha256: createHash('sha256').update('adapter-local').digest('hex') }],
+  ])('when pairing with another server does not finish over a pairing %s', (_name, change) => {
+    const REFUSED = new Error('storage is not available');
+
+    /** Pairs again with the test server, stopping where the session record is written. */
+    const pairAgain = (onRecord: () => void) => {
+      secrets.set(WORDSTATION_SECRET_ID, 'adapter-local');
+      pairedWith(LOCAL, change);
+      return new WordstationHumanSessionStore({
+        getSecret: id => secrets.get(id) ?? null,
+        setSecret: (id, secret) => {
+          if (id === WORDSTATION_HUMAN_SECRET_ID) onRecord();
+          secrets.set(id, secret);
+        },
+      }).pair(serverUrl, 'code', 'device');
+    };
+
+    it('keeps the new token from the old server when the record cannot be written', async () => {
+      const result = await pairAgain(() => { throw REFUSED; });
+      expect(result).toMatchObject({ ok: false, reason: 'storage' });
+      expect(secrets.get(WORDSTATION_SECRET_ID)).toBe('adapter-a');
+      expect(await give(store, LOCAL)).toEqual({ result: 'unbound', given: [] });
+      expect(await give(store, serverUrl)).toEqual({ result: 'no-token', given: [] });
+    });
+
+    it('keeps the new token from the old server when it stopped between the two writes', async () => {
+      // What storage held at that moment is all that a restarted Obsidian finds.
+      let left = new Map<string, string>();
+      await pairAgain(() => { left = new Map(secrets); });
+      secrets = left;
+      expect(secrets.get(WORDSTATION_SECRET_ID)).toBe('adapter-a');
+      expect(await give(store, LOCAL)).toEqual({ result: 'unbound', given: [] });
+      expect(await give(store, serverUrl)).toEqual({ result: 'no-token', given: [] });
+    });
   });
 });

@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { isLoopbackHostname, sanitizeWordstationDisplayUrl, WordstationHttpClient } from './wordstationClient';
+import { sanitizeWordstationDisplayUrl, WordstationHttpClient } from './wordstationClient';
 import { type SecretStorageLike, WordstationTokenStore } from './wordstationTokenStore';
 
 export const WORDSTATION_HUMAN_SECRET_ID = 'grimoire-wordstation-human-session';
@@ -25,15 +25,6 @@ export interface WordstationHumanSession {
 
 function fingerprint(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
-}
-
-function isLocal(baseUrl: string): boolean {
-  try {
-    const url = new URL(baseUrl);
-    return url.protocol === 'http:' && isLoopbackHostname(url.hostname);
-  } catch {
-    return false;
-  }
 }
 
 export type WordstationPairResult =
@@ -76,11 +67,9 @@ export class WordstationHumanSessionStore {
     if (!session || !sameServer(session.baseUrl, baseUrl)) return '';
     const token = new WordstationTokenStore({ secretStorage: this.secretStorage, env: {} }).getToken();
     if (!token) return '';
-    // An older pairing with a server on this machine is taken at its word; no other is.
-    const known = session.adapterTokenSha256 === undefined
-      ? isLocal(session.baseUrl)
-      : session.adapterTokenSha256 === fingerprint(token);
-    return known ? token : null;
+    // A record without the hash proves nothing: pairing stores the token first, so one that was
+    // interrupted leaves the new server's token beside the old server's record.
+    return session.adapterTokenSha256 === fingerprint(token) ? token : null;
   }
 
   async pair(baseUrl: string, code: string, deviceName: string): Promise<WordstationPairResult> {
@@ -162,8 +151,7 @@ export class WordstationHumanSessionStore {
         ? {
           baseUrl: parsed.baseUrl,
           token: parsed.token,
-          // Kept as it is, so that a damaged one matches nothing instead of passing for an older pairing.
-          ...(parsed.adapterTokenSha256 === undefined ? {} : { adapterTokenSha256: parsed.adapterTokenSha256 }),
+          adapterTokenSha256: parsed.adapterTokenSha256,
         }
         : null;
     } catch {
