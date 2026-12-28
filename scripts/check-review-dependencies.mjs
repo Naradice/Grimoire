@@ -115,9 +115,9 @@ const advisories = [
   },
   {
     packageName: "ws",
-    vulnerableRange: ">=8.0.0 <8.20.1",
-    advisory: "GHSA-58qx-3vcg-4xpx",
-    isVulnerable: (version) => greaterThanOrEqual(version, "8.0.0") && lessThan(version, "8.20.1"),
+    vulnerableRange: ">=8.0.0 <8.23.0",
+    advisory: "GHSA-58qx-3vcg-4xpx / GHSA-37g9-w4hg-h9qr",
+    isVulnerable: (version) => greaterThanOrEqual(version, "8.0.0") && lessThan(version, "8.23.0"),
   },
   {
     packageName: "@anthropic-ai/sdk",
