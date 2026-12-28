@@ -71,6 +71,10 @@ impl Fixture {
         Self::spawned(command)
     }
 
+    fn release_the_scheduler(&self) {
+        fs::remove_file(self.root.join("hold-scheduler")).unwrap();
+    }
+
     fn command(&self, inbox: Option<SocketAddr>, tool_server: Option<(&PathBuf, &PathBuf)>) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
@@ -1279,6 +1283,17 @@ impl Style {
     fn new(name: &str, policies: &[(&str, Value)]) -> Self {
         let fixture = Fixture::new(name);
         let core = fixture.start();
+        Self::on_core(name, fixture, core, policies)
+    }
+
+    /// As `new`, the scheduler stopping after each pass until `release_the_scheduler`.
+    fn holding_the_scheduler(name: &str, policies: &[(&str, Value)]) -> Self {
+        let fixture = Fixture::new(name);
+        let core = fixture.start_holding_the_scheduler();
+        Self::on_core(name, fixture, core, policies)
+    }
+
+    fn on_core(name: &str, fixture: Fixture, core: Core, policies: &[(&str, Value)]) -> Self {
         world(&core);
         for (role, document) in policies {
             operator(&core, "PUT", &format!("/a2a/roles/{role}/policy"), json!({ "document": document, "sourceHash": format!("{name}-{role}") }));
@@ -1478,15 +1493,18 @@ fn style_mixed_a_group_that_holds_a_chain_wakes_once() {
 #[test]
 fn a_task_left_open_after_its_pieces_ended_is_told_and_then_resumed() {
     // `manual`, so that no group wake would ever bring the delegating agent back.
-    let style = Style::new("stranded", &[("developer", json!({
+    // The scheduler is held because a synthetic turn is over at once: what it finds is a turn that
+    // ended with the piece already given away, as an agent does it during its turn.
+    let style = Style::holding_the_scheduler("stranded", &[("developer", json!({
         "delegation": { "allowed_roles": ["qa"] }, "synchronization": { "default": "manual" },
     }))]);
     let pm = thread(&style.core, "pm-a");
     let root = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": "ship it" })));
-    style.working(&root);
-    let piece = id_of(&style.call(&style.on(&root), "delegate", json!({ "assigneeAgent": "qa-a", "text": "review" })));
-    style.working(&piece);
     style.turns("dev-a", 1);
+    let piece = id_of(&style.call(&style.on(&root), "delegate", json!({ "assigneeAgent": "qa-a", "text": "review" })));
+    style.fixture.release_the_scheduler();
+    style.working(&root);
+    style.working(&piece);
     style.turns("qa-a", 1);
     let resumes = |task: &str| style.fixture.count(&format!(
         "SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND task_id = '{task}'"));
@@ -1495,6 +1513,22 @@ fn a_task_left_open_after_its_pieces_ended_is_told_and_then_resumed() {
     style.turns("dev-a", 2);
     // That turn ended without the developer finishing its own task.
     wait_for("the task to be resumed", || resumes(&root) == 1);
+}
+
+#[test]
+fn a_result_reported_before_the_scheduler_has_seen_the_run_is_taken() {
+    let style = Style::holding_the_scheduler("early-report", &[]);
+    // Long, so that the requester's turn is told the brief without the marker at its end.
+    let brief = format!("ship it {} [slow-cancel]", "carefully ".repeat(20));
+    let pm = thread(&style.core, "pm-a");
+    let task = id_of(&style.call(&pm, "delegate", json!({ "assigneeAgent": "dev-a", "text": brief })));
+    wait_for("the developer to run", || style.fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'running'") == 1);
+    assert_eq!(state_of(&style.core, &task), "TASK_STATE_SUBMITTED", "the scheduler has not looked at the run");
+    style.report(&style.on(&task), &task, "TASK_STATE_COMPLETED", "shipped");
+    assert_eq!(state_of(&style.core, &task), "TASK_STATE_COMPLETED");
+    style.fixture.release_the_scheduler();
+    style.turns("pm-a", 1);
+    assert!(output_of(&style.fixture, &pm).contains("shipped"));
 }
 
 #[test]
@@ -1612,7 +1646,7 @@ fn a_turn_over_before_the_scheduler_first_looks_still_waits_for_its_background_w
     let task = started_in_a_session(&fixture, &core, "build [task]");
     wait_for("the developer's turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE thread_id = 'chat-bg' AND status = 'completed'") == 1);
     assert_eq!(state_of(&core, &task), "TASK_STATE_SUBMITTED", "the scheduler has not looked at the turn");
-    fs::remove_file(fixture.root.join("hold-scheduler")).unwrap();
+    fixture.release_the_scheduler();
     wait_for("the turn to be settled", || state_of(&core, &task) != "TASK_STATE_SUBMITTED");
     assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM a2a_background"), 1);
@@ -2693,6 +2727,8 @@ fn a_persons_withdrawal_cancels_the_task_only_of_a_run_it_stops() {
         wait_for("its run to be running", || {
             fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'running'") == 1
         });
+        // The scheduler marks the task a moment after its run has started.
+        wait_for("the task to be worked", || state_of(&core, &task) == "TASK_STATE_WORKING");
         let (run, thread, started_as): (String, String, String) = fixture.sql(|db| db.query_row(
             "SELECT r.id, r.thread_id, o.operation_id FROM runs r
                JOIN workflow_operations o ON o.action = 'start_run' AND o.subject_id = r.id

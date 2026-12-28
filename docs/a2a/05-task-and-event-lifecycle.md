@@ -79,6 +79,8 @@ Rules:
    `stall_backoff` (default 30 s, then 5 min). The counter is stored on the task. After the last, the task is
    `FAILED` with `grimoire.reason = "stalled"` and the escalation target is woken. The counter resets when
    the agent registers a wait or reports a state.
+   A task whose assignee has open delegated pieces is waiting for them, not stalled: delegating one also drops
+   a resume that is still to come (`abandon_reason = 'delegated'`).
 5. **Cancellation:** terminal state or `cancel_task` sets all active waits `cancelled` in the same
    transaction. A cancelled group or dependency cancels the waits that point at it.
 6. **Satisfaction** is evaluated when an event commits (the event that could satisfy it is the trigger) and

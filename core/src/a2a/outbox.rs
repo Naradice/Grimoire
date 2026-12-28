@@ -304,12 +304,12 @@ pub(crate) fn abandon_obsolete_for_task(tx: &Transaction<'_>, task_id: &str, now
 
 /// Drops the resume of a stalled task that is still to come. A wake that has joined it has reasons of
 /// its own and is kept. Returns whether there was one.
-pub(crate) fn drop_stall_resume(tx: &Transaction<'_>, task_id: &str, now: i64) -> rusqlite::Result<bool> {
+pub(crate) fn drop_stall_resume(tx: &Transaction<'_>, task_id: &str, reason: &str, now: i64) -> rusqlite::Result<bool> {
     let dropped = tx.execute(
-        "UPDATE scheduler_actions SET status = 'abandoned', abandon_reason = 'stand_by', finished_ms = ?2
+        "UPDATE scheduler_actions SET status = 'abandoned', abandon_reason = ?3, finished_ms = ?2
           WHERE task_id = ?1 AND kind = 'Wake' AND purpose = 'stall_resume' AND status = 'pending'
             AND json_array_length(COALESCE(merged_events_json, '[]')) = 0",
-        params![task_id, now],
+        params![task_id, now, reason],
     )?;
     Ok(dropped > 0)
 }

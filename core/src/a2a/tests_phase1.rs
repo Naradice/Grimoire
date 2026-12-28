@@ -574,6 +574,33 @@ fn standing_by_drops_the_resume_of_a_stalled_task() {
 }
 
 #[test]
+fn delegating_a_piece_drops_the_resume_of_a_stalled_task() {
+    let db = Db::new("delegate-stalled");
+    let runs = db.open();
+    let (rt, sink) = (FakeRuntime::default(), FakeSink::new());
+    let id = working_job(&runs, &rt, &sink);
+    run(&runs, T0 + 10, &PolicyDecider, |tx, ctx| manager::turn_ended(tx, ctx, &id, &limits())).unwrap();
+    let started = rt.started_for("dev-agent");
+
+    // Its assignee gives a piece away between turns.
+    let piece = |requester: &str| {
+        let mut new = new_task(Mechanism::Managed, None);
+        new.requester_agent = Some(requester.into());
+        new.assignee_agent = Some("qa-agent".into());
+        new.parent_task_id = Some(id.clone());
+        new.root_task_id = Some(id.clone());
+        run(&runs, T0 + 20, &PolicyDecider, |tx, ctx| manager::create_task(tx, ctx, new)).unwrap()
+    };
+    let resume = || wakes(&runs, &id).into_iter().find(|a| a.purpose == "stall_resume").unwrap();
+    piece("pm-agent");
+    assert_eq!(resume().status, "pending", "somebody else's piece is not what it waits for");
+    piece("dev-agent");
+    assert_eq!((resume().status.as_str(), resume().abandon_reason.as_deref()), ("abandoned", Some("delegated")));
+    tick(&runs, &rt, &sink, T0 + 10_000_000);
+    assert_eq!(rt.started_for("dev-agent"), started, "it waits for the piece");
+}
+
+#[test]
 fn a_task_not_yet_started_cannot_stand_by_and_an_assignee_cannot_say_it() {
     let db = Db::new("stand-by-refused");
     let runs = db.open();
