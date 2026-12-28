@@ -4473,6 +4473,52 @@ fn a_provider_that_fails_to_give_its_plan_stops_nothing() {
 }
 
 #[cfg(windows)]
+fn peak_memory_mb(core: &Core) -> u64 {
+    let script = format!("[long]((Get-Process -Id {}).PeakWorkingSet64 / 1MB)", core.0.id());
+    let output = Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().parse().unwrap()
+}
+
+/// One provider at a time, so that each is seen to stay within the limit by itself.
+#[cfg(windows)]
+#[test]
+fn an_answer_without_end_or_measure_costs_core_nothing() {
+    for (provider, scenario) in [
+        ("codex", "longline"), ("codex", "flood"), ("codex", "crowd"), ("codex", "many"),
+        ("codex", "cut"), ("codex", "shape"), ("acp-agy", "longline"),
+    ] {
+        let (directory, db) = session_fixture(&format!("plans-{provider}-{scenario}"));
+        let (mut core, address) = start_asking(&directory, &db, &format!("{provider}={scenario}"));
+        create_thread_named(address, "beside");
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut slowest = Duration::ZERO;
+        let body = loop {
+            let asked = Instant::now();
+            assert_eq!(call(address, "GET", "/session-leases").0, 200);
+            let (status, body) = call(address, "GET", "/provider-usage");
+            slowest = slowest.max(asked.elapsed());
+            assert_eq!(status, 200);
+            let plan = &body["plans"][provider];
+            if plan["failure"].is_string() || plan["windows"] != json!([]) || Instant::now() > deadline {
+                break body;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let peak = peak_memory_mb(&core);
+        println!("{provider} {scenario}: peak {peak} MB, slowest answer {slowest:?}");
+        assert!(peak < 100, "{provider} {scenario}: {peak} MB");
+        assert!(slowest < Duration::from_secs(2), "{provider} {scenario}: {slowest:?}");
+        let plan = &body["plans"][provider];
+        assert_eq!(plan["windows"], json!([]), "{provider} {scenario}");
+        assert!(plan["failure"].is_string(), "{provider} {scenario}: {plan}");
+
+        completed_turn(address, "beside", "beside-1", "go", json!({}));
+        stop_core(&mut core, address);
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn turned_off_core_asks_nobody_and_answers_as_it_did() {
     let (directory, db) = session_fixture("plans-off");

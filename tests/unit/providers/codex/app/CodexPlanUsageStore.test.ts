@@ -37,6 +37,31 @@ describe('CodexPlanUsageStore', () => {
     expect(windowsOf(store)).toEqual([['5-hr', 13]]);
   });
 
+  it("does not take another limit's notice for the plan's own windows", () => {
+    const store = new CodexPlanUsageStore();
+    const limit = (limitId: string | null, usedPercent: number) =>
+      ({ rateLimits: { limitId, primary: { usedPercent, windowDurationMins: 300, resetsAt: later } } });
+
+    // Also before a full answer has named the plan's limit.
+    expect(store.updateFromRateLimits(limit('codex_other', 100), { partial: true })).toBe(false);
+    expect(windowsOf(store)).toBeUndefined();
+
+    store.updateFromRateLimits(limit('codex', 10));
+    expect(store.updateFromRateLimits(limit('codex_other', 100), { partial: true })).toBe(false);
+    expect(windowsOf(store)).toEqual([['5-hr', 10]]);
+
+    store.updateFromRateLimits(limit('codex', 12), { partial: true });
+    expect(windowsOf(store)).toEqual([['5-hr', 12]]);
+    store.updateFromRateLimits(limit(null, 13), { partial: true });
+    expect(windowsOf(store)).toEqual([['5-hr', 13]]);
+
+    // The full answer says which limit is the plan's.
+    store.updateFromRateLimits(limit('premium', 20));
+    store.updateFromRateLimits(limit('codex', 90), { partial: true });
+    store.updateFromRateLimits(limit('premium', 21), { partial: true });
+    expect(windowsOf(store)).toEqual([['5-hr', 21]]);
+  });
+
   it('returns no usage until account rate-limit windows arrive', () => {
     const store = new CodexPlanUsageStore();
 

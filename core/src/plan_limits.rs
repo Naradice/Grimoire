@@ -26,6 +26,24 @@ pub(crate) struct PlanWindow {
 /// By a key that keeps each window in its place from one report to the next.
 pub(crate) type Windows = BTreeMap<String, PlanWindow>;
 
+/// Bytes, as JSON, of what is kept of a provider's words; a full answer is a few thousand.
+const KEPT_LIMIT: usize = 64_000;
+
+/// Whether a provider's words are few enough to keep. Stops counting at the limit.
+pub(crate) fn is_small(said: &Value) -> bool {
+    struct Room(usize);
+    impl std::io::Write for Room {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(std::io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Room(KEPT_LIMIT), said).is_ok()
+}
+
 fn left_of(used: f64) -> Option<u8> {
     used.is_finite().then(|| (100.0 - used).clamp(0.0, 100.0).round() as u8)
 }

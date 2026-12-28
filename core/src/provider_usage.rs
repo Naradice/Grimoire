@@ -11,7 +11,7 @@
 use crate::AppState;
 use crate::plan_limits::{self, PlanWindow, Settings, Windows};
 use crate::process_ownership::{OwnedStdioProcess, TERMINATE_TIMEOUT, spawn_owned_stdio_process_with};
-use crate::provider_session::{json_frames, lock};
+use crate::provider_session::lock;
 use axum::extract::{RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -19,17 +19,26 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Windows one provider may name; far above what any reports.
 const MAX_WINDOWS: usize = 16;
+/// Windows one plan may have, over all the limits of the account; two to six are usual.
+const MAX_PLAN_WINDOWS: usize = 64;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Bytes `agy` may print; its answer is about one thousand.
 const OUTPUT_LIMIT: u64 = 128_000;
+/// Bytes of one line, and of all, that a `codex app-server` may print. An answer is a few
+/// thousand; the rest is room for notices nobody asked for.
+const LINE_LIMIT: u64 = 256_000;
+const LINES_LIMIT: u64 = 1_000_000;
 const USUAL_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The wait close to a floor, and the least between two attempts whatever asks for them.
 const SHORT_WAIT: Duration = Duration::from_secs(60);
@@ -98,13 +107,20 @@ impl ProviderUsage {
 
     /// Keeps what a turn's process said. `partial` is a notice that names only what changed.
     pub(crate) fn record(&self, provider_id: &str, window: &str, payload: &Value, partial: bool) {
+        if !plan_limits::is_small(payload) {
+            return;
+        }
         let observed_at = now_ms();
         {
             let mut entries = lock(&self.entries);
             let windows = entries.entry(provider_id.to_owned()).or_default();
             if let Some(known) = windows.get_mut(window).filter(|_| partial) {
-                plan_limits::merge_codex_update(&mut known.payload, payload);
-                known.observed_at = observed_at;
+                let mut merged = known.payload.clone();
+                plan_limits::merge_codex_update(&mut merged, payload);
+                // Notices that each name another limit must not add up without end.
+                if plan_limits::is_small(&merged) {
+                    *known = UsageEntry { payload: merged, observed_at };
+                }
             } else if windows.len() < MAX_WINDOWS || windows.contains_key(window) {
                 windows.insert(window.to_owned(), UsageEntry { payload: payload.clone(), observed_at });
             }
@@ -202,15 +218,23 @@ impl ProviderUsage {
 }
 
 impl Plan {
-    fn read_codex(&mut self, payload: &Value, partial: bool, now: u64) {
-        let known = match (&mut self.codex, partial) {
-            (Some(known), true) => {
-                plan_limits::merge_codex_update(known, payload);
-                known
+    /// `false`, with nothing changed, where that would be more than a plan can hold.
+    fn read_codex(&mut self, payload: &Value, partial: bool, now: u64) -> bool {
+        if !plan_limits::is_small(payload) {
+            return false;
+        }
+        let known = match &self.codex {
+            Some(known) if partial => {
+                let mut merged = known.clone();
+                plan_limits::merge_codex_update(&mut merged, payload);
+                merged
             }
-            (known, _) => known.insert(payload.clone()),
+            _ => payload.clone(),
         };
-        let mut windows = plan_limits::codex_windows(known, now);
+        let mut windows = plan_limits::codex_windows(&known, now);
+        if windows.len() > MAX_PLAN_WINDOWS || !plan_limits::is_small(&known) {
+            return false;
+        }
         if partial {
             // A window the notice left out was last heard of earlier.
             let named = plan_limits::codex_windows(payload, now);
@@ -226,15 +250,25 @@ impl Plan {
             }
         }
         self.windows = windows;
+        self.codex = Some(known);
+        true
     }
 
     fn take(&mut self, kind: Kind, answer: &Value, now: u64) -> Result<(), &'static str> {
         const UNREADABLE: &str = "the answer could not be read";
         match kind {
-            Kind::Codex if answer["rateLimits"].is_object() => self.read_codex(answer, false, now),
-            Kind::Codex => return Err(UNREADABLE),
+            Kind::Codex if !answer["rateLimits"].is_object() => return Err(UNREADABLE),
+            Kind::Codex => {
+                if !self.read_codex(answer, false, now) {
+                    return Err(TOO_LARGE);
+                }
+            }
             Kind::Antigravity => {
-                self.windows = plan_limits::antigravity_windows(answer, now).ok_or(UNREADABLE)?;
+                let windows = plan_limits::antigravity_windows(answer, now).ok_or(UNREADABLE)?;
+                if windows.len() > MAX_PLAN_WINDOWS {
+                    return Err(TOO_LARGE);
+                }
+                self.windows = windows;
             }
         }
         Ok(())
@@ -300,12 +334,39 @@ impl Source {
 
 const NO_ANSWER: &str = "it did not answer in time";
 const ENDED: &str = "its command ended without an answer";
+const TOO_LARGE: &str = "its answer was too large";
+
+/// The JSON lines a command prints, until it ends, prints something else, or passes a limit.
+/// Nothing is read after that, so a command that goes on is held by its full pipe until it is ended.
+fn limited_frames(stdout: File) -> Receiver<Result<Value, &'static str>> {
+    let (sender, frames) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        let mut left = LINES_LIMIT;
+        loop {
+            let limit = left.min(LINE_LIMIT);
+            let mut line = Vec::new();
+            // One byte over the limit tells a line that passes it from one that just fits.
+            let Ok(read) = (&mut stdout).take(limit + 1).read_until(b'\n', &mut line) else { break };
+            if read as u64 > limit {
+                let _ = sender.send(Err(TOO_LARGE));
+                break;
+            }
+            left -= read as u64;
+            let Ok(frame) = serde_json::from_slice(&line) else { break };
+            if sender.send(Ok(frame)).is_err() {
+                break;
+            }
+        }
+    });
+    frames
+}
 
 /// Asks a `codex app-server` of its own, which is given no thread and so runs no turn.
 fn ask_codex(process: OwnedStdioProcess) -> Result<Value, &'static str> {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut stdin = process.stdin;
-    let frames = json_frames(process.stdout);
+    let frames = limited_frames(process.stdout);
     let mut send = |message: Value| {
         writeln!(stdin, "{message}").and_then(|()| stdin.flush()).map_err(|_| ENDED)
     };
@@ -313,9 +374,9 @@ fn ask_codex(process: OwnedStdioProcess) -> Result<Value, &'static str> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let frame = frames.recv_timeout(left).map_err(|error| match error {
-                std::sync::mpsc::RecvTimeoutError::Timeout => NO_ANSWER,
-                std::sync::mpsc::RecvTimeoutError::Disconnected => ENDED,
-            })?;
+                mpsc::RecvTimeoutError::Timeout => NO_ANSWER,
+                mpsc::RecvTimeoutError::Disconnected => ENDED,
+            })??;
             if frame.get("method").is_none() && frame["id"] == id {
                 // The provider's own message is not kept: it may name the account.
                 return frame.get("result").cloned().ok_or("it answered with an error");
@@ -333,14 +394,17 @@ fn ask_codex(process: OwnedStdioProcess) -> Result<Value, &'static str> {
 /// Reads the one JSON document a command prints before it ends.
 fn read_json(process: OwnedStdioProcess) -> Result<Value, &'static str> {
     drop(process.stdin);
-    let (sender, printed) = std::sync::mpsc::channel();
+    let (sender, printed) = mpsc::channel();
     let stdout = process.stdout;
     std::thread::spawn(move || {
         let mut text = Vec::new();
-        let read = stdout.take(OUTPUT_LIMIT).read_to_end(&mut text);
+        let read = stdout.take(OUTPUT_LIMIT + 1).read_to_end(&mut text);
         let _ = sender.send(read.map(|_| text));
     });
     let text = printed.recv_timeout(PROBE_TIMEOUT).map_err(|_| NO_ANSWER)?.map_err(|_| ENDED)?;
+    if text.len() as u64 > OUTPUT_LIMIT {
+        return Err(TOO_LARGE);
+    }
     if text.iter().all(u8::is_ascii_whitespace) {
         return Err(ENDED);
     }
@@ -450,6 +514,20 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/provider-usage", get(read))
 }
 
+/// Prints 300 MB, or as much as is read of it: an end, so that a Core without a limit fails a
+/// test and not the computer.
+fn pour(million: &str) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    for _ in 0..300 {
+        if stdout.write_all(million.as_bytes()).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    let _ = stdout.flush();
+    std::thread::sleep(Duration::from_secs(600));
+    ExitCode::SUCCESS
+}
+
 /// Stands in for `codex app-server` and `agy --print /usage`, well behaved or not.
 pub(crate) fn maybe_run_synthetic_usage() -> Option<ExitCode> {
     let mut args = env::args().skip(1);
@@ -469,6 +547,9 @@ pub(crate) fn maybe_run_synthetic_usage() -> Option<ExitCode> {
         }
         _ => {}
     }
+    if provider == "acp-agy" && scenario == "longline" {
+        return Some(pour(&"x".repeat(1_000_000)));
+    }
     if provider == "acp-agy" {
         println!("{:#}", json!({ "command": { "data": { "groups": [
             { "name": "Gemini Models", "buckets": [
@@ -485,6 +566,27 @@ pub(crate) fn maybe_run_synthetic_usage() -> Option<ExitCode> {
             Some("initialize") => json!({ "id": message["id"], "result": {} }),
             Some("account/rateLimits/read") if scenario == "error" => {
                 json!({ "id": message["id"], "error": { "message": "secret@example.test has no plan" } })
+            }
+            Some("account/rateLimits/read") if scenario == "longline" => return Some(pour(&"x".repeat(1_000_000))),
+            Some("account/rateLimits/read") if scenario == "flood" => {
+                return Some(pour(&format!("{}\n", json!({ "method": "noise", "params": "x".repeat(1_000) })).repeat(1_000)));
+            }
+            Some("account/rateLimits/read") if scenario == "cut" => {
+                print!(r#"{{"id":{},"result":{{"rateLimits":{{"primary":{{"usedPercent":1"#, message["id"]);
+                return Some(ExitCode::SUCCESS);
+            }
+            Some("account/rateLimits/read") if scenario == "shape" => {
+                json!({ "id": message["id"], "result": { "rateLimits": [{ "primary": "?" }] } })
+            }
+            // Well formed, but naming far more limits than an account has.
+            Some("account/rateLimits/read") if matches!(scenario.as_str(), "crowd" | "many") => {
+                let limits: serde_json::Map<String, Value> = (0..if scenario == "crowd" { 100_000 } else { 100 })
+                    .map(|limit| (format!("limit-{limit}"), json!({
+                        "primary": { "usedPercent": 1, "windowDurationMins": 300 },
+                        "secondary": { "usedPercent": 1, "windowDurationMins": 10_080 } })))
+                    .collect();
+                json!({ "id": message["id"], "result": {
+                    "rateLimits": { "primary": { "usedPercent": 1 } }, "rateLimitsByLimitId": limits } })
             }
             Some("account/rateLimits/read") => json!({ "id": message["id"], "result": { "rateLimits": {
                 "limitId": "codex",
@@ -532,6 +634,29 @@ mod tests {
         usage.record("codex", "account", &json!({ "rateLimits": {
             "secondary": { "usedPercent": 93, "windowDurationMins": 10_080 } } }), false);
         assert_eq!(lock(&usage.plans).plans["codex"].windows.len(), 1);
+    }
+
+    #[test]
+    fn what_turns_report_is_kept_only_while_it_is_small() {
+        let usage = usage();
+        let full = json!({ "rateLimits": { "limitId": "codex", "primary": { "usedPercent": 10 } } });
+        usage.record("codex", "account", &full, false);
+        usage.record("codex", "account", &json!({ "rateLimits": { "primary": { "usedPercent": 99 } },
+            "more": "x".repeat(100_000) }), false);
+        let said = |usage: &ProviderUsage| usage.snapshot()["codex"][0].payload.clone();
+        assert_eq!(said(&usage), full);
+        assert_eq!(lock(&usage.plans).plans["codex"].windows["primary"].remaining, Some(90));
+
+        // Neither do notices that each name another limit add up.
+        for limit in 0..1_000 {
+            usage.record("codex", "account", &json!({ "rateLimits": { "limitId": format!("limit-{limit}"),
+                "primary": { "usedPercent": 50, "windowDurationMins": 300 } } }), true);
+        }
+        assert!(said(&usage).to_string().len() <= 64_000);
+        assert_eq!(lock(&usage.plans).plans["codex"].windows.len(), MAX_PLAN_WINDOWS);
+        // The plan's own window is still followed.
+        usage.record("codex", "account", &json!({ "rateLimits": { "primary": { "usedPercent": 12 } } }), true);
+        assert_eq!(lock(&usage.plans).plans["codex"].windows["primary"].remaining, Some(88));
     }
 
     #[test]

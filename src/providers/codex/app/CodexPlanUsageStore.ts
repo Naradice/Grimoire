@@ -18,12 +18,15 @@ interface ParsedWindow {
 }
 
 const DEFAULT_CODEX_PLAN = 'ChatGPT Pro';
+/** The limit the plan's own windows belong to, unless a full answer names another. */
+const DEFAULT_LIMIT_ID = 'codex';
 type RateLimitsReader = () => Promise<unknown>;
 /** What Core was told, oldest first. */
 type CoreRateLimitsReader = () => Promise<readonly unknown[]>;
 
 export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   private usage: ProviderPlanUsage | null = null;
+  private planLimitId = DEFAULT_LIMIT_ID;
   private rateLimitsReader: RateLimitsReader | null = null;
   private coreReader: CoreRateLimitsReader | null = null;
 
@@ -35,6 +38,13 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   updateFromRateLimits(payload: unknown, options: { partial?: boolean } = {}): boolean {
     const parsed = parseCodexRateLimits(payload);
     if (!parsed) {
+      return false;
+    }
+    const limitId = readLimitId(payload) ?? (options.partial ? this.planLimitId : DEFAULT_LIMIT_ID);
+    if (!options.partial) {
+      this.planLimitId = limitId;
+    } else if (limitId !== this.planLimitId) {
+      // Another limit of the account has windows of the same length; they are not the plan's.
       return false;
     }
     const usage = options.partial ? mergeCodexUsage(this.usage, parsed) : parsed;
@@ -125,6 +135,7 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
 
   reset(): void {
     this.usage = null;
+    this.planLimitId = DEFAULT_LIMIT_ID;
     this.rateLimitsReader = null;
     this.coreReader = null;
   }
@@ -190,6 +201,11 @@ function parseCodexRateLimits(payload: unknown): ProviderPlanUsage | null {
     plan: readString(root, ['plan', 'planName', 'tier', 'accountPlan']) ?? DEFAULT_CODEX_PLAN,
     windows,
   };
+}
+
+function readLimitId(payload: unknown): string | null {
+  const limits = isRecord(payload) ? payload.rateLimits : null;
+  return isRecord(limits) ? readString(limits, ['limitId']) : null;
 }
 
 function extractWindowCandidates(source: unknown): Array<{ key?: string; value: unknown }> {
