@@ -2878,7 +2878,7 @@ export class GrimoireSettingTab extends PluginSettingTab {
       case 'missingScopes': return t('settings.wordstationRelay.missingScopes', params);
       case 'unsupported': return t('settings.wordstationRelay.unsupported', params);
       case 'notConfigured': return t('settings.wordstationRelay.notConfigured', params);
-      case 'notLocal': return t('settings.wordstationRelay.notLocal', params);
+      case 'insecure': return t('settings.wordstationRelay.insecure', params);
     }
   }
 

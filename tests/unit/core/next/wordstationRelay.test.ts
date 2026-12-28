@@ -23,11 +23,14 @@ describe('coreWordstationAddress', () => {
     ['  http://localhost:3841  ', 'http://127.0.0.1:3841'],
     ['http://[::1]:3841', 'http://[::1]:3841'],
     ['http://127.0.0.1', 'http://127.0.0.1:80'],
-  ])('writes %s as the loopback address Core takes', (url, expected) => {
+    ['https://ws.example.ts.net/', 'https://ws.example.ts.net'],
+    ['https://ws.example.com:443', 'https://ws.example.com'],
+    ['https://ws.example.com:8443/inbox/', 'https://ws.example.com:8443/inbox'],
+  ])('writes %s as the address Core takes', (url, expected) => {
     expect(coreWordstationAddress(url)).toBe(expected);
   });
 
-  it.each(['', 'not a url', 'https://127.0.0.1:3841', 'http://wordstation.example.com:3841', 'http://100.64.0.1:3841'])(
+  it.each(['', 'not a url', 'https://user:pass@ws.example.com', 'https://ws.example.com/?a=b', 'http://wordstation.example.com:3841', 'http://100.64.0.1:3841'])(
     'has no address Core could take for %p',
     url => {
       expect(coreWordstationAddress(url)).toBeNull();
@@ -82,7 +85,7 @@ describe('assessWordstationRelay', () => {
       .toBe('notConfigured');
     expect(assessWordstationRelay({ kind: 'not-configured' }, pluginUrl).key).toBe('notConfigured');
     expect(assessWordstationRelay({ kind: 'unsupported' }, pluginUrl).key).toBe('unsupported');
-    expect(assessWordstationRelay({ kind: 'status', status: status() }, 'https://ws.example.com').key).toBe('notLocal');
+    expect(assessWordstationRelay({ kind: 'status', status: status() }, 'http://ws.example.com').key).toBe('insecure');
   });
 });
 
@@ -106,8 +109,16 @@ describe('syncWordstationRelay', () => {
 
   it('does not send an address Core would refuse', async () => {
     const core = client();
-    expect(await syncWordstationRelay(core, 'https://ws.example.com')).toEqual({ kind: 'not-local' });
+    expect(await syncWordstationRelay(core, 'http://ws.example.com')).toEqual({ kind: 'insecure' });
     expect(core.sent).toEqual([]);
+  });
+
+  it('tells Core a server on another computer, and an older Core that refuses it', async () => {
+    const core = client();
+    await syncWordstationRelay(core, 'https://ws.example.ts.net/');
+    expect(core.sent).toEqual(['https://ws.example.ts.net']);
+    const old = client({ setWordstationRelayUrl: async () => { throw new CoreHttpError('no', 400); } });
+    expect(await syncWordstationRelay(old, 'https://ws.example.ts.net')).toEqual({ kind: 'unsupported' });
   });
 
   it('reads a Core with no wordstation, and one from before the route', async () => {

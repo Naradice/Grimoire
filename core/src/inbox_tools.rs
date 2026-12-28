@@ -7,6 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use reqwest::Url;
+use reqwest::blocking::Client;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,11 +16,13 @@ use std::env;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A refused loopback connection takes about two seconds on Windows.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Another computer: name resolution and a TLS handshake over a VPN or the internet.
+const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
@@ -26,13 +30,64 @@ const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 /// The wordstation server, and the file holding Core's own token for it.
 #[derive(Clone)]
 struct Server {
-    address: SocketAddr,
+    endpoint: Endpoint,
     token_file: PathBuf,
+    /// The server the token file was filled for.
+    token_for: String,
 }
 
 const WORDSTATION_ADDRESS: &str = "wordstation_address";
+const WORDSTATION_TOKEN_FOR: &str = "wordstation_token_for";
 
-/// `http://127.0.0.1:<port>` and nothing else: Core's token goes only to this machine.
+/// Where wordstation answers: this machine in plain HTTP, or any host over HTTPS.
+#[derive(Clone, PartialEq, Eq)]
+enum Endpoint {
+    Local(SocketAddr),
+    Remote(Url),
+}
+
+impl Endpoint {
+    fn parse(url: &str) -> Option<Self> {
+        if let Some(address) = parse_address(url) {
+            return Some(Self::Local(address));
+        }
+        let url = Url::parse(url).ok()?;
+        let plain = url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none();
+        (url.scheme() == "https" && url.has_host() && plain).then_some(Self::Remote(url))
+    }
+}
+
+impl std::fmt::Display for Endpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(address) => write!(formatter, "http://{address}"),
+            Self::Remote(url) => formatter.write_str(url.as_str().trim_end_matches('/')),
+        }
+    }
+}
+
+/// Built at the first remote request and kept: loading the system's certificates is slow.
+fn remote_client() -> io::Result<&'static Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = Client::builder()
+        .https_only(true)
+        .connect_timeout(REMOTE_CONNECT_TIMEOUT)
+        .timeout(IO_TIMEOUT)
+        // A redirect would take the token somewhere the person did not choose.
+        .redirect(reqwest::redirect::Policy::none())
+        // The plugin's own connection uses no proxy either.
+        .no_proxy()
+        .user_agent("grimoire-core")
+        .build()
+        .map_err(io::Error::other)?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
+/// `http://127.0.0.1:<port>` and nothing else: plain HTTP stays on this machine.
 pub(crate) fn parse_address(url: &str) -> Option<SocketAddr> {
     url.strip_prefix("http://")
         .and_then(|host| host.trim_end_matches('/').parse::<SocketAddr>().ok())
@@ -183,19 +238,20 @@ impl InboxTools {
     }
 
     pub(crate) fn from_env() -> Result<Self, &'static str> {
-        const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port>) \
-            and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
+        const INVALID: &str = "Set both GRIMOIRE_CORE_WORDSTATION_URL (http://127.0.0.1:<port> or \
+            https://<host>) and GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE (absolute path), or neither.";
         let url = env::var_os("GRIMOIRE_CORE_WORDSTATION_URL");
         let token_file = env::var_os("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE");
         let server = match (url, token_file) {
             (None, None) => None,
             (Some(url), Some(token_file)) => {
-                let address = url.to_str().and_then(parse_address).ok_or(INVALID)?;
+                let endpoint = url.to_str().and_then(Endpoint::parse).ok_or(INVALID)?;
                 let token_file = PathBuf::from(token_file);
                 if !token_file.is_absolute() {
                     return Err(INVALID);
                 }
-                Some(Server { address, token_file })
+                let token_for = endpoint.to_string();
+                Some(Server { endpoint, token_file, token_for })
             }
             _ => return Err(INVALID),
         };
@@ -220,13 +276,13 @@ impl InboxTools {
     /// Points Core at another server, keeping its token file. A token made for
     /// one server is not taken by another, which the next attempt will report.
     /// False when Core was started with no wordstation to follow.
-    fn set_address(&self, address: SocketAddr) -> bool {
+    fn set_endpoint(&self, endpoint: Endpoint) -> bool {
         let mut server = self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(server) = server.as_mut() else {
             return false;
         };
-        if server.address != address {
-            server.address = address;
+        if server.endpoint != endpoint {
+            server.endpoint = endpoint;
             // What was learned about the old server says nothing of this one.
             *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
@@ -236,9 +292,18 @@ impl InboxTools {
     /// The address kept from the plugin's last word, over what the environment says.
     pub(crate) fn restore(&self, runs: &Runs) {
         let kept = runs.setting(WORDSTATION_ADDRESS).ok().flatten()
-            .and_then(|url| parse_address(&url));
-        if let Some(address) = kept {
-            self.set_address(address);
+            .and_then(|url| Endpoint::parse(&url));
+        if let Some(endpoint) = kept {
+            self.set_endpoint(endpoint);
+        }
+        if let Some(token_for) = runs.setting(WORDSTATION_TOKEN_FOR).ok().flatten() {
+            self.set_token_for(token_for);
+        }
+    }
+
+    fn set_token_for(&self, token_for: String) {
+        if let Some(server) = self.server.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+            server.token_for = token_for;
         }
     }
 
@@ -281,7 +346,8 @@ impl InboxTools {
                 self.record("unauthorized");
                 Sent::Later
             }
-            Ok((408 | 429 | 500.., _)) => {
+            // A redirect comes from something in front of the server, not from the server.
+            Ok((300..=399 | 408 | 429 | 500.., _)) => {
                 self.record("unavailable");
                 Sent::Later
             }
@@ -350,6 +416,10 @@ impl Server {
     }
 
     fn token(&self) -> io::Result<String> {
+        // A token made for one server is not shown to another computer.
+        if matches!(self.endpoint, Endpoint::Remote(_)) && self.token_for != self.endpoint.to_string() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let token = std::fs::read_to_string(&self.token_file)?;
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -363,7 +433,11 @@ impl Server {
     }
 
     fn request(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
-        let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)?;
+        let address = match &self.endpoint {
+            Endpoint::Local(address) => address,
+            Endpoint::Remote(_) => return self.request_remote(method, token, path, idempotency_key, body),
+        };
+        let mut stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         // HTTP/1.0: the answer is never chunked and ends with the connection.
@@ -372,7 +446,7 @@ impl Server {
             "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
              Idempotency-Key: {idempotency_key}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n\r\n{body}",
-            self.address,
+            address,
             body.len(),
         )?;
         let mut response = Vec::new();
@@ -383,6 +457,22 @@ impl Server {
             .and_then(|status| status.parse().ok())
             .ok_or(io::ErrorKind::InvalidData)?;
         Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+    }
+
+    fn request_remote(&self, method: &str, token: &str, path: &str, idempotency_key: &str, body: &str) -> io::Result<(u16, Value)> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(io::Error::other)?;
+        let response = remote_client()?
+            .request(method, format!("{}{path}", self.endpoint))
+            .bearer_auth(token)
+            .header("Idempotency-Key", idempotency_key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_owned())
+            .send()
+            .map_err(io::Error::other)?;
+        let status = response.status().as_u16();
+        let mut body = Vec::new();
+        response.take(MAX_RESPONSE_BYTES).read_to_end(&mut body)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 }
 
@@ -846,9 +936,12 @@ async fn set_wordstation_token(
     if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if !state.inbox_tools.configured() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     blocking(move || {
         let _sending = state.inbox_tools.lock();
+        let server = state.inbox_tools.current().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let temporary = server.token_file.with_extension(format!("{}.tmp", random_hex(4).map_err(internal)?));
         let written = std::fs::write(&temporary, format!("{token}\n"))
             .and_then(|()| std::fs::rename(&temporary, &server.token_file));
@@ -856,6 +949,9 @@ async fn set_wordstation_token(
             let _ = std::fs::remove_file(&temporary);
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
+        let token_for = server.endpoint.to_string();
+        state.runs.keep_setting(WORDSTATION_TOKEN_FOR, &token_for).map_err(internal)?;
+        state.inbox_tools.set_token_for(token_for);
         Ok(StatusCode::NO_CONTENT)
     }).await
 }
@@ -873,7 +969,7 @@ async fn wordstation_status(State(state): State<Arc<AppState>>) -> Result<Json<V
         let last = *state.inbox_tools.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Json(json!({
             "configured": state.inbox_tools.configured(),
-            "url": state.inbox_tools.current().map(|server| format!("http://{}", server.address)),
+            "url": state.inbox_tools.current().map(|server| server.endpoint.to_string()),
             "waiting": { "queued": queued, "withdrawals": withdrawals, "since": since },
             "lastAttempt": last.map(|attempt| json!({ "outcome": attempt.outcome, "at": attempt.at })),
             "access": state.inbox_tools.current().map(|server| server.access()),
@@ -886,15 +982,16 @@ async fn set_wordstation(
     State(state): State<Arc<AppState>>,
     Json(input): Json<WordstationAddress>,
 ) -> Result<Json<Value>, StatusCode> {
-    let address = parse_address(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
+    let endpoint = Endpoint::parse(&input.url).ok_or(StatusCode::BAD_REQUEST)?;
     if !state.inbox_tools.configured() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     blocking(move || {
         let _sending = state.inbox_tools.lock();
-        state.runs.keep_setting(WORDSTATION_ADDRESS, &format!("http://{address}")).map_err(internal)?;
-        state.inbox_tools.set_address(address);
-        Ok(Json(json!({ "url": format!("http://{address}") })))
+        let url = endpoint.to_string();
+        state.runs.keep_setting(WORDSTATION_ADDRESS, &url).map_err(internal)?;
+        state.inbox_tools.set_endpoint(endpoint);
+        Ok(Json(json!({ "url": url })))
     }).await
 }
 
@@ -1142,6 +1239,25 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_stays_on_this_machine_and_https_goes_anywhere() {
+        let taken = |url: &str| Endpoint::parse(url).map(|endpoint| endpoint.to_string());
+        for (url, expected) in [
+            ("http://127.0.0.1:3841/", "http://127.0.0.1:3841"),
+            ("https://ws.example.ts.net/", "https://ws.example.ts.net"),
+            ("https://WS.example.com:443", "https://ws.example.com"),
+            ("https://ws.example.com:8443/inbox/", "https://ws.example.com:8443/inbox"),
+        ] {
+            assert_eq!(taken(url).as_deref(), Some(expected));
+        }
+        for url in [
+            "http://ws.example.com:3841", "http://100.64.0.1:3841", "ftp://ws.example.com", "ws.example.com",
+            "https://user:pass@ws.example.com", "https://ws.example.com/?a=b", "https://ws.example.com/#a", "https://",
+        ] {
+            assert_eq!(taken(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn a_run_starts_the_tool_script_with_its_threads_key() {

@@ -1,3 +1,4 @@
+import { validateWordstationBaseUrl } from '../inbox/wordstationClient';
 import { CoreHttpError } from './CoreHttpClient';
 
 /**
@@ -30,12 +31,12 @@ export type WordstationRelayReading =
   | { readonly kind: 'not-configured' }
   /** A Core from before the address could be set. */
   | { readonly kind: 'unsupported' }
-  /** The setting names a server Core's token may not be sent to. */
-  | { readonly kind: 'not-local' };
+  /** The setting names a server Core's token may not be sent to: plain HTTP to another computer, or no URL. */
+  | { readonly kind: 'insecure' };
 
 export type WordstationRelayKey =
   | 'inSync' | 'mismatch' | 'unreachable' | 'unauthorized' | 'tokenMissing' | 'missingScopes'
-  | 'unsupported' | 'notConfigured' | 'notLocal';
+  | 'unsupported' | 'notConfigured' | 'insecure';
 
 export interface WordstationRelayAssessment {
   readonly ok: boolean;
@@ -45,8 +46,9 @@ export interface WordstationRelayAssessment {
 }
 
 /**
- * The address as Core takes it: `http://<loopback ip>:<port>`. Core's token
- * goes only to this machine, so another host has no such address.
+ * The address as Core takes and repeats it: `http://<loopback ip>:<port>` on
+ * this machine, or `https://<host>` anywhere. Core's token never crosses a
+ * network in plain HTTP, so another host has no such address without TLS.
  */
 export function coreWordstationAddress(url: string): string | null {
   let parsed: URL;
@@ -54,6 +56,9 @@ export function coreWordstationAddress(url: string): string | null {
     parsed = new URL(url.trim());
   } catch {
     return null;
+  }
+  if (parsed.protocol === 'https:') {
+    return validateWordstationBaseUrl(url).ok ? `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '') : null;
   }
   if (parsed.protocol !== 'http:') return null;
   const host = parsed.hostname === 'localhost' ? '127.0.0.1' : parsed.hostname;
@@ -67,12 +72,13 @@ export async function syncWordstationRelay(
   pluginUrl: string,
 ): Promise<WordstationRelayReading | null> {
   const address = coreWordstationAddress(pluginUrl);
-  if (!address) return { kind: 'not-local' };
+  if (!address) return { kind: 'insecure' };
   try {
     await client.setWordstationRelayUrl(address);
   } catch (error) {
     if (error instanceof CoreHttpError && error.status === 503) return { kind: 'not-configured' };
-    if (error instanceof CoreHttpError && (error.status === 404 || error.status === 405)) {
+    // 400: a Core from before HTTPS takes only an address on this machine.
+    if (error instanceof CoreHttpError && [400, 404, 405].includes(error.status ?? 0)) {
       return { kind: 'unsupported' };
     }
     return null;
@@ -121,8 +127,8 @@ export function assessWordstationRelay(
   pluginUrl: string,
 ): WordstationRelayAssessment {
   const address = coreWordstationAddress(pluginUrl);
-  if (reading.kind === 'not-local' || !address) {
-    return { ok: false, key: 'notLocal', params: { url: pluginUrl.trim() } };
+  if (reading.kind === 'insecure' || !address) {
+    return { ok: false, key: 'insecure', params: { url: pluginUrl.trim() } };
   }
   if (reading.kind === 'unsupported') return { ok: false, key: 'unsupported', params: {} };
   if (reading.kind === 'not-configured' || !reading.status.configured) {

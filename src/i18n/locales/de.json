@@ -1966,7 +1966,7 @@
       "missingScopes": "Dem Token von Grimoire Core für {url} fehlt: {missing}. Antworten auf seine Aufgaben kommen nicht an. Drücken Sie in den Grimoire-Einstellungen „Core das Token dieser Verbindung geben“; wartende Antworten werden dann zugestellt.",
       "unsupported": "Dieses Grimoire Core ist zu alt, um dieser Adresse zu folgen. Aktualisiere und starte es neu.",
       "notConfigured": "Grimoire Core wurde ohne wordstation gestartet, daher erreichen seine Fragen diesen Server nicht. Setze wordstationUrl in ops.json, lege eine Token-Datei an und starte Core neu.",
-      "notLocal": "Grimoire Core kann nur an eine wordstation auf diesem Computer senden (http://127.0.0.1:Port), nicht an {url}.",
+      "insecure": "Grimoire Core kann nicht an {url} senden. Verwende https:// für eine wordstation auf einem anderen Computer oder http://127.0.0.1:Port für eine auf diesem Computer.",
       "useToken": "Core das Token dieser Verbindung geben",
       "tokenGiven": "Core hat das Token und versucht es in wenigen Sekunden erneut.",
       "noToken": "Dieses Gerät ist noch nicht mit wordstation verbunden. Verbinde es zuerst mit einem Verbindungscode.",

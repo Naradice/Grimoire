@@ -1966,7 +1966,7 @@
       "missingScopes": "Grimoire Core 用于 {url} 的令牌缺少权限：{missing}。对其任务的回答无法送达。请在 Grimoire 设置中按“把此连接的令牌交给 Core”，等待中的回答随后会送达。",
       "unsupported": "此 Grimoire Core 版本过旧，无法跟随该地址。请更新并重启。",
       "notConfigured": "Grimoire Core 启动时没有配置 wordstation，因此其问题无法到达此服务器。请在 ops.json 中设置 wordstationUrl，添加令牌文件，然后重启 Core。",
-      "notLocal": "Grimoire Core 只能发送到本机的 wordstation（http://127.0.0.1:端口），无法发送到 {url}。",
+      "insecure": "Grimoire Core 无法发送到 {url}。其他计算机上的 wordstation 请使用 https://，本机的 wordstation 请使用 http://127.0.0.1:端口。",
       "useToken": "把此连接的令牌交给 Core",
       "tokenGiven": "Core 已收到令牌，几秒内会重试。",
       "noToken": "此设备尚未连接 wordstation。请先用连接码连接。",

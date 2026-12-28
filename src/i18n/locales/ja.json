@@ -1315,7 +1315,7 @@
       "missingScopes": "{url} 用の Grimoire Core のトークンに次の権限がありません: {missing}。Core のタスクへの回答が届いていません。Grimoire の設定で「この接続のトークンを Core に渡す」を押すと、待っている回答が配信されます。",
       "unsupported": "この Grimoire Core は古く、このアドレスに追従できません。更新して再起動してください。",
       "notConfigured": "Grimoire Core は wordstation なしで起動したため、質問をこのサーバーに送れません。ops.json に wordstationUrl を設定し、トークンファイルを置いて Core を再起動してください。",
-      "notLocal": "Grimoire Core はこのコンピューター上の wordstation（http://127.0.0.1:ポート）にしか送れません。{url} には送れません。",
+      "insecure": "Grimoire Core は {url} に送れません。別のコンピューターの wordstation には https:// を、このコンピューターの wordstation には http://127.0.0.1:ポート を使ってください。",
       "useToken": "この接続のトークンを Core に渡す",
       "tokenGiven": "Core にトークンを渡しました。数秒以内に再送します。",
       "noToken": "この端末はまだ wordstation に接続されていません。先に接続コードで接続してください。",

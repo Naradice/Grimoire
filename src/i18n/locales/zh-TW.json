@@ -1966,7 +1966,7 @@
       "missingScopes": "Grimoire Core 用於 {url} 的權杖缺少權限：{missing}。對其任務的回答無法送達。請在 Grimoire 設定中按「把此連線的權杖交給 Core」，等待中的回答隨後會送達。",
       "unsupported": "此 Grimoire Core 版本過舊，無法跟隨此位址。請更新並重新啟動。",
       "notConfigured": "Grimoire Core 啟動時沒有設定 wordstation，因此其問題無法抵達此伺服器。請在 ops.json 中設定 wordstationUrl，加入權杖檔案，然後重新啟動 Core。",
-      "notLocal": "Grimoire Core 只能傳送到本機的 wordstation（http://127.0.0.1:連接埠），無法傳送到 {url}。",
+      "insecure": "Grimoire Core 無法傳送到 {url}。其他電腦上的 wordstation 請使用 https://，本機的 wordstation 請使用 http://127.0.0.1:連接埠。",
       "useToken": "把此連線的權杖交給 Core",
       "tokenGiven": "Core 已收到權杖，數秒內會重試。",
       "noToken": "此裝置尚未連線到 wordstation。請先用連線碼連線。",
