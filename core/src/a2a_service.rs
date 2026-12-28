@@ -1011,8 +1011,9 @@ fn run_started(
 }
 
 /// An assignee can report before the scheduler has seen that its run started. Marks the task
-/// `WORKING` where there is such a run, so that the report is judged by what is so and not by how far
-/// the scheduler has got. A task nobody was started on stays `SUBMITTED`.
+/// `WORKING` where such a run did start, over by now or not, so that the report is judged by what is so
+/// and not by how far the scheduler has got. A run that ended in the queue never started: its task stays
+/// `SUBMITTED`, and what becomes of it is `settle`'s to decide.
 pub(crate) fn note_started(
     tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &manager::TaskRow,
 ) -> Result<(), manager::A2aError> {
@@ -1024,7 +1025,8 @@ pub(crate) fn note_started(
             "SELECT d.dispatch_id FROM wake_dispatches d
                JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
                JOIN runs r ON r.id = o.subject_id
-              WHERE d.task_id = ?1 AND d.agent_id = ?2 AND r.status != 'queued' ORDER BY r.rowid LIMIT 1",
+              WHERE d.task_id = ?1 AND d.agent_id = ?2 AND (r.started = 1 OR r.status = 'running')
+              ORDER BY r.rowid LIMIT 1",
             rusqlite::params![task.task_id, task.assignee_agent],
             |r| r.get(0),
         )

@@ -8,7 +8,7 @@
 use super::decider::PolicyDecider;
 use super::dispatch::{self, AgentRuntime, DispatchRequest, Inspection, StartOutcome};
 use super::authz::Caller;
-use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest};
+use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
 use super::escalation::{self, EscalationItem, EscalationSink, SinkError};
 use super::executors::BuiltinExecutor;
 use super::manager::{self, A2aError, ApplyStatus, Mechanism, Recovery, Remote, StatusOutcome};
@@ -628,6 +628,51 @@ fn ran(runs: &Runs, dispatch_id: &str, thread_id: &str, session: &str) {
             [dispatch_id, thread_id, run_id.as_str()],
         )
     });
+}
+
+#[test]
+fn an_early_report_is_taken_only_where_the_run_did_start() {
+    let start = |runs: &Runs| assert!(runs.mark_run_running("run-early", "synthetic", 1).unwrap());
+    let fail = |runs: &Runs| assert!(runs.fail_provider_run("run-early", "launch", "no process").unwrap());
+    let cancel = |runs: &Runs| assert!(runs.cancel_run("run-early").is_ok_and(|run| run.status == "cancelled"));
+    let restart = |runs: &Runs| assert_eq!(runs.reconcile_orphan_provider_runs().unwrap(), 1);
+    type Steps<'a> = Vec<&'a dyn Fn(&Runs)>;
+    let cases: [(&str, Steps<'_>, bool); 8] = [
+        ("queued", vec![], false),
+        ("failed in the queue", vec![&fail], false),
+        ("cancelled in the queue", vec![&cancel], false),
+        ("orphaned in the queue", vec![&restart], false),
+        ("running", vec![&start], true),
+        ("started, then failed", vec![&start, &fail], true),
+        ("started, then cancelled", vec![&start, &cancel], true),
+        ("started, then orphaned", vec![&start, &restart], true),
+    ];
+    for (n, (what, steps, taken)) in cases.iter().enumerate() {
+        for to in [TaskState::Completed, TaskState::InputRequired] {
+            let db = Db::new(&format!("early-report-{n}-{}", to.as_str()));
+            let runs = db.open();
+            world(&runs);
+            let id = job(&runs, T0);
+            tick(&runs, &FakeRuntime::default(), &FakeSink::new(), T0);
+            let dispatch = dispatches(&runs, &id).remove(0).dispatch_id;
+            thread(&runs, "th-early");
+            sql(&runs, |tx| {
+                tx.execute("INSERT INTO runs (id, thread_id, status, provider_id) VALUES ('run-early', 'th-early', 'queued', 'synthetic')", [])?;
+                tx.execute(
+                    "INSERT INTO workflow_operations (operation_id, action, scope, subject_id) VALUES (?1, 'start_run', 'th-early', 'run-early')",
+                    [&dispatch],
+                )
+            });
+            for step in steps {
+                step(&runs);
+            }
+            let report = StatusReport { task_id: id.clone(), to, message: None, event_id: None, failure_reason: None };
+            let answer = LocalEndpoint::new(&runs).report_status(&Caller::Agent("dev-agent".into()), report);
+            assert_eq!(answer.is_ok(), *taken, "{what}, {to:?}: {:?}", answer.err());
+            assert_eq!(row(&runs, &id).state, if *taken { to } else { TaskState::Submitted }, "{what}");
+            assert_eq!(events(&runs, &id, "status_update"), if *taken { 2 } else { 0 }, "{what}: to WORKING, then as reported");
+        }
+    }
 }
 
 #[test]
