@@ -2137,6 +2137,46 @@ fn an_external_client_is_told_no_tasks_are_taken_where_nothing_would_run_them() 
 }
 
 #[test]
+fn an_external_client_repeating_an_accepted_message_is_answered_without_a_scheduler() {
+    let fixture = Fixture::new("serve-replay");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let token = publish(&core, "acme", json!({}));
+    operator(&core, "PUT", "/a2a/pause", json!({ "paused": true }));
+    let send = |body: &Value| external(at, "POST", "helper/message:send", &token, Some(body.clone()));
+    let first = send_now("m1", "build it");
+    let (status, sent) = send(&first);
+    assert_eq!(status, 200, "{sent}");
+    let task = sent["task"]["id"].clone();
+    let more = |message_id: &str| {
+        let mut body = send_now(message_id, "and test it");
+        body["message"]["taskId"] = task.clone();
+        body
+    };
+    assert_eq!(send(&more("m2")).0, 200);
+    drop(core);
+
+    let mut command = fixture.listening(at);
+    command.env("GRIMOIRE_CORE_A2A", "0");
+    let _core = Fixture::spawned(command);
+    let written = || (fixture.count("SELECT COUNT(*) FROM tasks"), fixture.count("SELECT COUNT(*) FROM task_events"));
+    let before = written();
+    // What was taken before is answered as it was: the client cannot know Core restarted in between.
+    for repeated in [first.clone(), more("m2")] {
+        let (status, answer) = send(&repeated);
+        assert_eq!((status, &answer["task"]["id"]), (200, &task), "{answer}");
+    }
+    // New work is not taken, whether it starts a task or adds to one.
+    for fresh in [send_now("m3", "build another"), more("m4")] {
+        let (status, answer) = send(&fresh);
+        assert_eq!(status, 503, "{answer}");
+    }
+    // A repeat still needs the client's own token.
+    assert_eq!(external(at, "POST", "helper/message:send", "nonsense", Some(first)).0, 401);
+    assert_eq!(written(), before, "nothing was written");
+}
+
+#[test]
 fn an_external_client_stays_within_its_budget_and_can_cancel() {
     let fixture = Fixture::new("serve-budget");
     let (core, at) = start_serving(&fixture);
@@ -2647,7 +2687,11 @@ fn without_a_scheduler_nothing_is_taken_that_nothing_would_run() {
     };
     let spawned = spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"].clone();
     let given = delegate(&core, "give-1").1["task"]["id"].clone();
-    assert!(spawned.is_string() && given.is_string());
+    let many = |core: &Core, operation: &str| {
+        tool(core, &key, "delegate-many", json!({ "operationId": operation, "groupId": operation, "tasks": [{ "assigneeAgent": "dev-a", "text": "work" }] })).1
+    };
+    let grouped = many(&core, "many-1")["tasks"][0]["id"].clone();
+    assert!(spawned.is_string() && given.is_string() && grouped.is_string());
     drop(core);
 
     let mut command = fixture.command(None, None);
@@ -2662,15 +2706,16 @@ fn without_a_scheduler_nothing_is_taken_that_nothing_would_run() {
     };
     refused(&spawn(&core, &pm_thread, "spawn-2", "child-2", "work"));
     refused(&delegate(&core, "give-2").1);
-    refused(&tool(&core, &key, "delegate-many", json!({ "operationId": "many", "groupId": "g", "tasks": [{ "assigneeAgent": "dev-a", "text": "work" }] })).1);
+    refused(&many(&core, "many-2"));
     let asked = http(core.address, "POST", "/a2a/tasks", TOKEN, Some(json!({
         "assigneeAgent": "dev-a", "message": { "text": "work", "messageId": "m1" }
     })));
     assert_eq!((asked.0, asked.1["error"].as_str()), (409, Some("scheduler_off")), "{asked:?}");
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 2, "a refusal makes no task");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 3, "a refusal makes no task");
     assert_eq!(fixture.count("SELECT COUNT(*) FROM threads WHERE id = 'child-2'"), 0, "nor a thread");
 
     // An operation already taken is still answered with its task.
     assert_eq!(spawn(&core, &pm_thread, "spawn-1", "child-1", "work")["taskId"], spawned);
     assert_eq!(delegate(&core, "give-1").1["task"]["id"], given);
+    assert_eq!(many(&core, "many-1")["tasks"][0]["id"], grouped);
 }

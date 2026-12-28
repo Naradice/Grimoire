@@ -449,8 +449,15 @@ fn read_message(body: &[u8]) -> Result<(Value, Value), Refusal> {
     Ok((clean, configuration))
 }
 
+fn not_taking() -> Refusal {
+    refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken.")
+}
+
 /// Starts a task, or says more to one. The same `messageId` from the same client makes one task.
-fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value) -> Result<Result<String, Refusal>, A2aError> {
+/// Without a `scheduler` nothing new is taken, and a message taken before is still answered with its task.
+fn take(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool,
+) -> Result<Result<String, Refusal>, A2aError> {
     let requester = caller.requester();
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
     let existing = said["taskId"].as_str().map(str::to_owned);
@@ -463,6 +470,9 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     if let Some(id) = existing {
         if view(tx, caller, &id, Some(0), false)?.is_none() {
             return Ok(Err(missing()));
+        }
+        if !scheduler && !manager::has_message(tx, &id, &message_id, &requester)? {
+            return Ok(Err(not_taking()));
         }
         // Each message can cost a turn: the number a client may add to one task is part of the budget.
         let said: i64 = tx.query_row(
@@ -481,6 +491,9 @@ fn take(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Valu
     let id = stable_id("task", &["a2a-serve", &caller.client, &caller.publication, &message_id]);
     if view(tx, caller, &id, Some(0), false)?.is_some() {
         return Ok(Ok(id));
+    }
+    if !scheduler {
+        return Ok(Err(not_taking()));
     }
     let Some(published) = publication(tx, &caller.publication)? else { return Ok(Err(missing())) };
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
@@ -530,12 +543,12 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
         if message.to_string().contains(&state.token) {
             return Err(invalid("The message was not accepted."));
         }
-        if !state.scheduler || !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
-            return Err(refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken."));
+        if !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
+            return Err(not_taking());
         }
         let task_id = with_caller(state, &caller, |tx, feed| {
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-            let taken = take(tx, &mut ctx, &caller, message)?;
+            let taken = take(tx, &mut ctx, &caller, message, state.scheduler)?;
             // A refusal made nothing: the budget and the context are asked before anything is written.
             feed.append(&mut ctx.feed);
             Ok(taken)
