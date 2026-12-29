@@ -642,3 +642,61 @@ fn interval_triggers_that_share_a_token_do_not_share_event_ids() {
         assert!(keys.insert(id.to_owned()), "{id} was used twice");
     }
 }
+
+/// Other content under the same name, size and modification time is another request.
+#[test]
+fn other_content_put_in_place_of_a_gone_file_is_asked_even_with_the_same_size_and_time() {
+    let fixture = Fixture::new("same-time");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    let file = fixture.inbox.join("order.md");
+    let gone = || -> i64 { fixture.sql("SELECT COUNT(*) FROM trigger_gone") };
+    fixture.drop_file("order.md", "Buy 1 apple.");
+    wait_for("the first registration", || fixture.events("registered") == 1);
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::remove_file(&file).unwrap();
+    wait_for("the file to be missed", || gone() == 1);
+
+    let other = fixture.root.join("order.md");
+    fs::write(&other, "Buy 9 pears.").unwrap();
+    fs::File::options().write(true).open(&other).unwrap().set_modified(modified).unwrap();
+    fs::rename(&other, &file).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+    wait_for("the second registration", || fixture.events("registered") == 2);
+    assert!(stub.requests()[1].body["instructions"].as_str().unwrap().contains("Buy 9 pears."));
+}
+
+/// With as many events waiting as may, a file that is back is still seen to be back.
+#[test]
+fn a_file_put_back_while_events_are_full_is_not_asked_again_when_saved_again() {
+    let fixture = Fixture::new("full");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    // Sorted after the files that fill the wait.
+    let file = fixture.inbox.join("zzz.md");
+    let away = fixture.root.join("zzz.md");
+    let cursor_at = || -> i64 { fixture.sql("SELECT modified FROM trigger_cursors WHERE name = 'zzz.md'") };
+    let gone = || -> i64 { fixture.sql("SELECT COUNT(*) FROM trigger_gone") };
+    let own = || -> i64 { fixture.sql("SELECT COUNT(*) FROM trigger_events WHERE subject = 'Triggers/inbox/zzz.md'") };
+    fixture.drop_file("zzz.md", "Do this once.");
+    wait_for("the first registration", || fixture.events("registered") == 1);
+    fs::rename(&file, &away).unwrap();
+    wait_for("the file to be missed", || gone() == 1);
+
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    fixture.set_up(nobody, json!([files()]));
+    for n in 0..100 {
+        fixture.drop_file(&format!("f{n:03}.md"), "Waits.");
+    }
+    wait_for("the wait to be full", || fixture.events("detected") == 100);
+
+    fs::rename(&away, &file).unwrap();
+    wait_for("the file to be seen again", || gone() == 0);
+    let before = cursor_at();
+    fixture.drop_file("zzz.md", "Do this once.");
+    wait_for("the save to be seen", || cursor_at() != before);
+    assert_eq!(own(), 1);
+    assert_eq!(fixture.events("detected"), 100);
+}

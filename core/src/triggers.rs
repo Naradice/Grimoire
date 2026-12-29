@@ -485,8 +485,8 @@ fn mark_gone(tx: &Transaction<'_>, trigger: &str, present: &HashSet<String>, at:
             params![trigger, name, at],
         )?;
     }
-    // The oldest beyond the limits are forgotten altogether. One that is back but not yet read is
-    // among them in time, and is then a new file.
+    // The oldest beyond the limits are forgotten altogether, but none that is there again and only
+    // waits to be read.
     let dropped: Vec<String> = tx
         .prepare(
             "SELECT name FROM trigger_gone WHERE trigger_id = ?1
@@ -495,9 +495,9 @@ fn mark_gone(tx: &Transaction<'_>, trigger: &str, present: &HashSet<String>, at:
         )?
         .query_map(params![trigger, at - KEPT_MS, MAX_GONE], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for name in dropped {
-        tx.execute("DELETE FROM trigger_cursors WHERE trigger_id = ?1 AND name = ?2", [trigger, &name])?;
-        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, &name])?;
+    for name in dropped.iter().filter(|name| !present.contains(*name)) {
+        tx.execute("DELETE FROM trigger_cursors WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
+        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
     }
     Ok(())
 }
@@ -505,14 +505,6 @@ fn mark_gone(tx: &Transaction<'_>, trigger: &str, present: &HashSet<String>, at:
 fn forget(state: &AppState, trigger: &str, present: &HashSet<String>) -> rusqlite::Result<()> {
     state.runs.with_transaction(|tx| {
         mark_gone(tx, trigger, present, now())?;
-        Ok::<_, rusqlite::Error>(((), Vec::new()))
-    })
-}
-
-/// The file is there again, as it was.
-fn back(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<()> {
-    state.runs.with_transaction(|tx| {
-        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
         Ok::<_, rusqlite::Error>(((), Vec::new()))
     })
 }
@@ -540,9 +532,6 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
     let mut room = MAX_PENDING - pending(state, &entry.id).map_err(|_| DATABASE)?;
     let mut new = 0;
     for name in names {
-        if new >= MAX_NEW_PER_SCAN || room <= 0 {
-            break;
-        }
         if is_temporary(&name) || name.contains('\u{fffd}') {
             continue;
         }
@@ -556,11 +545,14 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let known = known_as(&name, secrets);
         let withheld = known != name;
         let seen = cursor(state, &entry.id, &known).map_err(|_| DATABASE)?;
-        // Unchanged, and nothing to read again.
-        if let Some(c) = seen.as_ref().filter(|c| c.size == size && c.modified == modified) {
-            if c.gone {
-                back(state, &entry.id, &known).map_err(|_| DATABASE)?;
-            }
+        // Unchanged, and nothing to read again. One that was gone is read: size and time can be the
+        // same over other content.
+        if seen.as_ref().is_some_and(|c| !c.gone && c.size == size && c.modified == modified) {
+            continue;
+        }
+        // At the limits no event is added, but what needs none is still taken note of.
+        let full = new >= MAX_NEW_PER_SCAN || room <= 0;
+        if full && seen.is_none() {
             continue;
         }
         let key = (entry.id.clone(), known.clone());
@@ -588,11 +580,15 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let hash = if too_large { format!("too-large:{size}") } else { sha256_hex(&content) };
         let event_id = sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes());
         // Saved again with the same content is no event, unless the last one was turned down: then
-        // saving it again is how a person asks once more. A file written anew after it was gone is
-        // new, whatever it holds.
-        let same = seen
-            .as_ref()
-            .is_some_and(|c| !c.gone && c.hash == hash && !matches!(c.state.as_deref(), Some("rejected" | "failed")));
+        // saving it again is how a person asks once more. A file that was gone is the same one only
+        // with the same content and time: written anew, it is new, whatever it holds.
+        let same = seen.as_ref().is_some_and(|c| {
+            let asked_again = if c.gone { c.modified != modified } else { matches!(c.state.as_deref(), Some("rejected" | "failed")) };
+            c.hash == hash && !asked_again
+        });
+        if !same && full {
+            continue;
+        }
         let detected = (!same).then(|| Detected {
             request: if withheld {
                 Err("holds_a_credential")
@@ -933,6 +929,11 @@ mod tests {
         add("b", "here");
         mark_gone(&tx, "b", &HashSet::from(["here".to_owned()]), 1_001 + KEPT_MS).unwrap();
         assert!(kept("here") && !kept("other"));
+        // Nor is one that is there again and not yet read, however long it was gone.
+        add("c", "back");
+        mark_gone(&tx, "c", &none, 1_000).unwrap();
+        mark_gone(&tx, "c", &HashSet::from(["back".to_owned()]), 1_001 + KEPT_MS).unwrap();
+        assert!(kept("back"));
         assert_eq!(names("b"), 1);
         let marks: i64 = tx.query_row("SELECT COUNT(*) FROM trigger_gone WHERE trigger_id = 'b'", [], |r| r.get(0)).unwrap();
         assert_eq!(marks, 0);

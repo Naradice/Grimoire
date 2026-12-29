@@ -49,6 +49,8 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
   unless the last one was `rejected` or `failed`. A file removed and put back with the same modification time is not
   asked again; removed and written anew (a newer modification time), it makes a new Task. Renaming a file, also only in
   upper and lower case, makes a new Task.
+- A file saved again and moved away before Core has read that save (within `settleSeconds`, or before the next
+  listing), then put back, makes a new Task: it cannot be told from a file written anew.
 - What was seen of a file that is gone is kept for 30 days, the newest 1000 per trigger. Beyond that, a file put back
   is a new one (the Task service still refuses to make a second Task for an event id it knows).
 - **Interval**: one event per slot of `intervalSeconds` (counted from the Unix epoch). Setting it up registers nothing
