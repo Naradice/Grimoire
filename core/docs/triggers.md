@@ -67,7 +67,8 @@ The request is stored before it is sent and the same bytes are sent until there 
 
 Each event has its own backoff: one that keeps failing holds up no other. When nothing answers at all, one event is
 tried a second, until each has had its turn and backed off. Looking for files goes on while a request waits. Without `task-service.json`, or once a trigger is removed from
-`triggers.json`, its events stay `detected`.
+`triggers.json`, its events stay `detected`. While `task-service.json` cannot be read, no file is read either, since
+its tokens could not be looked for; the files are picked up once it can.
 
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
 after the open-Task limit, 429), save its content again; moving it away and back does not.

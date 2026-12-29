@@ -511,6 +511,30 @@ fn a_name_that_holds_a_token_is_neither_sent_nor_written_down() {
 }
 
 #[test]
+fn no_file_is_read_while_the_task_service_tokens_are_unknown() {
+    let fixture = Fixture::new("unknown-tokens");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let config = fixture.db.parent().unwrap().join("task-service.json");
+    let readable = fs::read_to_string(&config).unwrap();
+    fs::remove_file(&config).unwrap();
+    fixture.drop_file("tool.md", "The token is tool-token.");
+    fixture.drop_file("name-core-token.md", "Harmless.");
+    let _core = fixture.start();
+    std::thread::sleep(QUIET);
+    // Half written is as unknown as missing.
+    fs::write(&config, &readable[..readable.len() / 2]).unwrap();
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events"), 0);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_cursors"), 0);
+
+    fs::write(&config, readable).unwrap();
+    wait_for("the refusals", || fixture.events("rejected") == 2);
+    std::thread::sleep(QUIET);
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
 fn hidden_and_system_files_are_left_alone() {
     let fixture = Fixture::new("hidden");
     let stub = Stub::new();

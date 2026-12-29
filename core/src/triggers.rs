@@ -709,11 +709,18 @@ fn pass(state: &AppState, memory: &mut Memory) {
     } else {
         // What a file must not carry into a Task, in its text or its name.
         let mut secrets = config.tokens.clone();
-        if let Some(service) = state.task_service.config() {
+        // While `task-service.json` cannot be read, its tokens cannot be looked for: no file is read.
+        let service = state.task_service.config();
+        let readable = service.is_some();
+        if let Some(service) = service {
             secrets.extend([service.tool_token, service.core_token]);
         }
         secrets.push(state.token.clone());
         for entry in &config.entries {
+            if entry.kind == Kind::Files && !readable {
+                problems.push((entry.id.clone(), "task-service.json cannot be read; files wait"));
+                continue;
+            }
             if memory.next_scan.get(&entry.id).is_some_and(|at| Instant::now() < *at) {
                 continue;
             }
