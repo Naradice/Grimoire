@@ -22,6 +22,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 pub(crate) const FILE_NAME: &str = "triggers.json";
 
@@ -29,6 +30,8 @@ const TICK: Duration = Duration::from_secs(1);
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_TRIGGERS: usize = 16;
+/// Shorter, a large folder costs a noticeable share of a core while nothing happens.
+const MIN_INTERVAL_SECONDS: u64 = 5;
 /// A folder with more entries is not read at all: nothing is picked out of part of it.
 const MAX_ENTRIES: usize = 1_000;
 const MAX_NEW_PER_SCAN: usize = 20;
@@ -137,7 +140,7 @@ impl Entry {
         self.max_bytes.unwrap_or(DEFAULT_MAX_BYTES)
     }
 
-    fn problem(&self) -> Option<&'static str> {
+    fn problem(&self, min_interval: u64) -> Option<&'static str> {
         let id = !self.id.is_empty()
             && self.id.len() <= 64
             && self.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -148,8 +151,8 @@ impl Entry {
             Some("token")
         } else if self.task_folder.trim().is_empty() || length(&self.task_folder) > 500 {
             Some("taskFolder")
-        } else if !(1..=86_400).contains(&self.interval()) {
-            Some("intervalSeconds")
+        } else if !(min_interval..=86_400).contains(&self.interval()) {
+            Some("intervalSeconds must be 5 to 86400")
         } else if !(1..=3_600).contains(&self.settle().as_secs()) {
             Some("settleSeconds")
         } else if !(1..=MAX_BYTES_LIMIT).contains(&self.max_bytes()) {
@@ -180,6 +183,16 @@ struct Config {
     entries: Vec<Entry>,
     /// What was ignored, and why. Never a value from the file but the id.
     problems: Vec<(String, &'static str)>,
+    /// Every token written in the file, also of an entry that is ignored.
+    tokens: Vec<String>,
+}
+
+/// A debug build that serves no operational vault can be told by its tests to look more often.
+fn min_interval() -> u64 {
+    let test = cfg!(debug_assertions)
+        && std::env::var_os("GRIMOIRE_CORE_TEST_TRIGGER_INTERVALS").is_some_and(|value| value == "1")
+        && database_path::operational_vault().is_none();
+    if test { 1 } else { MIN_INTERVAL_SECONDS }
 }
 
 fn read_config(file: &Path) -> Config {
@@ -201,12 +214,13 @@ fn read_config(file: &Path) -> Config {
     let mut ids = HashSet::new();
     for (index, value) in file.triggers.into_iter().enumerate() {
         let id = value["id"].as_str().filter(|id| id.len() <= 64).map_or_else(|| format!("#{index}"), str::to_owned);
+        config.tokens.extend(value["token"].as_str().filter(|token| !token.is_empty()).map(str::to_owned));
         let problem = if index >= MAX_TRIGGERS {
             "too many triggers"
         } else {
             match serde_json::from_value::<Entry>(value) {
                 Err(_) => "a field is missing, unknown or of the wrong type",
-                Ok(entry) => match entry.problem() {
+                Ok(entry) => match entry.problem(min_interval()) {
                     Some(problem) => problem,
                     None if !ids.insert(entry.id.clone()) => "the id is used twice",
                     None => {
@@ -259,6 +273,31 @@ fn modified_of(metadata: &fs::Metadata) -> i64 {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|since| i64::try_from(since.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+/// Hidden and system files (`desktop.ini`) are Windows' and Explorer's, not a person's request.
+fn is_hidden(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+        metadata.file_attributes() & HIDDEN_OR_SYSTEM != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
+fn holds_any(text: &str, secrets: &[String]) -> bool {
+    secrets.iter().any(|secret| !secret.is_empty() && text.contains(secret.as_str()))
+}
+
+/// What the database knows a file by. A name that holds a credential is not written down; no file
+/// name has a `/`, so no other file is known the same way.
+fn known_as(name: &str, secrets: &[String]) -> String {
+    if holds_any(name, secrets) { format!("/withheld/{}", sha256_hex(name.as_bytes())) } else { name.to_owned() }
 }
 
 /// The content of a file nobody is writing, at most one byte more than `limit`. `None` to try later.
@@ -345,7 +384,7 @@ fn file_request(entry: &Entry, secrets: &[String], name: &str, content: &[u8], e
     if text.trim().is_empty() || text.contains('\0') || (is_json && serde_json::from_str::<Value>(text).is_err()) {
         return Err("broken");
     }
-    if secrets.iter().any(|secret| text.contains(secret.as_str())) {
+    if holds_any(name, secrets) || holds_any(text, secrets) {
         return Err("holds_a_credential");
     }
     let lead = entry.instructions.as_deref().map(|lead| format!("{lead}\n\n")).unwrap_or_default();
@@ -449,7 +488,7 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         }
     }
     names.sort();
-    let present: HashSet<String> = names.iter().cloned().collect();
+    let present: HashSet<String> = names.iter().map(|name| known_as(name, secrets)).collect();
     forget(state, &entry.id, &present).map_err(|_| DATABASE)?;
     memory.sightings.retain(|(trigger, name), _| trigger != &entry.id || present.contains(name));
 
@@ -465,16 +504,18 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let path = directory.join(&name);
         let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
         // Also one hard link only: another could bring a file from outside the folder.
-        if !metadata.is_file() || !database_path::is_safe_file(&path) {
+        if !metadata.is_file() || is_hidden(&metadata) || !database_path::is_safe_file(&path) {
             continue;
         }
         let (size, modified) = (metadata.len() as i64, modified_of(&metadata));
-        let seen = cursor(state, &entry.id, &name).map_err(|_| DATABASE)?;
+        let known = known_as(&name, secrets);
+        let withheld = known != name;
+        let seen = cursor(state, &entry.id, &known).map_err(|_| DATABASE)?;
         // Unchanged, and nothing to read again.
         if seen.as_ref().is_some_and(|c| c.size == size && c.modified == modified) {
             continue;
         }
-        let key = (entry.id.clone(), name.clone());
+        let key = (entry.id.clone(), known.clone());
         let sighting = memory
             .sightings
             .entry(key.clone())
@@ -504,15 +545,21 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
             .as_ref()
             .is_some_and(|c| c.hash == hash && !matches!(c.state.as_deref(), Some("rejected" | "failed")));
         let detected = (!same).then(|| Detected {
-            request: if too_large {
+            request: if withheld {
+                Err("holds_a_credential")
+            } else if too_large {
                 Err("too_large")
             } else {
                 file_request(entry, secrets, &name, &content, &event_id)
             },
+            subject: if withheld {
+                format!("{folder}/(name withheld {})", &event_id[..8])
+            } else {
+                format!("{folder}/{name}")
+            },
             event_id,
-            subject: format!("{folder}/{name}"),
         });
-        record(state, &entry.id, &name, size, modified, &hash, detected.as_ref()).map_err(|_| DATABASE)?;
+        record(state, &entry.id, &known, size, modified, &hash, detected.as_ref()).map_err(|_| DATABASE)?;
         memory.sightings.remove(&key);
         if detected.is_some() {
             new += 1;
@@ -579,58 +626,68 @@ fn answer(result: Result<(u16, Option<Value>), Failure>) -> Answer {
     }
 }
 
-/// Sends what is due, oldest first, until the service gives no usable answer.
-fn send(state: &AppState, entries: &[Entry]) -> rusqlite::Result<()> {
-    let mut address = None;
-    for entry in entries {
-        for _ in 0..MAX_NEW_PER_SCAN {
-            if *state.shutdown.borrow() {
-                return Ok(());
-            }
-            let due = state.runs.with_transaction(|tx| {
-                let found = tx
-                    .query_row(
-                        "SELECT event_id, body, attempts, failures FROM trigger_events
-                          WHERE state = 'detected' AND trigger_id = ?1 AND next_at <= ?2 ORDER BY rowid LIMIT 1",
-                        params![entry.id, now()],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
-                    )
-                    .optional()?;
-                Ok::<_, rusqlite::Error>((found, Vec::new()))
-            })?;
-            let Some((event_id, body, attempts, failures)) = due else { break };
-            if address.is_none() {
-                address = state.task_service.config().map(|config| config.address);
-            }
-            // Without a Task service set up, events wait.
-            let Some(address) = address else { return Ok(()) };
-            let attempts = attempts + 1;
-            let answer = answer(task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT));
-            let delay = (1i64 << attempts.min(20)).min(MAX_BACKOFF_SECONDS);
-            let next_at = now() + delay * 1000;
-            let (kept, reason, task, failures, retry) = match answer {
-                Answer::Registered(task) => ("registered", None, Some(task), failures, false),
-                Answer::Refused(reason) => ("rejected", Some(reason), None, failures, false),
-                Answer::NotSent => ("detected", Some("unreachable".to_owned()), None, failures, true),
-                Answer::Unusable(reason) if failures + 1 >= MAX_FAILURES => ("failed", Some(reason), None, failures + 1, true),
-                Answer::Unusable(reason) => ("detected", Some(reason), None, failures + 1, true),
-            };
-            state.runs.with_transaction(|tx| {
-                tx.execute(
-                    "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
-                       next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END
-                     WHERE trigger_id = ?1 AND event_id = ?2",
-                    params![entry.id, event_id, kept, reason, task, attempts, failures, next_at, now()],
-                )?;
-                // One service serves them all: the rest wait with this one, not each in its turn.
-                if retry {
-                    tx.execute("UPDATE trigger_events SET next_at = MAX(next_at, ?1) WHERE state = 'detected'", [next_at])?;
-                }
-                Ok::<_, rusqlite::Error>(((), Vec::new()))
-            })?;
-            if retry {
-                return Ok(());
-            }
+/// Sends what is due, each event on its own backoff, the longest due first. It stops early only when
+/// nothing answered at all, which would likely be the same for the next one; that one is tried on the
+/// next pass, so one event that is never answered holds up none of the others.
+fn send(state: &AppState) -> rusqlite::Result<()> {
+    let config = read_config(&state.triggers_file);
+    if config.entries.is_empty() {
+        return Ok(());
+    }
+    // The events of a trigger that is no longer set up wait.
+    let ids = json!(config.entries.iter().map(|entry| &entry.id).collect::<Vec<_>>()).to_string();
+    // Without a Task service set up, events wait.
+    let Some(address) = state.task_service.config().map(|service| service.address) else { return Ok(()) };
+    for _ in 0..MAX_NEW_PER_SCAN {
+        if *state.shutdown.borrow() {
+            break;
+        }
+        let due = state.runs.with_transaction(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT trigger_id, event_id, body, attempts, failures FROM trigger_events
+                      WHERE state = 'detected' AND next_at <= ?1
+                        AND trigger_id IN (SELECT value FROM json_each(?2))
+                      ORDER BY next_at, rowid LIMIT 1",
+                    params![now(), ids],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            Ok::<_, rusqlite::Error>((found, Vec::new()))
+        })?;
+        let Some((trigger, event_id, body, attempts, failures)) = due else { break };
+        let Some(entry) = config.entries.iter().find(|entry| entry.id == trigger) else { break };
+        let attempts = attempts + 1;
+        let result = task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT);
+        let silent = result.is_err();
+        let delay = (1i64 << attempts.min(20)).min(MAX_BACKOFF_SECONDS);
+        let next_at = now() + delay * 1000;
+        let (kept, reason, task, failures) = match answer(result) {
+            Answer::Registered(task) => ("registered", None, Some(task), failures),
+            Answer::Refused(reason) => ("rejected", Some(reason), None, failures),
+            Answer::NotSent => ("detected", Some("unreachable".to_owned()), None, failures),
+            Answer::Unusable(reason) if failures + 1 >= MAX_FAILURES => ("failed", Some(reason), None, failures + 1),
+            Answer::Unusable(reason) => ("detected", Some(reason), None, failures + 1),
+        };
+        state.runs.with_transaction(|tx| {
+            tx.execute(
+                "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
+                   next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END
+                 WHERE trigger_id = ?1 AND event_id = ?2",
+                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now()],
+            )?;
+            Ok::<_, rusqlite::Error>(((), Vec::new()))
+        })?;
+        if silent {
+            break;
         }
     }
     Ok(())
@@ -650,8 +707,8 @@ fn pass(state: &AppState, memory: &mut Memory) {
         memory.next_scan.clear();
         memory.sightings.clear();
     } else {
-        // What a file must not carry into a Task.
-        let mut secrets: Vec<String> = config.entries.iter().map(|entry| entry.token.clone()).collect();
+        // What a file must not carry into a Task, in its text or its name.
+        let mut secrets = config.tokens.clone();
         if let Some(service) = state.task_service.config() {
             secrets.extend([service.tool_token, service.core_token]);
         }
@@ -673,9 +730,6 @@ fn pass(state: &AppState, memory: &mut Memory) {
                 problems.push((entry.id.clone(), problem));
             }
         }
-        if send(state, &config.entries).is_err() {
-            problems.push((String::new(), "the database could not be used"));
-        }
     }
     for found in problems {
         if memory.problems.insert(found.clone()) {
@@ -684,16 +738,25 @@ fn pass(state: &AppState, memory: &mut Memory) {
     }
 }
 
+/// Looking and sending are apart: a service that is slow to answer does not delay detection.
 pub(crate) async fn run_worker(state: Arc<AppState>) {
+    tokio::join!(keep_looking(state.clone()), keep_sending(state));
+}
+
+/// One tick, or `false` once Core is stopping.
+async fn tick(stopping: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        biased;
+        _ = stopping.wait_for(|stopping| *stopping) => false,
+        () = tokio::time::sleep(TICK) => true,
+    }
+}
+
+async fn keep_looking(state: Arc<AppState>) {
     let mut stopping = state.shutdown.subscribe();
     let mut memory = Memory::default();
     let mut pruned: Option<Instant> = None;
-    loop {
-        tokio::select! {
-            biased;
-            _ = stopping.wait_for(|stopping| *stopping) => return,
-            () = tokio::time::sleep(TICK) => {}
-        }
+    while tick(&mut stopping).await {
         let worker = state.clone();
         let prune_now = pruned.is_none_or(|at| at.elapsed() > Duration::from_secs(3_600));
         if prune_now {
@@ -714,6 +777,16 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
                 Memory::default()
             }
         };
+    }
+}
+
+async fn keep_sending(state: Arc<AppState>) {
+    let mut stopping = state.shutdown.subscribe();
+    while tick(&mut stopping).await {
+        let worker = state.clone();
+        if !matches!(tokio::task::spawn_blocking(move || send(&worker)).await, Ok(Ok(()))) {
+            eprintln!("Could not send the trigger events.");
+        }
     }
 }
 

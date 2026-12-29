@@ -27,7 +27,7 @@ user only.
 | `taskFolder` | `folder` of the Task, within what the token allows |
 | `repository`, `projectId`, `doneWhen` | Optional, passed through |
 | `folder` | `files`: relative to the vault, with `/`. No hidden (`.`) part, no link or junction. |
-| `intervalSeconds` | How often the folder is listed, or the length of a slot. Default 30, at most 86400. |
+| `intervalSeconds` | How often the folder is listed, or the length of a slot. Default 30, 5 to 86400. An entry outside that is ignored, with the reason. |
 | `settleSeconds` | `files`: how long a file must stay unchanged. Default 5. |
 | `maxBytes` | `files`: default 16384, at most 32768 |
 | `title`, `instructions` | Required for `interval`. For `files`, `title` replaces the file name and `instructions` goes above the file. |
@@ -37,15 +37,17 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
 ## What is detected
 
 - **Files**: the plain files directly in the folder. Not subfolders, links, files with more than one hard link, hidden
-  names, `~` names, or `.tmp` `.temp` `.part` `.partial` `.crdownload` `.swp`. Files already there count as new.
+  names, files with the Windows hidden or system attribute (such as `desktop.ini`), `~` names, or `.tmp` `.temp` `.part` `.partial` `.crdownload` `.swp`. Files already there count as new.
 - A file is read once it has stayed unchanged for `settleSeconds` over at least two listings and no process holds it
   open for writing. Writing under a temporary name and renaming is the surest way.
 - Not sent, and recorded as `rejected`: not UTF-8, empty, holding NUL, `.json` that does not parse (`broken`); more than
   `maxBytes`, or more than the service's 8000 characters of instructions (`too_large`); holding a token of Core, the
-  Task service or a trigger (`holds_a_credential`).
+  Task service or a trigger, in the text or in the file name (`holds_a_credential`). Such a name is not written to the
+  database or listed either.
 - The Task's title is the file name without its extension; its instructions name the file and hold its text.
 - The event id is a hash of folder, name, content and modification time. Saving the same content again is no new event,
-  unless the last one was `rejected` or `failed`. A file removed and put back is looked at afresh.
+  unless the last one was `rejected` or `failed`. A file removed and put back with the same modification time has the
+  same event id, and is not asked again. Renaming a file, also only in upper and lower case, makes a new Task.
 - **Interval**: one event per slot of `intervalSeconds` (counted from the Unix epoch). Setting it up registers nothing
   until the next slot. Slots missed while Core was down are one event, and none is added while one still waits.
 - At most 20 new events per listing, and 100 waiting per trigger; the rest are found later. A folder with more than
@@ -63,11 +65,12 @@ The request is stored before it is sent and the same bytes are sent until there 
 | Not reachable | stays `detected`; retried after 2, 4, 8, … up to 300 seconds, without limit |
 | Anything else, or no answer | the same, but `failed` after 100 such answers |
 
-While one cannot be delivered, the others wait with it. Without `task-service.json`, or once a trigger is removed from
+Each event has its own backoff: one that keeps failing holds up no other. When nothing answers at all, one event is
+tried a second, until each has had its turn and backed off. Looking for files goes on while a request waits. Without `task-service.json`, or once a trigger is removed from
 `triggers.json`, its events stay `detected`.
 
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
-after the open-Task limit, 429), save it again.
+after the open-Task limit, 429), save its content again; moving it away and back does not.
 
 ## State
 

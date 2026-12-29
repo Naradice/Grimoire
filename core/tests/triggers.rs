@@ -57,12 +57,18 @@ impl Fixture {
     }
 
     fn start(&self) -> Core {
+        self.start_as(true)
+    }
+
+    /// Without `short`, the intervals a person may set are the ones allowed.
+    fn start_as(&self, short: bool) -> Core {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
             .env("LOCALAPPDATA", &self.root)
             .env("GRIMOIRE_CORE_TOKEN", TOKEN)
             .env("GRIMOIRE_CORE_DB_PATH", &self.db)
+            .env("GRIMOIRE_CORE_TEST_TRIGGER_INTERVALS", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         for name in [
@@ -71,6 +77,9 @@ impl Fixture {
             "GRIMOIRE_CORE_TOOLS_NODE", "GRIMOIRE_CORE_TOOLS_SCRIPT", "GRIMOIRE_CORE_TOOLS_CONNECTION_FILE",
         ] {
             command.env_remove(name);
+        }
+        if !short {
+            command.env_remove("GRIMOIRE_CORE_TEST_TRIGGER_INTERVALS");
         }
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
@@ -138,6 +147,8 @@ struct Stub {
     address: SocketAddr,
     received: Arc<Mutex<Vec<Received>>>,
     replies: Arc<Mutex<Vec<Reply>>>,
+    /// Every request of this title is answered 500.
+    failing: Arc<Mutex<Option<String>>>,
 }
 
 impl Stub {
@@ -150,7 +161,8 @@ impl Stub {
         let address = listener.local_addr().unwrap();
         let received: Arc<Mutex<Vec<Received>>> = Arc::default();
         let replies: Arc<Mutex<Vec<Reply>>> = Arc::default();
-        let (seen, planned) = (received.clone(), replies.clone());
+        let failing: Arc<Mutex<Option<String>>> = Arc::default();
+        let (seen, planned, broken) = (received.clone(), replies.clone(), failing.clone());
         std::thread::spawn(move || {
             let mut keys: Vec<String> = Vec::new();
             for stream in listener.incoming() {
@@ -183,7 +195,10 @@ impl Stub {
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let key = body["eventId"].as_str().unwrap_or_default().to_owned();
                 seen.lock().unwrap().push(Received { path, bearer, body });
-                let reply = {
+                let fails = broken.lock().unwrap().as_deref() == seen.lock().unwrap().last().unwrap().body["title"].as_str();
+                let reply = if fails {
+                    Reply::Status(500, "internal")
+                } else {
                     let mut planned = planned.lock().unwrap();
                     if planned.is_empty() { Reply::Task } else { planned.remove(0) }
                 };
@@ -204,7 +219,7 @@ impl Stub {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
             }
         });
-        Self { address, received, replies }
+        Self { address, received, replies, failing }
     }
 
     fn requests(&self) -> Vec<Received> {
@@ -440,4 +455,98 @@ fn an_interval_registers_each_new_slot_once_and_holds_one_while_the_service_is_d
     let requests = stub.requests();
     assert_ne!(requests[0].body["eventId"], requests[1].body["eventId"]);
     assert_eq!(requests[0].body["title"], "Check");
+}
+
+#[test]
+fn an_event_that_keeps_failing_holds_up_no_other_event_or_trigger() {
+    let fixture = Fixture::new("independent");
+    let stub = Stub::new();
+    *stub.failing.lock().unwrap() = Some("a".to_owned());
+    let other = fixture.inbox.with_file_name("other");
+    fs::create_dir_all(&other).unwrap();
+    let mut second = files();
+    second["id"] = json!("other");
+    second["folder"] = json!("Triggers/other");
+    fixture.set_up(stub.address, json!([files(), second]));
+    let _core = fixture.start();
+    fixture.drop_file("a.md", "Do a.");
+    wait_for("the failing send", || !stub.requests().is_empty());
+    fixture.drop_file("b.md", "Do b.");
+    fs::write(other.join("c.md"), "Do c.").unwrap();
+    wait_for("the others", || fixture.events("registered") == 2);
+    wait_for("another try of a", || stub.requests().iter().filter(|r| r.body["title"] == "a").count() >= 2);
+    assert_eq!(fixture.events("detected"), 1);
+}
+
+#[test]
+fn a_name_that_holds_a_token_is_neither_sent_nor_written_down() {
+    let fixture = Fixture::new("names");
+    let stub = Stub::new();
+    let ignored = json!({ "id": "off", "kind": "files", "token": "wst_token-of-an-ignored-entry", "taskFolder": "work" });
+    fixture.set_up(stub.address, json!([files(), ignored]));
+    let core = fixture.start();
+    let secrets = [TRIGGER_TOKEN, "tool-token", "core-token", TOKEN, "wst_token-of-an-ignored-entry"];
+    for (index, secret) in secrets.iter().enumerate() {
+        fixture.drop_file(&format!("name-{index}-{secret}.md"), "Harmless.");
+    }
+    wait_for("the refusals", || fixture.events("rejected") == secrets.len() as i64);
+    std::thread::sleep(QUIET);
+    assert!(stub.requests().is_empty());
+    assert_eq!(fixture.events("rejected"), secrets.len() as i64);
+    let db = Connection::open(&fixture.db).unwrap();
+    let list = get(&core, "/triggers", TOKEN).1;
+    for secret in secrets {
+        let kept: i64 = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM trigger_cursors WHERE instr(name, ?1) > 0)
+                      + (SELECT COUNT(*) FROM trigger_events
+                          WHERE instr(subject || coalesce(body, '') || coalesce(reason, ''), ?1) > 0)",
+                [secret],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 0);
+        assert!(!list.contains(secret));
+    }
+}
+
+#[test]
+fn hidden_and_system_files_are_left_alone() {
+    let fixture = Fixture::new("hidden");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    // Marked before Core looks.
+    for (name, attributes) in [("desktop.ini", vec!["+h", "+s"]), ("hidden.md", vec!["+h"]), ("system.md", vec!["+s"])] {
+        fixture.drop_file(name, "[.ShellClassInfo]");
+        let marked = Command::new("attrib").args(attributes).arg(fixture.inbox.join(name)).status().unwrap();
+        assert!(marked.success());
+    }
+    fixture.drop_file("plain.md", "Do it.");
+    let _core = fixture.start();
+    wait_for("the plain file", || fixture.events("registered") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events"), 1);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_cursors"), 1);
+}
+
+#[test]
+fn an_interval_under_five_seconds_is_refused() {
+    let fixture = Fixture::new("floor");
+    let stub = Stub::new();
+    let mut under = files();
+    under["intervalSeconds"] = json!(4);
+    let mut at = files();
+    at["id"] = json!("at");
+    at["intervalSeconds"] = json!(5);
+    fixture.set_up(stub.address, json!([under, at]));
+    let core = fixture.start_as(false);
+    let list: Value = serde_json::from_str(&get(&core, "/triggers", TOKEN).1).unwrap();
+    assert_eq!(
+        list["triggers"],
+        json!([
+            { "id": "at", "kind": "files", "problem": null },
+            { "id": "drop", "problem": "intervalSeconds must be 5 to 86400" },
+        ]),
+    );
 }
