@@ -48,6 +48,7 @@ mod services;
 mod services_http;
 mod task_service;
 mod task_waits;
+mod triggers;
 mod sessions_http;
 mod runs;
 mod workflow;
@@ -92,6 +93,7 @@ struct AppState {
     inbox_tools: inbox_tools::InboxTools,
     services: services::Services,
     task_service: task_service::TaskService,
+    triggers_file: std::path::PathBuf,
     places: work_places::Places,
     repositories: worktrees::Repositories,
     shutdown: watch::Sender<bool>,
@@ -215,6 +217,7 @@ async fn serve() -> Result<(), &'static str> {
     inbox_tools.restore(&runs);
     task_waits::recover_at_startup(&runs).map_err(|_| "Could not recover queued wakes.")?;
     let task_service = task_service::TaskService::new(db_path.parent().unwrap_or(std::path::Path::new("")));
+    let triggers_file = db_path.with_file_name(triggers::FILE_NAME);
     let places = work_places::Places::new(db_path.parent().unwrap_or(std::path::Path::new("")));
     let services = services::Services::new(
         db_path.parent().map_or_else(|| "services".into(), |dir| dir.join("services")),
@@ -236,6 +239,7 @@ async fn serve() -> Result<(), &'static str> {
         inbox_tools,
         services,
         task_service,
+        triggers_file,
         places,
         repositories: Default::default(),
         shutdown: shutdown_signal,
@@ -289,6 +293,7 @@ async fn serve() -> Result<(), &'static str> {
         .merge(migration::routes())
         .merge(inbox_tools::routes())
         .merge(services_http::routes())
+        .merge(triggers::routes())
         .merge(a2a_http::routes())
         .merge(a2a_remote::http::routes())
         .merge(a2a_serve::operator::routes())
@@ -320,6 +325,8 @@ async fn serve() -> Result<(), &'static str> {
         .then(|| tokio::spawn(a2a_service::run_worker(state.clone())));
     let waking = scheduling.is_some().then(|| tokio::spawn(task_waits::run_worker(state.clone())));
     let external = scheduling.is_some().then(|| tokio::spawn(a2a_remote::sync::run_worker(state.clone())));
+    // What a trigger registers is work to be started, so it follows the scheduler.
+    let triggering = scheduling.is_some().then(|| tokio::spawn(triggers::run_worker(state.clone())));
     // External A2A clients, on a listener of their own, only where the person asked for it.
     let serving = match external_listener {
         Some((listener, base)) => {
@@ -356,6 +363,9 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(external) = external {
         let _ = external.await;
+    }
+    if let Some(triggering) = triggering {
+        let _ = triggering.await;
     }
     let shutdown_state = state.clone();
     let _ = tokio::task::spawn_blocking(move || {

@@ -1,0 +1,80 @@
+# Triggers
+
+Core notices that a file was added or changed, or that an interval has passed, records it, and registers it with the
+Task service (`task-service.md`). A trigger is not an agent: nothing here starts a run or a model. Whether the
+registered Task starts, and as what, is decided by the service's start rules.
+
+## Configuration
+
+`triggers.json` in Core's data directory (beside `task-service.json`) is the whole allow-list. Without it nothing is
+watched. It is read again about once a second, so no restart is needed. It holds tokens: keep it readable by the current
+user only.
+
+```json
+{ "triggers": [
+  { "id": "drop", "kind": "files", "folder": "Triggers/inbox", "intervalSeconds": 30, "settleSeconds": 5,
+    "token": "wst_…", "taskFolder": "work" },
+  { "id": "daily", "kind": "interval", "intervalSeconds": 86400, "token": "wst_…", "taskFolder": "work",
+    "title": "Daily check", "instructions": "Look at what is new." }
+] }
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | 1-64 of `A-Za-z0-9._-`, unique. Keeps the cursor: renaming a trigger starts it afresh. |
+| `kind` | `files` or `interval` |
+| `token` | The trigger's token, issued by a person with `POST /api/triggers` on the Task service |
+| `taskFolder` | `folder` of the Task, within what the token allows |
+| `repository`, `projectId`, `doneWhen` | Optional, passed through |
+| `folder` | `files`: relative to the vault, with `/`. No hidden (`.`) part, no link or junction. |
+| `intervalSeconds` | How often the folder is listed, or the length of a slot. Default 30, at most 86400. |
+| `settleSeconds` | `files`: how long a file must stay unchanged. Default 5. |
+| `maxBytes` | `files`: default 16384, at most 32768 |
+| `title`, `instructions` | Required for `interval`. For `files`, `title` replaces the file name and `instructions` goes above the file. |
+
+At most 16 triggers. An entry that cannot be used is ignored, said once on stderr, and listed by `GET /triggers`.
+
+## What is detected
+
+- **Files**: the plain files directly in the folder. Not subfolders, links, files with more than one hard link, hidden
+  names, `~` names, or `.tmp` `.temp` `.part` `.partial` `.crdownload` `.swp`. Files already there count as new.
+- A file is read once it has stayed unchanged for `settleSeconds` over at least two listings and no process holds it
+  open for writing. Writing under a temporary name and renaming is the surest way.
+- Not sent, and recorded as `rejected`: not UTF-8, empty, holding NUL, `.json` that does not parse (`broken`); more than
+  `maxBytes`, or more than the service's 8000 characters of instructions (`too_large`); holding a token of Core, the
+  Task service or a trigger (`holds_a_credential`).
+- The Task's title is the file name without its extension; its instructions name the file and hold its text.
+- The event id is a hash of folder, name, content and modification time. Saving the same content again is no new event,
+  unless the last one was `rejected` or `failed`. A file removed and put back is looked at afresh.
+- **Interval**: one event per slot of `intervalSeconds` (counted from the Unix epoch). Setting it up registers nothing
+  until the next slot. Slots missed while Core was down are one event, and none is added while one still waits.
+- At most 20 new events per listing, and 100 waiting per trigger; the rest are found later. A folder with more than
+  1000 entries is not read.
+
+## Registration
+
+`POST {task service url}/trigger/tasks` with the trigger's token; the URL is the one in `task-service.json`.
+The request is stored before it is sent and the same bytes are sent until there is an answer.
+
+| Answer | State |
+|---|---|
+| 200 (also `duplicate: true`) | `registered`, with `taskId` |
+| 400, 401, 403, 409, 413, 415, 422, 429 | `rejected`; not sent again |
+| Not reachable | stays `detected`; retried after 2, 4, 8, … up to 300 seconds, without limit |
+| Anything else, or no answer | the same, but `failed` after 100 such answers |
+
+While one cannot be delivered, the others wait with it. Without `task-service.json`, or once a trigger is removed from
+`triggers.json`, its events stay `detected`.
+
+A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
+after the open-Task limit, 429), save it again.
+
+## State
+
+`GET /triggers` (Core's operator token) returns the triggers and their 200 newest events: `triggerId`, `eventId`,
+`subject`, `state`, `reason`, `taskId`, `attempts`, `detectedAt`, `updatedAt`. No token and no file content.
+
+The tables `trigger_cursors` and `trigger_events` are in Core's database. The request (with the file's text) is removed
+from it once answered; answered events are removed after 30 days. No history of runs is kept here.
+
+Triggers run only where Core's scheduler does: not with `GRIMOIRE_CORE_A2A=0`.

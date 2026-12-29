@@ -1,0 +1,766 @@
+//! File and interval triggers (`docs/triggers.md`): Core notices that something changed, records it,
+//! and registers it with the Task service under an event id that stays the same however often it is
+//! sent. Nothing here starts a run or a model: what a registration leads to is the service's rules.
+//!
+//! `triggers.json` in Core's data directory is the whole allow-list; without it nothing is watched.
+
+use crate::database_path;
+use crate::inbox_tools::now;
+use crate::knowledge::sha256_hex;
+use crate::task_service::{self, Failure};
+use crate::{AppState, database_call};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub(crate) const FILE_NAME: &str = "triggers.json";
+
+const TICK: Duration = Duration::from_secs(1);
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_TRIGGERS: usize = 16;
+/// A folder with more entries is not read at all: nothing is picked out of part of it.
+const MAX_ENTRIES: usize = 1_000;
+const MAX_NEW_PER_SCAN: usize = 20;
+/// Detected and not yet answered, of one trigger. At this many, detection waits.
+const MAX_PENDING: i64 = 100;
+/// The Task service's own limits.
+const MAX_TITLE: usize = 80;
+const MAX_INSTRUCTIONS: usize = 8_000;
+const MAX_DONE_WHEN: usize = 2_000;
+const DEFAULT_MAX_BYTES: u64 = 16 * 1024;
+const MAX_BYTES_LIMIT: u64 = 32 * 1024;
+const MAX_BACKOFF_SECONDS: i64 = 300;
+/// Answers that were not usable. A service that cannot be reached is not counted: it is waited for.
+const MAX_FAILURES: i64 = 100;
+const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    // `trigger_cursors` is what has been seen. An interval trigger has one row, with an empty name,
+    // its interval in `size` and its last slot in `hash`.
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS trigger_cursors (
+            trigger_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            modified INTEGER NOT NULL,
+            hash TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            PRIMARY KEY (trigger_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS trigger_events (
+            trigger_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT,
+            state TEXT NOT NULL CHECK (state IN ('detected', 'registered', 'rejected', 'failed')),
+            reason TEXT,
+            task_id TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            failures INTEGER NOT NULL DEFAULT 0,
+            next_at INTEGER NOT NULL DEFAULT 0,
+            detected_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (trigger_id, event_id)
+        );
+        CREATE INDEX IF NOT EXISTS trigger_events_due ON trigger_events (state, trigger_id, next_at);",
+    )
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Files,
+    Interval,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Interval => "interval",
+        }
+    }
+}
+
+/// No `Debug`: it holds the token.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Entry {
+    id: String,
+    kind: Kind,
+    /// `files`: the folder watched, relative to the vault.
+    #[serde(default)]
+    folder: Option<String>,
+    #[serde(default)]
+    interval_seconds: Option<u64>,
+    /// How long a file must stay as it is before it is read.
+    #[serde(default)]
+    settle_seconds: Option<u64>,
+    #[serde(default)]
+    max_bytes: Option<u64>,
+    token: String,
+    /// The folder of the Task, as the service's start rules name it.
+    task_folder: String,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    done_when: Option<String>,
+}
+
+impl Entry {
+    fn interval(&self) -> u64 {
+        self.interval_seconds.unwrap_or(30)
+    }
+
+    fn settle(&self) -> Duration {
+        Duration::from_secs(self.settle_seconds.unwrap_or(5))
+    }
+
+    fn max_bytes(&self) -> u64 {
+        self.max_bytes.unwrap_or(DEFAULT_MAX_BYTES)
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        let id = !self.id.is_empty()
+            && self.id.len() <= 64
+            && self.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        let text = |value: &Option<String>, max: usize| value.as_deref().is_none_or(|v| !v.trim().is_empty() && length(v) <= max);
+        if !id {
+            Some("id")
+        } else if self.token.is_empty() || self.token.len() > 512 || !self.token.bytes().all(|b| b.is_ascii_graphic()) {
+            Some("token")
+        } else if self.task_folder.trim().is_empty() || length(&self.task_folder) > 500 {
+            Some("taskFolder")
+        } else if !(1..=86_400).contains(&self.interval()) {
+            Some("intervalSeconds")
+        } else if !(1..=3_600).contains(&self.settle().as_secs()) {
+            Some("settleSeconds")
+        } else if !(1..=MAX_BYTES_LIMIT).contains(&self.max_bytes()) {
+            Some("maxBytes")
+        } else if !text(&self.title, MAX_TITLE) {
+            Some("title")
+        } else if !text(&self.instructions, MAX_INSTRUCTIONS) {
+            Some("instructions")
+        } else if !text(&self.done_when, MAX_DONE_WHEN) {
+            Some("doneWhen")
+        } else if self.kind == Kind::Interval && (self.title.is_none() || self.instructions.is_none()) {
+            Some("an interval trigger needs title and instructions")
+        } else if self.kind == Kind::Files && self.folder.is_none() {
+            Some("folder")
+        } else {
+            None
+        }
+    }
+}
+
+/// UTF-16 units, as the service counts.
+fn length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+#[derive(Default)]
+struct Config {
+    entries: Vec<Entry>,
+    /// What was ignored, and why. Never a value from the file but the id.
+    problems: Vec<(String, &'static str)>,
+}
+
+fn read_config(file: &Path) -> Config {
+    let mut config = Config::default();
+    let text = match fs::metadata(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return config,
+        Ok(metadata) if metadata.len() <= MAX_CONFIG_BYTES => fs::read_to_string(file).ok(),
+        _ => None,
+    };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        triggers: Vec<Value>,
+    }
+    let Some(file) = text.and_then(|text| serde_json::from_str::<File>(text.trim_start_matches('\u{feff}')).ok()) else {
+        config.problems.push((String::new(), "the file cannot be read"));
+        return config;
+    };
+    let mut ids = HashSet::new();
+    for (index, value) in file.triggers.into_iter().enumerate() {
+        let id = value["id"].as_str().filter(|id| id.len() <= 64).map_or_else(|| format!("#{index}"), str::to_owned);
+        let problem = if index >= MAX_TRIGGERS {
+            "too many triggers"
+        } else {
+            match serde_json::from_value::<Entry>(value) {
+                Err(_) => "a field is missing, unknown or of the wrong type",
+                Ok(entry) => match entry.problem() {
+                    Some(problem) => problem,
+                    None if !ids.insert(entry.id.clone()) => "the id is used twice",
+                    None => {
+                        config.entries.push(entry);
+                        continue;
+                    }
+                },
+            }
+        };
+        config.problems.push((id, problem));
+    }
+    config
+}
+
+/// The folder watched: inside the vault, named by plain relative components, none of them hidden
+/// (`.grimoire`, `.obsidian`) and none of them a link.
+fn watched(folder: &str) -> Option<PathBuf> {
+    let vault = database_path::resolve_isolated_vault_root()?;
+    // The vault itself may be a synchronised folder; what is below it is what is checked.
+    let canonical = fs::canonicalize(vault).ok()?;
+    let mut path = match canonical.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => canonical,
+    };
+    for part in folder.split('/') {
+        if part.starts_with('.') || part.contains('\\') || !database_path::is_valid_relative_component(part) {
+            return None;
+        }
+        path.push(part);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_dir() || database_path::is_link(&metadata) {
+            return None;
+        }
+    }
+    database_path::matches_canonical_path(&path).then_some(path)
+}
+
+/// Names of files still being written by the usual writers, and hidden ones.
+fn is_temporary(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.starts_with(['.', '~'])
+        || name.ends_with('~')
+        || [".tmp", ".temp", ".part", ".partial", ".crdownload", ".swp"].iter().any(|end| lower.ends_with(end))
+}
+
+fn modified_of(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|since| i64::try_from(since.as_nanos()).ok())
+        .unwrap_or(0)
+}
+
+/// The content of a file nobody is writing, at most one byte more than `limit`. `None` to try later.
+fn read_settled(path: &Path, size: i64, modified: i64, limit: u64) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // No write sharing: opening fails while a writer holds the file. A link is opened as
+        // itself and then refused below.
+        const FILE_SHARE_READ_AND_DELETE: u32 = 0x1 | 0x4;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.share_mode(FILE_SHARE_READ_AND_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || database_path::is_link(&metadata) {
+        return None;
+    }
+    let mut content = Vec::new();
+    (&file).take(limit + 1).read_to_end(&mut content).ok()?;
+    let after = file.metadata().ok()?;
+    (after.len() as i64 == size && modified_of(&after) == modified).then_some(content)
+}
+
+/// What one trigger has seen of a file since it last changed.
+struct Sighting {
+    size: i64,
+    modified: i64,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Memory {
+    next_scan: HashMap<String, Instant>,
+    sightings: HashMap<(String, String), Sighting>,
+    /// Already said.
+    problems: HashSet<(String, &'static str)>,
+}
+
+/// What a detection puts down: the request to send, or why none will be.
+struct Detected {
+    event_id: String,
+    subject: String,
+    request: Result<String, &'static str>,
+}
+
+fn request(entry: &Entry, event_id: &str, title: &str, instructions: &str) -> String {
+    let mut body = json!({
+        "eventId": event_id,
+        "title": title,
+        "instructions": instructions,
+        "folder": entry.task_folder,
+    });
+    for (key, value) in [("doneWhen", &entry.done_when), ("repository", &entry.repository), ("projectId", &entry.project_id)] {
+        if let Some(value) = value {
+            body[key] = json!(value);
+        }
+    }
+    body.to_string()
+}
+
+fn title_of(name: &str) -> String {
+    let stem = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name);
+    let mut title = String::new();
+    for c in stem.chars().filter(|c| !c.is_control()) {
+        if length(&title) + c.len_utf16() > MAX_TITLE {
+            break;
+        }
+        title.push(c);
+    }
+    if title.trim().is_empty() { "File".to_owned() } else { title.trim().to_owned() }
+}
+
+/// The request a file makes: its text, under what the trigger says about such files.
+fn file_request(entry: &Entry, secrets: &[String], name: &str, content: &[u8], event_id: &str) -> Result<String, &'static str> {
+    if content.len() as u64 > entry.max_bytes() {
+        return Err("too_large");
+    }
+    let text = std::str::from_utf8(content).map_err(|_| "broken")?;
+    let text = text.trim_start_matches('\u{feff}');
+    let is_json = name.to_ascii_lowercase().ends_with(".json");
+    if text.trim().is_empty() || text.contains('\0') || (is_json && serde_json::from_str::<Value>(text).is_err()) {
+        return Err("broken");
+    }
+    if secrets.iter().any(|secret| text.contains(secret.as_str())) {
+        return Err("holds_a_credential");
+    }
+    let lead = entry.instructions.as_deref().map(|lead| format!("{lead}\n\n")).unwrap_or_default();
+    let instructions = format!("{lead}File: {}/{name}\n\n{text}", entry.folder.as_deref().unwrap_or_default());
+    if length(&instructions) > MAX_INSTRUCTIONS {
+        return Err("too_large");
+    }
+    let title = entry.title.clone().unwrap_or_else(|| title_of(name));
+    Ok(request(entry, event_id, &title, &instructions))
+}
+
+fn pending(state: &AppState, trigger: &str) -> rusqlite::Result<i64> {
+    state.runs.with_transaction(|tx| {
+        let count = tx.query_row(
+            "SELECT COUNT(*) FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1",
+            [trigger],
+            |r| r.get(0),
+        )?;
+        Ok::<_, rusqlite::Error>((count, Vec::new()))
+    })
+}
+
+struct Cursor {
+    size: i64,
+    modified: i64,
+    hash: String,
+    /// The state of the event it last made, while that is kept.
+    state: Option<String>,
+}
+
+fn cursor(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<Option<Cursor>> {
+    state.runs.with_transaction(|tx| {
+        let found = tx
+            .query_row(
+                "SELECT c.size, c.modified, c.hash, e.state FROM trigger_cursors c
+                   LEFT JOIN trigger_events e ON e.trigger_id = c.trigger_id AND e.event_id = c.event_id
+                  WHERE c.trigger_id = ?1 AND c.name = ?2",
+                [trigger, name],
+                |r| Ok(Cursor { size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, state: r.get(3)? }),
+            )
+            .optional()?;
+        Ok::<_, rusqlite::Error>((found, Vec::new()))
+    })
+}
+
+/// Moves the cursor and records the event in one step, so that neither is there without the other.
+fn record(
+    state: &AppState, trigger: &str, name: &str, size: i64, modified: i64, hash: &str, detected: Option<&Detected>,
+) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO trigger_cursors (trigger_id, name, size, modified, hash, event_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (trigger_id, name) DO UPDATE SET size = excluded.size, modified = excluded.modified,
+               hash = excluded.hash, event_id = CASE excluded.event_id WHEN '' THEN event_id ELSE excluded.event_id END",
+            params![trigger, name, size, modified, hash, detected.map_or("", |d| d.event_id.as_str())],
+        )?;
+        if let Some(detected) = detected {
+            let at = now();
+            let (body, kept, reason) = match &detected.request {
+                Ok(body) => (Some(body.as_str()), "detected", None),
+                Err(reason) => (None, "rejected", Some(*reason)),
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO trigger_events
+                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![trigger, detected.event_id, detected.subject, body, kept, reason, at],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
+}
+
+/// A file that is gone is forgotten: put there again, it is a new one.
+fn forget(state: &AppState, trigger: &str, present: &HashSet<String>) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        let known: Vec<String> = tx
+            .prepare("SELECT name FROM trigger_cursors WHERE trigger_id = ?1")?
+            .query_map([trigger], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for name in known.iter().filter(|name| !present.contains(*name)) {
+            tx.execute("DELETE FROM trigger_cursors WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
+        }
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
+}
+
+fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut Memory) -> Result<(), &'static str> {
+    const DATABASE: &str = "the database could not be used";
+    const UNREADABLE: &str = "the folder could not be listed";
+    let folder = entry.folder.as_deref().unwrap_or_default();
+    let directory = watched(folder).ok_or("the folder is not a plain folder inside the vault")?;
+    let mut names = Vec::new();
+    for (count, found) in fs::read_dir(&directory).map_err(|_| UNREADABLE)?.enumerate() {
+        if count >= MAX_ENTRIES {
+            return Err("the folder holds too many files");
+        }
+        // A name that is not UTF-8 cannot be told from another one, and is left alone.
+        if let Ok(name) = found.map_err(|_| UNREADABLE)?.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let present: HashSet<String> = names.iter().cloned().collect();
+    forget(state, &entry.id, &present).map_err(|_| DATABASE)?;
+    memory.sightings.retain(|(trigger, name), _| trigger != &entry.id || present.contains(name));
+
+    let mut room = MAX_PENDING - pending(state, &entry.id).map_err(|_| DATABASE)?;
+    let mut new = 0;
+    for name in names {
+        if new >= MAX_NEW_PER_SCAN || room <= 0 {
+            break;
+        }
+        if is_temporary(&name) || name.contains('\u{fffd}') {
+            continue;
+        }
+        let path = directory.join(&name);
+        let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
+        // Also one hard link only: another could bring a file from outside the folder.
+        if !metadata.is_file() || !database_path::is_safe_file(&path) {
+            continue;
+        }
+        let (size, modified) = (metadata.len() as i64, modified_of(&metadata));
+        let seen = cursor(state, &entry.id, &name).map_err(|_| DATABASE)?;
+        // Unchanged, and nothing to read again.
+        if seen.as_ref().is_some_and(|c| c.size == size && c.modified == modified) {
+            continue;
+        }
+        let key = (entry.id.clone(), name.clone());
+        let sighting = memory
+            .sightings
+            .entry(key.clone())
+            .and_modify(|s| {
+                if s.size != size || s.modified != modified {
+                    *s = Sighting { size, modified, since: Instant::now() };
+                }
+            })
+            .or_insert_with(|| Sighting { size, modified, since: Instant::now() });
+        if sighting.since.elapsed() < entry.settle() {
+            continue;
+        }
+        let too_large = size as u64 > entry.max_bytes();
+        let content = if too_large {
+            Vec::new()
+        } else {
+            match read_settled(&path, size, modified, entry.max_bytes()) {
+                Some(content) => content,
+                None => continue,
+            }
+        };
+        let hash = if too_large { format!("too-large:{size}") } else { sha256_hex(&content) };
+        let event_id = sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes());
+        // Saved again with the same content is no event, unless the last one was turned down: then
+        // saving it again is how a person asks once more.
+        let same = seen
+            .as_ref()
+            .is_some_and(|c| c.hash == hash && !matches!(c.state.as_deref(), Some("rejected" | "failed")));
+        let detected = (!same).then(|| Detected {
+            request: if too_large {
+                Err("too_large")
+            } else {
+                file_request(entry, secrets, &name, &content, &event_id)
+            },
+            event_id,
+            subject: format!("{folder}/{name}"),
+        });
+        record(state, &entry.id, &name, size, modified, &hash, detected.as_ref()).map_err(|_| DATABASE)?;
+        memory.sightings.remove(&key);
+        if detected.is_some() {
+            new += 1;
+            room -= 1;
+        }
+    }
+    Ok(())
+}
+
+/// One event for each slot of the interval that has begun since the last one looked at. Slots missed
+/// while Core was down are one, and none is added while one still waits for the service.
+fn tick_interval(state: &AppState, entry: &Entry) -> rusqlite::Result<()> {
+    let interval = entry.interval() as i64;
+    let slot = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64) / interval;
+    let last = cursor(state, &entry.id, "")?
+        .filter(|c| c.size == interval)
+        .and_then(|c| c.hash.parse::<i64>().ok());
+    // The first look only starts the count: setting a trigger up registers nothing.
+    let Some(last) = last else { return record(state, &entry.id, "", interval, 0, &slot.to_string(), None) };
+    if slot <= last {
+        return Ok(());
+    }
+    let detected = (pending(state, &entry.id)? == 0).then(|| {
+        let event_id = format!("interval-{interval}-{slot}");
+        let (title, instructions) =
+            (entry.title.as_deref().unwrap_or_default(), entry.instructions.as_deref().unwrap_or_default());
+        Detected {
+            request: Ok(request(entry, &event_id, title, instructions)),
+            event_id,
+            subject: format!("every {interval} s"),
+        }
+    });
+    record(state, &entry.id, "", interval, 0, &slot.to_string(), detected.as_ref())
+}
+
+enum Answer {
+    Registered(String),
+    Refused(String),
+    /// Nothing reached the service.
+    NotSent,
+    Unusable(String),
+}
+
+fn answer(result: Result<(u16, Option<Value>), Failure>) -> Answer {
+    let (status, body) = match result {
+        Err(Failure::NotSent) => return Answer::NotSent,
+        Err(Failure::Unknown) => return Answer::Unusable("no_answer".to_owned()),
+        Ok((status, body)) => (status, body.unwrap_or(Value::Null)),
+    };
+    if status == 200 {
+        return match body["taskId"].as_str().filter(|id| !id.is_empty() && id.len() <= 200) {
+            Some(task) => Answer::Registered(task.to_owned()),
+            None => Answer::Unusable("no_task_id".to_owned()),
+        };
+    }
+    // Only a code of the service's own shape is kept: a message could repeat what was sent.
+    let code = body["error"]["code"]
+        .as_str()
+        .filter(|code| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    let reason = code.map_or_else(|| format!("http_{status}"), |code| format!("http_{status}:{code}"));
+    match status {
+        400 | 401 | 403 | 409 | 413 | 415 | 422 | 429 => Answer::Refused(reason),
+        _ => Answer::Unusable(reason),
+    }
+}
+
+/// Sends what is due, oldest first, until the service gives no usable answer.
+fn send(state: &AppState, entries: &[Entry]) -> rusqlite::Result<()> {
+    let mut address = None;
+    for entry in entries {
+        for _ in 0..MAX_NEW_PER_SCAN {
+            if *state.shutdown.borrow() {
+                return Ok(());
+            }
+            let due = state.runs.with_transaction(|tx| {
+                let found = tx
+                    .query_row(
+                        "SELECT event_id, body, attempts, failures FROM trigger_events
+                          WHERE state = 'detected' AND trigger_id = ?1 AND next_at <= ?2 ORDER BY rowid LIMIT 1",
+                        params![entry.id, now()],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+                    )
+                    .optional()?;
+                Ok::<_, rusqlite::Error>((found, Vec::new()))
+            })?;
+            let Some((event_id, body, attempts, failures)) = due else { break };
+            if address.is_none() {
+                address = state.task_service.config().map(|config| config.address);
+            }
+            // Without a Task service set up, events wait.
+            let Some(address) = address else { return Ok(()) };
+            let attempts = attempts + 1;
+            let answer = answer(task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT));
+            let delay = (1i64 << attempts.min(20)).min(MAX_BACKOFF_SECONDS);
+            let next_at = now() + delay * 1000;
+            let (kept, reason, task, failures, retry) = match answer {
+                Answer::Registered(task) => ("registered", None, Some(task), failures, false),
+                Answer::Refused(reason) => ("rejected", Some(reason), None, failures, false),
+                Answer::NotSent => ("detected", Some("unreachable".to_owned()), None, failures, true),
+                Answer::Unusable(reason) if failures + 1 >= MAX_FAILURES => ("failed", Some(reason), None, failures + 1, true),
+                Answer::Unusable(reason) => ("detected", Some(reason), None, failures + 1, true),
+            };
+            state.runs.with_transaction(|tx| {
+                tx.execute(
+                    "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
+                       next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END
+                     WHERE trigger_id = ?1 AND event_id = ?2",
+                    params![entry.id, event_id, kept, reason, task, attempts, failures, next_at, now()],
+                )?;
+                // One service serves them all: the rest wait with this one, not each in its turn.
+                if retry {
+                    tx.execute("UPDATE trigger_events SET next_at = MAX(next_at, ?1) WHERE state = 'detected'", [next_at])?;
+                }
+                Ok::<_, rusqlite::Error>(((), Vec::new()))
+            })?;
+            if retry {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prune(state: &AppState) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        tx.execute("DELETE FROM trigger_events WHERE state != 'detected' AND updated_at < ?1", [now() - KEPT_MS])?;
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
+}
+
+fn pass(state: &AppState, memory: &mut Memory) {
+    let config = read_config(&state.triggers_file);
+    let mut problems = config.problems.clone();
+    if config.entries.is_empty() {
+        memory.next_scan.clear();
+        memory.sightings.clear();
+    } else {
+        // What a file must not carry into a Task.
+        let mut secrets: Vec<String> = config.entries.iter().map(|entry| entry.token.clone()).collect();
+        if let Some(service) = state.task_service.config() {
+            secrets.extend([service.tool_token, service.core_token]);
+        }
+        secrets.push(state.token.clone());
+        for entry in &config.entries {
+            if memory.next_scan.get(&entry.id).is_some_and(|at| Instant::now() < *at) {
+                continue;
+            }
+            let looked = match entry.kind {
+                Kind::Files => scan_files(state, entry, &secrets, memory),
+                Kind::Interval => tick_interval(state, entry).map_err(|_| "the database could not be used"),
+            };
+            // Also after a failure, so that a folder that cannot be read is not listed every second.
+            // An interval is looked at every pass: the slot says whether it is time.
+            if entry.kind == Kind::Files {
+                memory.next_scan.insert(entry.id.clone(), Instant::now() + Duration::from_secs(entry.interval()));
+            }
+            if let Err(problem) = looked {
+                problems.push((entry.id.clone(), problem));
+            }
+        }
+        if send(state, &config.entries).is_err() {
+            problems.push((String::new(), "the database could not be used"));
+        }
+    }
+    for found in problems {
+        if memory.problems.insert(found.clone()) {
+            eprintln!("Trigger {}: {}.", found.0, found.1);
+        }
+    }
+}
+
+pub(crate) async fn run_worker(state: Arc<AppState>) {
+    let mut stopping = state.shutdown.subscribe();
+    let mut memory = Memory::default();
+    let mut pruned: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => return,
+            () = tokio::time::sleep(TICK) => {}
+        }
+        let worker = state.clone();
+        let prune_now = pruned.is_none_or(|at| at.elapsed() > Duration::from_secs(3_600));
+        if prune_now {
+            pruned = Some(Instant::now());
+        }
+        let done = tokio::task::spawn_blocking(move || {
+            if prune_now && prune(&worker).is_err() {
+                eprintln!("Could not prune the trigger events.");
+            }
+            pass(&worker, &mut memory);
+            memory
+        })
+        .await;
+        memory = match done {
+            Ok(memory) => memory,
+            Err(_) => {
+                eprintln!("A trigger pass failed.");
+                Memory::default()
+            }
+        };
+    }
+}
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new().route("/triggers", get(list))
+}
+
+/// What is set up, and what became of what was detected. No token, no content.
+async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
+    let reading = state.clone();
+    let config = tokio::task::spawn_blocking(move || read_config(&reading.triggers_file))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let events = database_call(move || {
+        state.runs.with_transaction(|tx| {
+            let events = tx
+                .prepare(
+                    "SELECT trigger_id, event_id, subject, state, reason, task_id, attempts, detected_at, updated_at
+                       FROM trigger_events ORDER BY rowid DESC LIMIT 200",
+                )?
+                .query_map([], |r| {
+                    Ok(json!({
+                        "triggerId": r.get::<_, String>(0)?,
+                        "eventId": r.get::<_, String>(1)?,
+                        "subject": r.get::<_, String>(2)?,
+                        "state": r.get::<_, String>(3)?,
+                        "reason": r.get::<_, Option<String>>(4)?,
+                        "taskId": r.get::<_, Option<String>>(5)?,
+                        "attempts": r.get::<_, i64>(6)?,
+                        "detectedAt": r.get::<_, i64>(7)?,
+                        "updatedAt": r.get::<_, i64>(8)?,
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, rusqlite::Error>((events, Vec::new()))
+        })
+    })
+    .await?;
+    let triggers: Vec<Value> = config
+        .entries
+        .iter()
+        .map(|entry| {
+            let outside = entry.kind == Kind::Files && watched(entry.folder.as_deref().unwrap_or_default()).is_none();
+            let problem = outside.then_some("the folder is not a plain folder inside the vault");
+            json!({ "id": entry.id, "kind": entry.kind.name(), "problem": problem })
+        })
+        .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
+        .collect();
+    Ok(Json(json!({ "triggers": triggers, "events": events })))
+}
