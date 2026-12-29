@@ -777,7 +777,7 @@ describe('InputController - Message Queue', () => {
       expect((deps.renderer as any).updateLiveUserMessage).not.toHaveBeenCalled();
       for (let i = 0; i < 20; i++) await Promise.resolve();
       // A steer is a message going out, so this is when a short plan is said.
-      expect(mockNotice.mock.calls).toEqual([['Plan warning: short. Your message was sent.']]);
+      expect(mockNotice.mock.calls).toEqual([['Plan warning: short.']]);
     });
 
     it('should restore the queued message when steering fails', async () => {
@@ -1195,7 +1195,7 @@ describe('InputController - Message Queue', () => {
       await controller.sendMessage();
 
       expect((deps as any).mockAgentService.query).toHaveBeenCalled();
-      expect(mockNotice).toHaveBeenCalledWith('Plan warning: short. Your message was sent.');
+      expect(mockNotice).toHaveBeenCalledWith('Plan warning: short.');
     });
 
     it('warns once of a queued message, when it goes out and not while it waits', async () => {

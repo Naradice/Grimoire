@@ -133,6 +133,10 @@ judge; Claude work that names no model is not held to the Opus or Sonnet week; a
 plugin cannot ask Core, a thread it runs itself starts. Claude is known only from its turns, so
 30 minutes without one makes it unknown, which warns.
 
+Two smaller limits: a person who switches the tab of a child while `send_to_thread` reads its role
+note has the tab turned back to the child before the message goes; and the note about `usage.json`
+that goes with a refusal or a warning is cut after 300 characters.
+
 ## Windows process ownership and handle audit
 
 Core owns synthetic worker process trees via per-worker Windows Job Objects (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Each owned worker is spawned with `CREATE_SUSPENDED`, assigned to its dedicated Job Object via `AssignProcessToJobObject` before `ResumeThread` (terminated immediately if assignment fails), and launched with a sanitized environment block that strips all `GRIMOIRE_CORE_*` variables (including the Bearer token and DB path). Self-re-exec modes `--synthetic-worker` (which spawns `--synthetic-leaf`, reports `<childPid> <grandchildPid>` on stdout, and waits) and `--synthetic-leaf` avoid external shell dependencies.

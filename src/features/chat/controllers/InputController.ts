@@ -279,7 +279,7 @@ export class InputController {
       const gate = await this.deps.plugin.getApplicationRuntimeOrNull?.()?.corePlanGate(
         this.getActiveProviderId(), typeof model === 'string' ? model : undefined,
       );
-      if (gate) new Notice(`Plan warning: ${gate.message}. Your message was sent.`);
+      if (gate) new Notice(`Plan warning: ${gate.message}.`);
     } catch {
       // A warning that cannot be had costs the message nothing.
     }
