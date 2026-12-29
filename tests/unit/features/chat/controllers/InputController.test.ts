@@ -1175,6 +1175,21 @@ describe('InputController - Message Queue', () => {
       expect(deps.state.isStreaming).toBe(false);
     });
 
+    it('sends what a person wrote on a short plan, and only warns', async () => {
+      deps = createSendableDeps();
+      const corePlanGate = jest.fn(async () => ({ action: 'refuse', message: 'short' }));
+      (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
+      controller = new InputController(deps);
+      inputEl = deps.getInputEl();
+      inputEl.value = 'Go on';
+      mockNotice.mockClear();
+
+      await controller.sendMessage();
+
+      expect((deps as any).mockAgentService.query).toHaveBeenCalled();
+      expect(mockNotice).toHaveBeenCalledWith('Plan warning: short. Your message was sent.');
+    });
+
     it('should send long chat input without truncating it', async () => {
       deps = createSendableDeps();
       const longMessage = 'long-chat-input '.repeat(1500);

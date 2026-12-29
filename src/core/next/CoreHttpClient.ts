@@ -29,9 +29,22 @@ export interface CoreProviderCapabilities {
   allowedPermissionModes: CorePermissionMode[];
 }
 
+export interface CorePlanGate {
+  readonly action: 'warn' | 'refuse';
+  readonly message: string;
+}
+
+/** A provider, as Core names it, and the model new work would run on. */
+export interface CorePlanQuestion {
+  readonly provider: string;
+  readonly model?: string;
+}
+
 export interface CorePlanUsageResponse {
-  /** `off` where the person turned reading the plans off; absent from an older Core. */
-  readonly mode?: 'off' | 'display';
+  /** What the person set in `usage.json`; absent from an older Core. */
+  readonly mode?: 'off' | 'display' | 'warn' | 'refuse';
+  /** What holds for new work on the provider asked about; absent where nothing does. */
+  readonly gate?: CorePlanGate;
   readonly plans?: Readonly<Record<string, CorePlanUsage>>;
   /** What of Core's `usage.json` could not be read. */
   readonly settingsProblem?: string;
@@ -537,6 +550,8 @@ export interface CoreSpawnRequest {
 
 export interface CoreSpawnAnswer {
   readonly taskId?: string;
+  /** The thread was started although its plan is short. */
+  readonly warning?: string;
   readonly refused?: string;
   readonly message?: string;
 }
@@ -953,8 +968,11 @@ export class CoreHttpClient {
    * What is left of each plan, by Core provider id. Core first reads again what is over a minute
    * old, for a few seconds at most. An older Core answers without `mode` and `plans`.
    */
-  async getPlanUsage(): Promise<CorePlanUsageResponse> {
-    return this.requestJson<CorePlanUsageResponse>('GET', '/provider-usage?fresh=1');
+  async getPlanUsage(question?: CorePlanQuestion): Promise<CorePlanUsageResponse> {
+    const judge = question
+      ? `&judge=${encodeURIComponent(question.provider)}${question.model ? `&model=${encodeURIComponent(question.model)}` : ''}`
+      : '';
+    return this.requestJson<CorePlanUsageResponse>('GET', `/provider-usage?fresh=1${judge}`);
   }
 
   async listProviders(): Promise<CoreProviderDescriptor[]> {

@@ -55,12 +55,22 @@ describe('what is left of a plan, as list_thread_models says it', () => {
     window: '5h', remaining: 9, floor: 30, resetsAt: at(12, 29, 2, 31), observedAt: at(12, 29, 1, 30),
   };
 
+  it('marks a window at or below its floor, and no other', () => {
+    const at = (remaining: number) => describeCorePlan({
+      windows: [{ window: '5h', remaining, floor: 30, resetsAt: null, observedAt: 0 }],
+    }, 1);
+
+    expect(at(30)).toContain('5h 30% left (BELOW FLOOR) (floor 30%');
+    expect(at(29)).toContain('(BELOW FLOOR)');
+    expect(at(31)).not.toContain('BELOW FLOOR');
+  });
+
   it('gives the share left, the floor, the reset and when that was read, per window', () => {
     expect(describeCorePlan(plan([
       five,
       { group: 'Gemini', window: 'weekly', remaining: 83, floor: null, resetsAt: null, observedAt: at(12, 28, 23, 5) },
     ]), now)).toBe(
-      '5h 9% left (floor 30%, resets 12-29 02:31, as of 12-29 01:30); '
+      '5h 9% left (BELOW FLOOR) (floor 30%, resets 12-29 02:31, as of 12-29 01:30); '
       + 'Gemini weekly 83% left (no floor, reset time unknown, as of 12-28 23:05)',
     );
   });

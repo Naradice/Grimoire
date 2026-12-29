@@ -92,18 +92,38 @@ The optional `usage.json` beside the database is read again each time, so it nee
 
 ```json
 {
-  "mode": "display",
+  "mode": "refuse",
   "floors": {
-    "codex": { "5h": 30, "weekly": 15 },
+    "codex": { "5h": 30, "weekly": 30 },
     "claude": { "5h": 10, "Opus weekly": 10 },
     "antigravity": { "5h": 10, "Gemini weekly": 10 }
-  }
+  },
+  "unknown": { "codex": "refuse", "claude": "warn", "antigravity": "warn" }
 }
 ```
 
-A floor is the percent the person wants left. It is only shown: nothing is refused or warned about.
-`"mode": "off"` stops the asking and leaves `plans` out. A value that cannot be read is named in
-`settingsProblem` instead of being ignored in silence. Nothing is stored in the database.
+A floor is the percent the person wants left, and a window at or below it is below the floor.
+Without a setting it is 30 for Codex and 10 for Claude and Antigravity, for every window.
+
+| `mode` | Effect |
+| --- | --- |
+| `off` | Nothing is asked, and `plans` is left out. |
+| `display` (default) | Shown only. |
+| `warn` | New work below a floor is started; the answer carries a warning. |
+| `refuse` | New work below a floor is refused with `usage`. |
+
+`unknown` says what holds where a share cannot be told: never read, not said, past its reset, or
+above the floor but over 30 minutes old. `refuse` there refuses only in `refuse` mode. An old share
+below a floor with a reset still ahead stays below it.
+
+New work is `start_thread`, `send_to_thread` and `delegate_task`/`delegate_tasks`, judged when it
+is asked for. Running work is never stopped. Wakes, `message_task`, tasks already made (also those
+waiting on others), plan steps, external clients and everything a person sends are not refused.
+An Opus or Sonnet window, an Antigravity group and another Codex limit count only against their models.
+`?judge=<provider>&model=<model>` adds `gate`, what holds for new work there.
+
+A file with anything that cannot be read neither refuses nor warns; the reason is logged and given in
+`settingsProblem`. Nothing is stored in the database.
 
 ## Windows process ownership and handle audit
 

@@ -59,6 +59,7 @@ function setup(options: { files?: string[]; childStreaming?: boolean } = {}) {
       },
     },
     getAllViews: () => [{ getTabManager: () => manager }],
+    getApplicationRuntimeOrNull: jest.fn((): unknown => null),
   };
   return { plugin, parent, createTab, sendMessage };
 }
@@ -238,6 +239,35 @@ describe('starting a thread below another', () => {
   });
 });
 
+describe('where Core holds new work back for a short plan', () => {
+  const gated = (action: 'warn' | 'refuse') => {
+    const base = setup();
+    const corePlanGate = jest.fn(async () => ({ action, message: 'the claude plan is at or below its floor' }));
+    base.plugin.getApplicationRuntimeOrNull.mockReturnValue({ corePlanGate });
+    return { ...base, corePlanGate };
+  };
+  const ask = { role: 'Roles/Developer', message: 'Go' };
+
+  it('starts nothing for a thread the plugin would run itself', async () => {
+    const { plugin, parent, createTab, sendMessage, corePlanGate } = gated('refuse');
+
+    await expect(spawnChildThread(plugin as never, parent as never, ask)).resolves.toEqual({
+      ok: false, reason: 'usage', message: 'No thread was started: the claude plan is at or below its floor.',
+    });
+    expect(corePlanGate).toHaveBeenCalledWith('claude', 'sonnet');
+    expect(createTab).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('starts it and says so where Core only warns', async () => {
+    const { plugin, parent } = gated('warn');
+
+    await expect(spawnChildThread(plugin as never, parent as never, ask)).resolves.toMatchObject({
+      ok: true, warning: 'Plan warning: the claude plan is at or below its floor.',
+    });
+  });
+});
+
 describe('starting a thread where Core runs it', () => {
   function managed() {
     const base = setup();
@@ -268,6 +298,14 @@ describe('starting a thread where Core runs it', () => {
       parentConversationId: 'conv-parent', conversationId: 'conv-child', message: 'Build it',
     }));
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('passes on the warning Core started the thread with', async () => {
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: true, warning: 'Plan warning: short.' });
+    const { plugin, parent } = managed();
+
+    await expect(spawnChildThread(plugin as never, parent as never, { role: 'Roles/Developer', message: 'Go' }))
+      .resolves.toMatchObject({ ok: true, warning: 'Plan warning: short.' });
   });
 
   it('leaves no tab or conversation behind where Core refuses', async () => {

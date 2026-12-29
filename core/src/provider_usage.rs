@@ -9,7 +9,7 @@
 //! or stops, the plan is unknown or old, and that is all that happens.
 
 use crate::AppState;
-use crate::plan_limits::{self, PlanWindow, Settings, Windows};
+use crate::plan_limits::{self, Mode, PlanWindow, Settings, Verdict, Windows};
 use crate::process_ownership::{OwnedStdioProcess, TERMINATE_TIMEOUT, spawn_owned_stdio_process_with};
 use crate::provider_session::lock;
 use axum::extract::{RawQuery, State};
@@ -97,12 +97,61 @@ pub(crate) struct ProviderUsage {
     plans: Mutex<Plans>,
     wake: Condvar,
     settings: PathBuf,
+    /// The last problem of `usage.json` that was logged.
+    said: Mutex<Option<String>>,
 }
 
 impl ProviderUsage {
     /// `settings` is where `usage.json` would be; it need not exist.
     pub(crate) fn new(settings: PathBuf) -> Self {
-        Self { entries: Mutex::default(), plans: Mutex::default(), wake: Condvar::new(), settings }
+        Self { entries: Mutex::default(), plans: Mutex::default(), wake: Condvar::new(), settings, said: Mutex::default() }
+    }
+
+    fn settings(&self) -> Settings {
+        let settings = Settings::read(&self.settings);
+        let mut said = lock(&self.said);
+        if *said != settings.problem {
+            if let Some(problem) = &settings.problem {
+                eprintln!("{problem}. No work is refused or warned about until it is put right.");
+            }
+            said.clone_from(&settings.problem);
+        }
+        settings
+    }
+
+    /// Before judging: where a verdict can matter, has an old plan read again, for at most
+    /// `FRESH_WAIT`. Blocks, so never inside a transaction.
+    pub(crate) fn refresh_for_gate(&self) {
+        if self.settings().mode < Mode::Warn {
+            return;
+        }
+        self.want_fresh();
+        let deadline = Instant::now() + FRESH_WAIT;
+        while self.reading() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// What holds for new work of `model` on the provider Core names `provider`, going by what
+    /// is kept: nothing is asked here.
+    pub(crate) fn gate(&self, provider: &str, model: Option<&str>) -> Verdict {
+        let settings = self.settings();
+        let plans = lock(&self.plans);
+        let windows = plans.plans.get(provider).into_iter().flat_map(|plan| plan.windows.values());
+        match settings.judge(settings_name(provider), model, windows, now_ms()) {
+            Verdict::Clear => Verdict::Clear,
+            Verdict::Warn(what) => Verdict::Warn(what),
+            Verdict::Refuse(what) => {
+                // What else there is, so that the asker need not try them one by one.
+                let others: Vec<&str> = plans.plans.iter()
+                    .filter(|(other, plan)| other.as_str() != provider && !matches!(
+                        settings.judge(settings_name(other), None, plan.windows.values(), now_ms()), Verdict::Refuse(_)))
+                    .map(|(other, _)| settings_name(other))
+                    .collect();
+                let others = if others.is_empty() { "none".to_owned() } else { others.join(", ") };
+                Verdict::Refuse(format!("{what}. Providers that can take new work now: {others}"))
+            }
+        }
     }
 
     /// Keeps what a turn's process said. `partial` is a notice that names only what changed.
@@ -184,9 +233,9 @@ impl ProviderUsage {
     /// Reads one provider's plan now and then, for as long as Core runs.
     fn keep_asking(&self, provider: &str, source: &Source) {
         loop {
-            let settings = Settings::read(&self.settings);
+            let settings = self.settings();
             let mut wait = SHORT_WAIT;
-            if !settings.off {
+            if settings.mode != Mode::Off {
                 self.asking(provider, |asking| {
                     asking.busy = true;
                     asking.wanted = false;
@@ -487,24 +536,54 @@ struct UsageResponse {
     plans: Option<BTreeMap<String, ShownPlan>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings_problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<Gate>,
+}
+
+/// The value of `name` in a query string, percent escapes taken out.
+fn query_value(query: &str, name: &str) -> Option<String> {
+    let value = query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='))?;
+    let (mut bytes, mut rest) = (Vec::new(), value.as_bytes());
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = (byte == b'%').then(|| tail.get(..2)).flatten()
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        bytes.push(escaped.unwrap_or(byte));
+        rest = if escaped.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[derive(Serialize)]
+struct Gate {
+    action: &'static str,
+    message: String,
 }
 
 /// `?fresh=1` has plans older than a minute read again first, for at most `FRESH_WAIT`.
+/// `?judge=<provider>&model=<model>` also says what holds for new work on them.
 async fn read(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -> Json<UsageResponse> {
     let usage = &state.usage;
-    let settings = Settings::read(&usage.settings);
-    if !settings.off && query.is_some_and(|query| query.split('&').any(|part| part == "fresh=1")) {
+    let settings = usage.settings();
+    let query = query.unwrap_or_default();
+    if settings.mode != Mode::Off && query_value(&query, "fresh").as_deref() == Some("1") {
         usage.want_fresh();
         let deadline = Instant::now() + FRESH_WAIT;
         while usage.reading() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+    let model = query_value(&query, "model");
+    let gate = query_value(&query, "judge").and_then(|provider| match usage.gate(&provider, model.as_deref()) {
+        Verdict::Clear => None,
+        Verdict::Warn(message) => Some(Gate { action: "warn", message }),
+        Verdict::Refuse(message) => Some(Gate { action: "refuse", message }),
+    });
     Json(UsageResponse {
         providers: usage.snapshot(),
-        mode: if settings.off { "off" } else { "display" },
-        plans: (!settings.off).then(|| usage.shown(&settings)),
+        mode: settings.mode.name(),
+        plans: (settings.mode != Mode::Off).then(|| usage.shown(&settings)),
         settings_problem: settings.problem,
+        gate,
     })
 }
 

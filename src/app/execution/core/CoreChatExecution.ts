@@ -37,6 +37,7 @@ import {
   type CoreLaunchSettings,
   type CoreMcpServer,
   type CorePermissionMode,
+  type CorePlanGate,
   type CorePlanUsageResponse,
   type CoreRoleChoice,
   type CoreRunEvent,
@@ -195,7 +196,7 @@ export interface CoreChildStart {
 }
 
 export type CoreChildOutcome =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly warning?: string }
   | { readonly ok: false; readonly reason: string; readonly message: string };
 
 /** One provider's chat, run by Grimoire Core in place of a local provider process. */
@@ -281,6 +282,17 @@ export class CoreChatExecution {
   async rateLimits(): Promise<unknown[]> {
     const usage = await (await this.client()).getProviderUsage?.();
     return usage?.[CORE_PROVIDER_IDS[this.options.providerId]]?.map(entry => entry.payload) ?? [];
+  }
+
+  /** What holds for new work of this provider on `model`; null where nothing does. */
+  async planGate(model?: string): Promise<CorePlanGate | null> {
+    const { plugin, providerId } = this.options;
+    const id = coreModel(plugin, providerId, model);
+    const usage = await (await this.client()).getPlanUsage?.({
+      provider: CORE_PROVIDER_IDS[providerId],
+      ...(id ? { model: id } : {}),
+    });
+    return usage?.gate ?? null;
   }
 
   /** What Core read of every plan, by the plugin's provider ids. */
@@ -607,7 +619,7 @@ export class CoreChatExecution {
       execution,
     });
     return answer.taskId
-      ? { ok: true }
+      ? { ok: true, ...(answer.warning ? { warning: answer.warning } : {}) }
       : { ok: false, reason: answer.refused ?? 'unavailable', message: answer.message ?? 'Core did not start the thread.' };
   }
 

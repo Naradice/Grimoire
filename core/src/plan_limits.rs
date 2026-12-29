@@ -287,18 +287,59 @@ pub(crate) fn antigravity_windows(answer: &Value, now: u64) -> Option<Windows> {
     (!windows.is_empty()).then_some(windows)
 }
 
+/// What Core does about a plan below its floor, mildest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Mode {
+    /// Nothing is read or judged.
+    Off,
+    /// Shown only.
+    #[default]
+    Display,
+    /// New work is started, and the thread that asked is told.
+    Warn,
+    /// New work is refused.
+    Refuse,
+}
+
+impl Mode {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Display => "display",
+            Self::Warn => "warn",
+            Self::Refuse => "refuse",
+        }
+    }
+}
+
+/// What to do about a plan that cannot be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unknown {
+    Allow,
+    Warn,
+    Refuse,
+}
+
+/// The providers a floor can be set for, with the percent left that is the floor unless set.
+const DEFAULT_FLOORS: [(&str, u8); 3] = [("codex", 30), ("claude", 10), ("antigravity", 10)];
+
+/// A share above a floor read longer ago than this says nothing about now.
+const STALE_MS: u64 = 30 * 60 * 1000;
+
 /// `usage.json` beside the database. Read again each time, so a change needs no restart:
 ///
 /// ```json
-/// { "mode": "display", "floors": { "codex": { "5h": 30, "weekly": 15 },
-///   "antigravity": { "Gemini 5h": 10 } } }
+/// { "mode": "refuse", "floors": { "codex": { "5h": 30, "weekly": 15 },
+///   "antigravity": { "Gemini 5h": 10 } }, "unknown": { "codex": "warn" } }
 /// ```
 ///
-/// A floor is the percent to be left. It is only shown for now; nothing is refused by it.
+/// A floor is the percent to be left; a window at or below it is below the floor. A file with
+/// anything that cannot be read neither refuses nor warns.
 #[derive(Default)]
 pub(crate) struct Settings {
-    pub(crate) off: bool,
+    pub(crate) mode: Mode,
     floors: BTreeMap<String, BTreeMap<String, u8>>,
+    unknown: BTreeMap<String, Unknown>,
     /// What could not be read, said aloud: a floor silently ignored looks like one that holds.
     pub(crate) problem: Option<String>,
 }
@@ -318,35 +359,156 @@ impl Settings {
             settings.problem = Some("usage.json is not a JSON object".to_owned());
             return settings;
         };
+        let mut problem = None;
+        if root.keys().any(|key| !["mode", "floors", "unknown"].contains(&key.as_str())) {
+            problem = Some("usage.json: only mode, floors and unknown are known".to_owned());
+        }
         match root.get("mode").map(|mode| mode.as_str().unwrap_or("")) {
             None | Some("display") => {}
-            Some("off") => settings.off = true,
-            Some(_) => settings.problem = Some("usage.json: mode must be \"off\" or \"display\"".to_owned()),
+            Some("off") => settings.mode = Mode::Off,
+            Some("warn") => settings.mode = Mode::Warn,
+            Some("refuse") => settings.mode = Mode::Refuse,
+            Some(_) => problem = Some("usage.json: mode must be \"off\", \"display\", \"warn\" or \"refuse\"".to_owned()),
         }
-        for (provider, windows) in root.get("floors").and_then(Value::as_object).into_iter().flatten() {
-            for (window, floor) in windows.as_object().into_iter().flatten() {
+        let known = |provider: &str| DEFAULT_FLOORS.iter().any(|(name, _)| *name == provider);
+        let mut section = |name: &str| match root.get(name) {
+            None => Map::new(),
+            Some(Value::Object(found)) if found.keys().all(|provider| known(&provider.to_lowercase())) => found.clone(),
+            Some(_) => {
+                problem = Some(format!("usage.json: {name} must be an object by codex, claude or antigravity"));
+                Map::new()
+            }
+        };
+        let (floors, unknown) = (section("floors"), section("unknown"));
+        for (provider, windows) in &floors {
+            let Some(windows) = windows.as_object() else {
+                problem = Some(format!("usage.json: the floors of {provider} must be an object by window"));
+                continue;
+            };
+            for (window, floor) in windows {
                 match floor.as_u64().filter(|floor| *floor <= 100) {
                     Some(floor) => {
                         settings.floors.entry(provider.to_lowercase()).or_default()
                             .insert(window.to_lowercase(), floor as u8);
                     }
-                    None => settings.problem = Some(format!(
+                    None => problem = Some(format!(
                         "usage.json: the floor of {provider} {window} must be a whole number from 0 to 100"
                     )),
                 }
             }
         }
+        for (provider, said) in &unknown {
+            let said = match said.as_str() {
+                Some("allow") => Unknown::Allow,
+                Some("warn") => Unknown::Warn,
+                Some("refuse") => Unknown::Refuse,
+                _ => {
+                    problem = Some(format!("usage.json: unknown of {provider} must be \"allow\", \"warn\" or \"refuse\""));
+                    continue;
+                }
+            };
+            settings.unknown.insert(provider.to_lowercase(), said);
+        }
+        if problem.is_some() {
+            settings.mode = settings.mode.min(Mode::Display);
+        }
+        settings.problem = problem;
         settings
     }
 
-    /// The floor named for the group's window, else the one named for that window in every group.
+    /// The floor named for the group's window, else the one named for that window in every group,
+    /// else the provider's own.
     pub(crate) fn floor(&self, provider: &str, window: &PlanWindow) -> Option<u8> {
-        let floors = self.floors.get(provider)?;
-        window.group.as_ref()
-            .and_then(|group| floors.get(&format!("{group} {}", window.window).to_lowercase()))
-            .or_else(|| floors.get(&window.window))
-            .copied()
+        let usual = DEFAULT_FLOORS.iter().find(|(name, _)| *name == provider)?.1;
+        let set = self.floors.get(provider).and_then(|floors| {
+            window.group.as_ref()
+                .and_then(|group| floors.get(&format!("{group} {}", window.window).to_lowercase()))
+                .or_else(|| floors.get(&window.window.to_lowercase()))
+        });
+        Some(set.copied().unwrap_or(usual))
     }
+
+    /// What holds for new work of `model` on `provider`, going by the windows of its plan.
+    pub(crate) fn judge<'a>(
+        &self, provider: &str, model: Option<&str>, windows: impl IntoIterator<Item = &'a PlanWindow>, now: u64,
+    ) -> Verdict {
+        if self.mode < Mode::Warn || !DEFAULT_FLOORS.iter().any(|(name, _)| *name == provider) {
+            return Verdict::Clear;
+        }
+        let model = model.unwrap_or("").to_lowercase();
+        let (mut below, mut unsure, mut judged) = (Vec::new(), Vec::new(), false);
+        for window in windows {
+            if !applies(provider, window, &model) {
+                continue;
+            }
+            judged = true;
+            let Some(floor) = self.floor(provider, window) else { continue };
+            let name = window.group.as_ref()
+                .map_or_else(|| window.window.clone(), |group| format!("{group} {}", window.window));
+            let passed = window.resets_at.is_some_and(|at| at <= now);
+            let stale = now.saturating_sub(window.observed_at) > STALE_MS;
+            match window.remaining.filter(|_| !passed) {
+                // Until its reset a plan only gets emptier, so an old low share still holds.
+                Some(left) if left <= floor && (window.resets_at.is_some() || !stale) => {
+                    let reset = window.resets_at.map_or("reset time unknown".to_owned(), |at| format!("resets {}", utc(at)));
+                    below.push(format!("{name} {left}% left (floor {floor}%, {reset}, read {})", utc(window.observed_at)));
+                }
+                Some(left) if left > floor && !stale => {}
+                _ => unsure.push(name),
+            }
+        }
+        let (what, action) = if !below.is_empty() {
+            (format!("the {provider} plan is at or below its floor: {}", below.join("; ")), self.mode)
+        } else if !judged || !unsure.is_empty() {
+            let usual = if provider == "codex" { Unknown::Refuse } else { Unknown::Warn };
+            let action = match self.unknown.get(provider).copied().unwrap_or(usual) {
+                Unknown::Allow => return Verdict::Clear,
+                Unknown::Warn => Mode::Warn,
+                Unknown::Refuse => self.mode,
+            };
+            let which = if unsure.is_empty() { String::new() } else { format!(" ({})", unsure.join(", ")) };
+            (format!("what is left of the {provider} plan is unknown{which}"), action)
+        } else {
+            return Verdict::Clear;
+        };
+        if action == Mode::Refuse { Verdict::Refuse(what) } else { Verdict::Warn(what) }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Verdict {
+    Clear,
+    Warn(String),
+    Refuse(String),
+}
+
+/// Whether a window is one the model draws on; the names are as the plugin reads them.
+fn applies(provider: &str, window: &PlanWindow, model: &str) -> bool {
+    let Some(group) = window.group.as_deref().map(str::to_lowercase) else { return true };
+    match provider {
+        // An Opus or Sonnet window counts only against that family.
+        "claude" => model.contains(&group),
+        // A group is left out only where the model is known to be of the other one.
+        "antigravity" => match group.as_str() {
+            "gemini" => !(model.contains("claude") || model.contains("gpt")),
+            "claude/gpt" => !model.contains("gemini"),
+            _ => true,
+        },
+        // Another limit of the account, which only the model it is named after draws on.
+        _ => model.contains(&group),
+    }
+}
+
+/// `MM-DD HH:MM UTC`.
+fn utc(ms: u64) -> String {
+    let (days, seconds) = (ms / 86_400_000, ms / 1000 % 86_400);
+    let day_of_era = (days + 719_468) % 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    format!("{month:02}-{day:02} {:02}:{:02} UTC", seconds / 3600, seconds / 60 % 60)
 }
 
 #[cfg(test)]
@@ -438,16 +600,122 @@ mod tests {
             group: group.map(str::to_owned), window: window.to_owned(), remaining: None, resets_at: None, observed_at: 0,
         };
         let read = Settings::parse(r#"{ "floors": { "codex": { "5h": 30 }, "antigravity": { "5h": 10, "Gemini 5h": 20 } } }"#);
-        assert!(!read.off && read.problem.is_none());
+        assert!(read.mode == Mode::Display && read.problem.is_none());
         assert_eq!(read.floor("codex", &window(None, "5h")), Some(30));
-        assert_eq!(read.floor("codex", &window(None, "weekly")), None);
+        assert_eq!(read.floor("codex", &window(None, "weekly")), Some(30));
+        assert_eq!(read.floor("claude", &window(None, "weekly")), Some(10));
+        assert_eq!(read.floor("synthetic", &window(None, "5h")), None);
         assert_eq!(read.floor("antigravity", &window(Some("Gemini"), "5h")), Some(20));
         assert_eq!(read.floor("antigravity", &window(Some("Claude/GPT"), "5h")), Some(10));
 
-        assert!(Settings::parse(r#"{ "mode": "off" }"#).off);
-        for wrong in [r#"{ "floors": { "codex": { "5h": "30" } } }"#, r#"{ "mode": "refuse" }"#, "nonsense"] {
-            let read = Settings::parse(wrong);
-            assert!(!read.off && read.problem.is_some(), "{wrong}");
+        assert_eq!(Settings::parse(r#"{ "mode": "off" }"#).mode, Mode::Off);
+        assert_eq!(Settings::parse("{}").mode, Mode::Display);
+        assert_eq!(Settings::parse(r#"{ "mode": "warn" }"#).mode, Mode::Warn);
+        assert_eq!(Settings::parse(r#"{ "mode": "refuse" }"#).mode, Mode::Refuse);
+        // Anything that cannot be read leaves the plan shown, and nothing refused or warned about.
+        for wrong in [r#""floors": { "codex": { "5h": "30" } }"#, r#""floors": { "codex": { "5h": 101 } }"#,
+            r#""floors": { "codex": 30 }"#, r#""floors": { "codexx": { "5h": 30 } }"#, r#""floors": 3"#,
+            r#""unknown": { "codex": "no" }"#, r#""floor": {}"#] {
+            let read = Settings::parse(&format!(r#"{{ "mode": "refuse", {wrong} }}"#));
+            assert!(read.mode == Mode::Display && read.problem.is_some(), "{wrong}");
         }
+        for wrong in [r#"{ "mode": "stop" }"#, "nonsense"] {
+            let read = Settings::parse(wrong);
+            assert!(read.mode == Mode::Display && read.problem.is_some(), "{wrong}");
+        }
+        assert_eq!(Settings::parse(r#"{ "mode": "off", "floors": 1 }"#).mode, Mode::Off);
+    }
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn one(group: Option<&str>, window: &str, remaining: Option<u8>) -> PlanWindow {
+        PlanWindow { group: group.map(str::to_owned), window: window.to_owned(), remaining,
+            resets_at: Some(NOW + 3_600_000), observed_at: NOW }
+    }
+
+    fn judged(settings: &str, provider: &str, model: Option<&str>, windows: &[PlanWindow]) -> &'static str {
+        match Settings::parse(settings).judge(provider, model, windows, NOW) {
+            Verdict::Clear => "clear",
+            Verdict::Warn(_) => "warn",
+            Verdict::Refuse(_) => "refuse",
+        }
+    }
+
+    const REFUSE: &str = r#"{ "mode": "refuse" }"#;
+
+    #[test]
+    fn a_window_at_its_floor_or_under_it_is_below_it() {
+        for (provider, floor) in [("codex", 30), ("claude", 10), ("antigravity", 10)] {
+            for window in ["5h", "weekly"] {
+                let at = |left| judged(REFUSE, provider, None, &[one(None, window, Some(left))]);
+                assert_eq!([at(floor + 1), at(floor), at(floor - 1), at(0)], ["clear", "refuse", "refuse", "refuse"],
+                    "{provider} {window}");
+            }
+        }
+        // A floor the person set counts instead.
+        let set = r#"{ "mode": "refuse", "floors": { "codex": { "weekly": 15 } } }"#;
+        assert_eq!(judged(set, "codex", None, &[one(None, "weekly", Some(16))]), "clear");
+        assert_eq!(judged(set, "codex", None, &[one(None, "weekly", Some(15))]), "refuse");
+    }
+
+    #[test]
+    fn any_one_window_below_its_floor_counts() {
+        let windows = [one(None, "5h", Some(90)), one(None, "weekly", Some(5))];
+        let Verdict::Refuse(why) = Settings::parse(REFUSE).judge("codex", None, &windows, NOW) else { panic!() };
+        assert!(why.contains("weekly 5% left (floor 30%, resets 01-15 09:00 UTC, read 01-15 08:00 UTC)"), "{why}");
+        assert!(!why.contains("5h"), "{why}");
+    }
+
+    #[test]
+    fn the_mode_says_what_is_done() {
+        let low = [one(None, "5h", Some(1))];
+        for (mode, done) in [("off", "clear"), ("display", "clear"), ("warn", "warn"), ("refuse", "refuse")] {
+            let settings = format!(r#"{{ "mode": "{mode}" }}"#);
+            assert_eq!(judged(&settings, "codex", None, &low), done);
+            assert_eq!(judged(&settings, "codex", None, &[]), done);
+        }
+        assert_eq!(judged("{}", "codex", None, &low), "clear");
+        assert_eq!(judged(REFUSE, "synthetic", None, &low), "clear");
+    }
+
+    #[test]
+    fn an_unknown_plan_refuses_codex_and_warns_of_the_others() {
+        let partial = [one(None, "5h", Some(90)), one(None, "weekly", None)];
+        assert_eq!(judged(REFUSE, "codex", None, &[]), "refuse");
+        assert_eq!(judged(REFUSE, "codex", None, &partial), "refuse");
+        assert_eq!(judged(REFUSE, "claude", None, &partial), "warn");
+        assert_eq!(judged(REFUSE, "antigravity", None, &[]), "warn");
+        assert_eq!(judged(r#"{ "mode": "refuse", "unknown": { "codex": "warn", "claude": "refuse" } }"#,
+            "codex", None, &[]), "warn");
+        assert_eq!(judged(r#"{ "mode": "refuse", "unknown": { "claude": "refuse" } }"#, "claude", None, &[]), "refuse");
+        assert_eq!(judged(r#"{ "mode": "warn", "unknown": { "claude": "refuse" } }"#, "claude", None, &[]), "warn");
+        assert_eq!(judged(r#"{ "mode": "refuse", "unknown": { "codex": "allow" } }"#, "codex", None, &[]), "clear");
+        // A window the plan does not have is not one that is unknown.
+        assert_eq!(judged(REFUSE, "codex", None, &[one(None, "weekly", Some(90))]), "clear");
+    }
+
+    #[test]
+    fn old_shares_hold_only_where_they_can_not_have_risen() {
+        let old = |left, resets_at| PlanWindow { observed_at: NOW - STALE_MS - 1, resets_at, ..one(None, "5h", Some(left)) };
+        let codex = |window| judged(REFUSE, "claude", None, &[window]);
+        assert_eq!(codex(old(5, Some(NOW + 1))), "refuse");
+        assert_eq!(codex(old(5, None)), "warn");
+        assert_eq!(codex(old(90, Some(NOW + 1))), "warn");
+        assert_eq!(codex(PlanWindow { resets_at: Some(NOW), ..one(None, "5h", Some(0)) }), "warn");
+        assert_eq!(codex(PlanWindow { resets_at: None, ..one(None, "5h", Some(0)) }), "refuse");
+    }
+
+    #[test]
+    fn a_group_counts_only_against_its_models() {
+        let agy = [one(Some("Gemini"), "5h", Some(0)), one(Some("Claude/GPT"), "5h", Some(80))];
+        assert_eq!(judged(REFUSE, "antigravity", Some("claude-sonnet"), &agy), "clear");
+        assert_eq!(judged(REFUSE, "antigravity", Some("gemini-pro"), &agy), "refuse");
+        assert_eq!(judged(REFUSE, "antigravity", None, &agy), "refuse");
+        let claude = [one(None, "5h", Some(80)), one(Some("Opus"), "weekly", Some(0))];
+        assert_eq!(judged(REFUSE, "claude", Some("claude-opus-9"), &claude), "refuse");
+        assert_eq!(judged(REFUSE, "claude", Some("claude-sonnet-9"), &claude), "clear");
+        let codex = [one(None, "5h", Some(80)), one(Some("spark"), "5h", Some(0))];
+        assert_eq!(judged(REFUSE, "codex", Some("gpt-9"), &codex), "clear");
+        assert_eq!(judged(REFUSE, "codex", Some("gpt-9-spark"), &codex), "refuse");
     }
 }

@@ -4460,11 +4460,11 @@ fn plans_are_known_without_a_turn_and_shown_with_their_floors() {
     assert_eq!(body["mode"], "display");
     let codex = &body["plans"]["codex"]["windows"];
     assert_eq!((&codex[0]["window"], &codex[0]["remaining"], &codex[0]["floor"]), (&json!("5h"), &json!(99), &json!(30)), "{body}");
-    assert_eq!((&codex[1]["remaining"], &codex[1]["floor"], &codex[1]["resetsAt"]), (&json!(0), &Value::Null, &Value::Null), "{body}");
+    assert_eq!((&codex[1]["remaining"], &codex[1]["floor"], &codex[1]["resetsAt"]), (&json!(0), &json!(30), &Value::Null), "{body}");
     assert!(codex[0]["observedAt"].as_u64().unwrap() > 0);
     let agy = &body["plans"]["acp-agy"]["windows"];
     assert_eq!((&agy[0]["group"], &agy[0]["remaining"], &agy[0]["floor"]), (&json!("Gemini"), &json!(0), &json!(10)), "{body}");
-    assert_eq!((&agy[2]["group"], &agy[2]["remaining"], &agy[2]["floor"]), (&json!("Claude/GPT"), &json!(80), &Value::Null), "{body}");
+    assert_eq!((&agy[2]["group"], &agy[2]["remaining"], &agy[2]["floor"]), (&json!("Claude/GPT"), &json!(80), &json!(10)), "{body}");
     // What a role's limit is judged by holds only what turns reported, as before.
     assert_eq!(body["providers"], json!({}));
     stop_core(&mut core, address);
@@ -4555,7 +4555,7 @@ fn turned_off_core_asks_nobody_and_answers_as_it_did() {
     fs::write(&settings, r#"{ "mode": "display", "floors": { "codex": { "5h": "30" } } }"#).unwrap();
     let body = fresh_usage(address);
     assert_eq!(body["plans"]["codex"]["windows"][0]["remaining"], 99, "{body}");
-    assert_eq!(body["plans"]["codex"]["windows"][0]["floor"], Value::Null, "{body}");
+    assert_eq!(body["plans"]["codex"]["windows"][0]["floor"], 30, "{body}");
     assert!(body["settingsProblem"].as_str().unwrap().contains("codex 5h"), "{body}");
     stop_core(&mut core, address);
 }

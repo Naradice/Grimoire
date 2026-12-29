@@ -102,12 +102,16 @@ export async function sendToChildThread(
           reasoning: conversation?.reasoning,
         }).catch(() => ({ ok: false as const, reason: 'unavailable', message: 'Core could not be reached.' }));
         return started.ok
-          ? { ok: true, title }
+          ? { ok: true, title, ...(started.warning ? { warning: started.warning } : {}) }
           : { ok: false, reason: 'unavailable', message: started.message };
       }
+      const gate = await plugin.getApplicationRuntimeOrNull()?.corePlanGate(
+        tab.providerId, plugin.getConversationSync(childConversationId)?.model,
+      ) ?? null;
+      if (gate?.action === 'refuse') return { ok: false, reason: 'usage', message: `Nothing was sent: ${gate.message}.` };
       admitted.spend();
       void input.sendMessage({ content: followUp }).catch(() => undefined);
-      return { ok: true, title };
+      return { ok: true, title, ...(gate ? { warning: `Plan warning: ${gate.message}.` } : {}) };
     } finally {
       admitted.release();
     }

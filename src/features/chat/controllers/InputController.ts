@@ -269,6 +269,22 @@ export class InputController {
     return this.deps.plugin.getConversationSync(conversationId)?.providerId ?? DEFAULT_CHAT_PROVIDER_ID;
   }
 
+  /**
+   * A person's own message is never held back by a short plan; it is only said.
+   * Nothing waits for this, and a plan that cannot be asked about says nothing.
+   */
+  private async warnOfShortPlan(): Promise<void> {
+    try {
+      const model = this.deps.getActiveProviderSettings?.().model;
+      const gate = await this.deps.plugin.getApplicationRuntimeOrNull?.()?.corePlanGate(
+        this.getActiveProviderId(), typeof model === 'string' ? model : undefined,
+      );
+      if (gate) new Notice(`Plan warning: ${gate.message}. Your message was sent.`);
+    } catch {
+      // A warning that cannot be had costs the message nothing.
+    }
+  }
+
   private getActiveCapabilities(): ProviderCapabilities {
     const providerId = this.getActiveProviderId();
     const agentService = this.getAgentService();
@@ -362,7 +378,10 @@ export class InputController {
 
     // A person writing to the thread is what the allowance for starting threads
     // is counted from; Grimoire's own notices are not.
-    if (!observedRunId && !isGrimoireNotice(content)) resetSpawnBudget(state.currentConversationId);
+    if (!observedRunId && !isGrimoireNotice(content)) {
+      resetSpawnBudget(state.currentConversationId);
+      void this.warnOfShortPlan();
+    }
 
     // Check for built-in commands first (e.g., /clear, /new, /add-dir)
     const builtInCmd = options?.skipBuiltInCommandDetection

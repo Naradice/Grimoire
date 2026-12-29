@@ -35,7 +35,7 @@ export async function describeProviderUsage(plugin: GrimoirePlugin): Promise<str
 
 /**
  * What is left of every enabled provider's plan, for the thread choosing where to start another.
- * Only shown: no start is refused by it.
+ * Core judges a start by it, not this.
  */
 export async function readEnabledPlans(plugin: GrimoirePlugin): Promise<Map<ProviderId, string>> {
   const runtime = plugin.getApplicationRuntimeOrNull();
@@ -44,17 +44,21 @@ export async function readEnabledPlans(plugin: GrimoirePlugin): Promise<Map<Prov
   const onCore = (providerId: ProviderId) => runtime?.runsOnCore(providerId) === true;
   const core = enabled.some(onCore) ? await runtime?.corePlanUsage() ?? null : null;
   if (core?.mode === 'off') return readEnabledUsage(plugin);
-  const problem = core?.settingsProblem ? `; floors may be missing (${core.settingsProblem})` : '';
+  const problem = core?.settingsProblem
+    ? `; floors may be missing (${core.settingsProblem}); nothing is refused or warned about until it is put right`
+    : '';
+  const held = core?.mode === 'refuse' ? '; new work below a floor is refused'
+    : core?.mode === 'warn' ? '; new work below a floor is warned about' : '';
 
   return new Map(await Promise.all(enabled.map(async (providerId) => {
     if (onCore(providerId) && !core?.plans) {
       return [providerId, 'left unknown (Grimoire Core did not say; it may be stopped or older than this plugin)'] as const;
     }
     const plan = onCore(providerId) ? core?.plans?.[providerId] : undefined;
-    if (plan?.windows.length) return [providerId, describeCorePlan(plan, Date.now()) + problem] as const;
+    if (plan?.windows.length) return [providerId, describeCorePlan(plan, Date.now()) + held + problem] as const;
     const usage = await readProviderUsage(plugin, providerId);
     return [providerId, plan && !usage?.windows?.length
-      ? describeCorePlan(plan, Date.now())
+      ? describeCorePlan(plan, Date.now()) + held + problem
       : describeUsageLeft(usage, Date.now())] as const;
   })));
 }

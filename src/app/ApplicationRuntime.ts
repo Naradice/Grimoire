@@ -14,7 +14,7 @@ import type {
 } from '@/core/agents/AgentContracts';
 import { AgentCoordinator } from '@/core/agents/AgentCoordinator';
 import type { ExecutionLifecycleRegistry } from '@/core/execution/ExecutionLifecycleRegistry';
-import type { CorePlanUsageResponse } from '@/core/next/CoreHttpClient';
+import type { CorePlanGate, CorePlanUsageResponse } from '@/core/next/CoreHttpClient';
 import { UnreadableControlRecordError } from '@/core/persistence/VersionedRecord';
 import { providerCatalog } from '@/core/providers/ProviderCatalog';
 import type { ProviderWorkspaceSlots } from '@/core/providers/ProviderModule';
@@ -184,6 +184,15 @@ export class ApplicationRuntime {
     const [core] = this.coreChat.values();
     try {
       return await core?.planUsage() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether Core holds new work on this provider back; null also where it cannot be asked. */
+  async corePlanGate(providerId: ProviderId, model?: string): Promise<CorePlanGate | null> {
+    try {
+      return await this.coreChat.get(providerId)?.planGate(model) ?? null;
     } catch {
       return null;
     }

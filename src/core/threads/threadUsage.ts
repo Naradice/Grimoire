@@ -60,7 +60,7 @@ export interface CorePlanUsage {
     readonly window: string;
     /** Percent left; null where the provider did not say. */
     readonly remaining: number | null;
-    /** Percent the person wants left; null where none is set. Shown only: nothing is refused by it. */
+    /** Percent the person wants left, at or below which the window is below its floor. */
     readonly floor: number | null;
     readonly resetsAt: number | null;
     readonly observedAt: number;
@@ -87,7 +87,8 @@ function describeLeft(window: {
 }, now: number): string {
   const passed = typeof window.resetAt === 'number' && window.resetAt <= now;
   // What was left before a reset says nothing about after it.
-  const left = window.left === null || passed ? LEFT_UNKNOWN : `${window.left}% left`;
+  const below = window.left !== null && !passed && window.floor !== null && window.left <= window.floor;
+  const left = window.left === null || passed ? LEFT_UNKNOWN : `${window.left}% left${below ? ' (BELOW FLOOR)' : ''}`;
   const label = window.reset && window.reset !== 'unknown' ? window.reset : null;
   const reset = typeof window.resetAt === 'number'
     ? passed ? `reset ${stamp(window.resetAt)} has passed` : `resets ${stamp(window.resetAt)}`

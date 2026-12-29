@@ -458,11 +458,32 @@ fn runs_without_approvals(state: &AppState, assignee: &str, thread: &str) -> Res
     Ok(matches!(kept, Some(Ok(found)) if found.permission_mode == "full_access"))
 }
 
+/// The provider and model a task given to `assignee` would run on: what was chosen for it, else
+/// the settings of the thread it is carried on in, of its role, or of the thread asking.
+fn runs_as(
+    state: &AppState, assignee: &str, thread: &str, carried_on: Option<&str>, chosen: Option<&a2a_choice::Picked>,
+) -> Result<Option<(String, Option<String>)>, A2aError> {
+    if let Some(chosen) = chosen {
+        return Ok(Some((chosen.provider_id.clone(), chosen.model.clone())));
+    }
+    let role = role_of(state, assignee)?.map(|role| a2a_spawn::role_execution_key(&role));
+    for key in carried_on.map(str::to_owned).into_iter().chain(role) {
+        if let Some(Ok(kept)) = state.launch_secrets.recall(&state.runs, &key)? {
+            return Ok(Some((kept.provider_id, kept.model)));
+        }
+    }
+    // Of the asking thread's settings only the provider is taken, as a wake does.
+    Ok(match state.launch_secrets.recall(&state.runs, thread)? {
+        Some(Ok(kept)) => Some((kept.provider_id, None)),
+        _ => None,
+    })
+}
+
 /// Makes the delegated tasks in one transaction: limits are checked and the tasks made together, so
 /// delegations asked at once cannot pass a limit, and a list is made whole or not at all.
 fn delegate(
     state: &AppState, caller: &Caller, agent: &str, thread: &str, mut wanted: Vec<Wanted>, group: Option<Grouped>,
-    seal: bool,
+    seal: bool, warnings: &mut Vec<String>,
 ) -> Result<Result<Vec<Value>, a2a_spawn::Refusal>, A2aError> {
     let settings = a2a_service::managed(&state.runs)?;
     if !settings.enabled {
@@ -482,6 +503,16 @@ fn delegate(
     // Everything a delegation names is settled before anything is made.
     let mut picked = std::collections::HashMap::new();
     let mut followed = std::collections::HashMap::new();
+    // Asked again, the same operation only reads what it made: no plan stands in its way.
+    let made_before = match wanted.first() {
+        Some(first) => state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((manager::read_task(tx, &first.task_id).is_ok(), Vec::<DurableEvent>::new()))
+        })?,
+        None => false,
+    };
+    if !made_before {
+        state.usage.refresh_for_gate();
+    }
     for one in &mut wanted {
         // Run by somebody else, with its own settings: nothing of ours to choose or to approve.
         let external = is_external(state, &one.assignee)?;
@@ -531,7 +562,7 @@ fn delegate(
         if !settings.allow_full_access && !external {
             let unasked = match &chosen {
                 Some(chosen) => chosen.permission_mode == "full_access",
-                None => match runs_on.map(|on| state.launch_secrets.recall(&state.runs, &on)).transpose()?.flatten() {
+                None => match runs_on.as_ref().map(|on| state.launch_secrets.recall(&state.runs, on)).transpose()?.flatten() {
                     Some(kept) => matches!(kept, Ok(found) if found.permission_mode == "full_access"),
                     None => runs_without_approvals(state, &one.assignee, thread)?,
                 },
@@ -540,6 +571,17 @@ fn delegate(
                 let refused = a2a_spawn::full_access_refusal();
                 a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
                 return Ok(Err(refused));
+            }
+        }
+        if !made_before && !external
+            && let Some((provider, model)) = runs_as(state, &one.assignee, thread, runs_on.as_deref(), chosen.as_ref())?
+        {
+            match a2a_spawn::plan_gate(state, &provider, model.as_deref()) {
+                Ok(warning) => warnings.extend(warning.filter(|warning| !warnings.contains(warning))),
+                Err(refused) => {
+                    a2a_spawn::record_refusal(&state.runs, agent, &refused)?;
+                    return Ok(Err(refused));
+                }
             }
         }
         if let Some(chosen) = chosen {
@@ -632,6 +674,13 @@ fn instruction(state: &AppState, message_id: String, text: String) -> Result<Mes
     message_of(state, &Said { text, message_id, intent: Some("instruction".to_owned()) })
 }
 
+fn planned(mut answer: Value, warnings: &[String]) -> Value {
+    if !warnings.is_empty() {
+        answer["planWarning"] = json!(warnings.join(" "));
+    }
+    answer
+}
+
 /// The one diagnostic an outdated plugin can still be given: its agent reads it.
 fn warned(state: &AppState, mut answer: Value) -> Result<Value, A2aError> {
     if state.runs.setting(OLD_PLUGIN)?.as_deref() == Some("1") {
@@ -653,8 +702,9 @@ async fn tool_delegate(State(state): State<Arc<AppState>>, headers: HeaderMap, J
             follows: req.follows_task_id,
         };
         let group = grouped(req.group_id, req.sync, req.fail_fast)?;
-        Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false)? {
-            Ok(tasks) => warned(state, json!({ "task": tasks[0] }))?,
+        let mut warnings = Vec::new();
+        Ok(match delegate(state, &caller, agent, thread, vec![wanted], group, false, &mut warnings)? {
+            Ok(tasks) => warned(state, planned(json!({ "task": tasks[0] }), &warnings))?,
             Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
         })
     })
@@ -690,11 +740,12 @@ async fn tool_delegate_many(State(state): State<Arc<AppState>>, headers: HeaderM
             });
         }
         let group = grouped(Some(req.group_id), req.sync, req.fail_fast)?;
-        Ok(match delegate(state, &caller, agent, thread, wanted, group, true)? {
+        let mut warnings = Vec::new();
+        Ok(match delegate(state, &caller, agent, thread, wanted, group, true, &mut warnings)? {
             // What was made, without the briefs the caller has just written.
-            Ok(tasks) => warned(state, json!({ "tasks": tasks.iter()
+            Ok(tasks) => warned(state, planned(json!({ "tasks": tasks.iter()
                 .map(|task| json!({ "id": task["id"], "status": { "state": task["status"]["state"] } }))
-                .collect::<Vec<_>>() }))?,
+                .collect::<Vec<_>>() }), &warnings))?,
             Err(refused) => json!({ "refused": refused.code, "message": refused.message }),
         })
     })
