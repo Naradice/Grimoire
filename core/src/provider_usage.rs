@@ -204,7 +204,9 @@ impl ProviderUsage {
             plan.read_codex(payload, partial, observed_at);
         } else {
             for (key, window) in plan_limits::claude_windows(payload, observed_at) {
-                if plan_limits::says_more(&window, plan.windows.get(&key)) {
+                if plan_limits::says_more(&window, plan.windows.get(&key))
+                    || plan_limits::claude_unreadable(payload, &key)
+                {
                     plan.windows.insert(key, window);
                 }
             }
@@ -313,7 +315,11 @@ impl Plan {
             let prefix = plan_limits::other_limit(&known, payload)
                 .map_or(String::new(), |limit| format!("~{limit}/"));
             for (key, window) in &mut windows {
-                let heard = key.strip_prefix(&prefix).is_some_and(|slot| named.contains_key(slot));
+                // Heard of is a window whose share was said: a notice that only names it does not
+                // make an older share any newer.
+                let heard = key.strip_prefix(&prefix)
+                    .and_then(|slot| named.get(slot))
+                    .is_some_and(|said| said.remaining.is_some());
                 if let Some(before) = self.windows.get(key).filter(|_| !heard) {
                     window.observed_at = before.observed_at;
                 }
@@ -826,6 +832,51 @@ mod tests {
         assert_eq!(next_wait(&[window(80, Some(1))], floor, 0, 9_000), minutes(1));
         let failing: Vec<Duration> = [1, 2, 3, 4, 5, 90].map(|failures| next_wait(&[], floor, failures, 0)).to_vec();
         assert_eq!(failing, [5, 10, 20, 40, 60, 60].map(minutes));
+    }
+
+    #[test]
+    fn a_notice_without_a_share_neither_renews_an_old_one_nor_carries_it_to_a_new_period() {
+        let dir = std::env::temp_dir().join(format!("grimoire-usage-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("usage.json"), r#"{ "mode": "refuse" }"#).unwrap();
+        let usage = ProviderUsage::new(dir.join("usage.json"));
+        let (reset, later) = (4_070_908_800u64, 4_070_912_400u64);
+        let full = json!({ "rateLimits": { "primary":
+            { "usedPercent": 10, "windowDurationMins": 300, "resetsAt": reset } } });
+        let notice = |said: Value| json!({ "rateLimits": { "primary": said } });
+        let unknown = |usage: &ProviderUsage| matches!(usage.gate("codex", None), Verdict::Refuse(Short::Unknown(_)));
+        let age = |usage: &ProviderUsage| {
+            for window in lock(&usage.plans).plans.get_mut("codex").unwrap().windows.values_mut() {
+                window.observed_at -= 31 * 60 * 1000;
+            }
+        };
+
+        usage.record("codex", "account", &full, false);
+        assert_eq!(usage.gate("codex", None), Verdict::Clear);
+        age(&usage);
+        usage.record("codex", "account", &notice(json!({ "windowDurationMins": 300 })), true);
+        assert!(unknown(&usage));
+        usage.record("codex", "account", &notice(json!({ "resetsAt": reset })), true);
+        assert!(unknown(&usage));
+
+        usage.record("codex", "account", &full, false);
+        usage.record("codex", "account", &notice(json!({ "resetsAt": later })), true);
+        assert!(unknown(&usage));
+        // And stays so through what names no share.
+        usage.record("codex", "account", &notice(json!({ "windowDurationMins": 300 })), true);
+        assert!(unknown(&usage));
+        usage.record("codex", "account", &notice(json!({ "usedPercent": -5 })), true);
+        assert!(unknown(&usage));
+        usage.record("codex", "account", &notice(json!({ "usedPercent": 20 })), true);
+        assert_eq!(usage.gate("codex", None), Verdict::Clear);
+
+        // Claude: a share that cannot be one takes the place of the one known.
+        let claude = |used: i32| json!({ "rateLimitType": "five_hour", "utilization": used, "resetsAt": reset });
+        usage.record("claude", "five_hour", &claude(50), false);
+        assert_eq!(usage.gate("claude", None), Verdict::Clear);
+        usage.record("claude", "five_hour", &claude(-1), false);
+        assert!(matches!(usage.gate("claude", None), Verdict::Warn(Short::Unknown(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

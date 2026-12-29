@@ -44,8 +44,10 @@ pub(crate) fn is_small(said: &Value) -> bool {
     serde_json::to_writer(Room(KEPT_LIMIT), said).is_ok()
 }
 
+/// What is left after `used` percent. A share that would read as more than the whole plan is
+/// unknown, not a full plan; one past the whole is nothing left, which errs on the side of holding.
 fn left_of(used: f64) -> Option<u8> {
-    used.is_finite().then(|| (100.0 - used).clamp(0.0, 100.0).round() as u8)
+    (used.is_finite() && used >= 0.0).then(|| (100.0 - used).max(0.0).round() as u8)
 }
 
 /// An epoch in seconds or milliseconds, or an RFC 3339 time.
@@ -145,6 +147,13 @@ fn merge_known(target: &mut Value, changed: &Map<String, Value>) {
         let same_window = !matches!((length(known), length(value)), (Some(a), Some(b)) if a != b);
         match value.as_object() {
             Some(fields) if known.is_object() && same_window => {
+                // Another reset time is another period, of which the old share says nothing.
+                let reset = |window: &Value| instant_ms(&window["resetsAt"]);
+                if reset(value).is_some_and(|new| Some(new) != reset(known))
+                    && let Some(known) = known.as_object_mut()
+                {
+                    known.remove("usedPercent");
+                }
                 for (field, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
                     known[field.as_str()] = value.clone();
                 }
@@ -217,14 +226,7 @@ pub(crate) fn claude_windows(info: &Value, now: u64) -> Windows {
     ];
     let mut windows = Windows::new();
     for (key, group, window) in WINDOWS {
-        let unified = &info["unifiedWindows"][key];
-        let said = if used_by_claude(unified).is_some() {
-            unified
-        } else if info["rateLimitType"] == key {
-            info
-        } else {
-            continue;
-        };
+        let Some(said) = claude_said(info, key) else { continue };
         windows.insert(key.to_owned(), PlanWindow {
             group: group.map(str::to_owned),
             window: window.to_owned(),
@@ -236,12 +238,30 @@ pub(crate) fn claude_windows(info: &Value, now: u64) -> Windows {
     windows
 }
 
+/// Where a notice speaks of the window `key`.
+fn claude_said<'a>(info: &'a Value, key: &str) -> Option<&'a Value> {
+    let unified = &info["unifiedWindows"][key];
+    if used_by_claude(unified).is_some() {
+        Some(unified)
+    } else {
+        (info["rateLimitType"] == key).then_some(info)
+    }
+}
+
+/// Whether the notice gives the window `key` a share that cannot be one, so that what was known
+/// of it no longer stands.
+pub(crate) fn claude_unreadable(info: &Value, key: &str) -> bool {
+    claude_said(info, key).and_then(used_by_claude).is_some_and(|used| left_of(used).is_none())
+}
+
 /// Claude gives a share of one, or a percentage; the plugin's meter reads it the same way.
 fn used_by_claude(said: &Value) -> Option<f64> {
+    let rejected = (said["status"] == "rejected").then_some(100.0);
     match said["utilization"].as_f64() {
         Some(share) if share > 0.0 && share <= 1.0 => Some(share * 100.0),
-        Some(percent) => Some(percent),
-        None => (said["status"] == "rejected").then_some(100.0),
+        Some(percent) if percent >= 0.0 => Some(percent),
+        // A rejected request says the plan is used up, whatever the number beside it.
+        other => rejected.or(other),
     }
 }
 
@@ -731,6 +751,44 @@ mod tests {
         let why = why.what();
         assert!(why.contains("weekly 5% left (floor 30%, resets 2027-01-15 09:00 UTC, read 2027-01-15 08:00 UTC)"), "{why}");
         assert!(!why.contains("5h"), "{why}");
+    }
+
+    #[test]
+    fn a_share_that_cannot_be_one_is_unknown_and_never_a_full_plan() {
+        for used in [-0.1, -50.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(left_of(used), None, "{used}");
+        }
+        assert_eq!([0.0, 69.4, 100.0, 250.0].map(left_of), [Some(100), Some(31), Some(0), Some(0)]);
+
+        let codex = |used: f64| codex_windows(&json!({ "rateLimits": { "primary": { "usedPercent": used } } }), 1)
+            ["primary"].remaining;
+        assert_eq!((codex(-1.0), codex(101.0)), (None, Some(0)));
+        let agy = |left: f64| antigravity_windows(&json!({ "command": { "data": { "groups": [
+            { "name": "Gemini Models", "buckets": [{ "window": "5h", "remaining_fraction": left }] } ] } } }), 1)
+            .unwrap()["00/5h"].remaining;
+        assert_eq!((agy(1.01), agy(5.0), agy(-0.2), agy(1.0), agy(0.0)), (None, None, Some(0), Some(100), Some(0)));
+        let claude = |said: Value| claude_windows(&json!({ "unifiedWindows": { "five_hour": said } }), 1)
+            .get("five_hour").and_then(|window| window.remaining);
+        assert_eq!(claude(json!({ "utilization": -0.5 })), None);
+        assert_eq!(claude(json!({ "utilization": -3 })), None);
+        assert_eq!(claude(json!({ "utilization": 140 })), Some(0));
+        assert_eq!(claude(json!({ "utilization": -3, "status": "rejected" })), Some(0));
+        assert!(claude_unreadable(&json!({ "rateLimitType": "five_hour", "utilization": -1 }), "five_hour"));
+        assert!(!claude_unreadable(&json!({ "rateLimitType": "five_hour" }), "five_hour"));
+    }
+
+    #[test]
+    fn a_new_reset_time_drops_the_old_share_until_one_is_said() {
+        let mut known = json!({ "rateLimits": {
+            "primary": { "usedPercent": 10, "windowDurationMins": 300, "resetsAt": 4_000_000_000u64 } } });
+        // The same reset, however it is written, keeps it.
+        merge_codex_update(&mut known, &json!({ "rateLimits": { "primary": { "resetsAt": 4_000_000_000_000u64 } } }));
+        merge_codex_update(&mut known, &json!({ "rateLimits": { "primary": { "resetsAt": 4_000_000_000u64 } } }));
+        assert_eq!(known["rateLimits"]["primary"]["usedPercent"], 10);
+        merge_codex_update(&mut known, &json!({ "rateLimits": { "primary": { "resetsAt": 4_000_000_200u64 } } }));
+        assert_eq!(codex_windows(&known, 1)["primary"].remaining, None);
+        merge_codex_update(&mut known, &json!({ "rateLimits": { "primary": { "usedPercent": 3, "resetsAt": 4_000_000_300u64 } } }));
+        assert_eq!(codex_windows(&known, 1)["primary"].remaining, Some(97));
     }
 
     #[test]
