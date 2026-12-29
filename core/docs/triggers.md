@@ -46,10 +46,14 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
   database or listed either.
 - The Task's title is the file name without its extension; its instructions name the file and hold its text.
 - The event id is a hash of folder, name, content and modification time. Saving the same content again is no new event,
-  unless the last one was `rejected` or `failed`. A file removed and put back with the same modification time has the
-  same event id, and is not asked again. Renaming a file, also only in upper and lower case, makes a new Task.
+  unless the last one was `rejected` or `failed`. A file removed and put back with the same modification time is not
+  asked again; removed and written anew (a newer modification time), it makes a new Task. Renaming a file, also only in
+  upper and lower case, makes a new Task.
+- What was seen of a file that is gone is kept for 30 days, the newest 1000 per trigger. Beyond that, a file put back
+  is a new one (the Task service still refuses to make a second Task for an event id it knows).
 - **Interval**: one event per slot of `intervalSeconds` (counted from the Unix epoch). Setting it up registers nothing
-  until the next slot. Slots missed while Core was down are one event, and none is added while one still waits.
+  until the next slot. Slots missed while Core was down are one event, and none is added while one still waits. The
+  event id names the trigger, so that interval triggers may share a token.
 - At most 20 new events per listing, and 100 waiting per trigger; the rest are found later. A folder with more than
   1000 entries is not read.
 
@@ -73,12 +77,16 @@ its tokens could not be looked for; the files are picked up once it can.
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
 after the open-Task limit, 429), save its content again; moving it away and back does not.
 
+A Task whose agent ends without a report needs a person's attention and keeps its work folder: later Tasks of the same
+folder wait until a person ends it. Meanwhile an interval trigger goes on making Tasks, up to the token's open-Task
+limit.
+
 ## State
 
 `GET /triggers` (Core's operator token) returns the triggers and their 200 newest events: `triggerId`, `eventId`,
 `subject`, `state`, `reason`, `taskId`, `attempts`, `detectedAt`, `updatedAt`. No token and no file content.
 
-The tables `trigger_cursors` and `trigger_events` are in Core's database. The request (with the file's text) is removed
+The tables `trigger_cursors`, `trigger_gone` and `trigger_events` are in Core's database. The request (with the file's text) is removed
 from it once answered; answered events are removed after 30 days. No history of runs is kept here.
 
 Triggers run only where Core's scheduler does: not with `GRIMOIRE_CORE_A2A=0`.

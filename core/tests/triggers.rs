@@ -574,3 +574,71 @@ fn an_interval_under_five_seconds_is_refused() {
         ]),
     );
 }
+
+/// F1: saved again with the same content, moved away and moved back.
+#[test]
+fn a_file_put_back_as_it_was_is_not_asked_again_also_after_a_restart() {
+    let fixture = Fixture::new("put-back");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    let file = fixture.inbox.join("same.md");
+    let away = fixture.root.join("same.md");
+    let modified = || fs::metadata(&file).unwrap().modified().unwrap();
+    let cursor_at = || -> i64 { fixture.sql("SELECT modified FROM trigger_cursors WHERE name = 'same.md'") };
+    let gone = || -> i64 { fixture.sql("SELECT COUNT(*) FROM trigger_gone") };
+    fixture.drop_file("same.md", "Do this once.");
+    wait_for("the first registration", || fixture.events("registered") == 1);
+
+    let before = cursor_at();
+    std::thread::sleep(Duration::from_millis(100));
+    fixture.drop_file("same.md", "Do this once.");
+    wait_for("the save to be seen", || cursor_at() != before);
+    fs::rename(&file, &away).unwrap();
+    wait_for("the file to be missed", || gone() == 1);
+    fs::rename(&away, &file).unwrap();
+    wait_for("the file to be seen again", || gone() == 0);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+
+    // Gone while Core restarts.
+    fs::rename(&file, &away).unwrap();
+    wait_for("the file to be missed", || gone() == 1);
+    drop(core);
+    let _core = fixture.start();
+    std::thread::sleep(QUIET);
+    fs::rename(&away, &file).unwrap();
+    wait_for("the file to be seen again", || gone() == 0);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+
+    // Removed and written anew is a new request, with the same content too.
+    let old = modified();
+    fs::remove_file(&file).unwrap();
+    wait_for("the file to be missed", || gone() == 1);
+    fixture.drop_file("same.md", "Do this once.");
+    assert_ne!(modified(), old);
+    wait_for("the second registration", || fixture.events("registered") == 2);
+    assert_eq!(stub.requests().len(), 2);
+}
+
+/// F3: the same slot of two triggers with one token is two keys.
+#[test]
+fn interval_triggers_that_share_a_token_do_not_share_event_ids() {
+    let fixture = Fixture::new("shared-token");
+    let stub = Stub::new();
+    let interval = |id: &str| {
+        json!({ "id": id, "kind": "interval", "intervalSeconds": 2, "token": TRIGGER_TOKEN, "taskFolder": "work",
+                "title": id, "instructions": "Look." })
+    };
+    fixture.set_up(stub.address, json!([interval("one"), interval("two")]));
+    let _core = fixture.start();
+    wait_for("two slots of each", || stub.requests().len() >= 4);
+    let mut keys = std::collections::HashSet::new();
+    for received in stub.requests() {
+        let id = received.body["eventId"].as_str().unwrap();
+        let title = received.body["title"].as_str().unwrap();
+        assert!(id.starts_with(&format!("interval-{title}-2-")), "{id}");
+        assert!(keys.insert(id.to_owned()), "{id} was used twice");
+    }
+}

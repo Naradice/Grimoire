@@ -47,10 +47,13 @@ const MAX_BACKOFF_SECONDS: i64 = 300;
 /// Answers that were not usable. A service that cannot be reached is not counted: it is waited for.
 const MAX_FAILURES: i64 = 100;
 const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// What is remembered of files that are gone, per trigger: the newest this many, for `KEPT_MS`.
+const MAX_GONE: i64 = 1_000;
 
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // `trigger_cursors` is what has been seen. An interval trigger has one row, with an empty name,
-    // its interval in `size` and its last slot in `hash`.
+    // its interval in `size` and its last slot in `hash`. `trigger_gone` names the cursors whose file
+    // was not there at the last listing.
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS trigger_cursors (
             trigger_id TEXT NOT NULL,
@@ -59,6 +62,12 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             modified INTEGER NOT NULL,
             hash TEXT NOT NULL,
             event_id TEXT NOT NULL,
+            PRIMARY KEY (trigger_id, name)
+        );
+        CREATE TABLE IF NOT EXISTS trigger_gone (
+            trigger_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            gone_at INTEGER NOT NULL,
             PRIMARY KEY (trigger_id, name)
         );
         CREATE TABLE IF NOT EXISTS trigger_events (
@@ -413,17 +422,21 @@ struct Cursor {
     hash: String,
     /// The state of the event it last made, while that is kept.
     state: Option<String>,
+    /// The file was not there at the last listing.
+    gone: bool,
 }
 
 fn cursor(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<Option<Cursor>> {
     state.runs.with_transaction(|tx| {
         let found = tx
             .query_row(
-                "SELECT c.size, c.modified, c.hash, e.state FROM trigger_cursors c
+                "SELECT c.size, c.modified, c.hash, e.state,
+                        EXISTS (SELECT 1 FROM trigger_gone g WHERE g.trigger_id = c.trigger_id AND g.name = c.name)
+                   FROM trigger_cursors c
                    LEFT JOIN trigger_events e ON e.trigger_id = c.trigger_id AND e.event_id = c.event_id
                   WHERE c.trigger_id = ?1 AND c.name = ?2",
                 [trigger, name],
-                |r| Ok(Cursor { size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, state: r.get(3)? }),
+                |r| Ok(Cursor { size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, state: r.get(3)?, gone: r.get(4)? }),
             )
             .optional()?;
         Ok::<_, rusqlite::Error>((found, Vec::new()))
@@ -441,6 +454,7 @@ fn record(
                hash = excluded.hash, event_id = CASE excluded.event_id WHEN '' THEN event_id ELSE excluded.event_id END",
             params![trigger, name, size, modified, hash, detected.map_or("", |d| d.event_id.as_str())],
         )?;
+        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
         if let Some(detected) = detected {
             let at = now();
             let (body, kept, reason) = match &detected.request {
@@ -458,16 +472,47 @@ fn record(
     })
 }
 
-/// A file that is gone is forgotten: put there again, it is a new one.
+/// A file that is gone keeps its cursor, so that put back as it was (same modification time) it is
+/// not asked again. Only so many are kept, and only so long.
+fn mark_gone(tx: &Transaction<'_>, trigger: &str, present: &HashSet<String>, at: i64) -> rusqlite::Result<()> {
+    let known: Vec<String> = tx
+        .prepare("SELECT name FROM trigger_cursors WHERE trigger_id = ?1")?
+        .query_map([trigger], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in known.iter().filter(|name| !present.contains(*name)) {
+        tx.execute(
+            "INSERT OR IGNORE INTO trigger_gone (trigger_id, name, gone_at) VALUES (?1, ?2, ?3)",
+            params![trigger, name, at],
+        )?;
+    }
+    // The oldest beyond the limits are forgotten altogether. One that is back but not yet read is
+    // among them in time, and is then a new file.
+    let dropped: Vec<String> = tx
+        .prepare(
+            "SELECT name FROM trigger_gone WHERE trigger_id = ?1
+              AND (gone_at < ?2 OR rowid NOT IN
+                (SELECT rowid FROM trigger_gone WHERE trigger_id = ?1 ORDER BY gone_at DESC, rowid DESC LIMIT ?3))",
+        )?
+        .query_map(params![trigger, at - KEPT_MS, MAX_GONE], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for name in dropped {
+        tx.execute("DELETE FROM trigger_cursors WHERE trigger_id = ?1 AND name = ?2", [trigger, &name])?;
+        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, &name])?;
+    }
+    Ok(())
+}
+
 fn forget(state: &AppState, trigger: &str, present: &HashSet<String>) -> rusqlite::Result<()> {
     state.runs.with_transaction(|tx| {
-        let known: Vec<String> = tx
-            .prepare("SELECT name FROM trigger_cursors WHERE trigger_id = ?1")?
-            .query_map([trigger], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for name in known.iter().filter(|name| !present.contains(*name)) {
-            tx.execute("DELETE FROM trigger_cursors WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
-        }
+        mark_gone(tx, trigger, present, now())?;
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
+}
+
+/// The file is there again, as it was.
+fn back(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
         Ok::<_, rusqlite::Error>(((), Vec::new()))
     })
 }
@@ -512,7 +557,10 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let withheld = known != name;
         let seen = cursor(state, &entry.id, &known).map_err(|_| DATABASE)?;
         // Unchanged, and nothing to read again.
-        if seen.as_ref().is_some_and(|c| c.size == size && c.modified == modified) {
+        if let Some(c) = seen.as_ref().filter(|c| c.size == size && c.modified == modified) {
+            if c.gone {
+                back(state, &entry.id, &known).map_err(|_| DATABASE)?;
+            }
             continue;
         }
         let key = (entry.id.clone(), known.clone());
@@ -540,10 +588,11 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let hash = if too_large { format!("too-large:{size}") } else { sha256_hex(&content) };
         let event_id = sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes());
         // Saved again with the same content is no event, unless the last one was turned down: then
-        // saving it again is how a person asks once more.
+        // saving it again is how a person asks once more. A file written anew after it was gone is
+        // new, whatever it holds.
         let same = seen
             .as_ref()
-            .is_some_and(|c| c.hash == hash && !matches!(c.state.as_deref(), Some("rejected" | "failed")));
+            .is_some_and(|c| !c.gone && c.hash == hash && !matches!(c.state.as_deref(), Some("rejected" | "failed")));
         let detected = (!same).then(|| Detected {
             request: if withheld {
                 Err("holds_a_credential")
@@ -583,7 +632,8 @@ fn tick_interval(state: &AppState, entry: &Entry) -> rusqlite::Result<()> {
         return Ok(());
     }
     let detected = (pending(state, &entry.id)? == 0).then(|| {
-        let event_id = format!("interval-{interval}-{slot}");
+        // Named by the trigger too: triggers that share a token share the service's keys.
+        let event_id = format!("interval-{}-{interval}-{slot}", entry.id);
         let (title, instructions) =
             (entry.title.as_deref().unwrap_or_default(), entry.instructions.as_deref().unwrap_or_default());
         Detected {
@@ -843,4 +893,48 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
         .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
         .collect();
     Ok(Json(json!({ "triggers": triggers, "events": events })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn what_is_remembered_of_gone_files_is_bounded_in_number_and_age() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        initialize(&tx).unwrap();
+        let add = |trigger: &str, name: &str| {
+            tx.execute(
+                "INSERT INTO trigger_cursors (trigger_id, name, size, modified, hash, event_id) VALUES (?1, ?2, 1, 1, 'h', 'e')",
+                [trigger, name],
+            )
+            .unwrap();
+        };
+        let names = |trigger: &str| -> i64 {
+            tx.query_row("SELECT COUNT(*) FROM trigger_cursors WHERE trigger_id = ?1", [trigger], |r| r.get(0)).unwrap()
+        };
+        let kept = |name: &str| -> bool {
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM trigger_cursors WHERE name = ?1)", [name], |r| r.get(0)).unwrap()
+        };
+        let none = HashSet::new();
+        add("a", "oldest");
+        add("b", "other");
+        mark_gone(&tx, "a", &none, 1_000).unwrap();
+        mark_gone(&tx, "b", &none, 1_000).unwrap();
+        for n in 0..MAX_GONE {
+            add("a", &format!("f{n}"));
+        }
+        mark_gone(&tx, "a", &none, 2_000).unwrap();
+        assert_eq!(names("a"), MAX_GONE);
+        assert!(!kept("oldest") && kept("other"));
+        // A file that is there is never marked, however old its cursor.
+        add("b", "here");
+        mark_gone(&tx, "b", &HashSet::from(["here".to_owned()]), 1_001 + KEPT_MS).unwrap();
+        assert!(kept("here") && !kept("other"));
+        assert_eq!(names("b"), 1);
+        let marks: i64 = tx.query_row("SELECT COUNT(*) FROM trigger_gone WHERE trigger_id = 'b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(marks, 0);
+    }
 }
