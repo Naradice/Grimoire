@@ -9,10 +9,10 @@ export interface ThreadSendArgs {
 }
 
 export type ThreadSendRefusal =
-  | 'not-found' | 'not-yours' | 'ambiguous' | 'working' | 'not-allowed' | 'limit' | 'budget' | 'unavailable';
+  | 'not-found' | 'not-yours' | 'ambiguous' | 'working' | 'not-allowed' | 'limit' | 'budget' | 'usage' | 'unavailable';
 
 export type ThreadSendOutcome =
-  | { readonly ok: true; readonly title: string }
+  | { readonly ok: true; readonly title: string; readonly warning?: string }
   | { readonly ok: false; readonly reason: ThreadSendRefusal; readonly message: string };
 
 /** Asks the host to send a message to a child of the thread that is calling. */

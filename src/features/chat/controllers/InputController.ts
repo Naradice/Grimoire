@@ -269,6 +269,22 @@ export class InputController {
     return this.deps.plugin.getConversationSync(conversationId)?.providerId ?? DEFAULT_CHAT_PROVIDER_ID;
   }
 
+  /**
+   * A person's own message is never held back by a short plan; it is only said.
+   * Nothing waits for this, and a plan that cannot be asked about says nothing.
+   */
+  private async warnOfShortPlan(): Promise<void> {
+    try {
+      const model = this.deps.getActiveProviderSettings?.().model;
+      const gate = await this.deps.plugin.getApplicationRuntimeOrNull?.()?.corePlanGate(
+        this.getActiveProviderId(), typeof model === 'string' ? model : undefined,
+      );
+      if (gate) new Notice(`Plan warning: ${gate.message}.`);
+    } catch {
+      // A warning that cannot be had costs the message nothing.
+    }
+  }
+
   private getActiveCapabilities(): ProviderCapabilities {
     const providerId = this.getActiveProviderId();
     const agentService = this.getAgentService();
@@ -314,6 +330,8 @@ export class InputController {
     images?: ChatMessage['images'];
     skipBuiltInCommandDetection?: boolean;
     turnRequestOverride?: ChatTurnRequest;
+    /** An agent wrote it, so nothing meant for a person is said of it. */
+    fromAgent?: boolean;
   }): Promise<void> {
     const {
       plugin,
@@ -714,6 +732,8 @@ export class InputController {
         }),
       });
       await submitted.ticket.started;
+      // Said once the message has gone, so never of one that only waits in the queue.
+      if (!observedRunId && !options?.fromAgent && !isGrimoireNotice(content)) void this.warnOfShortPlan();
       state.hasPendingConversationSave = true;
       fileContextManager?.markCurrentNoteSent();
       userMsg.content = submitted.userMessage.content;
@@ -1493,6 +1513,7 @@ export class InputController {
       }
 
       this.deps.getFileContextManager()?.markCurrentNoteSent();
+      if (!isGrimoireNotice(displayContent)) void this.warnOfShortPlan();
 
       // The provider has taken it, so the indicator stops saying "steering"
       // now rather than at the end of the turn. What used to clear it was the

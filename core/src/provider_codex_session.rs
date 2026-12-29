@@ -298,7 +298,7 @@ impl CodexSession {
             }
             if msg.get("method").is_none() {
                 if msg["id"].as_i64() == Some(usage) && msg.get("result").is_some() {
-                    host.rate_limit("account", &msg["result"]);
+                    host.rate_limit("account", &msg["result"], false);
                 }
                 if msg["id"].as_i64() != Some(id) {
                     continue;
@@ -322,7 +322,7 @@ impl CodexSession {
             let params = &msg["params"];
             // Names no thread, so it is read ahead of the check below.
             if msg["method"] == "account/rateLimits/updated" {
-                host.rate_limit("account", params);
+                host.rate_limit("account", params, true);
                 continue;
             }
             if params["threadId"].as_str() != Some(thread.as_str()) {
@@ -504,7 +504,7 @@ impl LiveSession for CodexSession {
             Ok(msg) if msg.get("method").is_some() && msg.get("id").is_some() => self.refuse(&msg),
             Ok(msg) => {
                 if msg["method"] == "account/rateLimits/updated" {
-                    host.rate_limit("account", &msg["params"]);
+                    host.rate_limit("account", &msg["params"], true);
                 }
                 reader.note(&msg);
                 Ok(())
@@ -644,7 +644,7 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                 }
             }
             Some("account/rateLimits/read") => {
-                send(json!({ "id": id, "result": { "rateLimits": { "primary": { "usedPercent": 40 } } } }));
+                send(json!({ "id": id, "result": { "rateLimits": { "primary": { "usedPercent": 40 }, "secondary": { "usedPercent": 92 } } } }));
             }
             Some("thread/backgroundTerminals/terminate") => {
                 terminals.retain(|terminal| terminal["processId"] != msg["params"]["processId"]);
@@ -692,6 +692,10 @@ pub(crate) fn maybe_run_synthetic_codex_session() -> Option<ExitCode> {
                 if prompt.contains("[limit]") {
                     send(json!({ "method": "account/rateLimits/updated",
                         "params": { "rateLimits": { "primary": { "usedPercent": 95 } } } }));
+                }
+                if prompt.contains("[other-limit]") {
+                    send(json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": {
+                        "limitId": "extra", "primary": { "usedPercent": 100, "windowDurationMins": 300 } } } }));
                 }
                 if prompt.contains("[tools]") {
                     let mut item = |method: &str, body: Value| send(json!({ "method": method,

@@ -2938,3 +2938,101 @@ fn without_a_scheduler_nothing_is_taken_that_nothing_would_run() {
     assert_eq!(delegate(&core, "give-1").1["task"]["id"], given);
     assert_eq!(many(&core, "many-1")["tasks"][0]["id"], grouped);
 }
+
+/// A Core that knows a `codex` whose plan is a stand-in's: 99% of the 5h window and none of the week.
+#[cfg(windows)]
+fn with_a_used_up_codex(fixture: &Fixture) -> Core {
+    let root = fixture.root.join("Grimoire-next-dev");
+    let (home, bin) = (root.join("config").join("codex"), root.join("config").join("codex.exe"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(root.join("vault")).unwrap();
+    // A copy: Cargo's own file has a second link, which Core does not accept.
+    fs::copy(env!("CARGO_BIN_EXE_grimoire-core"), &bin).unwrap();
+    let mut command = fixture.command(None, None);
+    command
+        .env("GRIMOIRE_CORE_CODEX_BIN", bin)
+        .env("CODEX_HOME", home)
+        .env("GRIMOIRE_CORE_FIXTURE_USAGE", "codex=ok");
+    Fixture::spawned(command)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_plan_below_its_floor_refuses_or_warns_of_new_work_only() {
+    let fixture = Fixture::new("floor");
+    let core = with_a_used_up_codex(&fixture);
+    world(&core);
+    let settings = fixture.db.with_file_name("usage.json");
+    let mode = |mode: &str| fs::write(&settings, format!(r#"{{ "mode": "{mode}" }}"#)).unwrap();
+    let execution = json!({ "providerId": "codex", "permissionMode": "read_only" });
+    let pm_thread = thread(&core, "pm-a");
+    let pm_key = fixture.key_of(&pm_thread);
+    let spawn = |operation: &str| operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": operation, "parentThreadId": pm_thread, "childThreadId": format!("chat-{operation}"),
+        "childRoleId": "developer", "childName": "developer", "text": "help", "execution": execution
+    }));
+    let delegate = |operation: &str| tool(&core, &pm_key, "delegate",
+        json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "[slow-cancel] work" })).1;
+    let tasks = || fixture.count("SELECT COUNT(*) FROM tasks");
+
+    // Work already running when refusing is turned on.
+    mode("display");
+    let running = delegate("running");
+    let running = running["task"]["id"].as_str().unwrap_or_else(|| panic!("{running}")).to_owned();
+    assert!(running.len() > 1);
+    wait_for("the developer to be working", || state_of(&core, &running) == "TASK_STATE_WORKING");
+
+    // The role now runs on codex.
+    operator(&core, "PUT", "/a2a/roles/developer/execution", execution.clone());
+    mode("refuse");
+    for answer in [delegate("d1"), spawn("s1")] {
+        assert_eq!(answer["refused"], "usage", "{answer}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(message.starts_with("Over budget: the codex plan is at or below its floor: weekly 0% left (floor 30%"), "{message}");
+    }
+    let many = tool(&core, &pm_key, "delegate-many", json!({ "operationId": "m", "groupId": "g",
+        "tasks": [{ "assigneeAgent": "dev-a", "text": "one" }] })).1;
+    assert_eq!(many["refused"], "usage", "{many}");
+    assert_eq!(tasks(), 1);
+    assert_eq!(state_of(&core, &running), "TASK_STATE_WORKING");
+    // Asked again, what was already made is only read.
+    assert_eq!(delegate("running")["task"]["id"], running.as_str());
+    let judged = operator(&core, "GET", "/provider-usage?judge=codex&model=gpt%2D9", Value::Null);
+    assert_eq!((&judged["mode"], &judged["gate"]["action"]), (&json!("refuse"), &json!("refuse")), "{judged}");
+    // A person's own task is not refused.
+    operator(&core, "POST", "/a2a/tasks", json!({ "assigneeAgent": "dev-a",
+        "message": { "text": "[slow-cancel] mine", "messageId": "person-1" } }));
+    assert_eq!(tasks(), 2);
+
+    mode("warn");
+    let warned = delegate("w1");
+    assert!(warned["task"]["id"].is_string(), "{warned}");
+    assert!(warned["planWarning"].as_str().unwrap().contains("weekly 0% left"), "{warned}");
+    let started = spawn("w2");
+    assert!(started["taskId"].is_string() && started["warning"].as_str().unwrap().contains("codex"), "{started}");
+    assert_eq!(tasks(), 4);
+
+    // A file that cannot be read refuses nothing.
+    fs::write(&settings, r#"{ "mode": "refuse", "floors": { "codex": { "5h": "30" } } }"#).unwrap();
+    let answer = delegate("x1");
+    assert!(answer["task"]["id"].is_string() && answer.get("planWarning").is_none(), "{answer}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_floor_for_a_window_nobody_names_is_said_and_refusing_goes_on() {
+    let fixture = Fixture::new("floor-name");
+    let core = with_a_used_up_codex(&fixture);
+    fs::write(fixture.db.with_file_name("usage.json"), r#"{ "mode": "refuse", "floors": { "codex": { "week": 0 } } }"#).unwrap();
+    let judged = operator(&core, "GET", "/provider-usage?fresh=1&judge=codex", Value::Null);
+    assert_eq!((&judged["mode"], &judged["gate"]["action"]), (&json!("refuse"), &json!("refuse")), "{judged}");
+    assert!(judged["settingsProblem"].as_str().unwrap().contains(r#"codex "week""#), "{judged}");
+    // Said where the one refused or warned reads it, too.
+    let told = |answer: &Value| answer["gate"]["message"].as_str().unwrap()
+        .contains(r#"a floor may not be what was set: usage.json: no window known or read so far is named by the floor of codex "week""#);
+    assert!(told(&judged), "{judged}");
+    fs::write(fixture.db.with_file_name("usage.json"), r#"{ "mode": "warn", "floors": { "codex": { "primary": 99 } } }"#).unwrap();
+    let warned = operator(&core, "GET", "/provider-usage?judge=codex", Value::Null);
+    assert_eq!(warned["gate"]["action"], "warn", "{warned}");
+    assert!(warned["gate"]["message"].as_str().unwrap().contains(r#"codex "primary" (name it 5h or weekly)"#), "{warned}");
+}

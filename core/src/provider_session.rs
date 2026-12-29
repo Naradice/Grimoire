@@ -127,8 +127,9 @@ pub(crate) trait SessionHost {
     /// The error is the run's message when the session ended during the turn.
     fn finish_woken(&self, sink: &dyn ProviderSink, run_id: &str, outcome: Result<TurnOutcome, String>);
     fn task_status(&self, task_id: &str, status: &str);
-    /// Keeps what the process said about the account's rate limits.
-    fn rate_limit(&self, window: &str, payload: &Value);
+    /// Keeps what the process said about the account's rate limits. `partial` is a notice that
+    /// names only what changed since the last one.
+    fn rate_limit(&self, window: &str, payload: &Value, partial: bool);
     /// Takes an idle session for a turn Core starts; `false` when it is in use.
     fn claim_idle(&self) -> bool;
 }
@@ -327,7 +328,7 @@ impl ProviderSession {
 
     fn report_rate_limit(frame: &Value, host: &dyn SessionHost) {
         if let Some(window) = frame["key"].as_str() {
-            host.rate_limit(window, &frame["info"]);
+            host.rate_limit(window, &frame["info"], false);
         }
     }
 

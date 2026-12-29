@@ -1,3 +1,6 @@
+/** The label of a window whose provider gives no reset time: its share is still worth knowing. */
+export const UNKNOWN_PLAN_RESET = 'unknown';
+
 /**
  * Providers report a rate limit reset as an epoch number, an ISO timestamp, or
  * a string they already formatted themselves. Claude sends seconds, Codex can

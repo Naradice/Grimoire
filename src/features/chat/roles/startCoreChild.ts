@@ -21,7 +21,8 @@ export async function startCoreChildTurn(
     readonly model: string | undefined;
     readonly reasoning: string | undefined;
   },
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string; readonly message: string }> {
+): Promise<{ readonly ok: true; readonly warning?: string }
+  | { readonly ok: false; readonly reason: string; readonly message: string }> {
   const humanAsker = humanAskerFor(plugin, child);
   const childInboxReader = childInboxReaderFor(plugin, child);
   return plugin.startCoreChild(turn.providerId, {

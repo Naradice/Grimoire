@@ -32,6 +32,14 @@ describe('Antigravity plan usage', () => {
     ]);
   });
 
+  it('keeps a used-up window that gives no reset time', () => {
+    const usage = parseAntigravityUsageResponse({ command: { data: { groups: [
+      { name: 'Gemini Models', buckets: [{ window: '5h', remaining_fraction: 0 }] },
+    ] } } });
+
+    expect(usage?.windows).toEqual([{ label: 'Gemini 5h', pct: 100, reset: 'unknown' }]);
+  });
+
   it('rejects responses without usable quota windows', () => {
     expect(parseAntigravityUsageResponse({ command: { data: { groups: [] } } })).toBeNull();
     expect(parseAntigravityUsageResponse({ response: 'not usage data' })).toBeNull();

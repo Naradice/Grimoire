@@ -1,4 +1,4 @@
-import type { ThreadSendArgs, ThreadSendOutcome } from '../../../core/threads/threadSend';
+import type { ThreadSendArgs, ThreadSendOutcome, ThreadSendRefusal } from '../../../core/threads/threadSend';
 import { normalizeRolePath } from '../../../core/threads/threadSpawn';
 import type GrimoirePlugin from '../../../main';
 import { bindTabToConversation } from '../tabs/bindTabToConversation';
@@ -29,6 +29,13 @@ import { startCoreChildTurn } from './startCoreChild';
 interface SendingManager {
   getAllTabs(): TabData[];
   isWorkingInBackground(tabId: string): boolean;
+}
+
+/** What Core refused a follow-up with, where it is a reason this tool has. */
+function coreRefusal(reason: string): ThreadSendRefusal {
+  return reason === 'usage' || reason === 'budget' || reason === 'limit' || reason === 'not-allowed'
+    ? reason
+    : 'unavailable';
 }
 
 /** Children with a message on its way: between loading the tab and the turn starting it looks idle. */
@@ -73,6 +80,16 @@ export async function sendToChildThread(
     message: `"${title}" is still working. Send this after it finishes.`,
   };
   if (sending.has(childConversationId) || isWorking()) return working;
+  // Asked again after each wait: a person or a notice may have moved the tab meanwhile.
+  const changed = (): ThreadSendOutcome | null => {
+    if (!manager.getAllTabs().includes(tab)) {
+      return { ok: false, reason: 'unavailable', message: `"${title}" was closed, so nothing was sent.` };
+    }
+    if (conversationOf(tab) !== childConversationId) {
+      return { ok: false, reason: 'unavailable', message: `The tab of "${title}" shows another conversation now, so nothing was sent.` };
+    }
+    return isWorking() ? working : null;
+  };
 
   sending.add(childConversationId);
   try {
@@ -87,6 +104,8 @@ export async function sendToChildThread(
       if (isWorking()) return working;
       const followUp = `${GRIMOIRE_NOTICE_PREFIX}A follow-up from the thread that started you (an agent, not the person):\n\n${message}`;
       const core = await plugin.coreThreadMode?.(parent.providerId, tab.providerId);
+      const moved = changed();
+      if (moved) return moved;
       const refused = core?.enabled ? null : threadWithoutApprovalsRefusal(plugin, tab.providerId);
       if (refused) return refused;
       if (core?.enabled) {
@@ -102,12 +121,18 @@ export async function sendToChildThread(
           reasoning: conversation?.reasoning,
         }).catch(() => ({ ok: false as const, reason: 'unavailable', message: 'Core could not be reached.' }));
         return started.ok
-          ? { ok: true, title }
-          : { ok: false, reason: 'unavailable', message: started.message };
+          ? { ok: true, title, ...(started.warning ? { warning: started.warning } : {}) }
+          : { ok: false, reason: coreRefusal(started.reason), message: started.message };
       }
+      const gate = await plugin.getApplicationRuntimeOrNull()?.corePlanGate(
+        tab.providerId, plugin.getConversationSync(childConversationId)?.model,
+      ) ?? null;
+      const movedSince = changed();
+      if (movedSince) return movedSince;
+      if (gate?.action === 'refuse') return { ok: false, reason: 'usage', message: `Nothing was sent: ${gate.message}.` };
       admitted.spend();
       void input.sendMessage({ content: followUp }).catch(() => undefined);
-      return { ok: true, title };
+      return { ok: true, title, ...(gate ? { warning: `Plan warning: ${gate.message}.` } : {}) };
     } finally {
       admitted.release();
     }

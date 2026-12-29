@@ -252,6 +252,11 @@ async function openChildThread(
   if (refused) return refused;
   const title = args.title?.trim() || getThreadRoleName({ notePath: rolePath });
   const role = { notePath: rolePath, parent: { conversationId: parentConversationId } };
+  // Where Core runs the child it judges the plan as it starts it; here nobody else would.
+  const gate = core?.enabled ? null : await plugin.getApplicationRuntimeOrNull()?.corePlanGate(
+    providerId, choice?.draftModel ?? resolveBlankTabModel(plugin, providerId),
+  ) ?? null;
+  if (gate?.action === 'refuse') return { ok: false, reason: 'usage', message: `No thread was started: ${gate.message}.` };
   let conversationId: string | null = null;
   if (core?.enabled) {
     const conversation = await plugin.createConversation({
@@ -302,11 +307,11 @@ async function openChildThread(
       await plugin.deleteConversation(conversationId);
       return { ok: false, reason: started.reason as ThreadSpawnRefusal, message: started.message };
     }
-    return { ok: true, threadId: conversationId, title };
+    return { ok: true, threadId: conversationId, title, ...(started.warning ? { warning: started.warning } : {}) };
   }
   // Core counts its own starts against the role's budget; this counts the plugin's.
   spend();
-  void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
+  void child.controllers.inputController?.sendMessage({ content: message, fromAgent: true }).catch(() => undefined);
   const threadId = await waitForConversation(child, 3000) ?? child.id;
   if (core?.shadow) {
     plugin.reportShadow?.(parent.providerId, {
@@ -316,5 +321,5 @@ async function openChildThread(
       childThreadId: coreThreadIdOf(threadId),
     });
   }
-  return { ok: true, threadId, title };
+  return { ok: true, threadId, title, ...(gate ? { warning: `Plan warning: ${gate.message}.` } : {}) };
 }

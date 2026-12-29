@@ -56,7 +56,7 @@ export interface ThreadSpawnArgs {
 export type ThreadSpawnRefusal = 'not-allowed' | 'limit' | 'budget' | 'role-missing' | 'usage' | 'unavailable';
 
 export type ThreadSpawnOutcome =
-  | { readonly ok: true; readonly threadId: string; readonly title: string }
+  | { readonly ok: true; readonly threadId: string; readonly title: string; readonly warning?: string }
   | { readonly ok: false; readonly reason: ThreadSpawnRefusal; readonly message: string };
 
 /** Asks the host to start a child below the thread that is calling. */

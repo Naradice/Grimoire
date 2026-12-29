@@ -1,6 +1,8 @@
 import { sendToChildThread } from '@/features/chat/roles/sendToChildThread';
 import { resetSpawnBudget } from '@/features/chat/roles/spawnChildThread';
+import { startCoreChildTurn } from '@/features/chat/roles/startCoreChild';
 
+jest.mock('@/features/chat/roles/startCoreChild', () => ({ startCoreChildTurn: jest.fn() }));
 jest.mock('@/features/chat/tabs/Tab', () => ({
   getTabTitle: (tab: { title?: string }) => tab.title ?? '',
 }));
@@ -60,11 +62,13 @@ function setup(children = [childTab('dev', 'T-001')]) {
       },
     },
     getAllViews: () => [{ getTabManager: () => manager }],
+    getConversationSync: () => null,
+    getApplicationRuntimeOrNull: jest.fn((): unknown => null),
   };
   const send = (thread: string, message = 'QA failed: fix it') => (
     sendToChildThread(plugin as never, parent as never, { thread, message })
   );
-  return { send, stranger, child: children[0] };
+  return { send, stranger, child: children[0], plugin };
 }
 
 describe('writing to a thread this one started', () => {
@@ -83,6 +87,49 @@ describe('writing to a thread this one started', () => {
     expect(await send('t-001')).toMatchObject({ ok: true });
     expect(child.switchTo).toHaveBeenCalledWith('conv-dev');
     expect(child.sendMessage).toHaveBeenCalled();
+  });
+
+  it('starts no new turn on a short plan, and only warns where Core only warns', async () => {
+    const { send, child, plugin } = setup();
+    const corePlanGate = jest.fn(async () => ({ action: 'refuse', message: 'short' }));
+    plugin.getApplicationRuntimeOrNull.mockReturnValue({ corePlanGate });
+
+    expect(await send('conv-dev')).toEqual({ ok: false, reason: 'usage', message: 'Nothing was sent: short.' });
+    expect(child.sendMessage).not.toHaveBeenCalled();
+
+    corePlanGate.mockResolvedValue({ action: 'warn', message: 'short' });
+    expect(await send('conv-dev')).toEqual({ ok: true, title: 'T-001', warning: 'Plan warning: short.' });
+    expect(child.sendMessage).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['started working', 'working', (child: ReturnType<typeof childTab>) => { child.state.isStreaming = true; }],
+    ['shows another conversation', 'unavailable', (child: ReturnType<typeof childTab>) => {
+      child.state.currentConversationId = 'conv-else';
+    }],
+    ['was closed', 'unavailable', (_child: ReturnType<typeof childTab>, close: () => void) => close()],
+  ])('sends nothing where the child %s while Core was asked about its plan', async (_what, reason, change) => {
+    const children = [childTab('dev', 'T-001')];
+    const { send, child, plugin } = setup(children);
+    plugin.getApplicationRuntimeOrNull.mockReturnValue({
+      corePlanGate: async () => {
+        change(child, () => { children.length = 0; });
+        return null;
+      },
+    });
+    // The manager reads the list as it is now.
+    expect(await send('conv-dev')).toMatchObject({ ok: false, reason });
+    expect(child.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reason Core refused a follow-up with', async () => {
+    const { send, plugin } = setup();
+    Object.assign(plugin, { coreThreadMode: async () => ({ enabled: true, shadow: false }) });
+
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: false, reason: 'usage', message: 'Over budget' });
+    expect(await send('conv-dev')).toEqual({ ok: false, reason: 'usage', message: 'Over budget' });
+    jest.mocked(startCoreChildTurn).mockResolvedValue({ ok: false, reason: 'managed-off', message: 'Off' });
+    expect(await send('conv-dev')).toEqual({ ok: false, reason: 'unavailable', message: 'Off' });
   });
 
   it('refuses a thread it did not start', async () => {

@@ -1,7 +1,7 @@
 import type {
   ProviderPlanUsageWindow,
 } from '../../../core/providers/types';
-import { formatPlanResetLabel, resolvePlanResetDate } from '../../../providers/shared/planUsageReset';
+import { formatPlanResetLabel, resolvePlanResetDate, UNKNOWN_PLAN_RESET } from '../../../providers/shared/planUsageReset';
 import type {
   ProviderPlanUsage,
   ProviderPlanUsageContext,
@@ -18,12 +18,15 @@ interface ParsedWindow {
 }
 
 const DEFAULT_CODEX_PLAN = 'ChatGPT Pro';
+/** The limit the plan's own windows belong to, unless a full answer names another. */
+const DEFAULT_LIMIT_ID = 'codex';
 type RateLimitsReader = () => Promise<unknown>;
 /** What Core was told, oldest first. */
 type CoreRateLimitsReader = () => Promise<readonly unknown[]>;
 
 export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
   private usage: ProviderPlanUsage | null = null;
+  private planLimitId = DEFAULT_LIMIT_ID;
   private rateLimitsReader: RateLimitsReader | null = null;
   private coreReader: CoreRateLimitsReader | null = null;
 
@@ -31,11 +34,20 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
     return getCodexProviderSettings(settings).enabled;
   }
 
-  updateFromRateLimits(payload: unknown): boolean {
-    const usage = parseCodexRateLimits(payload);
-    if (!usage) {
+  /** `partial` is an `updated` notice: a window it leaves out still stands. */
+  updateFromRateLimits(payload: unknown, options: { partial?: boolean } = {}): boolean {
+    const parsed = parseCodexRateLimits(payload);
+    if (!parsed) {
       return false;
     }
+    const limitId = readLimitId(payload) ?? (options.partial ? this.planLimitId : DEFAULT_LIMIT_ID);
+    if (!options.partial) {
+      this.planLimitId = limitId;
+    } else if (limitId !== this.planLimitId) {
+      // Another limit of the account has windows of the same length; they are not the plan's.
+      return false;
+    }
+    const usage = options.partial ? mergeCodexUsage(this.usage, parsed) : parsed;
 
     const changed = !hasSameCodexUsage(this.usage, usage);
     this.usage = {
@@ -123,12 +135,28 @@ export class CodexPlanUsageStore implements ProviderPlanUsageProvider {
 
   reset(): void {
     this.usage = null;
+    this.planLimitId = DEFAULT_LIMIT_ID;
     this.rateLimitsReader = null;
     this.coreReader = null;
   }
 }
 
 export const codexPlanUsageStore = new CodexPlanUsageStore();
+
+function mergeCodexUsage(current: ProviderPlanUsage | null, update: ProviderPlanUsage): ProviderPlanUsage {
+  const changed = update.windows ?? [];
+  const known = current?.windows ?? [];
+  const merged = known.map((window) => {
+    const next = changed.find(candidate => candidate.label === window.label);
+    if (!next) return window;
+    // A notice may give the new share alone.
+    return next.reset === UNKNOWN_PLAN_RESET
+      ? { ...next, reset: window.reset, ...(window.resetAt !== undefined ? { resetAt: window.resetAt } : {}) }
+      : next;
+  });
+  const added = changed.filter(window => !known.some(candidate => candidate.label === window.label));
+  return { ...update, windows: [...merged, ...added] };
+}
 
 function hasSameCodexUsage(current: ProviderPlanUsage | null, next: ProviderPlanUsage): boolean {
   return current?.plan === next.plan
@@ -175,6 +203,11 @@ function parseCodexRateLimits(payload: unknown): ProviderPlanUsage | null {
   };
 }
 
+function readLimitId(payload: unknown): string | null {
+  const limits = isRecord(payload) ? payload.rateLimits : null;
+  return isRecord(limits) ? readString(limits, ['limitId']) : null;
+}
+
 function extractWindowCandidates(source: unknown): Array<{ key?: string; value: unknown }> {
   if (Array.isArray(source)) {
     return (source as unknown[]).map(value => ({ value }));
@@ -211,8 +244,8 @@ function parseWindowCandidate(candidate: { key?: string; value: unknown }): Pars
 
   const pct = readPct(candidate.value);
   const resetValue = readResetValue(candidate.value);
-  const reset = formatPlanResetLabel(resetValue);
-  if (pct === null || !reset) {
+  const reset = formatPlanResetLabel(resetValue) ?? UNKNOWN_PLAN_RESET;
+  if (pct === null) {
     return null;
   }
 
@@ -244,7 +277,8 @@ function hasWindowMetric(value: Record<string, unknown>): boolean {
 function readPct(record: Record<string, unknown>): number | null {
   const explicitPct = readNumber(record, ['pct', 'percent', 'usedPercent', 'usagePercent', 'consumedPct']);
   if (explicitPct !== null) {
-    return explicitPct <= 1 && explicitPct > 0 ? explicitPct * 100 : explicitPct;
+    // Codex counts in whole percent, so 1 is one percent and not all of it.
+    return explicitPct;
   }
 
   const limit = readNumber(record, ['limit', 'total', 'size', 'quota']);

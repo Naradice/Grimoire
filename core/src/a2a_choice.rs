@@ -62,9 +62,11 @@ impl Asked {
 /// What a task was given, checked against what the plugin published.
 pub(crate) struct Picked {
     pub(crate) provider: String,
+    /// The provider as Core names it.
+    pub(crate) provider_id: String,
     /// The model as the agent named it, for the surface that shows the task.
     model_id: Option<String>,
-    model: Option<String>,
+    pub(crate) model: Option<String>,
     reasoning: Option<String>,
     pub(crate) permission_mode: String,
 }
@@ -143,6 +145,7 @@ pub(crate) fn pick(state: &AppState, role: Option<&str>, asked: &Asked) -> rusql
     };
     Ok(Ok(Picked {
         provider: found.provider.clone(),
+        provider_id: found.provider_id.clone(),
         model_id: model.map(|m| m.id.clone()),
         model: model.map(|m| m.model.clone()),
         reasoning: asked.reasoning.clone(),

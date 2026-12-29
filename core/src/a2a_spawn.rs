@@ -13,6 +13,7 @@ use crate::a2a::manager::{self, ApplyStatus, Ctx, Mechanism, NewTask};
 use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::resolver;
 use crate::events::DurableEvent;
+use crate::plan_limits::{Short, Verdict};
 use crate::project_launch::ProjectInput;
 use crate::provider::McpServer;
 use crate::runs::Runs;
@@ -205,6 +206,35 @@ pub(crate) fn admit_in(
     Ok(Ok(()))
 }
 
+/// Whether the provider's plan has room for new work. A refusal in the agent's words, or what
+/// to warn the agent of, where it is started all the same.
+pub(crate) fn plan_gate(state: &AppState, provider: &str, model: Option<&str>) -> Result<Option<String>, Refusal> {
+    match state.usage.gate(provider, model) {
+        Verdict::Clear => Ok(None),
+        Verdict::Warn(short) => {
+            let until = match short {
+                Short::Below(_) => "until the plan resets",
+                Short::Unknown(_) => "until the plan can be read",
+            };
+            let what = short.what();
+            eprintln!("Plan warning: {what}.");
+            Ok(Some(format!("Plan warning: {what}. The work was started all the same; tell the person, \
+                and prefer another provider {until}.")))
+        }
+        Verdict::Refuse(short) => {
+            let (heading, instead) = match short {
+                Short::Below(_) => ("Over budget", "wait for the reset"),
+                Short::Unknown(_) => ("Plan not readable", "ask again once the plan can be read"),
+            };
+            Err(refusal(
+                "usage",
+                format!("{heading}: {}. Nothing new was started; running work goes on. Do not ask for the \
+                    same again at once: name another provider, or {instead}.", short.what()),
+            ))
+        }
+    }
+}
+
 pub(crate) fn record_refusal(runs: &Runs, agent: &str, refused: &Refusal) -> rusqlite::Result<()> {
     exec(runs, |tx| {
         tx.execute(
@@ -357,6 +387,14 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
     let Some(execution) = request.execution.execution(state) else {
         return unavailable("Core cannot run a thread with these settings.");
     };
+    state.usage.refresh_for_gate();
+    let warning = match plan_gate(state, &execution.provider_id, execution.model.as_deref()) {
+        Ok(warning) => warning,
+        Err(refused) => {
+            record_refusal(runs, &parent, &refused)?;
+            return Ok(Err(refused));
+        }
+    };
     let project: Option<String> = exec(runs, |tx| {
         tx.query_row("SELECT project_id FROM agents WHERE id = ?1", [&parent], |r| r.get(0)).optional()
     })?;
@@ -439,7 +477,11 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         record_refusal(runs, &parent, &refused)?;
         return Ok(Err(refused));
     }
-    Ok(Ok(answer(&child)))
+    let mut started = answer(&child);
+    if let Some(warning) = warning {
+        started["warning"] = json!(warning);
+    }
+    Ok(Ok(started))
 }
 
 /// What a started thread's first run is shown as.

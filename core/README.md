@@ -67,6 +67,76 @@ A provider that supports background tasks keeps its process while any task is ru
 later turns of the thread go to that process. See `docs/background-work.md`. Only the
 Claude adapter and the synthetic `session-synthetic` provider do so for now.
 
+## Plan usage
+
+`GET /provider-usage` returns `providers`, what turns reported in the provider's own words, and
+`plans`, what is left of each plan window as Core read it. `?fresh=1` first reads again what is
+over a minute old, for three seconds at most.
+
+| Provider | How Core knows |
+| --- | --- |
+| Codex | A `codex app-server` of its own, asked `account/rateLimits/read` with no thread open; also what turns report. |
+| Antigravity | `agy --print /usage --output-format json`. |
+| Claude | Only what its turns report. There is no way to ask. |
+
+Each asked provider has one thread, which nothing in Core waits for. It asks at start, then every
+five minutes; every minute while a window is within 15 points of its floor; just after a reset;
+and, while it fails, at 5, 10, 20, 40 and then 60 minutes. A command that does not answer in 15
+seconds is ended, and so is one whose answer is too large: `codex` may print 256 KB in one line and
+1 MB in all, `agy` 128 KB, and a plan may have 64 windows. A failure leaves the last windows, with the time they were read, and the reason.
+A Codex notice about another `limitId` than the plan's own (`codex`, unless a full answer names
+another) is listed as a group of its own; the plan's windows stay unknown until something is said of them.
+Several Cores of one account need not agree on anything: each reads the account's own numbers.
+
+The optional `usage.json` beside the database is read again each time, so it needs no restart:
+
+```json
+{
+  "mode": "refuse",
+  "floors": {
+    "codex": { "5h": 30, "weekly": 30 },
+    "claude": { "5h": 10, "Opus weekly": 10 },
+    "antigravity": { "5h": 10, "Gemini weekly": 10 }
+  },
+  "unknown": { "codex": "refuse", "claude": "warn", "antigravity": "warn" }
+}
+```
+
+A floor is the percent the person wants left, and a window at or below it is below the floor.
+Without a setting it is 30 for Codex and 10 for Claude and Antigravity, for every window.
+
+| `mode` | Effect |
+| --- | --- |
+| `off` | Nothing is asked, and `plans` is left out. |
+| `display` (default) | Shown only. |
+| `warn` | New work below a floor is started; the answer carries a warning. |
+| `refuse` | New work below a floor is refused with `usage`. |
+
+`unknown` says what holds where a share cannot be told: never read, not said, past its reset, or
+above the floor but over 30 minutes old. `refuse` there refuses only in `refuse` mode. An old share
+below a floor with a reset still ahead stays below it.
+
+New work is `start_thread`, `send_to_thread` and `delegate_task`/`delegate_tasks`, judged when it
+is asked for. Running work is never stopped. Wakes, `message_task`, tasks already made (also those
+waiting on others), plan steps, external clients and everything a person sends are not refused.
+An Opus or Sonnet window, an Antigravity group and another Codex limit count only against their models.
+`?judge=<provider>&model=<model>` adds `gate`, what holds for new work there.
+
+A file with anything that cannot be read neither refuses nor warns; the reason is logged and given in
+`settingsProblem`. A floor for a window that is neither known (`5h`, `weekly`, `daily`, the model
+groups) nor read so far is named there too, but changes nothing else: a provider may name a window
+Core has not read yet. Nothing is stored in the database.
+
+A refusal can miss: a further Codex limit with no `limitName` whose id is not in the model's name
+is not counted; a `5h` or weekly window missing altogether from an answer leaves the others to
+judge; Claude work that names no model is not held to the Opus or Sonnet week; and where the
+plugin cannot ask Core, a thread it runs itself starts. Claude is known only from its turns, so
+30 minutes without one makes it unknown, which warns.
+
+Two smaller limits: a person who switches the tab of a child while `send_to_thread` reads its role
+note has the tab turned back to the child before the message goes; and the note about `usage.json`
+that goes with a refusal or a warning is cut after 300 characters.
+
 ## Windows process ownership and handle audit
 
 Core owns synthetic worker process trees via per-worker Windows Job Objects (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Each owned worker is spawned with `CREATE_SUSPENDED`, assigned to its dedicated Job Object via `AssignProcessToJobObject` before `ResumeThread` (terminated immediately if assignment fails), and launched with a sanitized environment block that strips all `GRIMOIRE_CORE_*` variables (including the Bearer token and DB path). Self-re-exec modes `--synthetic-worker` (which spawns `--synthetic-leaf`, reports `<childPid> <grandchildPid>` on stdout, and waits) and `--synthetic-leaf` avoid external shell dependencies.

@@ -331,7 +331,8 @@ export async function executeGrimoireTool(
         ...(reasoning ? { reasoning } : {}),
       });
       return outcome.ok
-        ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`)
+        ? textResult(`Started "${outcome.title}" as thread ${outcome.threadId}. It is working in its own tab.`
+          + (outcome.warning ? ` ${outcome.warning}` : ''))
         : errorResult(outcome.message);
     }
     case LIST_THREAD_MODELS_TOOL_NAME: {
@@ -348,7 +349,8 @@ export async function executeGrimoireTool(
       const message = typeof args.message === 'string' ? args.message : '';
       const outcome = await capabilities.threadSender({ thread, message });
       return outcome.ok
-        ? textResult(`Sent to "${outcome.title}". It is working in its own tab.`)
+        ? textResult(`Sent to "${outcome.title}". It is working in its own tab.`
+          + (outcome.warning ? ` ${outcome.warning}` : ''))
         : errorResult(outcome.message);
     }
     case CLOSE_THREAD_TOOL_NAME: {

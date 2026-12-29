@@ -3,7 +3,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type {
   ProviderPlanUsageWindow,
 } from '../../../core/providers/types';
-import { formatPlanResetLabel, resolvePlanResetDate } from '../../../providers/shared/planUsageReset';
+import { formatPlanResetLabel, resolvePlanResetDate, UNKNOWN_PLAN_RESET } from '../../../providers/shared/planUsageReset';
 import type {
   ProviderPlanUsage,
   ProviderPlanUsageContext,
@@ -153,7 +153,8 @@ function parseEventRateLimitWindow(info: Record<string, unknown>): ClaudeRateLim
   const resetValue = readResetValue(info, rateLimitType);
   const reset = formatPlanResetLabel(resetValue);
   const label = formatRateLimitLabel(rateLimitType);
-  if (!reset || !label) {
+  // Neither a share nor a reset says nothing at all.
+  if (!label || (pct === null && !reset)) {
     return null;
   }
 
@@ -165,7 +166,7 @@ function parseEventRateLimitWindow(info: Record<string, unknown>): ClaudeRateLim
       label,
       pct: pct ?? 0,
       ...(pct === null ? { pctKnown: false } : {}),
-      reset,
+      reset: reset ?? UNKNOWN_PLAN_RESET,
       ...(resetAt ? { resetAt: resetAt.getTime() } : {}),
     },
   };
@@ -195,9 +196,9 @@ function parseUnifiedRateLimitWindows(info: Record<string, unknown>): ClaudeRate
     }
 
     const pct = readUtilizationPct(unifiedWindow);
-    const reset = formatPlanResetLabel(unifiedWindow.resetsAt);
+    const reset = formatPlanResetLabel(unifiedWindow.resetsAt) ?? UNKNOWN_PLAN_RESET;
     const label = formatRateLimitLabel(key);
-    if (pct === null || !reset || !label) {
+    if (pct === null || !label) {
       continue;
     }
 
