@@ -311,7 +311,7 @@ async function openChildThread(
   }
   // Core counts its own starts against the role's budget; this counts the plugin's.
   spend();
-  void child.controllers.inputController?.sendMessage({ content: message }).catch(() => undefined);
+  void child.controllers.inputController?.sendMessage({ content: message, fromAgent: true }).catch(() => undefined);
   const threadId = await waitForConversation(child, 3000) ?? child.id;
   if (core?.shadow) {
     plugin.reportShadow?.(parent.providerId, {

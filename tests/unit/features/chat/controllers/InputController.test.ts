@@ -1190,6 +1190,20 @@ describe('InputController - Message Queue', () => {
       expect(mockNotice).toHaveBeenCalledWith('Plan warning: short. Your message was sent.');
     });
 
+    it('says nothing to the person of a message an agent wrote on a short plan', async () => {
+      deps = createSendableDeps();
+      const corePlanGate = jest.fn(async () => ({ action: 'warn', message: 'short' }));
+      (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
+      controller = new InputController(deps);
+      mockNotice.mockClear();
+
+      await controller.sendMessage({ content: 'Build it', fromAgent: true });
+
+      expect((deps as any).mockAgentService.query).toHaveBeenCalled();
+      expect(corePlanGate).not.toHaveBeenCalled();
+      expect(mockNotice).not.toHaveBeenCalledWith(expect.stringContaining('Plan warning'));
+    });
+
     it('should send long chat input without truncating it', async () => {
       deps = createSendableDeps();
       const longMessage = 'long-chat-input '.repeat(1500);

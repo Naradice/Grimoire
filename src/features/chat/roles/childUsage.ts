@@ -45,7 +45,7 @@ export async function readEnabledPlans(plugin: GrimoirePlugin): Promise<Map<Prov
   const core = enabled.some(onCore) ? await runtime?.corePlanUsage() ?? null : null;
   if (core?.mode === 'off') return readEnabledUsage(plugin);
   const problem = core?.settingsProblem
-    ? `; floors may be missing (${core.settingsProblem}); nothing is refused or warned about until it is put right`
+    ? `; floors may be missing (${core.settingsProblem})`
     : '';
   const held = core?.mode === 'refuse' ? '; new work below a floor is refused'
     : core?.mode === 'warn' ? '; new work below a floor is warned about' : '';

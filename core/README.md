@@ -123,7 +123,15 @@ An Opus or Sonnet window, an Antigravity group and another Codex limit count onl
 `?judge=<provider>&model=<model>` adds `gate`, what holds for new work there.
 
 A file with anything that cannot be read neither refuses nor warns; the reason is logged and given in
-`settingsProblem`. Nothing is stored in the database.
+`settingsProblem`. A floor for a window that is neither known (`5h`, `weekly`, `daily`, the model
+groups) nor read so far is named there too, but changes nothing else: a provider may name a window
+Core has not read yet. Nothing is stored in the database.
+
+A refusal can miss: a further Codex limit with no `limitName` whose id is not in the model's name
+is not counted; a `5h` or weekly window missing altogether from an answer leaves the others to
+judge; Claude work that names no model is not held to the Opus or Sonnet week; and where the
+plugin cannot ask Core, a thread it runs itself starts. Claude is known only from its turns, so
+30 minutes without one makes it unknown, which warns.
 
 ## Windows process ownership and handle audit
 

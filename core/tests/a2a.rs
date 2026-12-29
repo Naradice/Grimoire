@@ -3017,3 +3017,14 @@ fn a_plan_below_its_floor_refuses_or_warns_of_new_work_only() {
     let answer = delegate("x1");
     assert!(answer["task"]["id"].is_string() && answer.get("planWarning").is_none(), "{answer}");
 }
+
+#[cfg(windows)]
+#[test]
+fn a_floor_for_a_window_nobody_names_is_said_and_refusing_goes_on() {
+    let fixture = Fixture::new("floor-name");
+    let core = with_a_used_up_codex(&fixture);
+    fs::write(fixture.db.with_file_name("usage.json"), r#"{ "mode": "refuse", "floors": { "codex": { "week": 0 } } }"#).unwrap();
+    let judged = operator(&core, "GET", "/provider-usage?fresh=1&judge=codex", Value::Null);
+    assert_eq!((&judged["mode"], &judged["gate"]["action"]), (&json!("refuse"), &json!("refuse")), "{judged}");
+    assert!(judged["settingsProblem"].as_str().unwrap().contains(r#"codex "week""#), "{judged}");
+}

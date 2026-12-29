@@ -70,14 +70,14 @@ describe('what is left of a plan, as list_thread_models says it', () => {
       five,
       { group: 'Gemini', window: 'weekly', remaining: 83, floor: null, resetsAt: null, observedAt: at(12, 28, 23, 5) },
     ]), now)).toBe(
-      '5h 9% left (BELOW FLOOR) (floor 30%, resets 12-29 02:31, as of 12-29 01:30); '
-      + 'Gemini weekly 83% left (no floor, reset time unknown, as of 12-28 23:05)',
+      '5h 9% left (BELOW FLOOR) (floor 30%, resets 2026-12-29 02:31, as of 2026-12-29 01:30); '
+      + 'Gemini weekly 83% left (no floor, reset time unknown, as of 2026-12-28 23:05)',
     );
   });
 
   it('does not pass off a value from before a reset, or a missing one, as what is left', () => {
     expect(describeCorePlan(plan([{ ...five, resetsAt: now }]), now))
-      .toBe('5h left unknown (floor 30%, reset 12-29 01:31 has passed, as of 12-29 01:30)');
+      .toBe('5h left unknown (floor 30%, reset 2026-12-29 01:31 has passed, as of 2026-12-29 01:30)');
     expect(describeCorePlan(plan([{ ...five, remaining: null }]), now)).toContain('5h left unknown (floor 30%');
     expect(describeCorePlan(plan([]), now)).toBe('left unknown');
     expect(describeCorePlan(plan([], 'it did not answer in time'), now))
@@ -86,7 +86,7 @@ describe('what is left of a plan, as list_thread_models says it', () => {
 
   it('says the same of a provider Core does not read', () => {
     expect(describeUsageLeft({ plan: 'P', windows: [{ label: '5-hr', pct: 92, reset: '3:20p' }], updatedAt: five.observedAt }, now))
-      .toBe('5-hr 8% left (no floor, resets 3:20p, as of 12-29 01:30)');
+      .toBe('5-hr 8% left (no floor, resets 3:20p, as of 2026-12-29 01:30)');
     expect(describeUsageLeft({ plan: 'P', windows: [{ label: 'Weekly', pct: 0, pctKnown: false, reset: 'unknown' }] }, now))
       .toBe('Weekly left unknown (no floor, reset time unknown, read at an unknown time)');
     expect(describeUsageLeft({ plan: 'P', spend: '$1' }, now)).toBe('left unknown');

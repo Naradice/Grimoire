@@ -13,7 +13,7 @@ use crate::a2a::manager::{self, ApplyStatus, Ctx, Mechanism, NewTask};
 use crate::a2a::model::{Message, Part, Role, TaskState};
 use crate::a2a::resolver;
 use crate::events::DurableEvent;
-use crate::plan_limits::Verdict;
+use crate::plan_limits::{Short, Verdict};
 use crate::project_launch::ProjectInput;
 use crate::provider::McpServer;
 use crate::runs::Runs;
@@ -211,16 +211,27 @@ pub(crate) fn admit_in(
 pub(crate) fn plan_gate(state: &AppState, provider: &str, model: Option<&str>) -> Result<Option<String>, Refusal> {
     match state.usage.gate(provider, model) {
         Verdict::Clear => Ok(None),
-        Verdict::Warn(what) => {
+        Verdict::Warn(short) => {
+            let until = match short {
+                Short::Below(_) => "until the plan resets",
+                Short::Unknown(_) => "until the plan can be read",
+            };
+            let what = short.what();
             eprintln!("Plan warning: {what}.");
             Ok(Some(format!("Plan warning: {what}. The work was started all the same; tell the person, \
-                and prefer another provider until the plan resets.")))
+                and prefer another provider {until}.")))
         }
-        Verdict::Refuse(what) => Err(refusal(
-            "usage",
-            format!("Over budget: {what}. Nothing new was started; running work goes on. Do not ask for the \
-                same again: name another provider, or wait for the reset."),
-        )),
+        Verdict::Refuse(short) => {
+            let (heading, instead) = match short {
+                Short::Below(_) => ("Over budget", "wait for the reset"),
+                Short::Unknown(_) => ("Plan not readable", "ask again once the plan can be read"),
+            };
+            Err(refusal(
+                "usage",
+                format!("{heading}: {}. Nothing new was started; running work goes on. Do not ask for the \
+                    same again at once: name another provider, or {instead}.", short.what()),
+            ))
+        }
     }
 }
 

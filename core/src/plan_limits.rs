@@ -323,6 +323,13 @@ enum Unknown {
 /// The providers a floor can be set for, with the percent left that is the floor unless set.
 const DEFAULT_FLOORS: [(&str, u8); 3] = [("codex", 30), ("claude", 10), ("antigravity", 10)];
 
+/// The windows each provider is known to name; a floor may also name any window that has been read.
+const KNOWN_WINDOWS: [(&str, &[&str]); 3] = [
+    ("codex", &["5h", "weekly", "daily", "primary", "secondary"]),
+    ("claude", &["5h", "weekly", "opus weekly", "sonnet weekly"]),
+    ("antigravity", &["5h", "weekly", "gemini 5h", "gemini weekly", "claude/gpt 5h", "claude/gpt weekly"]),
+];
+
 /// A share above a floor read longer ago than this says nothing about now.
 const STALE_MS: u64 = 30 * 60 * 1000;
 
@@ -349,14 +356,14 @@ impl Settings {
         match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(_) => Self { problem: Some("usage.json could not be read".to_owned()), ..Self::default() },
+            Err(_) => Self { problem: Some(unusable("usage.json could not be read".to_owned())), ..Self::default() },
         }
     }
 
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let Ok(Value::Object(root)) = serde_json::from_str(text.trim_start_matches('\u{feff}')) else {
-            settings.problem = Some("usage.json is not a JSON object".to_owned());
+            settings.problem = Some(unusable("usage.json is not a JSON object".to_owned()));
             return settings;
         };
         let mut problem = None;
@@ -412,8 +419,31 @@ impl Settings {
         if problem.is_some() {
             settings.mode = settings.mode.min(Mode::Display);
         }
-        settings.problem = problem;
+        settings.problem = problem.map(unusable);
         settings
+    }
+
+    /// The floors named for a window that is neither a known one of the provider nor among those
+    /// `read`, which gives the windows read so far of a provider. Such a floor may be a slip, or
+    /// one for a window not read yet, so it is said and changes nothing else.
+    pub(crate) fn unmatched<'a>(&self, read: impl Fn(&str) -> Vec<&'a PlanWindow>) -> Option<String> {
+        let mut unmatched = Vec::new();
+        for (provider, floors) in &self.floors {
+            let known = KNOWN_WINDOWS.iter().find(|(name, _)| name == provider).map_or(&[][..], |(_, names)| names);
+            let seen: Vec<String> = read(provider).into_iter()
+                .flat_map(|window| {
+                    let grouped = window.group.as_ref().map(|group| format!("{group} {}", window.window).to_lowercase());
+                    grouped.into_iter().chain([window.window.to_lowercase()])
+                })
+                .collect();
+            unmatched.extend(floors.keys()
+                .filter(|window| !known.contains(&window.as_str()) && !seen.contains(window))
+                .map(|window| format!("{provider} {window:?}")));
+        }
+        (!unmatched.is_empty()).then(|| format!(
+            "usage.json: no window known or read so far is named by the floor of {}; it has no effect unless one appears",
+            unmatched.join(", ")
+        ))
     }
 
     /// The floor named for the group's window, else the one named for that window in every group,
@@ -458,7 +488,7 @@ impl Settings {
             }
         }
         let (what, action) = if !below.is_empty() {
-            (format!("the {provider} plan is at or below its floor: {}", below.join("; ")), self.mode)
+            (Short::Below(format!("the {provider} plan is at or below its floor: {}", below.join("; "))), self.mode)
         } else if !judged || !unsure.is_empty() {
             let usual = if provider == "codex" { Unknown::Refuse } else { Unknown::Warn };
             let action = match self.unknown.get(provider).copied().unwrap_or(usual) {
@@ -467,7 +497,10 @@ impl Settings {
                 Unknown::Refuse => self.mode,
             };
             let which = if unsure.is_empty() { String::new() } else { format!(" ({})", unsure.join(", ")) };
-            (format!("what is left of the {provider} plan is unknown{which}"), action)
+            (Short::Unknown(format!(
+                "what is left of the {provider} plan could not be read{which}; it is not known to be used up, \
+                 and there is no reset to wait for"
+            )), action)
         } else {
             return Verdict::Clear;
         };
@@ -478,8 +511,29 @@ impl Settings {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Verdict {
     Clear,
-    Warn(String),
-    Refuse(String),
+    Warn(Short),
+    Refuse(Short),
+}
+
+/// Why a plan holds new work back, in words.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Short {
+    /// A share is at or below its floor.
+    Below(String),
+    /// A share cannot be told, which says nothing of the plan being used up.
+    Unknown(String),
+}
+
+impl Short {
+    pub(crate) fn what(&self) -> &str {
+        match self {
+            Self::Below(what) | Self::Unknown(what) => what,
+        }
+    }
+}
+
+fn unusable(problem: String) -> String {
+    format!("{problem}; nothing is refused or warned about until it is put right")
 }
 
 /// Whether a window is one the model draws on; the names are as the plugin reads them.
@@ -499,7 +553,7 @@ fn applies(provider: &str, window: &PlanWindow, model: &str) -> bool {
     }
 }
 
-/// `MM-DD HH:MM UTC`.
+/// `YYYY-MM-DD HH:MM UTC`.
 fn utc(ms: u64) -> String {
     let (days, seconds) = (ms / 86_400_000, ms / 1000 % 86_400);
     let day_of_era = (days + 719_468) % 146_097;
@@ -508,7 +562,9 @@ fn utc(ms: u64) -> String {
     let shifted = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * shifted + 2) / 5 + 1;
     let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    format!("{month:02}-{day:02} {:02}:{:02} UTC", seconds / 3600, seconds / 60 % 60)
+    // The year counted from March: January and February belong to the next one.
+    let year = year_of_era + (days + 719_468) / 146_097 * 400 + u64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02} {:02}:{:02} UTC", seconds / 3600, seconds / 60 % 60)
 }
 
 #[cfg(test)]
@@ -662,8 +718,46 @@ mod tests {
     fn any_one_window_below_its_floor_counts() {
         let windows = [one(None, "5h", Some(90)), one(None, "weekly", Some(5))];
         let Verdict::Refuse(why) = Settings::parse(REFUSE).judge("codex", None, &windows, NOW) else { panic!() };
-        assert!(why.contains("weekly 5% left (floor 30%, resets 01-15 09:00 UTC, read 01-15 08:00 UTC)"), "{why}");
+        let why = why.what();
+        assert!(why.contains("weekly 5% left (floor 30%, resets 2027-01-15 09:00 UTC, read 2027-01-15 08:00 UTC)"), "{why}");
         assert!(!why.contains("5h"), "{why}");
+    }
+
+    #[test]
+    fn times_carry_their_year() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(instant_ms(&json!("2026-12-31T23:59:00Z")).unwrap()), "2026-12-31 23:59 UTC");
+        assert_eq!(utc(instant_ms(&json!("2028-02-29T01:02:00Z")).unwrap()), "2028-02-29 01:02 UTC");
+    }
+
+    #[test]
+    fn a_plan_that_cannot_be_read_is_not_said_to_be_used_up() {
+        let Verdict::Refuse(why) = Settings::parse(REFUSE).judge("codex", None, &[], NOW) else { panic!() };
+        assert!(matches!(&why, Short::Unknown(what) if what.contains("could not be read")
+            && what.contains("not known to be used up")), "{why:?}");
+    }
+
+    #[test]
+    fn a_floor_for_a_window_that_is_neither_known_nor_read_is_said_and_changes_nothing() {
+        let named = |provider: &str, window: &str, read: &[PlanWindow]| {
+            let settings = Settings::parse(
+                &format!(r#"{{ "mode": "refuse", "floors": {{ "{provider}": {{ "{window}": 50 }} }} }}"#));
+            assert!(settings.mode == Mode::Refuse && settings.problem.is_none());
+            settings.unmatched(|asked| if asked == provider { read.iter().collect() } else { Vec::new() })
+        };
+        for (provider, window) in [("codex", "week"), ("codex", "5 h"), ("antigravity", "Gemni 5h")] {
+            let said = named(provider, window, &[]).unwrap_or_default();
+            assert!(said.contains(&window.to_lowercase()) && said.contains(provider), "{said}");
+        }
+        for (provider, window) in [("codex", "5H"), ("codex", "Weekly"), ("claude", "Opus weekly"),
+            ("antigravity", "Claude/GPT 5h")] {
+            assert_eq!(named(provider, window, &[]), None, "{window}");
+        }
+        // A name only the provider knows is right once it has been read.
+        let read = [one(Some("Spark"), "300min", Some(50))];
+        assert!(named("codex", "spark 300min", &[]).is_some());
+        assert_eq!(named("codex", "spark 300min", &read), None);
+        assert_eq!(named("codex", "300min", &read), None);
     }
 
     #[test]

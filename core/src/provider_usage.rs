@@ -9,7 +9,7 @@
 //! or stops, the plan is unknown or old, and that is all that happens.
 
 use crate::AppState;
-use crate::plan_limits::{self, Mode, PlanWindow, Settings, Verdict, Windows};
+use crate::plan_limits::{self, Mode, PlanWindow, Settings, Short, Verdict, Windows};
 use crate::process_ownership::{OwnedStdioProcess, TERMINATE_TIMEOUT, spawn_owned_stdio_process_with};
 use crate::provider_session::lock;
 use axum::extract::{RawQuery, State};
@@ -97,7 +97,7 @@ pub(crate) struct ProviderUsage {
     plans: Mutex<Plans>,
     wake: Condvar,
     settings: PathBuf,
-    /// The last problem of `usage.json` that was logged.
+    /// What of `usage.json` was last logged as wrong.
     said: Mutex<Option<String>>,
 }
 
@@ -108,11 +108,21 @@ impl ProviderUsage {
     }
 
     fn settings(&self) -> Settings {
-        let settings = Settings::read(&self.settings);
+        let mut settings = Settings::read(&self.settings);
+        let unmatched = {
+            let plans = lock(&self.plans);
+            settings.unmatched(|named| plans.plans.iter()
+                .filter(|(provider, _)| settings_name(provider) == named)
+                .flat_map(|(_, plan)| plan.windows.values())
+                .collect())
+        };
+        if let Some(unmatched) = unmatched {
+            settings.problem = Some(settings.problem.map_or(unmatched.clone(), |problem| format!("{problem}. {unmatched}")));
+        }
         let mut said = lock(&self.said);
         if *said != settings.problem {
             if let Some(problem) = &settings.problem {
-                eprintln!("{problem}. No work is refused or warned about until it is put right.");
+                eprintln!("{problem}.");
             }
             said.clone_from(&settings.problem);
         }
@@ -139,18 +149,19 @@ impl ProviderUsage {
         let plans = lock(&self.plans);
         let windows = plans.plans.get(provider).into_iter().flat_map(|plan| plan.windows.values());
         match settings.judge(settings_name(provider), model, windows, now_ms()) {
-            Verdict::Clear => Verdict::Clear,
-            Verdict::Warn(what) => Verdict::Warn(what),
-            Verdict::Refuse(what) => {
+            Verdict::Refuse(short) => {
                 // What else there is, so that the asker need not try them one by one.
-                let others: Vec<&str> = plans.plans.iter()
-                    .filter(|(other, plan)| other.as_str() != provider && !matches!(
-                        settings.judge(settings_name(other), None, plan.windows.values(), now_ms()), Verdict::Refuse(_)))
-                    .map(|(other, _)| settings_name(other))
+                let others: Vec<String> = plans.plans.iter()
+                    .filter_map(|(other, plan)| room(&settings, settings_name(other), other == provider, &plan.windows))
                     .collect();
                 let others = if others.is_empty() { "none".to_owned() } else { others.join(", ") };
-                Verdict::Refuse(format!("{what}. Providers that can take new work now: {others}"))
+                let what = format!("{}. Providers that can take new work now: {others}", short.what());
+                Verdict::Refuse(match short {
+                    Short::Below(_) => Short::Below(what),
+                    Short::Unknown(_) => Short::Unknown(what),
+                })
             }
+            verdict => verdict,
         }
     }
 
@@ -338,6 +349,21 @@ fn next_wait(
         .map(|at| Duration::from_millis(at.saturating_sub(now)) + Duration::from_secs(5))
         .fold(usual, Duration::min)
         .max(SHORT_WAIT)
+}
+
+/// How `provider` is named among those that can take new work, where it can. Antigravity's two
+/// groups of models run out apart, so one of them may have room while the other has none.
+fn room(settings: &Settings, provider: &str, refused: bool, windows: &Windows) -> Option<String> {
+    let takes = |model| !matches!(settings.judge(provider, model, windows.values(), now_ms()), Verdict::Refuse(_));
+    if provider != "antigravity" {
+        return (!refused && takes(None)).then(|| provider.to_owned());
+    }
+    match (takes(Some("gemini")), takes(Some("claude"))) {
+        (true, true) => (!refused).then(|| provider.to_owned()),
+        (true, false) => Some(format!("{provider} (Gemini models only)")),
+        (false, true) => Some(format!("{provider} (Claude/GPT models only)")),
+        (false, false) => None,
+    }
 }
 
 /// The provider as `usage.json` names it.
@@ -575,8 +601,8 @@ async fn read(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -> 
     let model = query_value(&query, "model");
     let gate = query_value(&query, "judge").and_then(|provider| match usage.gate(&provider, model.as_deref()) {
         Verdict::Clear => None,
-        Verdict::Warn(message) => Some(Gate { action: "warn", message }),
-        Verdict::Refuse(message) => Some(Gate { action: "refuse", message }),
+        Verdict::Warn(short) => Some(Gate { action: "warn", message: short.what().to_owned() }),
+        Verdict::Refuse(short) => Some(Gate { action: "refuse", message: short.what().to_owned() }),
     });
     Json(UsageResponse {
         providers: usage.snapshot(),
@@ -788,6 +814,30 @@ mod tests {
         assert_eq!(next_wait(&[window(80, Some(1))], floor, 0, 9_000), minutes(1));
         let failing: Vec<Duration> = [1, 2, 3, 4, 5, 90].map(|failures| next_wait(&[], floor, failures, 0)).to_vec();
         assert_eq!(failing, [5, 10, 20, 40, 60, 60].map(minutes));
+    }
+
+    #[test]
+    fn a_refusal_names_the_antigravity_group_that_still_has_room() {
+        let settings = Settings::default();
+        let group = |name: &str, left| PlanWindow { group: Some(name.to_owned()), ..window(left, None) };
+        let windows = |gemini, claude| Windows::from(
+            [("a".to_owned(), group("Gemini", gemini)), ("b".to_owned(), group("Claude/GPT", claude))]);
+        let dir = std::env::temp_dir().join(format!("grimoire-usage-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("usage.json"), r#"{ "mode": "refuse" }"#).unwrap();
+        let refusing = Settings::read(&dir.join("usage.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let fresh = |mut windows: Windows| {
+            windows.values_mut().for_each(|window| window.observed_at = now_ms());
+            windows
+        };
+        let named = |refused, gemini, claude| room(&refusing, "antigravity", refused, &fresh(windows(gemini, claude)));
+        assert_eq!(named(false, 0, 80).as_deref(), Some("antigravity (Claude/GPT models only)"));
+        assert_eq!(named(true, 0, 80).as_deref(), Some("antigravity (Claude/GPT models only)"));
+        assert_eq!(named(false, 80, 0).as_deref(), Some("antigravity (Gemini models only)"));
+        assert_eq!(named(false, 80, 80).as_deref(), Some("antigravity"));
+        assert_eq!(named(false, 0, 0), None);
+        assert_eq!(room(&settings, "codex", true, &Windows::new()), None);
     }
 
     #[test]

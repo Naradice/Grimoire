@@ -330,6 +330,8 @@ export class InputController {
     images?: ChatMessage['images'];
     skipBuiltInCommandDetection?: boolean;
     turnRequestOverride?: ChatTurnRequest;
+    /** An agent wrote it, so nothing meant for a person is said of it. */
+    fromAgent?: boolean;
   }): Promise<void> {
     const {
       plugin,
@@ -380,7 +382,7 @@ export class InputController {
     // is counted from; Grimoire's own notices are not.
     if (!observedRunId && !isGrimoireNotice(content)) {
       resetSpawnBudget(state.currentConversationId);
-      void this.warnOfShortPlan();
+      if (!options?.fromAgent) void this.warnOfShortPlan();
     }
 
     // Check for built-in commands first (e.g., /clear, /new, /add-dir)

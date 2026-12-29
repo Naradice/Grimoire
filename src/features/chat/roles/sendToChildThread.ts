@@ -1,4 +1,4 @@
-import type { ThreadSendArgs, ThreadSendOutcome } from '../../../core/threads/threadSend';
+import type { ThreadSendArgs, ThreadSendOutcome, ThreadSendRefusal } from '../../../core/threads/threadSend';
 import { normalizeRolePath } from '../../../core/threads/threadSpawn';
 import type GrimoirePlugin from '../../../main';
 import { bindTabToConversation } from '../tabs/bindTabToConversation';
@@ -29,6 +29,13 @@ import { startCoreChildTurn } from './startCoreChild';
 interface SendingManager {
   getAllTabs(): TabData[];
   isWorkingInBackground(tabId: string): boolean;
+}
+
+/** What Core refused a follow-up with, where it is a reason this tool has. */
+function coreRefusal(reason: string): ThreadSendRefusal {
+  return reason === 'usage' || reason === 'budget' || reason === 'limit' || reason === 'not-allowed'
+    ? reason
+    : 'unavailable';
 }
 
 /** Children with a message on its way: between loading the tab and the turn starting it looks idle. */
@@ -103,7 +110,7 @@ export async function sendToChildThread(
         }).catch(() => ({ ok: false as const, reason: 'unavailable', message: 'Core could not be reached.' }));
         return started.ok
           ? { ok: true, title, ...(started.warning ? { warning: started.warning } : {}) }
-          : { ok: false, reason: 'unavailable', message: started.message };
+          : { ok: false, reason: coreRefusal(started.reason), message: started.message };
       }
       const gate = await plugin.getApplicationRuntimeOrNull()?.corePlanGate(
         tab.providerId, plugin.getConversationSync(childConversationId)?.model,

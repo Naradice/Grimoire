@@ -80,7 +80,8 @@ describe('starting a thread below another', () => {
       titleOverride: 'T-001',
       role: { notePath: 'Roles/Developer.md', parent: { conversationId: 'conv-parent' } },
     }));
-    expect(sendMessage).toHaveBeenCalledWith({ content: 'Build it' });
+    // Marked as an agent's, so that nothing meant for a person is said of it.
+    expect(sendMessage).toHaveBeenCalledWith({ content: 'Build it', fromAgent: true });
   });
 
   it('keeps the parent provider and leaves the model alone when neither is asked for', async () => {
