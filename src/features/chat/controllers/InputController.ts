@@ -380,10 +380,7 @@ export class InputController {
 
     // A person writing to the thread is what the allowance for starting threads
     // is counted from; Grimoire's own notices are not.
-    if (!observedRunId && !isGrimoireNotice(content)) {
-      resetSpawnBudget(state.currentConversationId);
-      if (!options?.fromAgent) void this.warnOfShortPlan();
-    }
+    if (!observedRunId && !isGrimoireNotice(content)) resetSpawnBudget(state.currentConversationId);
 
     // Check for built-in commands first (e.g., /clear, /new, /add-dir)
     const builtInCmd = options?.skipBuiltInCommandDetection
@@ -735,6 +732,8 @@ export class InputController {
         }),
       });
       await submitted.ticket.started;
+      // Said once the message has gone, so never of one that only waits in the queue.
+      if (!observedRunId && !options?.fromAgent && !isGrimoireNotice(content)) void this.warnOfShortPlan();
       state.hasPendingConversationSave = true;
       fileContextManager?.markCurrentNoteSent();
       userMsg.content = submitted.userMessage.content;
@@ -1514,6 +1513,7 @@ export class InputController {
       }
 
       this.deps.getFileContextManager()?.markCurrentNoteSent();
+      if (!isGrimoireNotice(displayContent)) void this.warnOfShortPlan();
 
       // The provider has taken it, so the indicator stops saying "steering"
       // now rather than at the end of the turn. What used to clear it was the

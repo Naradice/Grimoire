@@ -43,6 +43,8 @@ const USUAL_WAIT: Duration = Duration::from_secs(5 * 60);
 /// The wait close to a floor, and the least between two attempts whatever asks for them.
 const SHORT_WAIT: Duration = Duration::from_secs(60);
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+/// Characters of a problem of `usage.json` that go with a refusal or a warning.
+const NOTE_LIMIT: usize = 300;
 /// Points above a floor from which the plan is read more often.
 const NEAR_FLOOR: u8 = 15;
 /// How long a request for a fresh plan may be held; what is known then is the answer.
@@ -148,20 +150,30 @@ impl ProviderUsage {
         let settings = self.settings();
         let plans = lock(&self.plans);
         let windows = plans.plans.get(provider).into_iter().flat_map(|plan| plan.windows.values());
-        match settings.judge(settings_name(provider), model, windows, now_ms()) {
+        let verdict = settings.judge(settings_name(provider), model, windows, now_ms());
+        // A floor that does not hold as written is said with the verdict, where the asker sees it.
+        let noted = |mut what: String| {
+            if let Some(problem) = &settings.problem {
+                let cut: String = problem.chars().take(NOTE_LIMIT).collect();
+                what = format!("{what}. Note, so a floor may not be what was set: {cut}");
+            }
+            what
+        };
+        let said = |short: Short, more: &dyn Fn(&str) -> String| match short {
+            Short::Below(what) => Short::Below(noted(more(&what))),
+            Short::Unknown(what) => Short::Unknown(noted(more(&what))),
+        };
+        match verdict {
+            Verdict::Clear => Verdict::Clear,
+            Verdict::Warn(short) => Verdict::Warn(said(short, &str::to_owned)),
             Verdict::Refuse(short) => {
                 // What else there is, so that the asker need not try them one by one.
                 let others: Vec<String> = plans.plans.iter()
                     .filter_map(|(other, plan)| room(&settings, settings_name(other), other == provider, &plan.windows))
                     .collect();
                 let others = if others.is_empty() { "none".to_owned() } else { others.join(", ") };
-                let what = format!("{}. Providers that can take new work now: {others}", short.what());
-                Verdict::Refuse(match short {
-                    Short::Below(_) => Short::Below(what),
-                    Short::Unknown(_) => Short::Unknown(what),
-                })
+                Verdict::Refuse(said(short, &|what| format!("{what}. Providers that can take new work now: {others}")))
             }
-            verdict => verdict,
         }
     }
 

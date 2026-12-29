@@ -325,7 +325,9 @@ const DEFAULT_FLOORS: [(&str, u8); 3] = [("codex", 30), ("claude", 10), ("antigr
 
 /// The windows each provider is known to name; a floor may also name any window that has been read.
 const KNOWN_WINDOWS: [(&str, &[&str]); 3] = [
-    ("codex", &["5h", "weekly", "daily", "primary", "secondary"]),
+    // Not `primary` or `secondary`: those are places in Codex's answer, and which length each holds
+    // is not fixed. A window goes by one only where Codex gave it no length.
+    ("codex", &["5h", "weekly", "daily"]),
     ("claude", &["5h", "weekly", "opus weekly", "sonnet weekly"]),
     ("antigravity", &["5h", "weekly", "gemini 5h", "gemini weekly", "claude/gpt 5h", "claude/gpt weekly"]),
 ];
@@ -438,7 +440,15 @@ impl Settings {
                 .collect();
             unmatched.extend(floors.keys()
                 .filter(|window| !known.contains(&window.as_str()) && !seen.contains(window))
-                .map(|window| format!("{provider} {window:?}")));
+                .map(|window| {
+                    let hint = if provider == "codex" && ["primary", "secondary"].contains(&window.as_str()) {
+                        " (name it 5h or weekly)"
+                    } else {
+                        ""
+                    };
+                    // Cut, as it goes into what an agent is told.
+                    format!("{provider} {:?}{hint}", window.chars().take(32).collect::<String>())
+                }));
         }
         (!unmatched.is_empty()).then(|| format!(
             "usage.json: no window known or read so far is named by the floor of {}; it has no effect unless one appears",
@@ -745,6 +755,13 @@ mod tests {
             assert!(settings.mode == Mode::Refuse && settings.problem.is_none());
             settings.unmatched(|asked| if asked == provider { read.iter().collect() } else { Vec::new() })
         };
+        let usual = [one(None, "5h", Some(50)), one(None, "weekly", Some(50))];
+        for slot in ["primary", "secondary"] {
+            let said = named("codex", slot, &usual).unwrap_or_default();
+            assert!(said.contains("name it 5h or weekly"), "{said}");
+            // A window Codex gave no length goes by its place, and the floor holds for it.
+            assert_eq!(named("codex", slot, &[one(None, slot, Some(50))]), None);
+        }
         for (provider, window) in [("codex", "week"), ("codex", "5 h"), ("antigravity", "Gemni 5h")] {
             let said = named(provider, window, &[]).unwrap_or_default();
             assert!(said.contains(&window.to_lowercase()) && said.contains(provider), "{said}");

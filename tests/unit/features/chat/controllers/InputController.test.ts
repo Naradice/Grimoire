@@ -716,6 +716,10 @@ describe('InputController - Message Queue', () => {
       });
       deps.mockProjection.steer = jest.fn().mockResolvedValue(true);
 
+      const corePlanGate = jest.fn(async () => ({ action: 'warn', message: 'short' }));
+      (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
+      mockNotice.mockClear();
+
       deps.state.isStreaming = true;
       deps.state.messages = [
         {
@@ -771,6 +775,9 @@ describe('InputController - Message Queue', () => {
       });
       expect((deps.renderer as any).addMessage).not.toHaveBeenCalled();
       expect((deps.renderer as any).updateLiveUserMessage).not.toHaveBeenCalled();
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      // A steer is a message going out, so this is when a short plan is said.
+      expect(mockNotice.mock.calls).toEqual([['Plan warning: short. Your message was sent.']]);
     });
 
     it('should restore the queued message when steering fails', async () => {
@@ -1177,6 +1184,7 @@ describe('InputController - Message Queue', () => {
 
     it('sends what a person wrote on a short plan, and only warns', async () => {
       deps = createSendableDeps();
+      (deps as any).mockAgentService.query = jest.fn().mockImplementation(() => createMockStream([{ type: 'done' }]));
       const corePlanGate = jest.fn(async () => ({ action: 'refuse', message: 'short' }));
       (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
       controller = new InputController(deps);
@@ -1190,8 +1198,28 @@ describe('InputController - Message Queue', () => {
       expect(mockNotice).toHaveBeenCalledWith('Plan warning: short. Your message was sent.');
     });
 
+    it('warns once of a queued message, when it goes out and not while it waits', async () => {
+      deps = createSendableDeps();
+      (deps as any).mockAgentService.query = jest.fn().mockImplementation(() => createMockStream([{ type: 'done' }]));
+      const corePlanGate = jest.fn(async () => ({ action: 'warn', message: 'short' }));
+      (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
+      controller = new InputController(deps);
+      mockNotice.mockClear();
+      const warnings = () => mockNotice.mock.calls.filter(([text]) => String(text).startsWith('Plan warning'));
+
+      deps.state.isStreaming = true;
+      await controller.sendMessage({ content: 'Go on' });
+      expect(deps.state.queue.size).toBe(1);
+      expect(warnings()).toHaveLength(0);
+
+      deps.state.isStreaming = false;
+      await controller.sendMessage({ content: deps.state.queue.dequeue()!.content });
+      expect(warnings()).toHaveLength(1);
+    });
+
     it('says nothing to the person of a message an agent wrote on a short plan', async () => {
       deps = createSendableDeps();
+      (deps as any).mockAgentService.query = jest.fn().mockImplementation(() => createMockStream([{ type: 'done' }]));
       const corePlanGate = jest.fn(async () => ({ action: 'warn', message: 'short' }));
       (deps.plugin as any).getApplicationRuntimeOrNull = () => ({ corePlanGate });
       controller = new InputController(deps);

@@ -3027,4 +3027,12 @@ fn a_floor_for_a_window_nobody_names_is_said_and_refusing_goes_on() {
     let judged = operator(&core, "GET", "/provider-usage?fresh=1&judge=codex", Value::Null);
     assert_eq!((&judged["mode"], &judged["gate"]["action"]), (&json!("refuse"), &json!("refuse")), "{judged}");
     assert!(judged["settingsProblem"].as_str().unwrap().contains(r#"codex "week""#), "{judged}");
+    // Said where the one refused or warned reads it, too.
+    let told = |answer: &Value| answer["gate"]["message"].as_str().unwrap()
+        .contains(r#"a floor may not be what was set: usage.json: no window known or read so far is named by the floor of codex "week""#);
+    assert!(told(&judged), "{judged}");
+    fs::write(fixture.db.with_file_name("usage.json"), r#"{ "mode": "warn", "floors": { "codex": { "primary": 99 } } }"#).unwrap();
+    let warned = operator(&core, "GET", "/provider-usage?judge=codex", Value::Null);
+    assert_eq!(warned["gate"]["action"], "warn", "{warned}");
+    assert!(warned["gate"]["message"].as_str().unwrap().contains(r#"codex "primary" (name it 5h or weekly)"#), "{warned}");
 }

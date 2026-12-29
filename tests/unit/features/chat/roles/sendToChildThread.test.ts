@@ -102,6 +102,26 @@ describe('writing to a thread this one started', () => {
     expect(child.sendMessage).toHaveBeenCalled();
   });
 
+  it.each([
+    ['started working', 'working', (child: ReturnType<typeof childTab>) => { child.state.isStreaming = true; }],
+    ['shows another conversation', 'unavailable', (child: ReturnType<typeof childTab>) => {
+      child.state.currentConversationId = 'conv-else';
+    }],
+    ['was closed', 'unavailable', (_child: ReturnType<typeof childTab>, close: () => void) => close()],
+  ])('sends nothing where the child %s while Core was asked about its plan', async (_what, reason, change) => {
+    const children = [childTab('dev', 'T-001')];
+    const { send, child, plugin } = setup(children);
+    plugin.getApplicationRuntimeOrNull.mockReturnValue({
+      corePlanGate: async () => {
+        change(child, () => { children.length = 0; });
+        return null;
+      },
+    });
+    // The manager reads the list as it is now.
+    expect(await send('conv-dev')).toMatchObject({ ok: false, reason });
+    expect(child.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('keeps the reason Core refused a follow-up with', async () => {
     const { send, plugin } = setup();
     Object.assign(plugin, { coreThreadMode: async () => ({ enabled: true, shadow: false }) });

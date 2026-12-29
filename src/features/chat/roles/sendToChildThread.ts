@@ -80,6 +80,16 @@ export async function sendToChildThread(
     message: `"${title}" is still working. Send this after it finishes.`,
   };
   if (sending.has(childConversationId) || isWorking()) return working;
+  // Asked again after each wait: a person or a notice may have moved the tab meanwhile.
+  const changed = (): ThreadSendOutcome | null => {
+    if (!manager.getAllTabs().includes(tab)) {
+      return { ok: false, reason: 'unavailable', message: `"${title}" was closed, so nothing was sent.` };
+    }
+    if (conversationOf(tab) !== childConversationId) {
+      return { ok: false, reason: 'unavailable', message: `The tab of "${title}" shows another conversation now, so nothing was sent.` };
+    }
+    return isWorking() ? working : null;
+  };
 
   sending.add(childConversationId);
   try {
@@ -94,6 +104,8 @@ export async function sendToChildThread(
       if (isWorking()) return working;
       const followUp = `${GRIMOIRE_NOTICE_PREFIX}A follow-up from the thread that started you (an agent, not the person):\n\n${message}`;
       const core = await plugin.coreThreadMode?.(parent.providerId, tab.providerId);
+      const moved = changed();
+      if (moved) return moved;
       const refused = core?.enabled ? null : threadWithoutApprovalsRefusal(plugin, tab.providerId);
       if (refused) return refused;
       if (core?.enabled) {
@@ -115,6 +127,8 @@ export async function sendToChildThread(
       const gate = await plugin.getApplicationRuntimeOrNull()?.corePlanGate(
         tab.providerId, plugin.getConversationSync(childConversationId)?.model,
       ) ?? null;
+      const movedSince = changed();
+      if (movedSince) return movedSince;
       if (gate?.action === 'refuse') return { ok: false, reason: 'usage', message: `Nothing was sent: ${gate.message}.` };
       admitted.spend();
       void input.sendMessage({ content: followUp }).catch(() => undefined);
