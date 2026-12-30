@@ -50,7 +50,12 @@ concerns `AUTH_REQUIRED` declared by an agent. Only if the turn then ends withou
 resumed as stalled, does the task become `INPUT_REQUIRED` instead. That holds while, since the refusal, nobody but
 the assignee has sent the task a message, the task has not changed state (other than by the permission wait itself)
 and it has not been reassigned. It does not matter what the run's other requests were answered, nor what else has
-run on the thread. A refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
+run on the thread. That standing refusal is one state of the task, derived from its events, and is looked at in
+three places: when a turn is judged; when a resume decided earlier is about to run, which is then dropped (a wake
+with any other reason goes on); and when a turn that no wake stands for, such as a chat on the same thread, leaves
+the task with no run, wake or delegated piece to come. While a permission wait holds the task, a finished turn is
+not judged; it is judged once the last request is answered, also after a restart. A turn counts as the task's where
+Core records its requests on the task, an ordinary chat turn on its thread included. A refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
 The requester is told not to retry the operation or work around it. While that `INPUT_REQUIRED` lasts, the
 requester's wake says so instead of asking for an answer to a question. A role's
 `notification.input_required=none` is respected: no one is woken or told of the stop, and the task shows it.

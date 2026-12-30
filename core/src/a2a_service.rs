@@ -1061,8 +1061,9 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
                 // it is now, not as it was while still only submitted.
                 task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             }
-            // A task still to be released from a permission wait has its turn judged once it is.
-            if !finished || (assignee && crate::a2a::approval::release_pending(tx, &row.task_id)?) {
+            // While a permission wait holds the task, also one another turn opened, the turn is not
+            // judged: it is once the task is back at work.
+            if !finished || (assignee && crate::a2a::approval::held(tx, &row.task_id)?) {
                 continue;
             }
             dispatch::record_completion(tx, now, &row.dispatch_id, row.run_status == "completed")?;
@@ -1081,6 +1082,10 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
         }
         settle_answered(tx, &mut ctx, limits)?;
         settle_background(tx, &mut ctx, limits)?;
+        // A turn no dispatch stands for is not judged above.
+        for task_id in crate::a2a::approval::left_denied(tx)? {
+            manager::turn_ended(tx, &mut ctx, &task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        }
         Ok::<_, rusqlite::Error>((settled, ctx.feed))
     })
 }
@@ -1342,7 +1347,7 @@ fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLim
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (run_id, task_id, operation, status) in ended {
-        if crate::a2a::approval::release_pending(tx, &task_id)? {
+        if crate::a2a::approval::held(tx, &task_id)? {
             continue;
         }
         tx.execute("DELETE FROM a2a_resumed WHERE run_id = ?1 AND task_id = ?2", [&run_id, &task_id])?;
@@ -1374,7 +1379,7 @@ fn settle_background(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryL
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (task_id, operation, status) in ended {
-        if crate::a2a::approval::release_pending(tx, &task_id)? {
+        if crate::a2a::approval::held(tx, &task_id)? {
             continue;
         }
         let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;

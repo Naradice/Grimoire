@@ -3224,6 +3224,132 @@ fn a_denial_is_not_lost_to_another_conversation_that_starts_before_the_turn_is_j
     }
 }
 
+/// pm has delegated `[await-decision] build it` to dev, whose run asks, and has heard of the wait.
+fn delegated_asking(fixture: &Fixture, core: &Core) -> String {
+    world(core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(core, "pm-a");
+    turn(core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the requester to hear of the wait", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 2
+    });
+    answer["task"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Answers the one open request and says which thread and run it was.
+fn answer_open(fixture: &Fixture, core: &Core, choice: &str) -> (String, String) {
+    let (question, asked_in, run): (String, String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id, r.id FROM local_inbox q JOIN runs r ON r.id = q.run_id
+          WHERE q.kind = 'approval' AND q.status = 'open' AND q.closed = 0",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ));
+    operator(core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": format!("decide-{question}"), "expectedRevision": 1, "answer": choice }));
+    (asked_in, run)
+}
+
+fn chat(core: &Core, thread: &str, prompt: &str) -> String {
+    let (status, started) = turn(core, thread, "other", prompt, json!({ "permissionMode": "approval_required" }));
+    assert_eq!(status, 201, "{started}");
+    started["run"]["id"].as_str().unwrap().to_owned()
+}
+
+fn run_completed(fixture: &Fixture, run: &str) -> bool {
+    fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'completed'")) == 1
+}
+
+const OPEN_REQUESTS: &str = "SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval' AND status = 'open' AND closed = 0";
+const REQUESTS: &str = "SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'";
+const RESUMES: &str = "SELECT COUNT(*) FROM task_events WHERE json_extract(payload_json, '$.decision') = 'stall_resume'";
+
+#[test]
+fn a_resume_decided_before_a_refusal_is_not_carried_out_after_it() {
+    // The chat that is refused ends before the resume is due, or is still running when it is.
+    for (runs_on, name) in [(false, "approval-old-resume"), (true, "approval-old-resume-due")] {
+        let fixture = Fixture::new(name);
+        let core = fixture.start();
+        let task = delegated_asking(&fixture, &core);
+        let (asked_in, _) = answer_open(&fixture, &core, "allow");
+        wait_for("the resume to be decided", || {
+            fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status = 'pending'") == 1
+        });
+        let prompt = if runs_on { "[await-decision] build it [slow-cancel]" } else { "[await-decision] build it" };
+        let other = chat(&core, &asked_in, prompt);
+        wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+        answer_open(&fixture, &core, "deny");
+        // Past the first backoff, at which the old resume was due.
+        std::thread::sleep(Duration::from_secs(35));
+        assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (2, 0, 2));
+        if runs_on {
+            assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING", "a turn is still on it");
+            assert_eq!(fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE status = 'cancelled' AND last_error = 'denied'"), 1);
+            operator(&core, "POST", &format!("/runs/{other}/cancel"), json!({}));
+        }
+        wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+        std::thread::sleep(QUIET);
+        assert_eq!((fixture.count(REQUESTS), fixture.runs_of("dev-a")), (2, 2));
+    }
+}
+
+#[test]
+fn a_turn_is_judged_after_the_wait_another_conversation_opened_is_over() {
+    for (second, restart, name) in [
+        ("allow", false, "approval-later"),
+        ("allow", true, "approval-later-restart"),
+        ("all allowed", false, "approval-later-allowed"),
+    ] {
+        let fixture = Fixture::new(name);
+        let start = || {
+            let mut command = fixture.command(None, None);
+            command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+            Fixture::spawned(command)
+        };
+        let mut core = start();
+        let task = delegated_asking(&fixture, &core);
+        let hold = fixture.root.join("hold-scheduler");
+        fs::write(&hold, "").unwrap();
+        wait_for("the scheduler to stop", || fixture.root.join("hold-scheduler-reached").exists());
+        let denies = second != "all allowed";
+        let (asked_in, run) = answer_open(&fixture, &core, if denies { "deny" } else { "allow" });
+        wait_for("the first turn to end", || run_completed(&fixture, &run));
+        let other = chat(&core, &asked_in, "[await-decision] unrelated hello");
+        wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+        fs::remove_file(&hold).unwrap();
+        // Several passes go by with the second request open.
+        std::thread::sleep(QUIET);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_AUTH_REQUIRED");
+        if restart {
+            fs::remove_file(fixture.root.join("hold-scheduler-reached")).unwrap();
+            fs::write(&hold, "").unwrap();
+            wait_for("the scheduler to stop again", || fixture.root.join("hold-scheduler-reached").exists());
+        }
+        answer_open(&fixture, &core, "allow");
+        wait_for("the chat to end", || run_completed(&fixture, &other));
+        if restart {
+            core.child.kill().unwrap();
+            core.child.wait().unwrap();
+            fs::remove_file(&hold).unwrap();
+            core = start();
+        }
+        if denies {
+            wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+            wait_for("the requester to hear why", || fixture.sql(|db| db.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%do not retry what was denied%'", [], |r| r.get(0),
+            )) == 1);
+            assert_eq!(fixture.count(RESUMES), 0, "{name}");
+        } else {
+            wait_for("the resume to be decided", || fixture.count(RESUMES) == 1);
+            assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+        }
+        assert_eq!(fixture.count(REQUESTS), 2, "{name}");
+    }
+}
+
 /// An inbox that answers the first registration with `first` and takes the later ones. `kept`: the
 /// first one was stored all the same, as when only its answer was lost.
 fn inbox_failing_once(first: u16, kept: bool) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {

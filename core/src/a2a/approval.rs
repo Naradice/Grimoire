@@ -85,12 +85,6 @@ pub(crate) fn holds(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     Ok(held(tx, task_id)? && waiting(tx, task_id)?)
 }
 
-/// Whether nothing is open any more and the task has still to be taken back to work. Its turn is not
-/// judged before that.
-pub(crate) fn release_pending(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
-    Ok(held(tx, task_id)? && !waiting(tx, task_id)?)
-}
-
 /// The tasks whose state is out of line with their requests.
 const OUT_OF_LINE: &str = concat!(
     "SELECT e.task_id FROM ", open_waits!(), " AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = e.task_id
@@ -99,8 +93,55 @@ const OUT_OF_LINE: &str = concat!(
         AND NOT EXISTS (SELECT 1 FROM ", open_waits!(), " AND e.task_id = t.task_id)"
 );
 
-pub(crate) fn has_work(tx: &Connection) -> rusqlite::Result<bool> {
-    tx.query_row(&format!("SELECT EXISTS ({OUT_OF_LINE})"), [], |r| r.get(0))
+pub(crate) fn has_work(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    let out_of_line: bool = tx.query_row(&format!("SELECT EXISTS ({OUT_OF_LINE})"), [], |r| r.get(0))?;
+    Ok(out_of_line || !left_denied(tx)?.is_empty())
+}
+
+/// The tasks a refusal stands on that nothing is left to judge: still `WORKING` with no run, wake or
+/// delegated piece of their own to come, after a turn of the assignee was already judged. A turn that
+/// was not a wake, such as a chat on the same thread, ends like this. Read from the database, so a
+/// restart loses nothing.
+pub(crate) fn left_denied(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
+    let idle: Vec<String> = tx
+        .prepare(
+            "WITH asked AS (SELECT task_id, json_extract(payload_json, '$.threadId') AS thread FROM task_events
+                  WHERE kind = 'approval_wait')
+             SELECT t.task_id FROM tasks t
+              WHERE t.state = 'TASK_STATE_WORKING' AND t.mechanism = 'managed'
+                AND EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = t.task_id AND e.kind = 'approval_resolved'
+                      AND json_extract(e.payload_json, '$.outcome') = 'denied')
+                AND EXISTS (SELECT 1 FROM wake_dispatches d WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent
+                      AND d.settled_ms IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM wake_dispatches d WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent
+                      AND d.settled_ms IS NULL AND d.status IN ('created', 'attempted', 'started', 'completed'))
+                AND NOT EXISTS (SELECT 1 FROM scheduler_actions a WHERE a.task_id = t.task_id
+                      AND a.status IN ('pending', 'claimed', 'executing') AND a.purpose != 'stall_resume'
+                      AND json_extract(a.target_json, '$.agent') = t.assignee_agent)
+                AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.status IN ('queued', 'running')
+                      AND (r.thread_id = t.serving_thread OR r.thread_id IN (SELECT thread FROM asked WHERE asked.task_id = t.task_id)))
+                AND NOT EXISTS (SELECT 1 FROM background_tasks b JOIN provider_sessions p ON p.id = b.session_id
+                      WHERE b.status = 'running'
+                        AND p.thread_id IN (SELECT thread FROM asked WHERE asked.task_id = t.task_id))
+                AND NOT EXISTS (SELECT 1 FROM a2a_resumed x WHERE x.task_id = t.task_id)
+                AND NOT EXISTS (SELECT 1 FROM a2a_background x WHERE x.task_id = t.task_id)
+                AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.requester_agent = t.assignee_agent
+                      AND c.root_task_id = t.root_task_id AND c.task_id != t.task_id
+                      AND c.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut left = Vec::new();
+    for task_id in idle {
+        if denied(tx, &task_id)?
+            && !super::waits::has_active(tx, &task_id)?
+            && !super::human::has_open(tx, &task_id)?
+            && !crate::task_waits::turn_is_waiting(tx, &task_id)?
+        {
+            left.push(task_id);
+        }
+    }
+    Ok(left)
 }
 
 /// Brings into line what could not be moved when its request opened or closed, or has moved since: a
@@ -213,6 +254,8 @@ pub(crate) fn stop_after_denial(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id
         extensions: Vec::new(),
         reference_task_ids: Vec::new(),
     };
+    // A resume decided before the refusal would ask the same again.
+    outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
     change(tx, ctx, task_id, TaskState::InputRequired, Some(message))
 }
 
