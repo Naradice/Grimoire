@@ -118,9 +118,9 @@ fn cursor_of(key: &str, text: Option<&str>) -> Result<Cursor, Refused> {
 
 /// What must not be read out of the words of a run.
 struct Hidden {
-    /// Credentials and thread ids, as they are written.
+    /// Credentials, thread ids and session ids, as they are written.
     exact: Vec<String>,
-    /// Folders Core knows, whatever the case and the slashes.
+    /// Folders Core knows, however they are written (see `folded`).
     folders: Vec<String>,
 }
 
@@ -128,48 +128,148 @@ fn path_end(c: char) -> bool {
     c.is_whitespace() || "\"'`<>|()[]{},;、。（）「」".contains(c)
 }
 
-fn folded(text: &str) -> Vec<u8> {
-    text.bytes()
-        .map(|b| {
-            if b == b'\\' {
-                b'/'
-            } else {
-                b.to_ascii_lowercase()
-            }
-        })
-        .collect()
+fn slash(b: u8) -> bool {
+    b == b'/' || b == b'\\'
 }
 
-/// Whether an absolute path of a person's machine begins at `at`.
-fn path_begins(bytes: &[u8], at: usize) -> bool {
-    let rest = &bytes[at..];
-    let slash = |b: u8| b == b'/' || b == b'\\';
-    let after_word = at > 0 && bytes[at - 1].is_ascii_alphanumeric();
-    if after_word {
+/// Whether what begins at `at` goes on from a word before it. A letter of an escape written out
+/// (`\n`, `\t`, `\r`) and a one-letter option (`-I`) are no such word.
+fn word_before(bytes: &[u8], at: usize) -> bool {
+    if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
         return false;
     }
-    // `C:\` or `C:/`; a scheme such as `https:` is a longer word.
+    let escape = at >= 2 && bytes[at - 2] == b'\\' && b"ntr".contains(&bytes[at - 1]);
+    let option =
+        at >= 2 && bytes[at - 2] == b'-' && (at < 3 || !bytes[at - 3].is_ascii_alphanumeric());
+    !(escape || option)
+}
+
+/// A text as it is compared with a folder, and where each of its bytes is in the original: ASCII
+/// lower case, either slash as the same one, and several of them as one.
+#[derive(Default)]
+struct Folded {
+    bytes: Vec<u8>,
+    from: Vec<usize>,
+    to: Vec<usize>,
+}
+
+fn folded(text: &str) -> Folded {
+    let mut out = Folded::default();
+    for (at, byte) in text.bytes().enumerate() {
+        let byte = if byte == b'\\' {
+            b'/'
+        } else {
+            byte.to_ascii_lowercase()
+        };
+        match out.to.last_mut() {
+            Some(end) if byte == b'/' && out.bytes.last() == Some(&b'/') => *end = at + 1,
+            _ => {
+                out.bytes.push(byte);
+                out.from.push(at);
+                out.to.push(at + 1);
+            }
+        }
+    }
+    out
+}
+
+/// A folder as it is looked for: as Windows writes it and, on a drive, as Git Bash and WSL do.
+fn written(folder: &str) -> Vec<Vec<u8>> {
+    let folder = folded(
+        folder
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches(['\\', '/']),
+    )
+    .bytes;
+    // Too short a one is a drive alone.
+    if folder.len() < 4 {
+        return Vec::new();
+    }
+    let shells = match folder.as_slice() {
+        [drive, b':', rest @ ..] if rest.starts_with(b"/") => vec![
+            [b"/mnt/".as_slice(), &[*drive], rest].concat(),
+            [b"/".as_slice(), &[*drive], rest].concat(),
+        ],
+        _ => Vec::new(),
+    };
+    shells.into_iter().chain([folder]).collect()
+}
+
+/// Whether `//server/share` begins at `at`; an address such as `https://` does not.
+fn share_begins(bytes: &[u8], at: usize) -> bool {
+    let rest = &bytes[at..];
+    if !rest.starts_with(b"//")
+        || (at > 0 && b":/".contains(&bytes[at - 1]))
+        || !rest.get(2).is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return false;
+    }
+    let server = rest[2..]
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+        .count();
+    rest.get(2 + server) == Some(&b'/')
+        && rest
+            .get(3 + server)
+            .is_some_and(|b| *b != b'/' && !b.is_ascii_whitespace())
+}
+
+/// Whether an absolute path of a person's machine begins at `at`. Looks at a few bytes only, so
+/// that a long text is read once.
+fn path_begins(bytes: &[u8], at: usize) -> bool {
+    let rest = &bytes[at..];
+    let named = |at: usize, word: &[u8]| {
+        rest.get(at..at + word.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(word))
+    };
+    // `C:\` or `C:/`; a scheme such as `https:` is a longer word. A person's folder is hidden also
+    // after a word.
     if rest.len() > 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' && slash(rest[2]) {
+        if !word_before(bytes, at) {
+            return true;
+        }
+        // At most the two slashes of a doubled `\`.
+        let name = if rest.get(3).is_some_and(|b| slash(*b)) {
+            4
+        } else {
+            3
+        };
+        return named(name, b"users") && rest.get(name + 5).is_some_and(|b| slash(*b));
+    }
+    if word_before(bytes, at) {
+        return false;
+    }
+    // `\\server\share` and `\\?\...`, also with each `\` doubled, and `//server/share`. A run of
+    // `\` is looked at from its start alone.
+    let unc = (at == 0 || bytes[at - 1] != b'\\') && {
+        let run = rest.iter().take_while(|b| **b == b'\\').count();
+        run >= 2
+            && rest
+                .get(run)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'?')
+    };
+    if unc || share_begins(bytes, at) {
         return true;
     }
-    // `\\server\share`
-    if rest.len() > 2 && rest.starts_with(b"\\\\") && rest[2].is_ascii_alphanumeric() {
-        return true;
-    }
-    if rest.starts_with(b"/home/") || rest.starts_with(b"/Users/") {
+    if rest.starts_with(b"/home/")
+        || rest.starts_with(b"/root/")
+        || rest.starts_with(b"~\\")
+        || named(0, b"/users/")
+    {
         return true;
     }
     // `/c/Users/`, `/mnt/c/`
-    let drive = rest.strip_prefix(b"/mnt").unwrap_or(rest);
-    drive.len() > 2
-        && drive[0] == b'/'
-        && drive[1].is_ascii_alphabetic()
-        && drive[2] == b'/'
-        && (rest.starts_with(b"/mnt/") || drive[3..].to_ascii_lowercase().starts_with(b"users/"))
+    let mounted = rest.starts_with(b"/mnt/");
+    let drive = if mounted { 4 } else { 0 };
+    rest.len() > drive + 2
+        && rest[drive] == b'/'
+        && rest[drive + 1].is_ascii_alphabetic()
+        && rest[drive + 2] == b'/'
+        && (mounted || named(3, b"users/"))
 }
 
 /// The text with every hidden piece turned into `*`, one for each UTF-16 unit, so that a position
-/// in it stays where it was whatever is hidden.
+/// in it stays where it was whatever is hidden. The time it takes grows with the length of the text.
 fn masked(text: &str, hidden: &Hidden) -> String {
     let bytes = text.as_bytes();
     let mut hide = vec![false; bytes.len()];
@@ -185,22 +285,17 @@ fn masked(text: &str, hidden: &Hidden) -> String {
         }
     }
     let plain = folded(text);
-    for folder in &hidden.folders {
-        let folder = folded(
-            folder
-                .trim_start_matches(r"\\?\")
-                .trim_end_matches(['\\', '/']),
-        );
-        if folder.len() < 4 {
-            continue;
-        }
-        for (at, window) in plain.windows(folder.len()).enumerate() {
-            if !hide[at]
-                && window == folder
-                && text.is_char_boundary(at)
-                && text.is_char_boundary(at + folder.len())
-            {
-                hide[at..to_path_end(at + folder.len())].fill(true);
+    for folder in hidden.folders.iter().flat_map(|folder| written(folder)) {
+        // How far the last match was hidden. Matches come in order, so no byte is walked twice.
+        let mut reach = 0;
+        for (at, window) in plain.bytes.windows(folder.len()).enumerate() {
+            if window == folder {
+                let (start, end) = (plain.from[at], plain.to[at + folder.len() - 1]);
+                let filled = reach;
+                if end >= reach {
+                    reach = to_path_end(end);
+                }
+                hide[start.max(filled).min(reach)..reach].fill(true);
             }
         }
     }
@@ -292,14 +387,38 @@ fn progress(run: &str, seq: i64, output_at: i64, payload: &str, hidden: &Hidden)
     Some(entry)
 }
 
+/// The text of one entry, still to be cut from what its run said once that is masked.
+struct Said {
+    entry: usize,
+    words: Arc<str>,
+    from: usize,
+    length: usize,
+}
+
+/// Puts into each text entry its piece of the masked words. Masking keeps every UTF-16 position, so
+/// the pieces chosen from the words as they are hold in the masked ones.
+fn fill(entries: &mut [Value], said: &[Said], hidden: &Hidden) {
+    let mut last: Option<(&Arc<str>, String)> = None;
+    for part in said {
+        if !matches!(&last, Some((words, _)) if Arc::ptr_eq(words, &part.words)) {
+            last = Some((&part.words, masked(&part.words, hidden)));
+        }
+        if let Some((_, text)) = &last
+            && let Some((text, _)) = piece(text, part.from, part.length)
+        {
+            entries[part.entry]["text"] = json!(text);
+        }
+    }
+}
+
 /// Runs in the order they were made, each with its events and then its text. A run still going gives
 /// the events it has and holds the reader there: its text is given only once it can no longer change.
 fn page(
     tx: &Transaction<'_>,
     key: &str,
     query: &Query,
-    mut hidden: Hidden,
-) -> Result<Value, Refused> {
+    hidden: &mut Hidden,
+) -> Result<(Value, Vec<Said>), Refused> {
     let not_found = || {
         refused(
             StatusCode::NOT_FOUND,
@@ -331,6 +450,18 @@ fn page(
             return Err(not_found());
         }
         hidden.exact.push(thread.to_owned());
+        // The key of the thread's tools and the sessions its providers gave.
+        let mut secrets = tx.prepare(
+            "SELECT key FROM grimoire_tool_threads WHERE thread_id = ?1
+             UNION SELECT session_id FROM runs WHERE thread_id = ?1
+             UNION SELECT native_session_id FROM provider_sessions WHERE thread_id = ?1",
+        )?;
+        for secret in secrets.query_map([thread], |r| r.get::<_, Option<String>>(0))? {
+            // One too short to be a secret would only take letters out of ordinary words.
+            hidden
+                .exact
+                .extend(secret?.filter(|secret| secret.len() >= 8));
+        }
     }
 
     let mut index = match at.run.as_str() {
@@ -341,6 +472,7 @@ fn page(
             .ok_or_else(unknown_cursor)?,
     };
     let (mut entries, mut room, mut more) = (Vec::new(), MAX_PAGE_TEXT, false);
+    let mut said = Vec::new();
     'runs: while let Some((run, status, ..)) = runs.get(index) {
         at.run.clone_from(run);
         let mut events = tx.prepare(
@@ -358,23 +490,23 @@ fn page(
                 at.seq,
                 row.get(1)?,
                 &row.get::<_, String>(2)?,
-                &hidden,
+                hidden,
             ));
         }
         if !terminal(status) {
             break;
         }
-        let said: Option<String> = tx
+        let words: Option<String> = tx
             .query_row("SELECT output_text FROM runs WHERE id = ?1", [run], |r| {
                 r.get(0)
             })
             .optional()?
             .flatten();
-        let said = masked(said.as_deref().unwrap_or_default(), &hidden);
-        let total = said.encode_utf16().count();
+        let words: Arc<str> = words.unwrap_or_default().into();
+        let total = words.encode_utf16().count();
         loop {
-            let (text, length) =
-                piece(&said, at.text, room.min(MAX_CHUNK)).ok_or_else(unknown_cursor)?;
+            let (_, length) =
+                piece(&words, at.text, room.min(MAX_CHUNK)).ok_or_else(unknown_cursor)?;
             if at.text == total {
                 break;
             }
@@ -383,7 +515,13 @@ fn page(
                 more = true;
                 break 'runs;
             }
-            entries.push(json!({ "run": run, "kind": "text", "offset": at.text, "text": text }));
+            said.push(Said {
+                entry: entries.len(),
+                words: words.clone(),
+                from: at.text,
+                length,
+            });
+            entries.push(json!({ "run": run, "kind": "text", "offset": at.text }));
             at.text += length;
             room -= length;
         }
@@ -400,7 +538,7 @@ fn page(
             json!({ "id": id, "status": status, "interrupted": error.as_deref() == Some(INTERRUPTED) })
         })
         .collect::<Vec<_>>();
-    Ok(json!({
+    let page = json!({
         "key": key,
         "state": attempt["state"],
         "ended": attempt["ended"],
@@ -409,7 +547,8 @@ fn page(
         "entries": entries,
         "cursor": format!("{}.{}.{}.{}", mark(key), at.run, at.seq, at.text),
         "more": more,
-    }))
+    });
+    Ok((page, said))
 }
 
 /// What is known now that a run's words must not give away.
@@ -421,7 +560,7 @@ fn hidden_of(state: &AppState) -> Hidden {
     let places = state.places.read().places;
     let folders = places
         .into_iter()
-        .map(|place| place.path)
+        .flat_map(|place| [place.path, place.worktrees])
         .chain(crate::database_path::resolve_provider_root())
         .chain(crate::database_path::fixture_path().and_then(|db| db.parent().map(Into::into)))
         .filter_map(|path| path.to_str().map(str::to_owned))
@@ -436,11 +575,16 @@ pub(super) async fn read(
 ) -> Result<Json<Value>, Refused> {
     run(move || {
         // Read before the transaction, which holds the database for everyone.
-        let hidden = hidden_of(&state);
+        let mut hidden = hidden_of(&state);
         let query = query_of(raw.as_deref());
-        state
-            .runs
-            .with_transaction(|tx| Ok::<_, Refused>((page(tx, &key, &query?, hidden)?, Vec::new())))
+        let (mut answer, said) = state.runs.with_transaction(|tx| {
+            Ok::<_, Refused>((page(tx, &key, &query?, &mut hidden)?, Vec::new()))
+        })?;
+        // Masking takes as long as the words are, so it waits until the database is free again.
+        if let Some(entries) = answer["entries"].as_array_mut() {
+            fill(entries, &said, &hidden);
+        }
+        Ok(answer)
     })
     .await
 }
@@ -496,6 +640,94 @@ mod tests {
         ] {
             // `1:` is no drive, and a word before the slash is no root.
             assert_eq!(masked(kept, &hidden()), kept);
+        }
+    }
+
+    #[test]
+    fn a_known_folder_is_hidden_however_a_shell_writes_it() {
+        let hidden = Hidden {
+            exact: Vec::new(),
+            folders: vec![r"\\?\Q:\Work Root\d\Taro Example".to_owned()],
+        };
+        for path in [
+            r"Q:\Work Root\d\Taro Example\n.md",
+            "q:/work root/d/taro example/n.md",
+            "/q/Work Root/d/Taro Example/n.md",
+            "/mnt/q/Work Root/d/Taro Example/n.md",
+            r"Q:\\Work Root\\d\\Taro Example\\n.md",
+            "Q://Work Root///d/Taro Example/n.md",
+        ] {
+            let text = format!("前 ({path}) 後");
+            assert_eq!(
+                masked(&text, &hidden),
+                format!("前 ({}) 後", stars(path)),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            masked("file:///q/Work Root/d/Taro Example/n", &hidden),
+            format!("file:{}", stars("///q/Work Root/d/Taro Example/n"))
+        );
+        // A second one that begins inside what the first hid is hidden to its own end.
+        let twice = "/q/Work Root/d/Taro Example/a:/q/Work Root/d/Taro Example/b";
+        assert_eq!(masked(twice, &hidden), stars(twice));
+    }
+
+    #[test]
+    fn other_shapes_of_a_path_are_hidden_and_ordinary_words_are_kept() {
+        for (before, path) in [
+            (r"a\n", r"C:\Users\hanako\x"),
+            (r"a\t", r"D:\work\x"),
+            ("-I", r"C:\Users\hanako\inc"),
+            ("-L", "/home/hanako/lib"),
+            ("word", r"C:\Users\hanako\x"),
+            ("word", r"C:\\users\\hanako"),
+            ("", "//server/share/f"),
+            ("", r"\\?\UNC\server\share"),
+            ("", r"\\\\?\\UNC\\server"),
+            ("", "/users/hanako/x"),
+            ("", "/root/x"),
+            ("", r"~\notes\x"),
+        ] {
+            assert_eq!(
+                masked(&format!("{before}{path}"), &hidden()),
+                format!("{before}{}", stars(path)),
+                "{before}{path}"
+            );
+        }
+        for kept in [
+            r"ratio:\frac",
+            "https://server/share/f",
+            "a//b/c",
+            "// a comment",
+            "see app/users/list and src/root/x",
+            "~/notes",
+        ] {
+            assert_eq!(masked(kept, &hidden()), kept);
+        }
+    }
+
+    /// Far above what a read once through takes, and far below what reading the rest of the text
+    /// again at each place did.
+    #[test]
+    fn a_long_text_is_masked_in_time_that_grows_with_it() {
+        for unit in [
+            " /a/",
+            "an ordinary line of words\n",
+            "q:/work root/d/taro example/",
+        ] {
+            let text = unit.repeat((1 << 20) / unit.len());
+            let hidden = Hidden {
+                exact: vec!["s3cret-token".to_owned()],
+                folders: vec![r"Q:\Work Root\d\Taro Example".to_owned()],
+            };
+            let began = std::time::Instant::now();
+            assert_eq!(masked(&text, &hidden).len(), text.len());
+            assert!(
+                began.elapsed().as_secs() < 5,
+                "{unit:?}: {:?}",
+                began.elapsed()
+            );
         }
     }
 

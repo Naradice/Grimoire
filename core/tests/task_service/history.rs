@@ -386,6 +386,8 @@ fn an_attempt_reads_its_own_runs_and_a_cursor_is_good_for_it_alone() {
         format!("{}.{other}.0.0", parts[0]),
         format!("{}.run-unknown.0.0", parts[0]),
         format!("{}..3.0", parts[0]),
+        // Another attempt's mark with a place that would otherwise be the start.
+        format!("{}..0.0", cursor.split('.').next().unwrap()),
         format!("{}.{}.0.999999", parts[0], parts[1]),
         format!("{}.{}.-1.0", parts[0], parts[1]),
         format!("{own}.0"),
@@ -543,4 +545,71 @@ fn done_retired(core: &Core, thread: &str, reason: &str) {
         .0,
         204
     );
+}
+
+/// One Windows folder as the shells of a person's machine write it.
+fn written_as(path: &str) -> [String; 5] {
+    let slashed = path.replace('\\', "/");
+    let (drive, rest) = slashed.split_once(":/").unwrap();
+    let drive = drive.to_ascii_lowercase();
+    [
+        path.to_owned(),
+        format!("/{drive}/{rest}"),
+        format!("/mnt/{drive}/{rest}"),
+        path.replace('\\', r"\\"),
+        path.to_ascii_uppercase().replace('\\', "//"),
+    ]
+}
+
+#[test]
+fn the_folders_and_secrets_core_knows_stay_unread_however_they_are_written() {
+    let mut placed = Placed::new("history-hidden", &[]);
+    // Folders with a space in their names, which only Core's own list can hide past it.
+    let place = placed.outside.0.join("Taro Example").join("notes");
+    let trees = placed.outside.0.join("wt dir").join("trees");
+    fs::create_dir_all(&place).unwrap();
+    let file = placed.fixture.db.parent().unwrap().join("work-places.json");
+    let places = json!({ "places": [{ "name": "spaced", "path": place, "worktrees": trees }] });
+    fs::write(file, places.to_string()).unwrap();
+    placed.restart();
+    let listed = done(placed.core(), "GET", "/a2a/agents", Value::Null);
+    assert_eq!(listed["places"].as_array().unwrap().len(), 1, "{listed}");
+
+    made(placed.core(), "run:s1:1:1", "dev-a", "work", read_only());
+    let over = ended(placed.core(), "run:s1:1:1");
+    let (run, thread) = (run_of(&over), over["threadId"].as_str().unwrap().to_owned());
+    let key = placed.fixture.key_of(&thread);
+    let session = "provider-session-5f0c9a";
+    placed.fixture.sql(|db| {
+        db.execute(
+            "UPDATE runs SET session_id = ?2 WHERE id = ?1",
+            params![run, session],
+        )
+    });
+
+    let mut secrets = vec![key, session.to_owned()];
+    for folder in [&place, &trees] {
+        secrets.extend(written_as(folder.join("f.md").to_str().unwrap()));
+    }
+    // A drive after a word or an escape, as quoted text and compiler arguments have it.
+    let glued = [
+        (r"a\n", r"C:\Users\hanako\x"),
+        ("-I", r"C:\Users\hanako\inc"),
+    ];
+    let mut words = String::new();
+    let mut shown = String::new();
+    for (before, secret) in secrets
+        .iter()
+        .map(|secret| ("", secret.as_str()))
+        .chain(glued)
+    {
+        words.push_str(&format!("see {before}{secret} end\n"));
+        shown.push_str(&format!(
+            "see {before}{} end\n",
+            "*".repeat(secret.encode_utf16().count())
+        ));
+    }
+    say(&placed.fixture, &run, &words);
+    let (entries, _) = read_all(placed.core(), "run:s1:1:1", None, 200);
+    assert_eq!(text_of(&entries, &run), shown);
 }

@@ -236,12 +236,31 @@ follow. It reads Core's own records each time: nothing is copied or kept for it,
 prompt, tool input, tool result or thinking is in one. A tool's name is given only when it is a plain name (ASCII
 letters, digits, `_-.`).
 
-**What the text is masked for.** The words of a run are the model's own, and it may quote anything. Core's token, the
-service's tokens, the attempt's thread ids and ids shaped like Core's thread ids, the folders Core serves (its root,
-work places, data directory) and what looks like an absolute path of a machine are replaced by `*`, one for each
-UTF-16 unit, so positions do not move. **This is not a guarantee.** A path with a space in it, outside the folders
-Core knows, is hidden only up to the space, and a secret Core does not know (an API key the model read in a file, say)
-is not recognised. Who may see an attempt's words is for the service to decide.
+**What the text is masked for.** The words of a run are the model's own, and it may quote anything. These are replaced
+by `*`, one for each UTF-16 unit, so positions do not move:
+
+- Core's token, the service's tokens, the keys of the attempt's threads' tools, the session ids their providers gave
+  (of 8 bytes or more), the thread ids, and ids shaped like Core's thread ids.
+- The folders Core serves (its root, work places, their worktree folders, its data directory), from the folder to the
+  end of the path. They are found with either slash, several slashes as one, ASCII letters of either case, and as Git
+  Bash (`/c/…`) and WSL (`/mnt/c/…`) write a drive.
+- What looks like an absolute path of a machine: `X:\…`, `\\server\…`, `\\?\…`, `//server/share`, `/home/`, `/users/`
+  (either case), `/root/`, `~\`, `/c/Users/`, `/mnt/c/`. After a letter or digit only `X:\Users\…` is taken, except
+  after a written `\n`, `\t`, `\r` or a one-letter option (`-I`).
+
+**The mask is best effort, not a guarantee.** It is known not to hide:
+
+- what follows a space in a path outside the folders Core knows, `C:\Program Files (x86)\…` and a person's folder such
+  as `C:\Users\First Last\…` among them;
+- a path written URL-encoded (`C%3A%5C…`), relative paths and `~/…`;
+- a folder written with non-ASCII letters in another case, as a short (8.3) name, or through a link or another mount;
+- a secret Core does not know (an API key the model read in a file, say), or one that is broken up or re-encoded.
+
+It also hides some words that are no path of this machine, such as a route `/users/123` standing alone or a
+protocol-relative address `//host.example/…`. That is accepted.
+
+**So the service must show an attempt's words only to people who are authorised to see them** (a condition of using
+this route, B2-2): the mask lowers what slips through and does not replace that.
 
 #### Permission ceiling (19.12)
 
