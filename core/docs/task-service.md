@@ -199,6 +199,93 @@ root, or in or below a folder whose name starts with `.`. A `read_only` attempt 
   not promise that every process the agent started outside them has ended.
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
 
+#### History
+
+`GET /a2a/attempts/{key}/history?after=<cursor>&limit=<n>` reads what the attempt's runs did and said, for a person to
+follow. It reads Core's own records each time: nothing is copied or kept for it, so it reads the same after a restart.
+
+```json
+{ "key": "...", "state": "TASK_STATE_COMPLETED", "ended": true, "cancelled": false,
+  "runs": [ { "id": "...", "status": "completed", "interrupted": false } ],
+  "entries": [
+    { "run": "...", "kind": "thinking", "seq": 1, "outputAt": 0 },
+    { "run": "...", "kind": "tool_use", "seq": 2, "outputAt": 0, "tool": "Read" },
+    { "run": "...", "kind": "tool_result", "seq": 3, "outputAt": 12, "isError": false },
+    { "run": "...", "kind": "text", "offset": 0, "text": "..." } ],
+  "cursor": "...", "more": false }
+```
+
+- The runs are those of the attempt view, in the order they were made: its own turns and those its background work
+  woke. A person's turn or another attempt's on the same thread is not among them. `runs` gives the newest 200.
+- Entries come run by run: a run's events, then its text. `outputAt` and `offset` count UTF-16 units of that text, so
+  events can be placed among the words.
+- **The text of a run is given only once the run has ended** (`completed`, `failed`, `cancelled`). Until then its
+  words can still be replaced, so a page has the events so far and the cursor stays in that run.
+- `after` is the `cursor` of an earlier answer; without it, reading starts at the beginning. Every answer has a cursor,
+  also an empty one: poll with it. `more: true` says there is more to read now. Reading with each cursor in turn gives
+  every entry once, whatever `limit` each request names.
+- `limit` is the entries of a page: 100 unless given, at most 200 (a higher one is read as 200; `0` and anything that
+  is not a number are `400 invalid_request`, as is any other query parameter). A `text` entry holds at most 8,000
+  UTF-16 units and a page at most 32,000. A run keeps at most 1,000 events (see the operator API); later ones were
+  never stored.
+- **Only the first 262,144 UTF-16 units of a run's text are given** (one less where the cut would halve a
+  character). The last `text` entry of a run that said more carries `"truncated": true`; no other entry has the
+  field, and a run that said exactly that much is not cut. The rest is not available from this route: no cursor leads
+  into it (one that points there is `400 invalid_cursor`), and reading goes on with what follows. So `more: false`
+  means there is nothing further to read now, not that a run's text was whole. An event's `outputAt` counts in the
+  whole text and can be beyond what is given.
+- A page also looks at no more than 400 kept events and 200 runs. When that stops it, it says `more: true` and may
+  hold few entries or none; its cursor has moved on. A reader goes on until `more` is `false`, not until a page is
+  empty.
+- Refusals: `401` for any credential but `coreToken`, before anything is looked up; `404 attempt_not_found` for a key
+  that is no attempt, and for an attempt whose conversation a person deleted (an archived one is still read);
+  `400 invalid_cursor` for a cursor that is not this attempt's.
+
+**What a read may cost is bounded.** The database is one connection that all of Core shares, so a page reads the
+text of a run from its start, a few database pages at a time, and no further than 270,336 units (what is given and a
+margin for the mask): at most 811,008 bytes, however long the text is. A page reads such a start for at most two long
+runs. Masking runs after the database is free, on that much alone, and Core reads at most two histories at once; further
+requests wait their turn. Each page masks the start of its run again, so reading a cut run to its end (9 pages) costs
+more than reading it once.
+
+**What is left out.** Answers are built field by field. No thread or session id, error message, provider, brief or
+prompt, tool input, tool result or thinking is in one. A tool's name is given only when it is a plain name (ASCII
+letters, digits, `_-.`).
+
+**What the text is masked for.** The words of a run are the model's own, and it may quote anything. These are replaced
+by `*`, one for each UTF-16 unit, so positions do not move:
+
+- Core's token, the service's tokens, the keys of the attempt's threads' tools, the session ids their providers gave
+  (of 8 bytes or more), the thread ids, and ids shaped like Core's thread ids.
+- The folders Core serves (its root, work places, their worktree folders, its data directory), from the folder to the
+  next space, quote, bracket or comma after it. They are found with either slash, several slashes as one, ASCII letters
+  of either case, as Git Bash (`/c/…`) and WSL (`/mnt/c/…`) write a drive, and with spaces escaped by `\`, `` ` `` or
+  `^`. Also: absolute folders that an unusable entry of `work-places.json` names, the folders worktrees were made in,
+  and, where such a folder has the default name `<place>.worktrees`, that place.
+- What looks like an absolute path of a machine: `X:\…`, `\\server\…`, `\\?\…`, `//server/share`, `/home/`, `/users/`
+  (either case), `/root/`, `~\`, `/c/Users/`, `/mnt/c/`, `/cygdrive/`, `//wsl$/`. After a letter or digit only `X:\Users\…` is taken, except
+  after a written `\n`, `\t`, `\r` or a one-letter option (`-I`).
+
+**The mask is best effort, not a guarantee, and it is not an authority**: that a text came through it says nothing
+about who may see it. It is known not to hide:
+
+- what follows a space in a path, below a folder Core knows too (`…\vault\Diary of Jiro\…` gives ` of Jiro\…`); outside
+  those folders, `C:\Program Files (x86)\…` and a person's folder such as `C:\Users\First Last\…` among them;
+- a work place that has been removed from `work-places.json` or moved, unless a worktree made in it tells of it, and any
+  folder named by a `work-places.json` that cannot be parsed;
+- a path written URL-encoded (`C%3A%5C…`), relative paths and `~/…`;
+- a folder written with non-ASCII letters in another case, as a short (8.3) name, or through a link or another mount;
+- a path or secret written longer than 8,192 units (with thousands of slashes, say) that begins just before a cut;
+- a secret Core does not know (an API key the model read in a file, say), or one that is broken up or re-encoded.
+
+It also hides some words that are no path of this machine, such as a route `/users/123` or `/root/path` standing alone,
+a protocol-relative address `//host.example/…`, a comment written right after `//` (`//TODO/later`), and doubled
+escapes (`\\d+\\s*`, `\\begin`). That is accepted.
+
+**So the service, which relays this route (B2-2), must check for each attempt that the person asking is authorised to
+see that attempt, before it shows any of it.** This is a condition of using the route. `coreToken` says only that the
+service asks, and the mask lowers what slips through and does not replace that check.
+
 #### Permission ceiling (19.12)
 
 `permissionCeiling` is an optional field of the request, beside `execution`; its only value is `"workspace_write"`.
