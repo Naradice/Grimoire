@@ -242,22 +242,27 @@ by `*`, one for each UTF-16 unit, so positions do not move:
 - Core's token, the service's tokens, the keys of the attempt's threads' tools, the session ids their providers gave
   (of 8 bytes or more), the thread ids, and ids shaped like Core's thread ids.
 - The folders Core serves (its root, work places, their worktree folders, its data directory), from the folder to the
-  end of the path. They are found with either slash, several slashes as one, ASCII letters of either case, and as Git
-  Bash (`/c/…`) and WSL (`/mnt/c/…`) write a drive.
+  next space, quote, bracket or comma after it. They are found with either slash, several slashes as one, ASCII letters
+  of either case, as Git Bash (`/c/…`) and WSL (`/mnt/c/…`) write a drive, and with spaces escaped by `\`, `` ` `` or
+  `^`. Also: absolute folders that an unusable entry of `work-places.json` names, the folders worktrees were made in,
+  and, where such a folder has the default name `<place>.worktrees`, that place.
 - What looks like an absolute path of a machine: `X:\…`, `\\server\…`, `\\?\…`, `//server/share`, `/home/`, `/users/`
-  (either case), `/root/`, `~\`, `/c/Users/`, `/mnt/c/`. After a letter or digit only `X:\Users\…` is taken, except
+  (either case), `/root/`, `~\`, `/c/Users/`, `/mnt/c/`, `/cygdrive/`, `//wsl$/`. After a letter or digit only `X:\Users\…` is taken, except
   after a written `\n`, `\t`, `\r` or a one-letter option (`-I`).
 
 **The mask is best effort, not a guarantee.** It is known not to hide:
 
-- what follows a space in a path outside the folders Core knows, `C:\Program Files (x86)\…` and a person's folder such
-  as `C:\Users\First Last\…` among them;
+- what follows a space in a path, below a folder Core knows too (`…\vault\Diary of Jiro\…` gives ` of Jiro\…`); outside
+  those folders, `C:\Program Files (x86)\…` and a person's folder such as `C:\Users\First Last\…` among them;
+- a work place that has been removed from `work-places.json` or moved, unless a worktree made in it tells of it, and any
+  folder named by a `work-places.json` that cannot be parsed;
 - a path written URL-encoded (`C%3A%5C…`), relative paths and `~/…`;
 - a folder written with non-ASCII letters in another case, as a short (8.3) name, or through a link or another mount;
 - a secret Core does not know (an API key the model read in a file, say), or one that is broken up or re-encoded.
 
-It also hides some words that are no path of this machine, such as a route `/users/123` standing alone or a
-protocol-relative address `//host.example/…`. That is accepted.
+It also hides some words that are no path of this machine, such as a route `/users/123` or `/root/path` standing alone,
+a protocol-relative address `//host.example/…`, a comment written right after `//` (`//TODO/later`), and doubled
+escapes (`\\d+\\s*`, `\\begin`). That is accepted.
 
 **So the service must show an attempt's words only to people who are authorised to see them** (a condition of using
 this route, B2-2): the mask lowers what slips through and does not replace that.

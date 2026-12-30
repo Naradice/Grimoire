@@ -145,7 +145,8 @@ fn word_before(bytes: &[u8], at: usize) -> bool {
 }
 
 /// A text as it is compared with a folder, and where each of its bytes is in the original: ASCII
-/// lower case, either slash as the same one, and several of them as one.
+/// lower case, either slash as the same one, and several of them as one. What a shell writes before a
+/// space to escape it (`\`, PowerShell's `` ` ``, cmd's `^`) is left out.
 #[derive(Default)]
 struct Folded {
     bytes: Vec<u8>,
@@ -156,6 +157,18 @@ struct Folded {
 fn folded(text: &str) -> Folded {
     let mut out = Folded::default();
     for (at, byte) in text.bytes().enumerate() {
+        if byte == b' ' {
+            // Each byte is taken out at most once, so a long run of them costs no more.
+            while out
+                .from
+                .last()
+                .is_some_and(|&from| b"\\`^".contains(&text.as_bytes()[from]))
+            {
+                out.bytes.pop();
+                out.from.pop();
+                out.to.pop();
+            }
+        }
         let byte = if byte == b'\\' {
             b'/'
         } else {
@@ -254,6 +267,8 @@ fn path_begins(bytes: &[u8], at: usize) -> bool {
     if rest.starts_with(b"/home/")
         || rest.starts_with(b"/root/")
         || rest.starts_with(b"~\\")
+        || rest.starts_with(b"/cygdrive/")
+        || named(0, b"//wsl$/")
         || named(0, b"/users/")
     {
         return true;
@@ -285,7 +300,14 @@ fn masked(text: &str, hidden: &Hidden) -> String {
         }
     }
     let plain = folded(text);
-    for folder in hidden.folders.iter().flat_map(|folder| written(folder)) {
+    let mut folders: Vec<Vec<u8>> = hidden
+        .folders
+        .iter()
+        .flat_map(|folder| written(folder))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    for folder in folders {
         // How far the last match was hidden. Matches come in order, so no byte is walked twice.
         let mut reach = 0;
         for (at, window) in plain.bytes.windows(folder.len()).enumerate() {
@@ -464,6 +486,23 @@ fn page(
         }
     }
 
+    // Where worktrees were made, also for a place the file no longer lists. A worktree folder of the
+    // default name also tells where its place was.
+    let mut made = tx.prepare("SELECT path FROM worktrees")?;
+    for path in made.query_map([], |r| r.get::<_, String>(0))? {
+        let path = path?;
+        let Some(trees) = std::path::Path::new(&path)
+            .parent()
+            .and_then(|p| p.to_str())
+        else {
+            continue;
+        };
+        hidden.folders.push(trees.to_owned());
+        hidden
+            .folders
+            .extend(trees.strip_suffix(".worktrees").map(str::to_owned));
+    }
+
     let mut index = match at.run.as_str() {
         "" if at.seq == 0 && at.text == 0 => 0,
         id => runs
@@ -561,6 +600,8 @@ fn hidden_of(state: &AppState) -> Hidden {
     let folders = places
         .into_iter()
         .flat_map(|place| [place.path, place.worktrees])
+        // An entry that cannot be used names a folder all the same.
+        .chain(state.places.named_folders())
         .chain(crate::database_path::resolve_provider_root())
         .chain(crate::database_path::fixture_path().and_then(|db| db.parent().map(Into::into)))
         .filter_map(|path| path.to_str().map(str::to_owned))
@@ -674,6 +715,81 @@ mod tests {
     }
 
     #[test]
+    fn a_known_folder_is_hidden_also_with_its_spaces_escaped() {
+        let hidden = Hidden {
+            exact: Vec::new(),
+            folders: vec![
+                r"Q:\Data Root\Taro Yamada\vault".to_owned(),
+                r"C:\Users\Hanako Sato\My Place".to_owned(),
+            ],
+        };
+        for path in [
+            r"/q/Data\ Root/Taro\ Yamada/vault/n.md",
+            r"/mnt/q/Data\ Root/Taro\ Yamada/vault/n.md",
+            r"Q:\Data` Root\Taro` Yamada\vault\n.md",
+            r"Q:\Data^ Root\Taro^ Yamada\vault\n.md",
+            r"/c/Users/Hanako\ Sato/My\ Place/f.md",
+            // As quoted once more.
+            r"/q/Data\\ Root/Taro\\ Yamada/vault/n.md",
+        ] {
+            let text = format!("前 ({path}) 後");
+            assert_eq!(
+                masked(&text, &hidden),
+                format!("前 ({}) 後", stars(path)),
+                "{path}"
+            );
+        }
+    }
+
+    /// Made of the pieces that matter, in an order that repeats from run to run.
+    #[test]
+    fn any_mix_keeps_its_length_and_hides_every_secret() {
+        const PIECES: [&str; 20] = [
+            " ",
+            "\\",
+            "/",
+            "`",
+            "^",
+            "a",
+            "1",
+            ":",
+            ".",
+            "\n",
+            "😀",
+            "あ",
+            "（",
+            "Q:",
+            "data",
+            "root",
+            "users",
+            "thread-",
+            "s3cret-token",
+            "~",
+        ];
+        let hidden = Hidden {
+            exact: vec!["s3cret-token".to_owned()],
+            folders: vec![r"Q:\Data Root".to_owned(), r"\\?\C:\a b\😀 あ".to_owned()],
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..50_000 {
+            let text: String = (0..next(24)).map(|_| PIECES[next(PIECES.len())]).collect();
+            let out = masked(&text, &hidden);
+            assert_eq!(
+                out.encode_utf16().count(),
+                text.encode_utf16().count(),
+                "{text:?}"
+            );
+            assert!(!out.contains("s3cret-token"), "{text:?}");
+        }
+    }
+
+    #[test]
     fn other_shapes_of_a_path_are_hidden_and_ordinary_words_are_kept() {
         for (before, path) in [
             (r"a\n", r"C:\Users\hanako\x"),
@@ -688,6 +804,8 @@ mod tests {
             ("", "/users/hanako/x"),
             ("", "/root/x"),
             ("", r"~\notes\x"),
+            ("", "/cygdrive/c/work/x"),
+            ("", "//wsl$/Ubuntu/home/hanako/x"),
         ] {
             assert_eq!(
                 masked(&format!("{before}{path}"), &hidden()),
@@ -715,6 +833,8 @@ mod tests {
             " /a/",
             "an ordinary line of words\n",
             "q:/work root/d/taro example/",
+            r"\",
+            "` ",
         ] {
             let text = unit.repeat((1 << 20) / unit.len());
             let hidden = Hidden {

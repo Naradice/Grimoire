@@ -561,19 +561,43 @@ fn written_as(path: &str) -> [String; 5] {
     ]
 }
 
+/// The same folder with each space escaped, as Git Bash, WSL, PowerShell and cmd have it.
+fn escaped(path: &str) -> [String; 4] {
+    let [_, bash, wsl, ..] = written_as(path);
+    [
+        bash.replace(' ', r"\ "),
+        wsl.replace(' ', r"\ "),
+        path.replace(' ', "` "),
+        path.replace(' ', "^ "),
+    ]
+}
+
 #[test]
 fn the_folders_and_secrets_core_knows_stay_unread_however_they_are_written() {
     let mut placed = Placed::new("history-hidden", &[]);
     // Folders with a space in their names, which only Core's own list can hide past it.
     let place = placed.outside.0.join("Taro Example").join("notes");
     let trees = placed.outside.0.join("wt dir").join("trees");
+    let other = placed.outside.0.join("Hanako Sato").join("My Place");
+    // Named by the file, though no run can use it: there is no such folder.
+    let unusable = placed.outside.0.join("Gone Away").join("Old Notes");
+    // Listed no more; only the record of a worktree made there tells of it.
+    let removed = placed.outside.0.join("Past Work");
+    let removed_trees = placed.outside.0.join("Past Work.worktrees");
+    // And one whose worktree folder had a name of its own.
+    let own_trees = placed.outside.0.join("Past Trees Kept Here");
     fs::create_dir_all(&place).unwrap();
+    fs::create_dir_all(&other).unwrap();
     let file = placed.fixture.db.parent().unwrap().join("work-places.json");
-    let places = json!({ "places": [{ "name": "spaced", "path": place, "worktrees": trees }] });
+    let places = json!({ "places": [
+        { "name": "spaced", "path": place, "worktrees": trees },
+        { "name": "second", "path": other },
+        { "name": "gone", "path": unusable },
+    ] });
     fs::write(file, places.to_string()).unwrap();
     placed.restart();
     let listed = done(placed.core(), "GET", "/a2a/agents", Value::Null);
-    assert_eq!(listed["places"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["places"].as_array().unwrap().len(), 2, "{listed}");
 
     made(placed.core(), "run:s1:1:1", "dev-a", "work", read_only());
     let over = ended(placed.core(), "run:s1:1:1");
@@ -587,9 +611,41 @@ fn the_folders_and_secrets_core_knows_stay_unread_however_they_are_written() {
         )
     });
 
-    let mut secrets = vec![key, session.to_owned()];
-    for folder in [&place, &trees] {
-        secrets.extend(written_as(folder.join("f.md").to_str().unwrap()));
+    let native = "native-session-8b41d7";
+    placed.fixture.sql(|db| {
+        db.execute(
+            "INSERT INTO provider_sessions
+               (id, thread_id, provider_id, native_session_id, settings, state, last_run_id, opened_at_ms)
+             VALUES ('past-session', ?1, 'session-synthetic', ?2, '{}', 'closed', ?3, 0)",
+            params![thread, native, run],
+        )
+    });
+    for (id, trees) in [("w1", &removed_trees), ("w2", &own_trees)] {
+        let worktree = trees.join(id);
+        placed.fixture.sql(|db| {
+            db.execute(
+                "INSERT INTO worktrees
+                   (id, place, reference, run, task, path, branch, base_commit, state)
+                 VALUES (?1, 'past', 'r', ?1, 'task', ?2, 'b', 'c', 'removed')",
+                params![id, worktree.to_str().unwrap()],
+            )
+        });
+    }
+
+    let mut secrets = vec![key, session.to_owned(), native.to_owned()];
+    for folder in [
+        &place,
+        &trees,
+        &other,
+        &unusable,
+        &removed,
+        &removed_trees,
+        &own_trees,
+    ] {
+        let file = folder.join("f.md");
+        let file = file.to_str().unwrap();
+        secrets.extend(written_as(file));
+        secrets.extend(escaped(file));
     }
     // A drive after a word or an escape, as quoted text and compiler arguments have it.
     let glued = [

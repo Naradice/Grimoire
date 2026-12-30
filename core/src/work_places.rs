@@ -169,6 +169,22 @@ impl Places {
         read(&self.directory.join(FILE_NAME), &self.guards())
     }
 
+    /// Every folder the file names, as written there, also by an entry that cannot be used: for
+    /// what must not be quoted, never for where a run may start.
+    pub(crate) fn named_folders(&self) -> Vec<PathBuf> {
+        let text = fs::read_to_string(self.directory.join(FILE_NAME)).unwrap_or_default();
+        serde_json::from_str::<File>(text.trim_start_matches('\u{feff}'))
+            .map(|file| file.places)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|entry| [Some(entry.path), entry.worktrees])
+            .flatten()
+            .map(PathBuf::from)
+            // A relative one would take ordinary words out of every text.
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
     fn guards(&self) -> Guards {
         let variable = |name: &str| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         let home = variable("USERPROFILE");
