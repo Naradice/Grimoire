@@ -4,6 +4,14 @@ Core notices that a file was added or changed, or that an interval has passed, r
 Task service (`task-service.md`). A trigger is not an agent: nothing here starts a run or a model. Whether the
 registered Task starts, and as what, is decided by the service's start rules.
 
+## Integration gate
+
+Triggers need the Task service's `POST /trigger/tasks` and its issued trigger tokens (wordstation, pull request
+Naradice-lab/wordstation #53). Core may be merged and run without it: **leave `triggers.json` absent**, and nothing is
+watched, detected or sent. Do not set up a trigger on an installation that does real work until the integration gate has
+passed: the paired service in place, and the end-to-end check with it (isolated service, synthetic provider: one Task and
+one Run per event, also over a lost answer and a restart) accepted for the heads being deployed.
+
 ## Configuration
 
 `triggers.json` in Core's data directory (beside `task-service.json`) is the whole allow-list. Without it nothing is
@@ -165,8 +173,22 @@ down the answer, the event looks never sent.
 
 `failed` means no usable answer, not that no Task was made. Saving the file again sends the same event again.
 
-A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
-after the open-Task limit, 429), save its content again; moving it away and back does not.
+A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file, save its
+content again, at any later time (also after the event itself is removed, 30 days on); moving it away and back does not.
+
+### 429: the open-Task limit
+
+The only 429 the service's trigger route gives is `trigger_open_limit`: the trigger already has `maxOpen` unresolved
+Tasks (1 to 200, default 50, set when the token is issued), and no new key is taken. It is not a rate limit or a passing
+lack of capacity, and it may last as long as a person leaves those Tasks unresolved, so Core treats it as a refusal for
+good: `rejected`, never sent again by itself. A repeat of an event the service already has is still answered.
+
+- A file: nothing is lost. Resolve Tasks (or issue the token again with a larger `maxOpen`), then save the file again.
+- An interval: **the slot is missed and is not made up**. The first slot after there is room is taken. While the trigger is
+  full, each slot leaves one `rejected` event in `GET /triggers`.
+
+Should the service ever answer 429 for something that passes by itself, this has to change first: Core would drop the
+event.
 
 A Task whose agent ends without a report needs a person's attention and keeps its work folder: later Tasks of the same
 folder wait until a person ends it. Meanwhile an interval trigger goes on making Tasks, up to the token's open-Task

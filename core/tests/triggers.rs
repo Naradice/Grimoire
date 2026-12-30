@@ -1465,3 +1465,42 @@ fn an_event_that_failed_is_sent_as_itself_when_saved_again() {
     wait_for("the registration", || fixture.events("registered") == 1);
     assert_eq!((stub.requests().len(), tasks_of(&stub)), (3, 1));
 }
+
+/// The contract with the service's `maxOpen` (429 `trigger_open_limit`): an admission refused for good.
+#[test]
+fn a_slot_refused_for_the_open_limit_is_not_sent_again_and_the_next_slot_is_its_own_event() {
+    let fixture = Fixture::new("open-limit");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Status(429, "trigger_open_limit")]);
+    fixture.set_up(
+        stub.address,
+        json!([{ "id": "tick", "kind": "interval", "intervalSeconds": 2, "token": TRIGGER_TOKEN, "taskFolder": "work",
+                 "title": "Tick", "instructions": "Look." }]),
+    );
+    let _core = fixture.start();
+    wait_for("later slots", || stub.requests().len() >= 3);
+    assert_eq!(events_because(&fixture, "http_429:trigger_open_limit"), 1);
+    assert_eq!(fixture.sql::<i64>("SELECT attempts FROM trigger_events WHERE state = 'rejected'"), 1);
+    let sent: Vec<String> = stub.requests().iter().map(|r| r.body["eventId"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent.iter().filter(|id| **id == sent[0]).count(), 1);
+}
+
+#[test]
+fn a_file_refused_for_the_open_limit_is_asked_anew_when_saved_after_its_event_is_removed() {
+    let fixture = Fixture::new("open-limit-file");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Status(429, "trigger_open_limit")]);
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    fixture.drop_file("fixed.md", "fixed");
+    wait_for("the refusal", || events_because(&fixture, "http_429:trigger_open_limit") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    // As after the 30 days an answered event is kept.
+    Connection::open(&fixture.db).unwrap().execute("DELETE FROM trigger_events", []).unwrap();
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the registration", || fixture.events("registered") == 1);
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0].body["eventId"], requests[1].body["eventId"]);
+}
