@@ -459,7 +459,12 @@ fn a_page_says_there_is_more_only_when_the_next_one_has_an_entry() {
     let next = read_page(&core, "run:s1:1:1", Some(&cursor), 1);
     assert_eq!(seqs(next["entries"].as_array().unwrap(), &run), [3]);
     assert_eq!(next["more"], false, "{next}");
-    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1 AND seq = 3", [&run]));
+    fixture.sql(|db| {
+        db.execute(
+            "DELETE FROM run_events WHERE run_id = ?1 AND seq = 3",
+            [&run],
+        )
+    });
     say(&fixture, &run, "words");
     let first = read_page(&core, "run:s1:1:1", None, 1);
     assert_eq!(first["more"], true, "{first}");
@@ -494,7 +499,11 @@ fn a_page_holds_no_more_entries_and_text_than_its_limits() {
     ] {
         let (status, page) = history(&core, "run:s1:1:1", query);
         assert_eq!(status, 200, "{page}");
-        assert_eq!(page["entries"].as_array().unwrap().len(), entries, "{query}");
+        assert_eq!(
+            page["entries"].as_array().unwrap().len(),
+            entries,
+            "{query}"
+        );
         assert_eq!(page["more"], true, "{query}");
     }
 
@@ -760,4 +769,177 @@ fn the_folders_and_secrets_core_knows_stay_unread_however_they_are_written() {
     say(&placed.fixture, &run, &words);
     let (entries, _) = read_all(placed.core(), "run:s1:1:1", None, 200);
     assert_eq!(text_of(&entries, &run), shown);
+}
+
+/// The most of one run's text a history gives, in UTF-16 units.
+const MOST: usize = 262_144;
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The run's text as read to the end, the entries marked as cut, and the cursor there.
+fn read_run(core: &Core, run: &str) -> (String, usize, String) {
+    let (entries, end) = read_all(core, "run:s1:1:1", None, 200);
+    let marked: Vec<usize> = (0..entries.len())
+        .filter(|&at| entries[at].get("truncated").is_some())
+        .collect();
+    if !marked.is_empty() {
+        assert_eq!(marked, [entries.len() - 1], "only the last one is marked");
+        assert_eq!(entries[marked[0]]["truncated"], true);
+    }
+    (text_of(&entries, run), marked.len(), end)
+}
+
+#[test]
+fn a_history_gives_the_start_of_a_long_text_and_says_that_it_was_cut() {
+    let (fixture, core) = started("history-cut");
+    made(&core, "run:s1:1:1", "dev-a", "work", read_only());
+    let run = run_of(&ended(&core, "run:s1:1:1"));
+    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1", [&run]));
+
+    // Exactly the most is whole; one more is cut, also between the units of one character.
+    for (words, given, cut) in [
+        ("a".repeat(MOST), "a".repeat(MOST), 0),
+        ("a".repeat(MOST + 1), "a".repeat(MOST), 1),
+        ("あ".repeat(MOST), "あ".repeat(MOST), 0),
+        ("あ".repeat(MOST + 1), "あ".repeat(MOST), 1),
+        ("😀".repeat(MOST / 2), "😀".repeat(MOST / 2), 0),
+        (
+            format!("a{}", "😀".repeat(MOST / 2)),
+            format!("a{}", "😀".repeat(MOST / 2 - 1)),
+            1,
+        ),
+        ("語".repeat(600_000), "語".repeat(MOST), 1),
+    ] {
+        say(&fixture, &run, &words);
+        let (read, marked, end) = read_run(&core, &run);
+        assert_eq!(
+            (units(&read), marked),
+            (units(&given), cut),
+            "{}",
+            units(&words)
+        );
+        assert!(read == given);
+        // There is nothing after the cut, and no cursor leads there.
+        let after = read_page(&core, "run:s1:1:1", Some(&end), 200);
+        assert_eq!(
+            (after["entries"].clone(), after["more"].clone()),
+            (json!([]), json!(false))
+        );
+        let start = end.rsplit_once('.').unwrap().0;
+        for past in [units(&given) + 1, units(&words) + 1] {
+            let query = format!("?after={start}.{past}");
+            assert_eq!(
+                error_code(&history(&core, "run:s1:1:1", &query)),
+                (400, "invalid_cursor".to_owned())
+            );
+        }
+    }
+
+    // What begins before the cut and ends after it is hidden as far as it is given.
+    let thread = attempt_of(&core, "run:s1:1:1")["threadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for secret in [TOKEN, &thread, r"C:\Users\someone\secret.txt"] {
+        for before in [1, secret.len() / 2, secret.len() - 1] {
+            let head = format!("{} ", "a".repeat(MOST - before - 1));
+            say(&fixture, &run, &format!("{head}{secret} tail"));
+            let (read, marked, _) = read_run(&core, &run);
+            assert_eq!(marked, 1);
+            assert!(
+                read == format!("{head}{}", "*".repeat(before)),
+                "{secret} {before}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_looks_at_a_bounded_number_of_kept_events_and_loses_none() {
+    let (fixture, core) = started("history-rows");
+    made(&core, "run:s1:1:1", "dev-a", "work", read_only());
+    let run = run_of(&ended(&core, "run:s1:1:1"));
+    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1", [&run]));
+    say(&fixture, &run, "words");
+    fixture.sql(|db| {
+        db.execute(
+            "WITH RECURSIVE n(seq) AS (SELECT 1 UNION ALL SELECT seq + 1 FROM n WHERE seq < 900)
+             INSERT INTO run_events (run_id, seq, output_at, payload)
+             SELECT ?1, seq, 0, '{\"kind\":\"something_else\"}' FROM n",
+            [&run],
+        )
+    });
+    keep_event(&fixture, &run, 901, json!({ "kind": "thinking" }));
+    let first = read_page(&core, "run:s1:1:1", None, 200);
+    assert_eq!(
+        (first["entries"].clone(), first["more"].clone()),
+        (json!([]), json!(true))
+    );
+    let (entries, _) = read_all(&core, "run:s1:1:1", None, 200);
+    assert_eq!(seqs(&entries, &run), [901]);
+    assert_eq!(text_of(&entries, &run), "words");
+}
+
+/// Far above what an ordinary request takes, also in a debug build on a busy machine.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
+
+#[test]
+fn core_keeps_answering_while_long_histories_are_read_at_once() {
+    let (fixture, core) = started("history-busy");
+    made(&core, "run:s1:1:1", "dev-a", "work", read_only());
+    let run = run_of(&ended(&core, "run:s1:1:1"));
+    // 8 MiB, of which much looks like something to hide.
+    let line = "see /home/a/b and C:\\Users\\a\\b or words 語😀\n";
+    say(&fixture, &run, &line.repeat((8 << 20) / line.len()));
+
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    let mut slowest = Duration::ZERO;
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut cursor = None::<String>;
+                while !stop.load(order) {
+                    let page = read_page(&core, "run:s1:1:1", cursor.as_deref(), 200);
+                    cursor =
+                        (page["more"] == true).then(|| page["cursor"].as_str().unwrap().to_owned());
+                    pages.fetch_add(1, order);
+                }
+            });
+        }
+        // Stops the readers also when something here fails.
+        struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _stop = Stop(&stop);
+        let began = Instant::now();
+        let mut asked = 0;
+        while asked < 40 || pages.load(order) < 12 {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "{} pages",
+                pages.load(order)
+            );
+            // One that reads and one that writes.
+            let one = Instant::now();
+            attempt_of(&core, "run:s1:1:1");
+            slowest = slowest.max(one.elapsed());
+            let one = Instant::now();
+            thread(&core, "qa-a");
+            slowest = slowest.max(one.elapsed());
+            asked += 1;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    println!(
+        "slowest ordinary request: {slowest:?}, history pages: {}",
+        pages.load(order)
+    );
+    assert!(slowest < ANSWERS_WITHIN, "{slowest:?}");
 }

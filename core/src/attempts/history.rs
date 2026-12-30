@@ -10,9 +10,10 @@ use crate::AppState;
 use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 /// Entries of one page.
 const DEFAULT_LIMIT: usize = 100;
@@ -22,6 +23,18 @@ const MAX_CHUNK: usize = 8_000;
 const MAX_PAGE_TEXT: usize = 32_000;
 /// The newest runs whose state a page gives.
 const MAX_RUNS: usize = 200;
+
+// What one read may cost, however much was kept. The database is one connection for everyone.
+
+/// The text of one run a history gives, in UTF-16 units; what comes after is never read out.
+const MAX_RUN_TEXT: usize = 262_144;
+/// Read beyond that, so that the mask sees the whole of what begins just before the cut.
+const TEXT_MARGIN: usize = 8_192;
+/// Kept events looked at, and runs walked, for one page.
+const MAX_PAGE_ROWS: usize = 400;
+const MAX_PAGE_RUNS: usize = 200;
+/// Histories read at once: each holds the text of a run and a masked copy of it.
+static READS: Semaphore = Semaphore::const_new(2);
 
 struct Query {
     after: Option<String>,
@@ -411,10 +424,63 @@ fn progress(run: &str, seq: i64, output_at: i64, payload: &str, hidden: &Hidden)
     Some(entry)
 }
 
+/// The start of what a run said: no more of it is in memory than a history may need.
+struct Words {
+    /// At most `MAX_RUN_TEXT + TEXT_MARGIN` units.
+    text: String,
+    /// The bytes of `text` a history gives: at most `MAX_RUN_TEXT` units, never half a character.
+    shown: usize,
+    /// Whether the run said more than that.
+    cut: bool,
+}
+
+/// The first `room` UTF-16 units of `text`, never half a character, in bytes.
+fn within(text: &str, room: usize) -> usize {
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > room {
+            return at;
+        }
+    }
+    text.len()
+}
+
+/// Reads the words of a run a few pages of the database at a time, from the start and no further
+/// than needed. A query of the column would load all of it, also to take a part.
+fn words_of(db: &Connection, run: &str) -> rusqlite::Result<Words> {
+    let row: Option<i64> = db
+        .query_row(
+            "SELECT rowid FROM runs WHERE id = ?1 AND typeof(output_text) = 'text'",
+            [run],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut bytes = Vec::new();
+    if let Some(row) = row {
+        let blob = db.blob_open(MAIN_DB, c"runs", c"output_text", row, true)?;
+        // A UTF-16 unit is at most three bytes of UTF-8.
+        bytes.resize(blob.len().min(3 * (MAX_RUN_TEXT + TEXT_MARGIN)), 0);
+        blob.read_at_exact(&mut bytes, 0)?;
+    }
+    // The end of what was read may be inside a character.
+    let whole = match std::str::from_utf8(&bytes) {
+        Ok(_) => bytes.len(),
+        Err(error) => error.valid_up_to(),
+    };
+    bytes.truncate(whole);
+    let mut text = String::from_utf8(bytes).unwrap_or_default();
+    text.truncate(within(&text, MAX_RUN_TEXT + TEXT_MARGIN));
+    let shown = within(&text, MAX_RUN_TEXT);
+    // What was not read is past `shown` as well.
+    let cut = shown < text.len();
+    Ok(Words { text, shown, cut })
+}
+
 /// The text of one entry, still to be cut from what its run said once that is masked.
 struct Said {
     entry: usize,
-    words: Arc<str>,
+    words: Arc<Words>,
     from: usize,
     length: usize,
 }
@@ -422,10 +488,10 @@ struct Said {
 /// Puts into each text entry its piece of the masked words. Masking keeps every UTF-16 position, so
 /// the pieces chosen from the words as they are hold in the masked ones.
 fn fill(entries: &mut [Value], said: &[Said], hidden: &Hidden) {
-    let mut last: Option<(&Arc<str>, String)> = None;
+    let mut last: Option<(&Arc<Words>, String)> = None;
     for part in said {
         if !matches!(&last, Some((words, _)) if Arc::ptr_eq(words, &part.words)) {
-            last = Some((&part.words, masked(&part.words, hidden)));
+            last = Some((&part.words, masked(&part.words.text, hidden)));
         }
         if let Some((_, text)) = &last
             && let Some((text, _)) = piece(text, part.from, part.length)
@@ -514,13 +580,25 @@ fn page(
     };
     let (mut entries, mut room, mut more) = (Vec::new(), MAX_PAGE_TEXT, false);
     let mut said = Vec::new();
+    let (mut rows_seen, mut runs_seen) = (0, 0);
     'runs: while let Some((run, status, ..)) = runs.get(index) {
         at.run.clone_from(run);
+        // After the cursor has this run: the next page begins here.
+        if runs_seen == MAX_PAGE_RUNS {
+            more = true;
+            break;
+        }
+        runs_seen += 1;
         let mut events = tx.prepare(
             "SELECT seq, output_at, payload FROM run_events WHERE run_id = ?1 AND seq > ?2 ORDER BY seq",
         )?;
         let mut rows = events.query(params![run, at.seq])?;
         while let Some(row) = rows.next()? {
+            if rows_seen == MAX_PAGE_ROWS {
+                more = true;
+                break 'runs;
+            }
+            rows_seen += 1;
             let seq = row.get(0)?;
             let entry = progress(run, seq, row.get(1)?, &row.get::<_, String>(2)?, hidden);
             // A row that gives nothing is passed over also when the page is full, so that
@@ -535,17 +613,12 @@ fn page(
         if !terminal(status) {
             break;
         }
-        let words: Option<String> = tx
-            .query_row("SELECT output_text FROM runs WHERE id = ?1", [run], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .flatten();
-        let words: Arc<str> = words.unwrap_or_default().into();
-        let total = words.encode_utf16().count();
+        let words = Arc::new(words_of(tx, run)?);
+        let shown = &words.text[..words.shown];
+        let total = shown.encode_utf16().count();
         loop {
             let (_, length) =
-                piece(&words, at.text, room.min(MAX_CHUNK)).ok_or_else(unknown_cursor)?;
+                piece(shown, at.text, room.min(MAX_CHUNK)).ok_or_else(unknown_cursor)?;
             if at.text == total {
                 break;
             }
@@ -560,8 +633,13 @@ fn page(
                 from: at.text,
                 length,
             });
-            entries.push(json!({ "run": run, "kind": "text", "offset": at.text }));
+            let mut entry = json!({ "run": run, "kind": "text", "offset": at.text });
             at.text += length;
+            // The last there is to read of a run that said more.
+            if words.cut && at.text == total {
+                entry["truncated"] = json!(true);
+            }
+            entries.push(entry);
             room -= length;
         }
         index += 1;
@@ -614,7 +692,10 @@ pub(super) async fn read(
     Path(key): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Value>, Refused> {
+    // Held by the work itself, also when the request is given up.
+    let turn = READS.acquire().await.ok();
     run(move || {
+        let _turn = turn;
         // Read before the transaction, which holds the database for everyone.
         let mut hidden = hidden_of(&state);
         let query = query_of(raw.as_deref());
@@ -861,6 +942,37 @@ mod tests {
         assert_eq!(piece(text, 5, 10), Some(("", 0)));
         assert_eq!(piece(text, 2, 10), None);
         assert_eq!(piece(text, 6, 10), None);
+    }
+
+    #[test]
+    fn no_more_of_a_run_is_read_than_a_history_may_need() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE runs (id TEXT PRIMARY KEY, output_text TEXT)")
+            .unwrap();
+        let read = |id: &str, text: Option<String>| {
+            db.execute("INSERT INTO runs VALUES (?1, ?2)", params![id, text])
+                .unwrap();
+            let words = words_of(&db, id).unwrap();
+            let units = |text: &str| text.encode_utf16().count();
+            (
+                units(&words.text),
+                units(&words.text[..words.shown]),
+                words.cut,
+            )
+        };
+        let (most, all) = (MAX_RUN_TEXT, MAX_RUN_TEXT + TEXT_MARGIN);
+        assert_eq!(read("none", None), (0, 0, false));
+        assert_eq!(read("empty", Some(String::new())), (0, 0, false));
+        assert_eq!(read("full", Some("a".repeat(most))), (most, most, false));
+        assert_eq!(
+            read("over", Some("a".repeat(most + 1))),
+            (most + 1, most, true)
+        );
+        assert_eq!(read("long", Some("a".repeat(8 << 20))), (all, most, true));
+        // Three bytes to a unit, and two units to a character.
+        assert_eq!(read("wide", Some("あ".repeat(all * 2))), (all, most, true));
+        let pairs = format!("a{}", "😀".repeat(all));
+        assert_eq!(read("pairs", Some(pairs)), (all - 1, most - 1, true));
     }
 
     #[test]

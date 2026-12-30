@@ -228,16 +228,25 @@ follow. It reads Core's own records each time: nothing is copied or kept for it,
   is not a number are `400 invalid_request`, as is any other query parameter). A `text` entry holds at most 8,000
   UTF-16 units and a page at most 32,000. A run keeps at most 1,000 events (see the operator API); later ones were
   never stored.
+- **Only the first 262,144 UTF-16 units of a run's text are given** (one less where the cut would halve a
+  character). The last `text` entry of a run that said more carries `"truncated": true`; no other entry has the
+  field, and a run that said exactly that much is not cut. The rest is not available from this route: no cursor leads
+  into it (one that points there is `400 invalid_cursor`), and reading goes on with what follows. So `more: false`
+  means there is nothing further to read now, not that a run's text was whole. An event's `outputAt` counts in the
+  whole text and can be beyond what is given.
+- A page also looks at no more than 400 kept events and 200 runs. When that stops it, it says `more: true` and may
+  hold few entries or none; its cursor has moved on. A reader goes on until `more` is `false`, not until a page is
+  empty.
 - Refusals: `401` for any credential but `coreToken`, before anything is looked up; `404 attempt_not_found` for a key
   that is no attempt, and for an attempt whose conversation a person deleted (an archived one is still read);
   `400 invalid_cursor` for a cursor that is not this attempt's.
 
-**Reading a long text takes long.** Each page masks the whole text of a run it takes text from, so reading a text to
-its end takes time that grows with the square of its length, and also with the number of folders Core knows. With a
-release build on one development PC and 20 such folders, reading to the end took 0.6 to 0.9 s for 512 KiB of ASCII text
-and 2.7 to 3.6 s for 1 MiB (34 pages of at most about 0.12 s each). Core puts no limit on the length; longer texts were not
-measured, and twice the text should be expected to take about four times as long. A reader follows with the cursor
-and does not read the whole again.
+**What a read may cost is bounded.** The database is one connection that all of Core shares, so a page reads the
+text of a run from its start, a few database pages at a time, and no further than 270,336 units (what is given and a
+margin for the mask): at most 811,008 bytes, however long the text is. A page reads such a start for at most two long
+runs. Masking runs after the database is free, on that much alone, and Core reads at most two histories at once; further
+requests wait their turn. Each page masks the start of its run again, so reading a cut run to its end (9 pages) costs
+more than reading it once.
 
 **What is left out.** Answers are built field by field. No thread or session id, error message, provider, brief or
 prompt, tool input, tool result or thinking is in one. A tool's name is given only when it is a plain name (ASCII
@@ -257,7 +266,8 @@ by `*`, one for each UTF-16 unit, so positions do not move:
   (either case), `/root/`, `~\`, `/c/Users/`, `/mnt/c/`, `/cygdrive/`, `//wsl$/`. After a letter or digit only `X:\Users\…` is taken, except
   after a written `\n`, `\t`, `\r` or a one-letter option (`-I`).
 
-**The mask is best effort, not a guarantee.** It is known not to hide:
+**The mask is best effort, not a guarantee, and it is not an authority**: that a text came through it says nothing
+about who may see it. It is known not to hide:
 
 - what follows a space in a path, below a folder Core knows too (`…\vault\Diary of Jiro\…` gives ` of Jiro\…`); outside
   those folders, `C:\Program Files (x86)\…` and a person's folder such as `C:\Users\First Last\…` among them;
@@ -265,14 +275,16 @@ by `*`, one for each UTF-16 unit, so positions do not move:
   folder named by a `work-places.json` that cannot be parsed;
 - a path written URL-encoded (`C%3A%5C…`), relative paths and `~/…`;
 - a folder written with non-ASCII letters in another case, as a short (8.3) name, or through a link or another mount;
+- a path or secret written longer than 8,192 units (with thousands of slashes, say) that begins just before a cut;
 - a secret Core does not know (an API key the model read in a file, say), or one that is broken up or re-encoded.
 
 It also hides some words that are no path of this machine, such as a route `/users/123` or `/root/path` standing alone,
 a protocol-relative address `//host.example/…`, a comment written right after `//` (`//TODO/later`), and doubled
 escapes (`\\d+\\s*`, `\\begin`). That is accepted.
 
-**So the service must show an attempt's words only to people who are authorised to see them** (a condition of using
-this route, B2-2): the mask lowers what slips through and does not replace that.
+**So the service, which relays this route (B2-2), must check for each attempt that the person asking is authorised to
+see that attempt, before it shows any of it.** This is a condition of using the route. `coreToken` says only that the
+service asks, and the mask lowers what slips through and does not replace that check.
 
 #### Permission ceiling (19.12)
 
