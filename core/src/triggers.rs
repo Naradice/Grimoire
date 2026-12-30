@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
@@ -246,6 +246,8 @@ struct Config {
     problems: Vec<(String, &'static str)>,
     /// Every token written in the file, also of an entry that is ignored.
     tokens: Vec<String>,
+    /// There is no file at all, which is not the same as one that sets up nothing.
+    missing: bool,
 }
 
 /// A debug build that serves no operational vault can be told by its tests to look more often.
@@ -268,7 +270,10 @@ fn recheck() -> Duration {
 fn read_config(file: &Path) -> Config {
     let mut config = Config::default();
     let text = match fs::metadata(file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return config,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            config.missing = true;
+            return config;
+        }
         Ok(metadata) if metadata.len() <= MAX_CONFIG_BYTES => fs::read_to_string(file).ok(),
         _ => None,
     };
@@ -397,7 +402,23 @@ fn holds_any(text: &str, secrets: &[String]) -> bool {
 /// What the database knows a file by. A name that holds a credential is not written down; no file
 /// name has a `/`, so no other file is known the same way.
 fn known_as(name: &str, secrets: &[String]) -> String {
-    if holds_any(name, secrets) { format!("/withheld/{}", sha256_hex(name.as_bytes())) } else { name.to_owned() }
+    if holds_any(name, secrets) { hidden_as(name) } else { name.to_owned() }
+}
+
+fn hidden_as(name: &str) -> String {
+    format!("/withheld/{}", sha256_hex(name.as_bytes()))
+}
+
+/// The names of a trigger's cursors that are already kept hidden. A file stays known that way also once
+/// what its name held is no longer looked for: it is the same file, and the name is not written back.
+fn hidden_names(state: &AppState, trigger: &str) -> rusqlite::Result<HashSet<String>> {
+    state.runs.with_transaction(|tx| {
+        let names = tx
+            .prepare("SELECT name FROM trigger_cursors WHERE trigger_id = ?1 AND name LIKE '/withheld/%'")?
+            .query_map([trigger], |r| r.get(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        Ok::<_, rusqlite::Error>((names, Vec::new()))
+    })
 }
 
 /// The content of a file nobody is writing, at most one byte more than `limit`. `None` to try later.
@@ -430,6 +451,23 @@ struct Sighting {
     modified: i64,
     stamp: String,
     since: Instant,
+}
+
+/// The event of the request on its way, set and looked at inside a database transaction. Not stored:
+/// after a restart no answer can arrive any more.
+static SENDING: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn sending() -> MutexGuard<'static, Option<(String, String)>> {
+    SENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Clears the mark however the request ends.
+struct Sending;
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        *sending() = None;
+    }
 }
 
 #[derive(Default)]
@@ -678,7 +716,12 @@ fn scan_files(
         }
     }
     names.sort();
-    let present: HashSet<String> = names.iter().map(|name| known_as(name, secrets)).collect();
+    let hidden = hidden_names(state, &entry.id).map_err(|_| DATABASE)?;
+    let kept_as = |name: &str| {
+        let other = hidden_as(name);
+        if hidden.contains(&other) { other } else { known_as(name, secrets) }
+    };
+    let present: HashSet<String> = names.iter().map(|name| kept_as(name)).collect();
     forget(state, &entry.id, &present).map_err(|_| DATABASE)?;
     memory.sightings.retain(|(trigger, name), _| trigger != &entry.id || present.contains(name));
     if Instant::now() >= *memory.recheck.entry(entry.id.clone()).or_insert_with(|| Instant::now() + recheck()) {
@@ -706,8 +749,8 @@ fn scan_files(
         // Also one hard link only: another could bring a file from outside the folder.
         let Some(stamp) = database_path::safe_file_stamp(&path, &metadata) else { continue };
         let (size, modified) = (metadata.len() as i64, modified_of(&metadata));
-        let known = known_as(&name, secrets);
-        let withheld = known != name;
+        let known = kept_as(&name);
+        let withheld = holds_any(&name, secrets);
         let seen = cursor(state, &entry.id, &known).map_err(|_| DATABASE)?;
         // Unchanged, and nothing to read again. Size and time can be the same over other content, so the
         // stamp is compared too, and one that was gone is read in any case.
@@ -760,7 +803,7 @@ fn scan_files(
             } else {
                 file_request(entry, secrets, &name, &content, &event_id)
             },
-            subject: if withheld {
+            subject: if known != name {
                 format!("{folder}/(name withheld {})", &event_id[..8])
             } else {
                 format!("{folder}/{name}")
@@ -887,6 +930,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let address = service.address;
         let mut secrets = config.tokens.clone();
         secrets.extend([service.tool_token, service.core_token, state.token.clone()]);
+        let _sending = Sending;
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
@@ -907,6 +951,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                     },
                 )
                 .optional()?;
+            *sending() = found.as_ref().map(|due| (due.0.clone(), due.1.clone()));
             Ok::<_, rusqlite::Error>((found, Vec::new()))
         })?;
         let Some((trigger, event_id, body, attempts, failures, subject)) = due else { break };
@@ -946,6 +991,11 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             )?;
             if matches!(kept, "rejected" | "failed") {
                 refused(tx, &trigger, &event_id)?;
+            } else if kept == "registered" {
+                tx.execute(
+                    "UPDATE trigger_cursors SET refused = 0 WHERE trigger_id = ?1 AND event_id = ?2",
+                    [&trigger, &event_id],
+                )?;
             }
             Ok::<_, rusqlite::Error>(((), Vec::new()))
         })?;
@@ -1187,30 +1237,55 @@ fn redact(value: &mut Value, secrets: &[String], blind: bool) {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Discard {
     trigger_id: String,
+    /// Only says what would be given up.
+    #[serde(default)]
+    dry_run: bool,
+    /// Gives up nothing unless exactly this many would be.
+    #[serde(default)]
+    expected_count: Option<usize>,
 }
 
 /// A person gives up the held events of one trigger. They stay listed, as `rejected` (`discarded`), with
-/// no text, and are not sent. Nothing else does this.
+/// no text, and are not sent. Nothing else does this. One whose request is on its way is left: what the
+/// service answers is what became of it.
 async fn discard(State(state): State<Arc<AppState>>, Json(body): Json<Discard>) -> Result<Json<Value>, StatusCode> {
     let reading = state.clone();
     let config = tokio::task::spawn_blocking(move || read_config(&reading.triggers_file))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let current = config.entries.iter().find(|e| e.id == body.trigger_id).map(|e| sha256_hex(e.token.as_bytes()));
-    // Of a trigger that is set aside, or of a file that cannot be read, what waits cannot be told from
-    // what is held.
-    if current.is_none() && config.problems.iter().any(|(id, _)| id.is_empty() || *id == body.trigger_id) {
+    // Of a trigger that is set aside, or of a file that cannot be read or is not there, what waits cannot
+    // be told from what is held. A problem under `#` is of an entry whose id cannot be told either.
+    let unclear = |id: &str| id.is_empty() || id.starts_with('#') || id == body.trigger_id;
+    if current.is_none() && (config.missing || config.problems.iter().any(|(id, _)| unclear(id))) {
         return Err(StatusCode::CONFLICT);
     }
-    let discarded = database_call(move || {
+    let tokens = config.tokens;
+    let answer = database_call(move || {
         state.runs.with_transaction(|tx| {
-            let events: Vec<String> = tx
+            let mut events: Vec<String> = tx
                 .prepare(
                     "SELECT event_id FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1
-                      AND (?2 IS NULL OR token_hash <> ?2)",
+                      AND (?2 IS NULL OR token_hash <> ?2) ORDER BY rowid",
                 )?
                 .query_map(params![body.trigger_id, current], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
+            let held = events.len();
+            if let Some((trigger, event_id)) = sending().as_ref()
+                && *trigger == body.trigger_id
+            {
+                events.retain(|held| held != event_id);
+            }
+            let in_flight = held - events.len();
+            if body.dry_run {
+                let answer = json!({
+                    "dryRun": true, "count": events.len(), "eventIds": events, "sending": in_flight, "checkedAt": now(),
+                });
+                return Ok::<_, rusqlite::Error>((Some(answer), Vec::new()));
+            }
+            if body.expected_count.is_some_and(|count| count != events.len()) {
+                return Ok((None, Vec::new()));
+            }
             for event_id in &events {
                 tx.execute(
                     "UPDATE trigger_events SET state = 'rejected', reason = 'discarded', body = NULL, updated_at = ?3
@@ -1219,11 +1294,29 @@ async fn discard(State(state): State<Arc<AppState>>, Json(body): Json<Discard>) 
                 )?;
                 refused(tx, &body.trigger_id, event_id)?;
             }
-            Ok::<_, rusqlite::Error>((events.len(), Vec::new()))
+            Ok((Some(json!({ "discarded": events.len(), "sending": in_flight })), Vec::new()))
         })
     })
     .await?;
-    Ok(Json(json!({ "discarded": discarded })))
+    let mut answer = answer.ok_or(StatusCode::CONFLICT)?;
+    redact(&mut answer, &tokens, false);
+    Ok(Json(answer))
+}
+
+/// The counts by trigger, with an id that holds a credential named by its place instead: none is lost.
+fn by_shown_id(counts: BTreeMap<String, i64>, secrets: &[String]) -> BTreeMap<String, i64> {
+    let mut hidden = 0;
+    counts
+        .into_iter()
+        .map(|(id, count)| {
+            if holds_any(&id, secrets) {
+                hidden += 1;
+                (format!("(withheld {hidden})"), count)
+            } else {
+                (id, count)
+            }
+        })
+        .collect()
 }
 
 /// The triggers as they stand, each with what is wrong with it.
@@ -1261,7 +1354,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
             secrets.extend([service.tool_token, service.core_token]);
         }
         secrets.push(state.token.clone());
-        let (events, held) = state.runs.with_transaction(|tx| {
+        let (events, mut held) = state.runs.with_transaction(|tx| {
             let events = tx
                 .prepare(
                     "SELECT trigger_id, event_id, subject, state, reason, task_id, attempts, detected_at, updated_at
@@ -1283,12 +1376,13 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<_, rusqlite::Error>(((events, held_summary(tx, &config)?), Vec::new()))
         })?;
+        let triggers = set_up(&config, &held);
         let mut answer = json!({
-            "triggers": set_up(&config, &held),
+            "triggers": triggers,
             "held": {
                 "total": held.total,
                 "byReason": held.by_reason,
-                "byTrigger": held.by_trigger,
+                "byTrigger": by_shown_id(std::mem::take(&mut held.by_trigger), &secrets),
                 "oldestDetectedAt": held.oldest,
             },
             "events": events,

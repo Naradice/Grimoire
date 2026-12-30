@@ -964,8 +964,12 @@ fn listed(core: &Core) -> Value {
 }
 
 fn post(core: &Core, path: &str, body: Value) -> (u16, String) {
+    post_to(core.address, path, body)
+}
+
+fn post_to(address: SocketAddr, path: &str, body: Value) -> (u16, String) {
     let body = body.to_string();
-    let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();
     write!(
         stream,
@@ -1119,12 +1123,12 @@ fn held_events_are_counted_beyond_the_newest_stop_detection_and_can_be_given_up(
 
     fixture.set_up(nobody(), json!([entry("wst_another-token")]));
     let (status, body) = post(&core, "/triggers/discard", json!({ "triggerId": "drop" }));
-    assert_eq!((status, body.as_str()), (200, r#"{"discarded":3}"#));
+    assert_eq!((status, body.as_str()), (200, r#"{"discarded":3,"sending":0}"#));
     assert_eq!(events_because(&fixture, "discarded"), 3);
     assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE reason = 'discarded' AND body IS NOT NULL"), 0);
     wait_for("detection to go on", || fixture.events("detected") == 1);
     // What only waits for the service is not held, and stays.
-    assert_eq!(post(&core, "/triggers/discard", json!({ "triggerId": "drop" })).1, r#"{"discarded":0}"#);
+    assert_eq!(post(&core, "/triggers/discard", json!({ "triggerId": "drop" })).1, r#"{"discarded":0,"sending":0}"#);
 }
 
 #[test]
@@ -1150,4 +1154,164 @@ fn a_stored_name_that_has_become_a_credential_is_not_shown_or_kept() {
     // Without the configuration, what is a credential cannot be told.
     fs::remove_file(data.join("triggers.json")).unwrap();
     assert!(listed(&core)["events"][0]["subject"].as_str().unwrap().starts_with("(withheld"));
+}
+
+/// Saves the file again as it is, with a later modification time, and waits until Core has seen it.
+fn save_again(fixture: &Fixture, name: &str, seconds: u64) {
+    let file = fixture.inbox.join(name);
+    let at = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+    fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    let query = format!("SELECT modified FROM trigger_cursors WHERE trigger_id = 'drop' ORDER BY modified = {} DESC", at
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos());
+    wait_for("the save to be seen", || fixture.sql::<i64>(&query) as u128 == at.duration_since(UNIX_EPOCH).unwrap().as_nanos());
+}
+
+/// The token is changed and everything held is given up while a request is unanswered. `with_held`:
+/// another event of the trigger is held already.
+fn given_up_while_in_flight(label: &str, restart: bool, with_held: bool) {
+    let fixture = Fixture::new(label);
+    let data = fixture.db.parent().unwrap().to_owned();
+    fixture.set_up(nobody(), json!([with_token("wst_earlier-token")]));
+    let mut core = fixture.start();
+    if with_held {
+        fixture.drop_file("held.md", "waits for a person");
+        wait_for("the older event", || fixture.events("detected") == 1);
+    }
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    if with_held {
+        wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+    } else {
+        // Looked through once, so that the file below is detected under this token.
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let answered: Arc<Mutex<Vec<(u16, String)>>> = Arc::default();
+    let (seen, address) = (answered.clone(), core.address);
+    *stub.meanwhile.lock().unwrap() = Some(Box::new(move |_: &Value| {
+        fs::write(data.join("triggers.json"), json!({ "triggers": [with_token("wst_another-token")] }).to_string()).unwrap();
+        let ask = |body| post_to(address, "/triggers/discard", body);
+        seen.lock().unwrap().push(ask(json!({ "triggerId": "drop" })));
+    }));
+    fixture.drop_file("fixed.md", "the work");
+    wait_for("the late answer", || fixture.events("registered") == 1);
+    let discarded = i64::from(with_held);
+    assert_eq!(answered.lock().unwrap()[0], (200, format!(r#"{{"discarded":{discarded},"sending":1}}"#)));
+    assert_eq!(events_because(&fixture, "discarded"), discarded);
+    let refused = "SELECT refused FROM trigger_cursors WHERE name = 'fixed.md'";
+    assert_eq!(fixture.sql::<i64>(refused), 0);
+
+    fixture.set_up(stub.address, json!([files()]));
+    if restart {
+        drop(core);
+        core = fixture.start();
+    }
+    save_again(&fixture, "fixed.md", 5);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    drop(core);
+}
+
+#[test]
+fn giving_up_leaves_the_request_on_its_way() {
+    given_up_while_in_flight("inflight", false, false);
+}
+
+#[test]
+fn giving_up_leaves_the_request_on_its_way_also_across_a_restart_beside_a_held_one() {
+    given_up_while_in_flight("inflight-restart", true, true);
+}
+
+#[test]
+fn a_name_hidden_once_stays_the_same_file_when_no_longer_looked_for() {
+    let fixture = Fixture::new("hidden-again");
+    let data = fixture.db.parent().unwrap().to_owned();
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    fixture.drop_file("was-secret-kept.md", "the work");
+    fixture.drop_file("was-secret-gone.md", "other work");
+    wait_for("both", || fixture.events("registered") == 2);
+    save_again(&fixture, "was-secret-kept.md", 1);
+    // One of them is away while its name is hidden.
+    let away = fixture.root.join("away.md");
+    fs::rename(fixture.inbox.join("was-secret-gone.md"), &away).unwrap();
+    wait_for("its absence", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_gone") == 1);
+
+    also_look_for(&data, "was-secret");
+    let written = "SELECT (SELECT COUNT(*) FROM trigger_cursors WHERE name LIKE '%was-secret%')
+                        + (SELECT COUNT(*) FROM trigger_gone WHERE name LIKE '%was-secret%')";
+    wait_for("the names to be hidden", || fixture.sql::<i64>(written) == 0);
+    fixture.set_up(stub.address, json!([files()]));
+    std::thread::sleep(QUIET);
+    fs::rename(&away, fixture.inbox.join("was-secret-gone.md")).unwrap();
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 2);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events"), 2);
+    assert_eq!(fixture.sql::<i64>(written), 0);
+
+    // Changed, it is asked as any file, and still not written back by name.
+    fixture.drop_file("was-secret-kept.md", "new work");
+    wait_for("the new content", || fixture.events("registered") == 3);
+    assert_eq!(fixture.sql::<i64>(written), 0);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE subject LIKE '%was-secret%'"), 0);
+}
+
+#[test]
+fn a_trigger_id_that_holds_a_credential_is_hidden_and_still_counted() {
+    let fixture = Fixture::new("held-ids");
+    let data = fixture.db.parent().unwrap().to_owned();
+    fs::create_dir_all(fixture.inbox.with_file_name("second")).unwrap();
+    let entries = |token: &str| {
+        let mut one = with_token(token);
+        one["id"] = json!("zzmarker-one");
+        let mut two = with_token(token);
+        two["id"] = json!("yymarker-two");
+        two["folder"] = json!("Triggers/second");
+        vec![one, two]
+    };
+    fixture.set_up(nobody(), json!(entries(TRIGGER_TOKEN)));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "one");
+    fs::write(fixture.inbox.with_file_name("second").join("b.md"), "two").unwrap();
+    wait_for("both", || fixture.events("detected") == 2);
+    let mut all = entries("wst_another-token");
+    all.push(json!({ "id": "x", "token": "zzmarker" }));
+    all.push(json!({ "id": "y", "token": "yymarker" }));
+    fs::write(data.join("triggers.json"), json!({ "triggers": all }).to_string()).unwrap();
+    wait_for("the holds", || events_because(&fixture, "token_changed") == 2);
+    let (_, body) = get(&core, "/triggers", TOKEN);
+    assert!(!body.contains("zzmarker") && !body.contains("yymarker"), "{body}");
+    let held = &serde_json::from_str::<Value>(&body).unwrap()["held"];
+    assert_eq!(held["total"], 2);
+    let counts = held["byTrigger"].as_object().unwrap();
+    assert_eq!((counts.len(), counts.values().filter_map(Value::as_i64).sum::<i64>()), (2, 2));
+}
+
+#[test]
+fn nothing_is_given_up_without_the_file_or_when_the_count_is_another() {
+    let fixture = Fixture::new("discard-guard");
+    let file = fixture.db.parent().unwrap().join("triggers.json");
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "the work");
+    wait_for("the event to wait", || events_because(&fixture, "unreachable") == 1);
+    let ask = |extra: Value| {
+        let mut body = json!({ "triggerId": "drop" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        post(&core, "/triggers/discard", body)
+    };
+    fs::remove_file(&file).unwrap();
+    assert_eq!(ask(json!({})).0, 409);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE body IS NOT NULL"), 1);
+    // A file that can be read and no longer names the trigger is another matter.
+    fs::write(&file, r#"{"triggers":[]}"#).unwrap();
+    let (status, body) = ask(json!({ "dryRun": true }));
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, body["count"].as_i64(), body["eventIds"].as_array().map(Vec::len)), (200, Some(1), Some(1)));
+    assert!(body["checkedAt"].as_i64().is_some_and(|at| at > 0));
+    assert_eq!(ask(json!({ "expectedCount": 2 })).0, 409);
+    assert_eq!(fixture.events("detected"), 1);
+    assert_eq!(ask(json!({ "expectedCount": 1 })), (200, r#"{"discarded":1,"sending":0}"#.to_owned()));
 }

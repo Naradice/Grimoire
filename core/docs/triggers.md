@@ -40,6 +40,10 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
 - **every** `files` entry that shares its `folder` (compared without case) with another: one file would get one event id
   twice. Watching one folder for two purposes is not supported. What they had detected waits until the file is fixed.
 
+A database made by a build of this feature up to d743678, none of which was released, is not carried over: only a new
+installation is supported. Should carrying one over ever be needed, its waiting events, whose sender cannot be told,
+have to be held until they are compared with the service; that is not designed.
+
 ## What is detected
 
 - **Files**: the plain files directly in the folder. Not subfolders, links, files with more than one hard link, hidden
@@ -92,7 +96,8 @@ its tokens could not be looked for; the files are picked up once it can.
 
 Just before each request, `triggers.json` and `task-service.json` are read again and the whole request is looked
 through for the tokens of Core, the Task service and `triggers.json`; one that holds one is `rejected`
-(`holds_a_credential`) and its text removed. A change made while a request is already on its way does not reach that one.
+(`holds_a_credential`) and its text removed. Reading again and sending are not one step: a change made after the reading,
+also while the request is on its way, does not reach that one request. It holds for the ones after it.
 
 ## Held events
 
@@ -102,7 +107,7 @@ stays `detected` and is never sent or removed by itself.
 
 | Reason | Why | How it ends |
 |---|---|---|
-| `token_changed` | `token` is another one now. So also when the same trigger was revoked and issued again on the service. | Put the old token back, or see below |
+| `token_changed` | `token` is another one now. So also when the same trigger was revoked and issued again on the service. | Put the old token back, or see below. A token reissued under the same issuer id on the service is held too: check there, then write the file anew. |
 | `sender_unknown` | Stored by an earlier build that kept no token, sent, and not answered usably: the service may have made a Task. Not sent with any token. | See below |
 | `not_set_up` (only in the counts) | Its trigger is not in `triggers.json`, is set aside, or the file cannot be read | Set the trigger up again |
 
@@ -111,12 +116,19 @@ anew (remove it, wait until Core has listed the folder without it, or save it wi
 file is a new event; the held one stays until it is given up. To give held events up:
 
 ```
-POST /triggers/discard   {"triggerId": "drop"}      (Core's operator token)
+POST /triggers/discard   {"triggerId": "drop", "dryRun": true}      (Core's operator token)
+POST /triggers/discard   {"triggerId": "drop", "expectedCount": 3}
 ```
 
-Every held event of that trigger becomes `rejected` (`discarded`), its text is removed, and it is not sent; the answer
-is `{"discarded": n}`. Events that only wait for the service are left. It answers 409 for a trigger that is set aside,
-or while `triggers.json` cannot be read.
+Every held event of that trigger becomes `rejected` (`discarded`), its text is removed, and it is not sent. There is no
+choosing among them and no undoing, and a Task the service already made stays. `dryRun` changes nothing and answers
+`count`, `eventIds`, `sending` and `checkedAt`. With `expectedCount`, nothing is given up (409) unless exactly that
+many would be. The answer is `{"discarded": n, "sending": m}`: an event whose request is on its way at that moment is
+not given up, is not in `n`, and becomes what the service answers; ask again if it is still held afterwards. Events
+that only wait for the service are left.
+
+It answers 409 for a trigger that is set aside, and while `triggers.json` is missing or cannot be read. A trigger taken
+out of a file that can be read is not set up, and all its waiting events can be given up.
 
 Once `maxHeld` events of a trigger are held for its token (`token_changed`, `sender_unknown`), it **detects nothing
 new** and `GET /triggers` says so, until they are resolved. An interval trigger goes on with one event for the slots
@@ -152,7 +164,9 @@ No token and no file content. Names are checked when the answer is made: a strin
 service or `triggers.json` as they are **now** is `(withheld)`. While `task-service.json` cannot be read, or
 `triggers.json` yields no token, every `subject` is withheld, since what would be a credential cannot be told.
 When the set of tokens changes, names already stored that hold one are rewritten as well (file names to a hash, subjects
-to `(withheld)`). The text of a waiting or held request is not rewritten: it stays in the database until it is sent,
+to `(withheld)`). A file name rewritten so stays so also after the token is gone from the set: the file is still known,
+and its later events have the subject `(name withheld …)`. Ids of triggers in `held.byTrigger` that hold a token are
+shown as `(withheld n)`. The text of a waiting or held request is not rewritten: it stays in the database until it is sent,
 rejected or discarded, and SQLite may keep removed bytes in free pages of the file.
 
 The tables `trigger_cursors`, `trigger_gone` and `trigger_events` are in Core's database. The request (with the file's text) is removed
