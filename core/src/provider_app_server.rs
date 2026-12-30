@@ -460,10 +460,12 @@ pub(crate) fn answer_codex_request(
                 let Some(id) = item["id"].as_str() else { continue };
                 let options = item["options"].as_array().into_iter().flatten()
                     .filter_map(|option| option["label"].as_str())
-                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned() })
+                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false, scope: None, ambiguous: false })
                     .collect();
                 let answer = sink.request_decision(Decision {
                     kind: "question",
+                    subject: None,
+                    operation: None,
                     question: item["question"].as_str().unwrap_or("Codex needs input.").to_owned(),
                     options,
                 }).ok_or(AppServerError::Cancelled)?;
@@ -493,7 +495,7 @@ pub(crate) fn answer_codex_request(
                 false
             } else {
                 let question = format!("Allow this MCP tool? {server}\n{}", params["message"].as_str().unwrap_or(""));
-                let decided = sink.request_decision(Decision::approval(question))
+                let decided = sink.request_decision(Decision::approval(question).about("MCP tool", None))
                     .ok_or(AppServerError::Cancelled)?;
                 let allowed = decided.value == "allow";
                 answer = Some(decided);
@@ -532,7 +534,28 @@ pub(crate) fn answer_codex_request(
             writer, &json!({ "id": msg["id"], "result": { "decision": "decline" } }), sink,
         );
     }
-    let answer = sink.request_decision(Decision::approval(question))
+    let decision = match method {
+        "item/commandExecution/requestApproval" => {
+            let decision = Decision::approval(question)
+                .about("command", params["command"].as_str().and_then(crate::provider::program_name));
+            // Without the command and its folder, two requests cannot be told to be the same.
+            let cwd = params["cwd"].as_str().filter(|cwd| !cwd.trim().is_empty());
+            match (params.as_object(), Decision::says_something(&params["command"]), cwd) {
+                (Some(asked), true, Some(cwd)) => {
+                    let mut asked = asked.clone();
+                    // What names this one request, or says why it is made.
+                    for name in ["itemId", "threadId", "turnId", "approvalId", "reason", "startedAtMs"] {
+                        asked.remove(name);
+                    }
+                    decision.of("codex", "command", Some(std::path::Path::new(cwd)), &Value::Object(asked))
+                }
+                _ => decision,
+            }
+        }
+        "item/fileChange/requestApproval" => Decision::approval(question).about("file changes", None),
+        _ => Decision::approval(question),
+    };
+    let answer = sink.request_decision(decision)
         .ok_or(AppServerError::Cancelled)?;
     let decision = if answer.value == "allow" { "accept" } else { "decline" };
     let sent = send_rpc_line(

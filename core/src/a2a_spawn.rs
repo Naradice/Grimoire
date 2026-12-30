@@ -163,9 +163,9 @@ pub(crate) fn admit_in(
     }
     if let Some(max) = policy.delegation_max(role) {
         let working: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id = t.assignee_agent
+            &format!("SELECT COUNT(*) FROM tasks t JOIN agents a ON a.id = t.assignee_agent
               WHERE t.requester_agent = ?1 AND a.role_id = ?2
-                AND t.state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')",
+                AND (t.state = 'TASK_STATE_SUBMITTED' OR {})", crate::a2a::approval::BUSY),
             [agent, role],
             |r| r.get(0),
         )?;

@@ -108,9 +108,43 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             let mut ctx = Ctx::new((self.clock)(), self.decider);
             let task = manager::read_task(tx, &report.task_id)?;
             authz::authorize_task(tx, caller, &task, Op::Report)?;
+            // The same report sent again changes nothing: told before anything is moved for it.
+            if let Some(event) = &report.event_id {
+                let seen: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM task_events WHERE event_id = ?1 AND task_id = ?2)",
+                    [event, &report.task_id],
+                    |r| r.get(0),
+                )?;
+                if seen {
+                    return Ok((Ok(manager::get_task(tx, &report.task_id, Some(0), true)?), ctx.feed));
+                }
+            }
             // What may be said of a task not yet begun, such as a rejection, is taken as it is.
             if !super::state::allowed(task.state, report.to) {
                 crate::a2a_service::note_started(tx, &mut ctx, &task)?;
+            }
+            // An agent that reports is not held up by a request, so what it says is taken as it would
+            // have been. Progress leaves a task with an open one waiting.
+            let task = manager::read_task(tx, &report.task_id)?;
+            let held = super::approval::held(tx, &task.task_id)?;
+            if held && report.to == super::model::TaskState::Working && super::approval::waiting(tx, &task.task_id)? {
+                // Kept so that, sent again later, it is still known.
+                if report.event_id.is_some() {
+                    manager::record_event(
+                        tx,
+                        &mut ctx,
+                        &report.task_id,
+                        "approval_progress",
+                        serde_json::json!({}),
+                        &caller.source(),
+                        report.event_id,
+                        &Remote::default(),
+                    )?;
+                }
+                return Ok((Ok(manager::get_task(tx, &report.task_id, Some(0), true)?), ctx.feed));
+            }
+            if held && !super::state::allowed(task.state, report.to) {
+                super::approval::release(tx, &mut ctx, &task)?;
             }
             let outcome = manager::apply_status(
                 tx,

@@ -278,6 +278,16 @@ pub(crate) struct ProviderRejection {
 pub(crate) struct DecisionOption {
     pub id: String,
     pub label: String,
+    /// Choosing it turns the operation down, whatever the provider calls it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refuses: bool,
+    /// How far a refusal reaches, `once` or `always`, where the provider says it without contradiction.
+    /// Only a refusal of the same reach is ever given in the person's place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<&'static str>,
+    /// Its id is offered for something else too, so an answer naming it says nothing and is not sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ambiguous: bool,
 }
 
 /// A provider-originated request that only the person can settle.
@@ -287,16 +297,78 @@ pub(crate) struct Decision {
     pub kind: &'static str,
     pub question: String,
     pub options: Vec<DecisionOption>,
+    /// What an approval is about, in words safe to repeat elsewhere: a kind and a program or tool name.
+    pub subject: Option<String>,
+    /// A digest of the operation asked for, by which Core knows it again; `None` where the request does
+    /// not say enough to tell. It is never shown.
+    pub operation: Option<String>,
+}
+
+/// The programs and tools whose names may be repeated outside a request. Nothing else is: any other
+/// word can be a file, a folder, a user's name or a secret.
+const PROGRAMS: [&str; 28] = [
+    "bash", "cargo", "cmake", "cmd", "curl", "docker", "dotnet", "gh", "git", "go", "gradle", "java", "make", "mvn",
+    "node", "npm", "npx", "pip", "pnpm", "powershell", "pwsh", "python", "python3", "rg", "rustc", "rustup", "sh", "yarn",
+];
+const TOOLS: [&str; 20] = [
+    "Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "WebFetch",
+    "WebSearch", "Task", "read", "edit", "delete", "move", "search", "execute", "fetch", "think",
+];
+
+/// The listed program a command starts with, by the file name of its first word.
+pub(crate) fn program_name(command: &str) -> Option<&'static str> {
+    let command = command.trim_start();
+    let first = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => command.split_whitespace().next(),
+    }?;
+    let name = first.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(&name);
+    PROGRAMS.into_iter().find(|known| *known == name)
+}
+
+pub(crate) fn tool_name(tool: &str) -> Option<&'static str> {
+    TOOLS.into_iter().find(|known| *known == tool)
 }
 
 impl Decision {
+    /// `name` comes from `program_name` or `tool_name`, so it is one of the listed words.
+    pub(crate) fn about(mut self, kind: &str, name: Option<&'static str>) -> Self {
+        self.subject = Some(match name {
+            Some(name) => format!("{kind} {name}"),
+            None => kind.to_owned(),
+        });
+        self
+    }
+
+    /// Whether `value` has anything in it to tell one operation from another.
+    pub(crate) fn says_something(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(text) => !text.trim().is_empty(),
+            serde_json::Value::Array(items) => items.iter().any(Self::says_something),
+            serde_json::Value::Object(fields) => fields.values().any(Self::says_something),
+            _ => true,
+        }
+    }
+
+    /// `target` holds everything that makes the operation the one it is, `place` the folder it is run in.
+    pub(crate) fn of(mut self, provider: &str, kind: &str, place: Option<&std::path::Path>, target: &serde_json::Value) -> Self {
+        let whole = serde_json::json!([provider, kind, place, target]).to_string();
+        let digest = ring::digest::digest(&ring::digest::SHA256, whole.as_bytes());
+        self.operation = Some(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect());
+        self
+    }
+
     pub(crate) fn approval(question: String) -> Self {
         Self {
             kind: "approval",
+            subject: None,
+            operation: None,
             question,
             options: vec![
-                DecisionOption { id: "allow".into(), label: "Allow once".into() },
-                DecisionOption { id: "deny".into(), label: "Deny".into() },
+                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false, scope: None, ambiguous: false },
+                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true, scope: Some("once"), ambiguous: false },
             ],
         }
     }

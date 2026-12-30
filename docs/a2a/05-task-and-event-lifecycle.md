@@ -33,6 +33,113 @@ AUTH_REQUIRED the spec defines no resume, so Grimoire uses the same rule, deferr
 Re-work after a terminal state is a new task referencing the old one (`referenceTaskIds`); terminal tasks
 refuse messages (N, 3.1.1).
 
+**A permission request (implemented).** While a run working on a managed task waits for a person to allow an
+operation, the task is `AUTH_REQUIRED`. A waiting period lasts from its first open request until none is open:
+the requester is woken each time the task enters the state, and the person gets one inbox notice per period that
+says where to answer; answering the notice does nothing. A task in another state, such as `INPUT_REQUIRED`, keeps
+it, the person is still told, and it is held if it goes back to work with the request open. Core records
+`approval_wait`, `approval_held` and `approval_resolved` events; where the state cannot move yet the worker tries
+again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows or
+retries a task's operation itself. The one answer it gives for the person is to repeat a refusal they have already
+given (below). An attempt puts no request to a person: it refuses at once, or answers `cancelled`.
+
+One exception predates this: a call of Grimoire's own tools by an ACP provider is allowed without asking, since
+those tools reach the person through the inbox. It takes only an offered `allow_once` option under an id of its
+own; without one the request goes the ordinary way (asked, or refused or cancelled), never to an option that
+lasts. What a person allowed beforehand, such as `full_access`, is not covered by this.
+
+This concerns ACP only; of the real providers Core runs, that is `acp-agy` (Antigravity). Codex and Claude let
+Grimoire's own tools through their own way.
+**Not supported: `acp-agy` under `read_only`, where the call offers no `allow_once`** (or is not recognisably
+Grimoire's). It is cancelled and the run fails with `permission_denied`, with nobody asked, so it cannot report or
+delegate. Run such a role under `workspace_write` or `approval_required`, where a person is asked and can choose
+among the options offered.
+
+**Observed with a real provider** (`acp-agy`, agy 1.6.6, Core 476cecde and 95728d33, 2026-12-30; other versions
+are not known). Under `read_only`, `workspace_write` and `approval_required`, `delegate_task` and `report_task` were
+offered `allow_once` and `reject_once`, were allowed once without asking anybody, and the task completed; the
+unsupported case above did not occur. `allow_always` was not offered. Under `approval_required`, a person's refusal of
+a command was sent as that `reject_once` option and agy ended its turn. With stall resumes set to 0 the task became
+`INPUT_REQUIRED`; with the default, Core resumed it and agy completed it without asking for the refused command
+again. What Core does when a refused command is asked for again has not been observed.
+
+The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
+
+**After a refusal (implemented).** A refusal of a local request refuses that **operation**, not the task: the
+task does not move to `REJECTED` or `FAILED`, answering takes it back to `WORKING` like any answer, and it is
+resumed like any other. (The `denied` of the table above concerns `AUTH_REQUIRED` declared by an agent.) A
+refusal is a chosen option that the provider marks as rejecting: its kind (ACP `reject_*`), never its name.
+
+| After a refusal | Core |
+|---|---|
+| The same operation is asked for again | refuses it as far as the person did; nobody is asked, no notice; `approval_repeat_denied` is recorded with its count |
+| It is asked for again 3 times in this task, the first refusal not counted | the task becomes `INPUT_REQUIRED` |
+| One run asks for it again 10 times | the run is cancelled; `approval_run_ended` is recorded |
+| Another operation, one that cannot be told to be the same, or no option of the same reach | the person is asked, as ever |
+| A resume decided before the refusal | never carried out, also one already waiting for its thread; a new one is decided |
+| A turn ends with no report | resumed as stalled, told which kinds of operation were refused |
+| The stall resumes are used up | the task becomes `INPUT_REQUIRED` and does not fail as `stalled` |
+| Any message, report or reassignment | works as usual; none of them lifts the refusal |
+
+So a task waits for input after a refusal only when (a) its assignee reports `INPUT_REQUIRED`, (b) it keeps asking
+for what was refused, or (c) it keeps ending turns without a report until no resume is left. It also waits for
+input as any task does, when it is told to stand by or its assignee asks the person something. In (b) and (c) the
+status message names the kinds of operation refused, and the requester is told as of any `INPUT_REQUIRED`
+(`notification.input_required` is respected). (b) is counted again after each such stop, and where another request
+is open it is judged when the turn ends.
+
+**The same refusal.** The answer is an offered option that the provider marks as rejecting and that reaches as far
+as the one the person chose: `reject_once` for `reject_once`, `reject_always` only for `reject_always`. No reach
+is read, and the person is asked, where an option's name and kind disagree, a name is offered twice, or the kind
+is another. An allowing option is never chosen. Where nothing is offered, the person is asked.
+
+**An id that means two things.** Where one ACP option id is offered with different kinds (allowing and refusing,
+or once and for all time), it is never sent: an answer naming it, the person's included, is answered `cancelled`
+and recorded as neither allowed nor refused. An attempt takes a `reject_once` option under an id of its own, and
+is otherwise answered `cancelled`.
+
+**The same operation.** Core keeps a SHA-256 digest of the provider, the kind of operation, the folder and what
+was asked, in its own database (`task_events.payload_json.operation`). The digest is not in any event, message,
+response or notice it sends. Where the person's last answer on the operation in this task was a refusal, it is
+refused again. Where a request does not name its operation, the person is asked:
+
+| Provider | Compared | Always asked again |
+|---|---|---|
+| Claude | tool name, input (without `description` for `Bash` / `PowerShell`), folder of the run | no tool name; nothing but `description`; a shell tool without a command |
+| Codex | the command request without its ids and reason, its `cwd` | an empty command or `cwd`; file changes; MCP tools |
+| ACP | `kind`, title, `rawInput` (without `description` for `execute`), `locations`, folder of the run | a kind other than `execute` (needs `command`), `edit`, `delete`, `move` (need a path) |
+
+**Known limit: `acp-agy` commands are not identified.** agy 1.6.6 names the command `CommandLine`, not `command`, so
+Core records no operation for it (`operation: null`). From the code, not observed: when a refused command is asked
+for again, it is not refused automatically; **the person is asked again**. It is never allowed automatically. The stop
+at 3 repeats and the run cancellation at 10 therefore do not apply to `acp-agy` commands. The argument names of its
+file operations have not been observed. Follow-up, not implemented: identify the operation by `CommandLine` too, and
+keep a table of the argument names each provider uses.
+
+The folder of a run is its project folder; a change of directory the agent made inside its shell is not seen, which
+can only refuse more. No operation of its own takes a refusal back: to decide again, give the work as a new task.
+One exception: where the same operation was asked twice before the refusal and both were open, allowing the other
+afterwards is the last answer and stands.
+
+The limit on stall resumes in a row is not the only limit: the total and root recovery budgets and the deadline
+still fail a task (with `max_recovery_total` 0 it is `Failed`, `recovery_budget`).
+
+A resume is also checked right before it runs: one decided before the refusal, or for somebody who is no longer the
+assignee, is dropped. A wake with any other reason goes on. Reassignment by itself starts nobody. A turn that no
+wake stands for, such as a chat on the thread, is judged once the task has no run, wake or delegated piece to come.
+A turn counts as the task's where Core records its requests on the task, an ordinary chat turn on its thread
+included, and the same applies to it.
+
+A held task is reassigned only to a thread that is free. A
+notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,
+and one the server turns out to have is withdrawn. A refusal of a later try keeps what is needed to find an
+earlier one that arrived (a queued row without its request, not counted as waiting to be sent).
+
+The default `person` for `AUTH_REQUIRED` in section 10 concerns only an agent's own declaration of that state. For a local permission
+request the person's notice is always sent. `notification.auth_required` cannot be set through the public policy
+API (it is refused with 400, not supported); where a policy version holds `none` all the same, it stops only the
+requester's wake.
+
 ## 3. Thread close, task cancel (review P1-02)
 
 | Operation | Effect on thread | Effect on task |
@@ -162,12 +269,16 @@ identity (ADR-016). Scenario G.
 |---|---|---|---|
 | `SUBMITTED`, `WORKING`, progress message, artifact update | yes | yes | no |
 | `INPUT_REQUIRED` | yes | yes | per routing (default `requester`) |
-| `AUTH_REQUIRED` | yes | yes | policy (default `person`) |
+| `AUTH_REQUIRED` | yes | yes | policy (default `person`); local permission requests: section 2 |
 | `COMPLETED` | yes | yes | policy (default: `requester`, subject to group sync) |
 | `FAILED`, `REJECTED` | yes | yes | yes (`requester`, escalation on failure to wake) |
 | `CANCELED` | yes | yes | no if the requester cancelled; else policy |
 | `serving_thread_closed` | yes | yes | `requester` (default) |
 | `message` | yes | yes | by intent, doc 06 section 8 |
+
+The `INPUT_REQUIRED` that stops a task after a refusal (section 2: asked for again too often, or no resume left)
+follows the same routing: with
+`notification.input_required=none` nothing is sent for it.
 
 ## 11. Reliability matrix
 

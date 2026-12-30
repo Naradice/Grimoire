@@ -345,6 +345,41 @@ pub(crate) fn wake_context(
         }
     }
     also_ended(tx, request, &mut out)?;
+    // A wake for a permission wait that is over by now says so, and how it ended. A request still open
+    // outside AUTH_REQUIRED (the assignee reported something else) is not over.
+    let mut answered = false;
+    if !is_assignee && !task.state.is_terminal() && !crate::a2a::approval::holds(tx, &request.task_id)? {
+        for event in request.reasons.iter().filter_map(|r| r["event"].as_str()) {
+            answered |= tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_events WHERE event_id = ?1 AND task_id = ?2 AND kind = 'status_update'
+                    AND source = ?3 AND json_extract(payload_json, '$.to') = 'TASK_STATE_AUTH_REQUIRED')",
+                [event, request.task_id.as_str(), crate::a2a::approval::SOURCE],
+                |r| r.get::<_, bool>(0),
+            )?;
+        }
+    }
+    if answered && crate::a2a::approval::waiting(tx, &request.task_id)? {
+        answered = false;
+        out.push_str(
+            "You were woken because the assignee waits for a person's permission approval. It is still unanswered: \
+             a person has to allow or deny it. You cannot approve it, and must not work around it.\n",
+        );
+    }
+    if answered {
+        let outcome = crate::a2a::approval::last_outcome(tx, &request.task_id)?.unwrap_or_else(|| "unknown".to_owned());
+        out.push_str(&format!(
+            "You were woken because the assignee waited for a person's permission approval. That wait is over \
+             (last request: {outcome}).\n"
+        ));
+    }
+    let stopped = !is_assignee && crate::a2a::approval::stopped_by_denial(tx, &request.task_id)?;
+    let refused = match task.state.is_terminal() {
+        true => Vec::new(),
+        false => crate::a2a::approval::refused_subjects(tx, &request.task_id)?,
+    };
+    if !is_assignee && (stopped || !refused.is_empty()) {
+        out.push_str("A person denied the assignee's operation. Do not retry the same operation or work around it.\n");
+    }
     if !artifacts.is_empty() {
         let named: Vec<String> = artifacts
             .iter()
@@ -371,6 +406,14 @@ pub(crate) fn wake_context(
         if why.contains(&"stall_resume") {
             out.push_str("Your last turn ended with the task still open and nothing it waits for.\n");
         }
+        if !refused.is_empty() {
+            out.push_str(&format!(
+                "A person refused these operations of this task: {}. Do not try them again or work around the refusal. \
+                 Go on with other permitted ways or the remaining work; if there is none, report \
+                 TASK_STATE_INPUT_REQUIRED and say why.\n",
+                refused.join(", "),
+            ));
+        }
         out.push_str(
             "Required: do the task, as changed by any later message. Report progress and the result with report_task. \
              If nothing is left to do, or you were told to stop or stand by, report TASK_STATE_COMPLETED and say so; \
@@ -379,10 +422,21 @@ pub(crate) fn wake_context(
         return Ok(out);
     }
     let next = match task.state {
+        TaskState::AuthRequired if crate::a2a::approval::holds(tx, &request.task_id)? => {
+            "the assignee waits for a person's permission approval. You cannot approve it, and must not work around \
+             it, retry it elsewhere or cancel only because of it. Tell the person if they may not have seen it, then \
+             end your turn: you are woken when the task ends"
+        }
+        TaskState::InputRequired if stopped => {
+            "do not retry what was denied, yourself or through another agent or task. Tell the person, or ask them \
+             with ask_human how to go on. message_task sets the assignee to work on the rest again (what was refused \
+             stays refused); to call the work off, use cancel_task"
+        }
         TaskState::InputRequired => {
             "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \
              to leave it waiting, send intent stand_by or nothing; to call the work off, use cancel_task"
         }
+        _ if answered => "nothing is needed for that approval: end your turn unless something else here needs you",
         _ => "decide the next step",
     };
     let more = if omitted || !artifacts.is_empty() {
@@ -882,6 +936,10 @@ impl EscalationSink for InboxSink {
         if !ASKS_A_PERSON.contains(&item.reason.as_str()) {
             return Ok(());
         }
+        // A permission request of one of our own runs. Its notice only points to where it is answered.
+        if let Some(period) = item.detail["detail"]["approval"].as_str() {
+            return self.tell_of_approval(item, period);
+        }
         let (thread, said) = self
             .state
             .runs
@@ -927,8 +985,50 @@ impl EscalationSink for InboxSink {
         match inbox_tools::register_notice(
             &self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request,
         ) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(SinkError::Transient("no inbox is configured".to_owned())),
+            Ok(inbox_tools::Noticed::Kept | inbox_tools::Noticed::Refused(_)) => Ok(()),
+            Ok(inbox_tools::Noticed::NoInbox) => Err(SinkError::Transient("no inbox is configured".to_owned())),
+            Err(error) => Err(SinkError::Transient(error.to_string())),
+        }
+    }
+}
+
+impl InboxSink {
+    /// One notice per waiting period, withdrawn when it is over. Answering it does nothing:
+    /// it cannot allow or deny, so nothing said to it reaches the task.
+    fn tell_of_approval(&self, item: &EscalationItem, period: &str) -> Result<(), SinkError> {
+        let found = self
+            .state
+            .runs
+            .with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((crate::a2a::approval::notice(tx, &item.task_id, period)?, Vec::<DurableEvent>::new()))
+            })
+            .map_err(|e| SinkError::Transient(e.to_string()))?;
+        let Some((asked_in, said)) = found else { return Ok(()) };
+        let core = self.state.runs.core_id().map_err(|e| SinkError::Transient(e.to_string()))?;
+        let thread = format!("{}{period}", crate::a2a::approval::NOTICE_THREAD);
+        let key = format!("grimoire:{asked_in}:a2a-{core}-{}", item.escalation_id);
+        let target = json!({ "conversationId": asked_in });
+        let request = json!({
+            "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
+            "deliverTo": {
+                "mode": "adapter", "adapter": a2a_inbox::ADAPTER,
+                "target": { "reminderFor": period, "conversationId": asked_in },
+                "idempotencyGuarantee": "guaranteed"
+            },
+            "dangerLevel": "normal",
+            "type": "task",
+            "title": "A task is waiting for your permission approval",
+            "question": format!(
+                "Task {} waits for a permission approval. Allow or deny it in the chat of thread {asked_in}; \
+                 answering this notice does neither.\n\n{}",
+                item.task_id, clip(&said, 1500),
+            ),
+        });
+        match inbox_tools::register_notice(&self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request) {
+            Ok(inbox_tools::Noticed::Kept) => Ok(()),
+            // The person cannot be told this way: kept as an escalation that did not arrive.
+            Ok(inbox_tools::Noticed::Refused(why)) => Err(SinkError::Permanent(format!("the inbox refused it: {why}"))),
+            Ok(inbox_tools::Noticed::NoInbox) => Err(SinkError::Transient("no inbox is configured".to_owned())),
             Err(error) => Err(SinkError::Transient(error.to_string())),
         }
     }
@@ -974,7 +1074,9 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
                 // it is now, not as it was while still only submitted.
                 task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             }
-            if !finished {
+            // While a permission wait holds the task, also one another turn opened, the turn is not
+            // judged: it is once the task is back at work.
+            if !finished || (assignee && crate::a2a::approval::held(tx, &row.task_id)?) {
                 continue;
             }
             dispatch::record_completion(tx, now, &row.dispatch_id, row.run_status == "completed")?;
@@ -993,6 +1095,10 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
         }
         settle_answered(tx, &mut ctx, limits)?;
         settle_background(tx, &mut ctx, limits)?;
+        // A turn no dispatch stands for is not judged above.
+        for task_id in crate::a2a::approval::left_denied(tx)? {
+            manager::turn_ended(tx, &mut ctx, &task_id, limits).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        }
         Ok::<_, rusqlite::Error>((settled, ctx.feed))
     })
 }
@@ -1254,6 +1360,9 @@ fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLim
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (run_id, task_id, operation, status) in ended {
+        if crate::a2a::approval::held(tx, &task_id)? {
+            continue;
+        }
         tx.execute("DELETE FROM a2a_resumed WHERE run_id = ?1 AND task_id = ?2", [&run_id, &task_id])?;
         let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
         if task.state == TaskState::Working {
@@ -1283,6 +1392,9 @@ fn settle_background(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryL
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (task_id, operation, status) in ended {
+        if crate::a2a::approval::held(tx, &task_id)? {
+            continue;
+        }
         let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
         // Also where the task has ended by other means: the row goes.
         assignee_turn_ended(tx, ctx, &task, &operation, &status, limits)?;
@@ -1296,6 +1408,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     let runtime = CoreRuntime { state: state.clone() };
     let sink = InboxSink { state: state.clone() };
     let services = scheduler::Services { runtime: &runtime, sink: &sink, decider: &PolicyDecider };
+    crate::a2a::approval::sweep(&state.runs)?;
     settle(&state.runs, now_ms(), &limits)?;
     crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
     crate::a2a::groups::tick(&state.runs, now_ms())?;
@@ -1314,7 +1427,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
-        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)?
+        if crate::a2a::human::has_work(tx)? || crate::a2a::approval::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)?
             || crate::attempts::has_unstarted(tx)?
         {
             return Ok((true, Vec::new()));

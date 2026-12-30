@@ -11,6 +11,7 @@ User-facing changes by release.
 ### Fixed
 
 - On Windows, testing an MCP server started by a `.cmd` or `.bat` file passes its arguments through unchanged. A crafted argument could run another command, and one with repeated backslashes could be split or joined to the next (`cross-spawn` security update).
+- With Grimoire Core managed tasks, a delegated agent that waits for a permission approval now says so: its task shows as waiting for authorization, the agent that delegated it is told, and the inbox gets a notice saying where to allow or deny it. Such a wait could last for hours with nobody told. Nothing is allowed automatically. An operation you refused is refused again in that task without asking you, and the agent goes on with what else it can do.
 - With Grimoire Core on several computers sharing one wordstation, an answer to a managed task no longer goes missing: a Core took the answers to another computer's tasks and reported them as answers to a task that was gone. Update Grimoire Core on every computer.
 - With several vaults or computers connected to one wordstation server, a vault no longer takes an answer meant for a vault of another name. It could take the answer first, not find the thread, and drop it as `target_missing`. Update Grimoire on every connected computer, and give the vaults different names: vaults of the same name are not told apart.
 - A message that failed before it was sent to the provider is marked as not sent and removed, with its error, when you send the next one. It stayed in the chat as though the agent had read it.

@@ -483,14 +483,27 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
     if to == TaskState::Working && !ctx.releasing_hold && crate::task_waits::held(tx, change.task_id)? {
         return Ok(StatusOutcome::Rejected { from, to });
     }
+    // A request nobody has answered holds the task too, whatever is said to or by it.
+    if (from, to) == (TaskState::AuthRequired, TaskState::Working)
+        && change.source != super::approval::SOURCE
+        && super::approval::holds(tx, change.task_id)?
+    {
+        return Ok(StatusOutcome::Rejected { from, to });
+    }
     if to == TaskState::Working {
         if row.hold_reason.is_some() {
             return Err(A2aError::Held);
         }
         if let Some(thread) = &row.serving_thread {
+            // A task held by a permission request still has the thread. Its own way back only has to
+            // yield to one that is working.
+            let taken = if change.source == super::approval::SOURCE {
+                "t.state = 'TASK_STATE_WORKING'"
+            } else {
+                super::approval::BUSY
+            };
             let busy: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks
-                  WHERE serving_thread = ?1 AND state = 'TASK_STATE_WORKING' AND task_id != ?2)",
+                &format!("SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.serving_thread = ?1 AND {taken} AND t.task_id != ?2)"),
                 params![thread, row.task_id],
                 |r| r.get(0),
             )?;
@@ -499,12 +512,16 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             }
         }
     }
+    let message = match change.message {
+        None if to == TaskState::Canceled => super::approval::canceled_note(tx, change.task_id, change.source)?,
+        message => message,
+    };
     // Only a change of state is progress; "still working" is not (ADR-015, R2-03).
     let progressed = from != to;
     tx.execute(
         "UPDATE tasks SET state = ?2, state_changed_ms = CASE WHEN ?3 THEN ?4 ELSE state_changed_ms END,
                 status_message_json = ?5,
-                stall_consecutive = CASE WHEN ?3 THEN 0 ELSE stall_consecutive END,
+                stall_consecutive = CASE WHEN ?7 THEN 0 ELSE stall_consecutive END,
                 failure_reason = COALESCE(?6, failure_reason), updated_ms = ?4
          WHERE task_id = ?1",
         params![
@@ -512,8 +529,11 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             to.as_str(),
             progressed,
             ctx.now,
-            change.message.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
+            message.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
             change.failure_reason,
+            // Waiting for a permission and coming back is not progress of the agent's: it must not
+            // renew the resumes left to it.
+            progressed && change.source != super::approval::SOURCE,
         ],
     )?;
     let event = record_event(
@@ -524,7 +544,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
         json!({
             "from": from.as_str(),
             "to": to.as_str(),
-            "message": change.message,
+            "message": message,
             "failureReason": change.failure_reason,
         }),
         change.source,
@@ -647,13 +667,17 @@ pub(crate) fn send_message(
             return Err(A2aError::Unsupported("this task cannot stand by; use cancel_task to stop it"));
         }
     }
+    let resumes = row.state.is_interrupted()
+        && !from_assignee
+        && !stand_by
+        && !(row.state == TaskState::AuthRequired && super::approval::holds(tx, task_id)?);
     let event = record_event(
         tx,
         ctx,
         task_id,
         "message",
         // `resumes`: said to a task that was waiting for somebody, by somebody other than its assignee.
-        json!({ "message": message, "intent": intent, "resumes": row.state.is_interrupted() && !from_assignee && !stand_by }),
+        json!({ "message": message, "intent": intent, "resumes": resumes }),
         source,
         Some(event_id),
         remote,
@@ -667,7 +691,7 @@ pub(crate) fn send_message(
     if stand_by && row.state == TaskState::Working && outbox::drop_stall_resume(tx, task_id, STAND_BY, ctx.now)? {
         park(tx, ctx, &row)?;
     }
-    if row.state.is_interrupted() && !from_assignee && !stand_by {
+    if resumes {
         let outcome = apply_status(
             tx,
             ctx,
@@ -800,11 +824,14 @@ pub(crate) fn reassign_task(
     if row.state.is_terminal() {
         return Err(A2aError::Unsupported("the task has ended"));
     }
-    if row.state == TaskState::Working {
+    // One held for a permission still has its thread, and takes another only if that one is free.
+    if row.state == TaskState::Working || super::approval::held(tx, task_id)? {
         if let Some(thread) = serving_thread {
             let busy: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks
-                  WHERE serving_thread = ?1 AND state = 'TASK_STATE_WORKING' AND task_id != ?2)",
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.serving_thread = ?1 AND {} AND t.task_id != ?2)",
+                    super::approval::BUSY
+                ),
                 params![thread, task_id],
                 |r| r.get(0),
             )?;
@@ -812,6 +839,11 @@ pub(crate) fn reassign_task(
                 return Err(A2aError::ThreadBusy);
             }
         }
+    }
+    let moved = assignee_agent.is_some_and(|agent| row.assignee_agent.as_deref() != Some(agent));
+    if moved && !super::approval::refused_subjects(tx, task_id)?.is_empty() {
+        // The resume to come would wake the one who is no longer the assignee.
+        outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
     }
     tx.execute(
         "UPDATE tasks SET serving_thread = COALESCE(?2, serving_thread),
@@ -1017,8 +1049,17 @@ pub(crate) fn turn_ended(
         park(tx, ctx, &task)?;
         return Ok(Recovery::NotNeeded);
     }
+    if super::approval::repeated_too_often(tx, task_id)? {
+        super::approval::stop(tx, ctx, task_id, super::approval::REPEATED)?;
+        return Ok(Recovery::NotNeeded);
+    }
     let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;
     if task.stall_consecutive + 1 > limits.max_consecutive.min(role.max_consecutive) {
+        // Where a person refused something, running out is for them or the requester to settle.
+        if !super::approval::refused_subjects(tx, task_id)?.is_empty() {
+            super::approval::stop(tx, ctx, task_id, super::approval::EXHAUSTED)?;
+            return Ok(Recovery::NotNeeded);
+        }
         fail_for(tx, ctx, &task, "stalled")?;
         return Ok(Recovery::Failed("stalled"));
     }

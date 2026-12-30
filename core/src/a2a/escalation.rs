@@ -134,7 +134,8 @@ pub(crate) fn record_delivery(
     match result {
         Ok(()) => {
             tx.execute(
-                "UPDATE escalations SET status = 'delivered', finished_ms = ?2, last_error = NULL WHERE escalation_id = ?1",
+                "UPDATE escalations SET status = 'delivered', finished_ms = ?2, last_error = NULL
+                  WHERE escalation_id = ?1 AND status != 'undeliverable'",
                 params![item.escalation_id, now],
             )?;
         }

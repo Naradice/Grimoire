@@ -144,7 +144,7 @@ pub(crate) fn holds_completion(tx: &Transaction<'_>, task: &TaskRow, role_defaul
     // bring its assignee back to finish it.
     let Some(parent) = task.parent_task_id.as_deref() else { return Ok(true) };
     let working: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')",
+        &format!("SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = ?1 AND {})", super::approval::BUSY),
         [parent],
         |r| r.get(0),
     )?;

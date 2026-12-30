@@ -211,6 +211,14 @@ impl Decider for PolicyDecider {
                         ActionPurpose::RequesterInput,
                         "input_required",
                     )),
+                    // A run of the assignee waits for a permission: the requester hears of each new wait.
+                    // The person, who alone can answer, is told by `approval`, whatever the policy.
+                    "TASK_STATE_AUTH_REQUIRED" if event.source == super::approval::SOURCE => {
+                        Ok(match setting(&requester, "notification.auth_required", "notify:requester") {
+                            "escalate" => Vec::new(),
+                            value => notify(task, value, ActionPurpose::RequesterInput, "auth_required"),
+                        })
+                    }
                     "TASK_STATE_AUTH_REQUIRED" => Ok(notify(
                         task,
                         setting(&requester, "notification.auth_required", "escalate"),
@@ -228,7 +236,9 @@ impl Decider for PolicyDecider {
                     )),
                     // SUBMITTED and WORKING are progress: stored, shown, not woken, unless the
                     // requester asked to be.
-                    "TASK_STATE_WORKING" if setting(&requester, "wake.progress", "no_wake") == "wake" => {
+                    "TASK_STATE_WORKING"
+                        if event.source != super::approval::SOURCE && setting(&requester, "wake.progress", "no_wake") == "wake" =>
+                    {
                         Ok(task.requester_agent.as_deref().map(|a| wake(task, ActionPurpose::RequesterInput, a)).into_iter().collect())
                     }
                     _ => Ok(Vec::new()),

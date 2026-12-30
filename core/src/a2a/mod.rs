@@ -8,6 +8,7 @@
 //! `scheduler::tick` is the one pass that turns decided actions into wakes and escalations,
 //! through the `dispatch::AgentRuntime` and `escalation::EscalationSink` boundaries.
 
+pub(crate) mod approval;
 pub(crate) mod authz;
 pub(crate) mod chains;
 pub(crate) mod decider;
@@ -31,6 +32,8 @@ pub(crate) mod waits;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_approval;
 #[cfg(test)]
 mod tests_chains;
 #[cfg(test)]

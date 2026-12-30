@@ -49,7 +49,7 @@ fn answer_text(detail: &Value, answer_id: Option<&str>) -> String {
 const PENDING_LIMIT: usize = 200;
 
 /// A cursor as a query value. What it is made of is the server's own business.
-fn encoded(cursor: &str) -> String {
+pub(crate) fn encoded(cursor: &str) -> String {
     cursor.bytes().map(|byte| match byte {
         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
         _ => format!("%{byte:02X}"),

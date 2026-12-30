@@ -295,6 +295,17 @@ fn extract_session_update_delta(params: &Value) -> Option<&str> {
     None
 }
 
+/// What the fixture asks permission for. `[no-details]` asks without saying what; `[then-another]` asks
+/// for something else once it is told that the first was refused.
+fn synthetic_tool_call(prompt: &str) -> Value {
+    if prompt.contains("[no-details]") {
+        return json!({ "title": "synthetic write" });
+    }
+    let other = prompt.contains("[then-another]") && prompt.contains("A person refused these operations");
+    let file = if other { "other.md" } else { "synthetic.md" };
+    json!({ "title": "synthetic write", "kind": "edit", "rawInput": { "file_path": file } })
+}
+
 pub(crate) fn handle_server_message(
     msg: &Value,
     request: &ProviderRunRequest,
@@ -323,15 +334,21 @@ pub(crate) fn handle_server_message(
                 PermissionMode::WorkspaceWrite => is_real_cli,
                 PermissionMode::Plan | PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
             };
-            // Grimoire's own tools reach the person through the inbox already.
-            if is_grimoire_tool(&msg["params"]["toolCall"])
-                || (is_real_cli && request.permission_mode == PermissionMode::FullAccess)
-            {
+            if is_real_cli && request.permission_mode == PermissionMode::FullAccess {
                 allow_permission(msg, writer, sink)?;
                 return Ok(true);
             }
+            // Grimoire's own tools reach the person through the inbox already, so one call is allowed
+            // where that is offered. Never for all time: without it the request goes the ordinary way.
+            if is_grimoire_tool(&msg["params"]["toolCall"])
+                && let Some(once) = sole_option(&msg["params"]["options"], "allow_once")
+            {
+                select_option(msg, once, writer, sink)?;
+                return Ok(true);
+            }
             if ask {
-                relay_permission(msg, writer, sink)?;
+                let place = request.project.as_ref().map(|project| project.working_dir.as_path());
+                relay_permission(msg, place, writer, sink)?;
                 return Ok(true);
             }
             if is_real_cli {
@@ -406,6 +423,15 @@ fn allow_permission(
         }))
         .and_then(|option| option["optionId"].as_str())
         .unwrap_or("allow");
+    select_option(msg, option, writer, sink)
+}
+
+fn select_option(
+    msg: &Value,
+    option: &str,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+) -> Result<(), AcpError> {
     send_json_line(
         writer,
         &json!({
@@ -417,19 +443,84 @@ fn allow_permission(
     )
 }
 
+/// Whether everything offered under `id` is of `kind`. A provider resolves the id its own way.
+fn only_means(offered: &Value, id: &str, kind: &str) -> bool {
+    offered.as_array().into_iter().flatten().filter(|option| option["optionId"] == id).all(|option| option["kind"] == kind)
+}
+
+/// The first option of `kind` whose id means nothing else.
+fn sole_option<'a>(offered: &'a Value, kind: &str) -> Option<&'a str> {
+    offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|option| option["kind"] == kind)
+        .filter_map(|option| option["optionId"].as_str())
+        .find(|id| only_means(offered, id, kind))
+}
+
+/// The options offered, as the person sees them. A refusal's reach is read from its kind alone; where
+/// the names and the kinds of a request disagree, or a name is offered twice, no reach is taken from it.
+fn permission_options(offered: &Value) -> Vec<DecisionOption> {
+    let all = offered;
+    let offered: Vec<(&str, &str, &Value)> = offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| Some((option["optionId"].as_str()?, option["kind"].as_str().unwrap_or(""), option)))
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    let unclear = offered.iter().any(|(id, kind, _)| {
+        let id = id.to_ascii_lowercase();
+        let says_no = id.starts_with("deny") || id.starts_with("reject");
+        (id.starts_with("allow") && kind.starts_with("reject")) || (says_no && kind.starts_with("allow")) || !names.insert(id)
+    });
+    offered
+        .into_iter()
+        .map(|(id, kind, option)| DecisionOption {
+            id: id.to_owned(),
+            label: option["name"].as_str().unwrap_or(id).to_owned(),
+            refuses: kind.starts_with("reject"),
+            ambiguous: !only_means(all, id, kind),
+            scope: match kind {
+                "reject_once" if !unclear => Some("once"),
+                "reject_always" if !unclear => Some("always"),
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+/// What tells this operation from another: a command that is run, or a file that is changed. A tool that
+/// only a title or a general kind names cannot be told apart from another, so it is asked every time.
+/// The title is compared with the rest, never shown.
+fn operation_of(call: &Value) -> Option<(&str, Value)> {
+    let kind = call["kind"].as_str()?;
+    let mut input = call["rawInput"].as_object()?.clone();
+    let named: &[&str] = match kind {
+        "execute" => {
+            // The agent's own words about a command, which differ each time it asks.
+            input.remove("description");
+            &["command"]
+        }
+        "edit" | "delete" | "move" => &["file_path", "filePath", "path"],
+        _ => return None,
+    };
+    let told = named.iter().any(|name| input.get(*name).is_some_and(Decision::says_something));
+    told.then(|| (kind, json!([call["title"], input, call["locations"]])))
+}
+
 fn relay_permission(
     msg: &Value,
+    place: Option<&std::path::Path>,
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
 ) -> Result<(), AcpError> {
     let params = &msg["params"];
     // Nobody answers in an attempt. A list of commands is not offered for these providers.
     if sink.unattended().is_some() {
-        let reject = params["options"].as_array().into_iter().flatten().find(|option| {
-            option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"))
-                || matches!(option["optionId"].as_str(), Some("deny" | "reject"))
-        });
-        let outcome = match reject.and_then(|option| option["optionId"].as_str()) {
+        // By what an option is, never by its name, never one that lasts, and only an id that means that.
+        let outcome = match sole_option(&params["options"], "reject_once") {
             Some(option) => json!({ "outcome": "selected", "optionId": option }),
             None => json!({ "outcome": "cancelled" }),
         };
@@ -448,31 +539,28 @@ fn relay_permission(
     if let Some(input) = params["toolCall"].get("rawInput").filter(|input| !input.is_null()) {
         question.push_str(&format!("\n{input}"));
     }
-    let mut decision = Decision::approval(question);
-    let offered: Vec<DecisionOption> = params["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|option| {
-            let id = option["optionId"].as_str()?.to_owned();
-            let label = option["name"].as_str().unwrap_or(&id).to_owned();
-            Some(DecisionOption { id, label })
-        })
-        .collect();
+    // Never the title: agents put the command itself there.
+    let mut decision = Decision::approval(question)
+        .about("tool call", params["toolCall"]["kind"].as_str().and_then(crate::provider::tool_name));
+    let offered = permission_options(&params["options"]);
     if !offered.is_empty() {
-        decision.options = offered;
+        decision.options = offered.clone();
     }
+    // With nothing offered there is no option to give again in the person's place.
+    let operation = operation_of(&params["toolCall"]).filter(|_| !offered.is_empty());
+    if let Some((kind, target)) = operation {
+        decision = decision.of("acp", kind, place, &target);
+    }
+    let unsendable: Vec<String> =
+        decision.options.iter().filter(|option| option.ambiguous).map(|option| option.id.clone()).collect();
     let answer = sink.request_decision(decision).ok_or(AcpError::Cancelled)?;
-    let sent = send_json_line(
-        writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": msg["id"],
-            "result": { "outcome": { "outcome": "selected", "optionId": answer.value } }
-        }),
-        sink,
-    );
-    sink.answer_delivered(&answer, sent.is_ok());
+    let sendable = !unsendable.contains(&answer.value);
+    let outcome = match sendable {
+        true => json!({ "outcome": "selected", "optionId": answer.value }),
+        false => json!({ "outcome": "cancelled" }),
+    };
+    let sent = send_json_line(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "outcome": outcome } }), sink);
+    sink.answer_delivered(&answer, sendable && sent.is_ok());
     sent
 }
 
@@ -893,36 +981,43 @@ fn run_synthetic_acp_provider() -> ExitCode {
                 // Under approval_required the fixture waits for the decision and echoes it,
                 // which shows the answer reaching the session that asked.
                 if permission_mode == "approval_required" && prompt.contains("[await-decision]") {
-                    let _ = write_rpc(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": 900,
-                            "method": "session/request_permission",
-                            "params": {
-                                "sessionId": session_id,
-                                "toolCall": { "title": "synthetic write" },
-                                "options": [
-                                    { "optionId": "allow", "name": "Allow once" },
-                                    { "optionId": "deny", "name": "Deny" }
-                                ]
-                            }
-                        }),
-                    );
-                    let reply = lines
-                        .next()
-                        .and_then(Result::ok)
-                        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
-                        .unwrap_or_default();
-                    let chosen = reply["result"]["outcome"]["optionId"].as_str().unwrap_or("none");
-                    let _ = write_rpc(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "method": "session/update",
-                            "params": { "sessionId": session_id, "delta": format!("decision:{chosen};") }
-                        }),
-                    );
+                    // `[keep-asking]` asks again each time it is refused, as an agent that does not take no.
+                    let times = if prompt.contains("[keep-asking]") { 30 } else { 1 };
+                    for asked in 0..times {
+                        let _ = write_rpc(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 900 + asked,
+                                "method": "session/request_permission",
+                                "params": {
+                                    "sessionId": session_id,
+                                    "toolCall": synthetic_tool_call(prompt),
+                                    "options": [
+                                        { "optionId": "allow", "kind": "allow_once", "name": "Allow once" },
+                                        { "optionId": "deny", "kind": "reject_once", "name": "Deny" }
+                                    ]
+                                }
+                            }),
+                        );
+                        let reply = lines
+                            .next()
+                            .and_then(Result::ok)
+                            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                            .unwrap_or_default();
+                        let chosen = reply["result"]["outcome"]["optionId"].as_str().unwrap_or("none");
+                        let _ = write_rpc(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": { "sessionId": session_id, "delta": format!("decision:{chosen};") }
+                            }),
+                        );
+                        if chosen != "deny" {
+                            break;
+                        }
+                    }
                 }
 
                 if prompt.contains("[deny-permission]")
@@ -1097,6 +1192,77 @@ mod tests {
             assert!(matches!(handled, Ok(true)));
             let reply: Value = serde_json::from_slice(&written).unwrap();
             assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+        }
+    }
+
+    /// Counts what is put to a person, who does not answer; or an attempt, which asks nobody.
+    struct Asks {
+        asked: std::sync::atomic::AtomicUsize,
+        attempt: bool,
+    }
+
+    impl ProviderSink for Asks {
+        fn on_process_started(&self, _: std::sync::Arc<crate::process_ownership::OwnedProcessControl>) {}
+        fn on_event(&self, _: ProviderEvent) {}
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+        fn unattended(&self) -> Option<Vec<String>> {
+            self.attempt.then(Vec::new)
+        }
+        fn request_decision(&self, _: Decision) -> Option<crate::provider::Answer> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+        fn answer_delivered(&self, _: &crate::provider::Answer, _: bool) {}
+    }
+
+    #[test]
+    fn grimoires_own_tools_are_never_allowed_for_all_time_or_by_an_id_not_offered_as_once() {
+        let offers: [&[(&str, &str)]; 4] = [
+            &[("b", "allow_always"), ("r", "reject_once")],
+            &[("r", "reject_once")],
+            &[("Allow always", "allow_always"), ("Deny", "reject_once")],
+            // One id for both reaches says neither.
+            &[("x", "allow_once"), ("x", "allow_always"), ("r", "reject_once")],
+        ];
+        for offered in offers {
+            let options: Vec<Value> = offered.iter().map(|(id, kind)| json!({ "optionId": id, "kind": kind })).collect();
+            let msg = json!({ "id": 8, "method": "session/request_permission", "params": { "options": options,
+                "toolCall": { "title": "MCP Tool get_task", "kind": "other",
+                    "rawInput": { "ServerName": "grimoire", "ToolName": "get_task", "Arguments": {} } } } });
+            for permission_mode in [PermissionMode::ReadOnly, PermissionMode::WorkspaceWrite,
+                PermissionMode::ApprovalRequired, PermissionMode::FullAccess]
+            {
+                for attempt in [false, true] {
+                    // FullAccess is what a person allowed beforehand, and is left as it was.
+                    if permission_mode == PermissionMode::FullAccess {
+                        continue;
+                    }
+                    let request = ProviderRunRequest { permission_mode, ..ProviderRunRequest::full_access() };
+                    let sink = Asks { asked: Default::default(), attempt };
+                    let mut written = Vec::new();
+
+                    let handled = handle_server_message(&msg, &request, true, &mut written, &sink, None);
+
+                    let asked = sink.asked.load(std::sync::atomic::Ordering::SeqCst);
+                    let asks = matches!(permission_mode, PermissionMode::ApprovalRequired | PermissionMode::WorkspaceWrite);
+                    assert_eq!(asked, usize::from(asks && !attempt), "{offered:?} {permission_mode:?} {attempt}");
+                    let reply = serde_json::from_slice::<Value>(&written).map(|reply| reply["result"]["outcome"].clone());
+                    match reply {
+                        // Nothing is answered while a person is asked.
+                        Err(_) => assert!(asked == 1 && handled.is_err(), "{offered:?} {permission_mode:?}"),
+                        Ok(outcome) => {
+                            let refusal = offered.iter().find(|(_, kind)| *kind == "reject_once").unwrap().0;
+                            let expected = match asks && attempt {
+                                true => json!({ "outcome": "selected", "optionId": refusal }),
+                                false => json!({ "outcome": "cancelled" }),
+                            };
+                            assert_eq!(outcome, expected, "{offered:?} {permission_mode:?} {attempt}");
+                        }
+                    }
+                }
+            }
         }
     }
 

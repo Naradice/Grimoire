@@ -249,6 +249,7 @@ fn read_worker_frame(
 pub(crate) fn answer_tool_frame(
     frame: &Value,
     permission_mode: PermissionMode,
+    place: Option<&std::path::Path>,
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
 ) -> Result<(), WorkerError> {
@@ -276,10 +277,12 @@ pub(crate) fn answer_tool_frame(
                     let Some(question) = item["question"].as_str() else { continue };
                     let options = item["options"].as_array().into_iter().flatten()
                         .filter_map(Value::as_str)
-                        .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned() })
+                        .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false, scope: None, ambiguous: false })
                         .collect();
                     let answer = sink.request_decision(Decision {
                         kind: "question",
+                        subject: None,
+                        operation: None,
                         question: question.to_owned(),
                         options,
                     }).ok_or(WorkerError::Cancelled)?;
@@ -299,6 +302,8 @@ pub(crate) fn answer_tool_frame(
                 let plan = frame["plan"].as_str().unwrap_or_default();
                 let answer = sink.request_decision(Decision {
                     kind: "plan",
+                    subject: None,
+                    operation: None,
                     question: plan.to_owned(),
                     options: Vec::new(),
                 }).ok_or(WorkerError::Cancelled)?;
@@ -330,9 +335,25 @@ pub(crate) fn answer_tool_frame(
                 let detail = frame.get("input").filter(|input| !input.is_null())
                     .map(|input| format!("\n{input}"))
                     .unwrap_or_default();
-                let answer = sink
-                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")))
-                    .ok_or(WorkerError::Cancelled)?;
+                let mut decision = Decision::approval(format!("Allow {tool}?{detail}"))
+                    .about("tool", crate::provider::tool_name(tool));
+                // Known again only by the tool and by something of what it is to do, words about it aside.
+                let tool_name = frame["toolName"].as_str().filter(|tool| !tool.is_empty());
+                if let (Some(tool), Some(input)) = (tool_name, frame["input"].as_object()) {
+                    let shell = matches!(tool, "Bash" | "PowerShell");
+                    let mut rest = input.clone();
+                    rest.remove("description");
+                    let told = match shell {
+                        true => rest.get("command").is_some_and(Decision::says_something),
+                        false => rest.values().any(Decision::says_something),
+                    };
+                    // The agent's own words about a command differ each time it asks.
+                    let input = if shell { rest } else { input.clone() };
+                    if told {
+                        decision = decision.of("claude", tool, place, &Value::Object(input));
+                    }
+                }
+                let answer = sink.request_decision(decision).ok_or(WorkerError::Cancelled)?;
                 let sent = send_worker_frame(writer, &json!({
                     "type": "tool_decision", "requestId": frame["requestId"],
                     "allow": answer.value == "allow",
@@ -427,7 +448,8 @@ fn run_sdk_worker_session(
                 }
             }
             Some("ask_user" | "ask_plan" | "can_use_tool") => {
-                answer_tool_frame(&frame, request.permission_mode, writer, sink)?;
+                let place = request.project.as_ref().map(|project| project.working_dir.as_path());
+                answer_tool_frame(&frame, request.permission_mode, place, writer, sink)?;
             }
             Some("worker_error") => {
                 let code = frame["code"].as_str().unwrap_or("");
@@ -686,7 +708,7 @@ mod plan_tests {
         let person = Person { says, asked: Mutex::new(Vec::new()) };
         let mut written = Vec::new();
         let frame = json!({ "type": "ask_plan", "requestId": "claude-1", "plan": "# Plan\n1. Do it" });
-        assert!(answer_tool_frame(&frame, PermissionMode::Plan, &mut written, &person).is_ok());
+        assert!(answer_tool_frame(&frame, PermissionMode::Plan, None, &mut written, &person).is_ok());
         let reply = serde_json::from_slice(&written).unwrap();
         (reply, person.asked.into_inner().unwrap())
     }

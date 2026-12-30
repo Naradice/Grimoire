@@ -1,5 +1,5 @@
 use crate::delivery::{self, Backend, Backends, Intent, Lookup, SendResult};
-use crate::events;
+use crate::events::{self, DurableEvent};
 use crate::profiles::{self, ProfileError, ResolveRunInput};
 use crate::provider::ProviderRegistry;
 use crate::runs::{self, RunState, Runs, ThreadRun};
@@ -95,7 +95,12 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 /// A finished run can no longer receive answers. Never resend: the outcome is unknown.
-pub(crate) fn close_run_questions(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result<()> {
+/// Returns what is to be published for the tasks that waited on them.
+pub(crate) fn close_run_questions(tx: &Transaction<'_>, run_id: &str) -> rusqlite::Result<Vec<DurableEvent>> {
+    let open: Vec<String> = tx
+        .prepare("SELECT external_id FROM local_inbox WHERE run_id = ?1 AND kind = 'approval' AND status = 'open' AND closed = 0")?
+        .query_map([run_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     tx.execute(
         "UPDATE local_inbox SET closed = 1 WHERE run_id = ?1 AND status = 'open'",
         [run_id],
@@ -105,7 +110,14 @@ pub(crate) fn close_run_questions(tx: &Transaction<'_>, run_id: &str) -> rusqlit
          WHERE run_id = ?1 AND status = 'answered' AND delivery IS NULL",
         [run_id],
     )?;
-    Ok(())
+    let mut feed = Vec::new();
+    if !open.is_empty() {
+        let status: String = tx.query_row("SELECT status FROM runs WHERE id = ?1", [run_id], |r| r.get(0))?;
+        for question in open {
+            feed.extend(crate::a2a::approval::closed(tx, &question, &format!("run_{status}"))?);
+        }
+    }
+    Ok(feed)
 }
 
 impl Runs {
@@ -354,7 +366,19 @@ impl Runs {
                 "deliveryId": intent,
             }),
         )?;
-        self.commit_with_event(tx, event)?;
+        let mut feed = vec![event];
+        if accepted.kind.as_deref() == Some("approval") {
+            // What the chosen option means counts, not what the provider calls it.
+            let outcome = match answer {
+                // Neither a refusal nor a permission: what was chosen cannot be told.
+                _ if accepted.ambiguous(answer) => "answered",
+                _ if accepted.refuses(answer) => "denied",
+                "allow" => "allowed",
+                _ => "answered",
+            };
+            feed.extend(crate::a2a::approval::closed(&tx, id, outcome)?);
+        }
+        self.commit_with_events(tx, feed)?;
         Ok(accepted)
     }
 
@@ -364,6 +388,8 @@ impl Runs {
         kind: &str,
         text: &str,
         options: &serde_json::Value,
+        subject: Option<&str>,
+        operation: Option<&str>,
     ) -> Result<Option<String>> {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -394,8 +420,23 @@ impl Runs {
                 "options": options,
             }),
         )?;
-        self.commit_with_event(tx, event)?;
+        let mut feed = vec![event];
+        if kind == "approval" {
+            feed.extend(crate::a2a::approval::opened(&tx, run_id, &id, subject, operation)?);
+        }
+        self.commit_with_events(tx, feed)?;
         Ok(Some(id))
+    }
+
+    /// What to answer in the person's place, where they have refused `operation` in the run's task.
+    pub(crate) fn repeat_of_refused(
+        &self, run_id: &str, operation: &str, offered: &[crate::provider::DecisionOption],
+    ) -> Result<Option<crate::a2a::approval::Again>> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (option, feed) = crate::a2a::approval::refused_again(&tx, run_id, operation, offered)?;
+        self.commit_with_events(tx, feed)?;
+        Ok(option)
     }
 
     /// `Ok(None)` while unanswered, `Err` once the question can no longer be answered.
@@ -552,6 +593,17 @@ const SELECT_QUESTION: &str = "SELECT external_id, thread_id, question, answer, 
     run_id, kind, options, delivery FROM local_inbox";
 
 impl Question {
+    fn refuses(&self, option_id: &str) -> bool {
+        self.options.as_ref().and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id) && item["refuses"] == true))
+    }
+
+    /// Whether the id names options of different meanings.
+    fn ambiguous(&self, option_id: &str) -> bool {
+        self.options.as_ref().and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id) && item["ambiguous"] == true))
+    }
+
     fn offers(&self, option_id: &str) -> bool {
         self.options.as_ref().and_then(|value| value.as_array())
             .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id)))

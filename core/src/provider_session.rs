@@ -179,6 +179,8 @@ pub(crate) struct ProviderSession {
     turns: Mutex<Turns>,
     /// Set by the first turn; every later one has the same.
     permission_mode: Mutex<PermissionMode>,
+    /// The folder its turns work in, which a turn it starts by itself has too.
+    folder: Mutex<Option<std::path::PathBuf>>,
     /// Counts finished exchanges, so a watchdog can tell that its own one ended.
     answered: Arc<AtomicU64>,
 }
@@ -194,6 +196,7 @@ impl ProviderSession {
             frames: Mutex::new(frames),
             turns: Mutex::default(),
             permission_mode: Mutex::new(PermissionMode::ReadOnly),
+            folder: Mutex::new(None),
             answered: Arc::default(),
         }
     }
@@ -300,8 +303,9 @@ impl ProviderSession {
 
     fn answer_tool(&self, frame: &Value, sink: &dyn ProviderSink) -> io::Result<()> {
         let mode = *lock(&self.permission_mode);
+        let folder = lock(&self.folder).clone();
         let mut writer = FrameWriter::new(&self.writer);
-        match provider_sdk_worker::answer_tool_frame(frame, mode, &mut writer, sink) {
+        match provider_sdk_worker::answer_tool_frame(frame, mode, folder.as_deref(), &mut writer, sink) {
             Ok(()) => Ok(()),
             // The turn is being cancelled: refuse the tool and keep the session.
             Err(WorkerError::Cancelled) => self.send(&json!({
@@ -411,6 +415,7 @@ impl LiveSession for ProviderSession {
                 ))));
             }
             *lock(&self.permission_mode) = request.permission_mode;
+            *lock(&self.folder) = request.project.as_ref().map(|project| project.working_dir.clone());
             let mut frame = json!({
                 "type": "turn",
                 "turnId": request.run_id,

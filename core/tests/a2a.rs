@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -219,6 +220,15 @@ fn tool(core: &Core, key: &str, path: &str, body: Value) -> (u16, Value) {
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// For what follows a resume, which waits out its backoff.
+fn wait_long(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(75);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(100));
@@ -3035,4 +3045,774 @@ fn a_floor_for_a_window_nobody_names_is_said_and_refusing_goes_on() {
     let warned = operator(&core, "GET", "/provider-usage?judge=codex", Value::Null);
     assert_eq!(warned["gate"]["action"], "warn", "{warned}");
     assert!(warned["gate"]["message"].as_str().unwrap().contains(r#"codex "primary" (name it 5h or weekly)"#), "{warned}");
+}
+
+/// A started thread whose run asks the person for permission, under `approval_required`.
+fn asking_thread(fixture: &Fixture, core: &Core, brief: &str) -> (String, String) {
+    world(core);
+    operator(core, "POST", "/profiles", json!({ "id": "asks", "name": "Asks", "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'asks' WHERE id = 'developer'", []));
+    let pm_thread = thread(core, "pm-a");
+    let answer = operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": "ask", "parentThreadId": pm_thread, "childThreadId": "chat-ask",
+        "childRoleId": "developer", "childName": "Developer", "text": brief,
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "approval_required" }
+    }));
+    let task = answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned();
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    let question = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind = 'approval'", [], |r| r.get(0)));
+    (task, question)
+}
+
+fn decide(core: &Core, question: &str, choice: &str) {
+    operator(core, "POST", &format!("/fixtures/threads/chat-ask/inbox/{question}/answer"),
+        json!({ "operationId": format!("decide-{choice}"), "expectedRevision": 1, "answer": choice }));
+}
+
+#[test]
+fn a_run_waiting_for_permission_holds_its_task_and_tells_the_requester_and_the_person_once() {
+    let fixture = Fixture::new("approval");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!((fixture.runs_of("pm-a"), posted.lock().unwrap().len()), (1, 1));
+
+    let notice: Value = serde_json::from_str(&posted.lock().unwrap()[0]).unwrap();
+    assert_eq!(notice["deliverTo"]["target"]["reminderFor"], question.as_str(), "answering it does nothing");
+    assert_eq!(notice["deliverTo"]["target"]["conversationId"], "chat-ask");
+    assert!(!notice.to_string().contains("synthetic write"), "the request is not copied: {notice}");
+    let woke: String = fixture.sql(|db| db.query_row(
+        "SELECT r.output_text FROM runs r WHERE r.agent_id = 'pm-a'", [], |r| r.get(0),
+    ));
+    assert!(woke.contains("State: TASK_STATE_AUTH_REQUIRED") && woke.contains("You cannot approve it"), "{woke}");
+    // What `get_task` gives the requester.
+    let read = said_of(&core, &task);
+    assert!(read.contains("permission approval") && read.contains(&question) && !read.contains("synthetic write"), "{read}");
+
+    decide(&core, &question, "allow");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    assert!(said_of(&core, &task).contains("decision:allow"), "{}", said_of(&core, &task));
+    wait_for("the completion to be told", || fixture.runs_of("pm-a") == 2);
+    assert_eq!(posted.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_denied_request_takes_the_task_back_to_work_and_a_stop_afterwards_is_on_record() {
+    let fixture = Fixture::new("approval-deny");
+    let core = fixture.start();
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it [slow-cancel]");
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    decide(&core, &question, "deny");
+    wait_for("the task to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let run: String = fixture.sql(|db| db.query_row("SELECT run_id FROM local_inbox WHERE external_id = ?1", [&question], |r| r.get(0)));
+    operator(&core, "POST", &format!("/runs/{run}/cancel?stop=person"), json!({}));
+    wait_for("the task to be canceled", || state_of(&core, &task) == "TASK_STATE_CANCELED");
+    let said = said_of(&core, &task);
+    assert!(said.contains("Requested by: a person") && said.contains("was denied"), "{said}");
+}
+
+#[test]
+fn a_wait_for_permission_outlives_a_restart_without_being_told_again() {
+    let fixture = Fixture::new("approval-restart");
+    let (address, posted) = inbox();
+    let mut core = fixture.start_with_inbox(Some(address));
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    core.child.kill().unwrap();
+    core.child.wait().unwrap();
+    let core = fixture.start_with_inbox(Some(address));
+    // The run died with Core, and its request with it: nothing is left to allow.
+    wait_for("the task to stop waiting", || state_of(&core, &task) != "TASK_STATE_AUTH_REQUIRED");
+    let outcome: String = fixture.sql(|db| db.query_row(
+        "SELECT json_extract(payload_json, '$.outcome') FROM task_events WHERE kind = 'approval_resolved'", [], |r| r.get(0),
+    ));
+    assert_eq!(outcome, "run_failed", "{question}");
+    std::thread::sleep(QUIET);
+    let asked = posted.lock().unwrap().iter().filter(|p| p.contains("permission approval")).count();
+    assert_eq!(asked, 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'approval_wait'"), 1);
+}
+
+#[test]
+fn a_delegated_task_waiting_for_permission_says_so_too() {
+    let fixture = Fixture::new("approval-delegate");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 2);
+}
+
+#[test]
+fn a_refused_delegation_with_no_resume_left_waits_for_input_and_does_not_fail() {
+    let fixture = Fixture::new("approval-denied-stop");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "PUT", "/a2a/roles/developer/policy",
+        json!({ "document": { "execution": { "max_stall_resumes": 0 } }, "sourceHash": "dev-1" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    let (question, asked_in): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
+    operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": "deny", "expectedRevision": 1, "answer": "deny" }));
+    wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester to hear of the denial", || fixture.sql(|db| db.query_row::<i64, _, _>(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%do not retry what was denied%'", [], |r| r.get(0),
+    )) == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'"), 1);
+}
+
+#[test]
+fn a_refused_turn_is_judged_even_if_another_conversation_starts_first() {
+    for (held, name) in [(false, "approval-race"), (true, "approval-race-held")] {
+        let fixture = Fixture::new(name);
+        let mut command = fixture.command(None, None);
+        if held {
+            command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+        }
+        let core = Fixture::spawned(command);
+        world(&core);
+        fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+        operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+        let pm_thread = thread(&core, "pm-a");
+        turn(&core, &pm_thread, "t1", "hello", json!({}));
+        wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+        let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+            json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+        assert_eq!(status, 200, "{answer}");
+        let task = answer["task"]["id"].as_str().unwrap().to_owned();
+        wait_for("the requester to hear of the wait", || {
+            fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 2
+        });
+        if held {
+            fs::write(fixture.root.join("hold-scheduler"), "").unwrap();
+            wait_for("the scheduler to stop", || fixture.root.join("hold-scheduler-reached").exists());
+        }
+        let (question, asked_in, run): (String, String, String) = fixture.sql(|db| db.query_row(
+            "SELECT q.external_id, r.thread_id, r.id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ));
+        operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+            json!({ "operationId": "deny", "expectedRevision": 1, "answer": "deny" }));
+        let ended = format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'completed'");
+        wait_for("the denied turn to end", || fixture.count(&ended) == 1);
+        let (status, other) = turn(&core, &asked_in, "other", "unrelated hello", json!({ "permissionMode": "approval_required" }));
+        assert_eq!(status, 201, "{other}");
+        if held {
+            let other = format!("SELECT COUNT(*) FROM runs WHERE id = '{}' AND status = 'completed'", other["run"]["id"].as_str().unwrap());
+            wait_for("the other turn to end", || fixture.count(&other) == 1);
+            fs::remove_file(fixture.root.join("hold-scheduler")).unwrap();
+        }
+        wait_for("the resume to be decided", || fixture.count(RESUMES) == 1);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'"), 1);
+    }
+}
+
+/// pm has delegated `[await-decision] build it` to dev, whose run asks, and has heard of the wait.
+fn delegated_asking(fixture: &Fixture, core: &Core) -> String {
+    delegated_asking_for(fixture, core, "[await-decision] build it")
+}
+
+fn delegated_asking_for(fixture: &Fixture, core: &Core, brief: &str) -> String {
+    world(core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(core, "pm-a");
+    turn(core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": brief }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the requester to hear of the wait", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 2
+    });
+    answer["task"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Answers the one open request and says which thread and run it was.
+fn answer_open(fixture: &Fixture, core: &Core, choice: &str) -> (String, String) {
+    let (question, asked_in, run): (String, String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id, r.id FROM local_inbox q JOIN runs r ON r.id = q.run_id
+          WHERE q.kind = 'approval' AND q.status = 'open' AND q.closed = 0",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ));
+    operator(core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": format!("decide-{question}"), "expectedRevision": 1, "answer": choice }));
+    (asked_in, run)
+}
+
+fn chat(core: &Core, thread: &str, prompt: &str) -> String {
+    let (status, started) = turn(core, thread, "other", prompt, json!({ "permissionMode": "approval_required" }));
+    assert_eq!(status, 201, "{started}");
+    started["run"]["id"].as_str().unwrap().to_owned()
+}
+
+fn run_completed(fixture: &Fixture, run: &str) -> bool {
+    fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'completed'")) == 1
+}
+
+const OPEN_REQUESTS: &str = "SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval' AND status = 'open' AND closed = 0";
+const REQUESTS: &str = "SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'";
+const RESUMES: &str = "SELECT COUNT(*) FROM task_events WHERE json_extract(payload_json, '$.decision') = 'stall_resume'";
+
+const DROPPED: &str = "SELECT (SELECT COUNT(*) FROM scheduler_actions WHERE abandon_reason = 'denied')
+    + (SELECT COUNT(*) FROM wake_dispatches WHERE status = 'cancelled' AND last_error = 'denied')";
+const REPEATS: &str = "SELECT COUNT(*) FROM task_events WHERE kind = 'approval_repeat_denied'";
+
+#[test]
+fn a_resume_decided_before_a_refusal_is_not_carried_out_after_it() {
+    // The chat that is refused ends before the resume is due, or is still running when it is.
+    for (runs_on, name) in [(false, "approval-old-resume"), (true, "approval-old-resume-due")] {
+        let fixture = Fixture::new(name);
+        let core = fixture.start();
+        let task = delegated_asking(&fixture, &core);
+        let (asked_in, _) = answer_open(&fixture, &core, "allow");
+        wait_for("the resume to be decided", || {
+            fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status = 'pending'") == 1
+        });
+        let prompt = if runs_on { "[await-decision] build it [slow-cancel]" } else { "[await-decision] build it" };
+        let other = chat(&core, &asked_in, prompt);
+        wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+        answer_open(&fixture, &core, "deny");
+        assert_eq!(fixture.count(DROPPED), 1, "{name}");
+        if runs_on {
+            // Past the time the old resume was due.
+            std::thread::sleep(Duration::from_secs(35));
+            assert_eq!(fixture.runs_of("dev-a"), 2, "a turn is still on it");
+            operator(&core, "POST", &format!("/runs/{other}/cancel"), json!({}));
+        }
+        // A new resume is decided, and what it asks again is refused without asking anybody.
+        wait_long("the new resume to ask again", || fixture.count(REPEATS) == 1);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING", "{name}");
+        assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (2, 0, 3), "{name}");
+    }
+}
+
+#[test]
+fn a_turn_is_judged_after_the_wait_another_conversation_opened_is_over() {
+    for (second, restart, name) in [
+        ("allow", false, "approval-later"),
+        ("allow", true, "approval-later-restart"),
+        ("all allowed", false, "approval-later-allowed"),
+    ] {
+        let fixture = Fixture::new(name);
+        let start = || {
+            let mut command = fixture.command(None, None);
+            command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+            Fixture::spawned(command)
+        };
+        let mut core = start();
+        let task = delegated_asking(&fixture, &core);
+        let hold = fixture.root.join("hold-scheduler");
+        fs::write(&hold, "").unwrap();
+        wait_for("the scheduler to stop", || fixture.root.join("hold-scheduler-reached").exists());
+        let denies = second != "all allowed";
+        let (asked_in, run) = answer_open(&fixture, &core, if denies { "deny" } else { "allow" });
+        wait_for("the first turn to end", || run_completed(&fixture, &run));
+        // Without details, so that it is asked whatever was refused before.
+        let other = chat(&core, &asked_in, "[await-decision] [no-details] unrelated hello");
+        wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+        fs::remove_file(&hold).unwrap();
+        // Several passes go by with the second request open.
+        std::thread::sleep(QUIET);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_AUTH_REQUIRED");
+        if restart {
+            fs::remove_file(fixture.root.join("hold-scheduler-reached")).unwrap();
+            fs::write(&hold, "").unwrap();
+            wait_for("the scheduler to stop again", || fixture.root.join("hold-scheduler-reached").exists());
+        }
+        answer_open(&fixture, &core, "allow");
+        wait_for("the chat to end", || run_completed(&fixture, &other));
+        if restart {
+            core.child.kill().unwrap();
+            core.child.wait().unwrap();
+            fs::remove_file(&hold).unwrap();
+            core = start();
+        }
+        wait_for("the resume to be decided", || fixture.count(RESUMES) == 1);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING", "{name}");
+        assert_eq!(fixture.count(REQUESTS), 2, "{name}");
+    }
+}
+
+/// A resume is pending, then a chat on the thread asks again and is refused while `meanwhile` says
+/// the task is to wait. Past the time the resume was due, nothing has started.
+fn an_old_resume_after(name: &str, prompt: &str, meanwhile: impl Fn(&Fixture, &Core, &str, &str, bool)) {
+    let fixture = Fixture::new(name);
+    let core = fixture.start();
+    let task = delegated_asking(&fixture, &core);
+    let (asked_in, _) = answer_open(&fixture, &core, "allow");
+    wait_for("the resume to be decided", || {
+        fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status = 'pending'") == 1
+    });
+    chat(&core, &asked_in, prompt);
+    wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+    meanwhile(&fixture, &core, &task, &asked_in, false);
+    answer_open(&fixture, &core, "deny");
+    meanwhile(&fixture, &core, &task, &asked_in, true);
+    std::thread::sleep(Duration::from_secs(35));
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (2, 0, 2));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+}
+
+fn told(fixture: &Fixture, core: &Core, task: &str, operation: &str, intent: &str) {
+    let pm_thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'pm-a' ORDER BY rowid LIMIT 1", [], |r| r.get(0)));
+    let (status, answer) = tool(core, &fixture.key_of(&pm_thread), "message",
+        json!({ "taskId": task, "operationId": operation, "text": "a word about it", "intent": intent }));
+    assert_eq!(status, 200, "{answer}");
+}
+
+#[test]
+fn an_old_resume_is_not_carried_out_after_a_stand_by_and_a_refusal() {
+    an_old_resume_after("approval-old-stand-by", "[await-decision] build it", |fixture, core, task, _, denied| {
+        if !denied {
+            told(fixture, core, task, "wait", "stand_by");
+        }
+    });
+}
+
+#[test]
+fn an_old_resume_is_not_carried_out_after_a_refusal_and_an_input_report() {
+    an_old_resume_after("approval-old-report", "[await-decision] build it [pause]", |fixture, core, task, asked_in, denied| {
+        if denied {
+            let (status, answer) = tool(core, &fixture.key_of(asked_in), "report",
+                json!({ "operationId": "stuck", "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "refused" }));
+            assert_eq!(status, 200, "{answer}");
+        }
+    });
+}
+
+#[test]
+fn a_refused_assignee_goes_on_with_another_operation_and_completes() {
+    let fixture = Fixture::new("approval-goes-on");
+    let core = fixture.start();
+    let task = delegated_asking_for(&fixture, &core, "[await-decision] [then-another] build it");
+    let (asked_in, _) = answer_open(&fixture, &core, "deny");
+    // Resumed like any stalled turn, it is told what was refused and asks for something else.
+    wait_long("another operation to be asked for", || fixture.count(OPEN_REQUESTS) == 1);
+    assert_eq!(fixture.count(REPEATS), 0);
+    answer_open(&fixture, &core, "allow");
+    wait_for("the allowed turn to end", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'") == 2
+    });
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    let (status, answer) = tool(&core, &fixture.key_of(&asked_in), "report",
+        json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "done another way" }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_COMPLETED");
+}
+
+#[test]
+fn the_same_operation_is_refused_without_asking_until_no_resume_is_left() {
+    let fixture = Fixture::new("approval-kept-asking");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    let task = delegated_asking(&fixture, &core);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    let (_, run) = answer_open(&fixture, &core, "deny");
+    wait_for("the refused turn to end", || run_completed(&fixture, &run));
+    // Nothing said to the task or done to its assignment lifts the refusal, or stops the task.
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/reassign"), json!({ "assigneeAgent": "dev-a" }));
+    told(&fixture, &core, &task, "fyi", "info");
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    // Two turns ask again, which uses up the resumes a turn without a report has.
+    for (repeat, intent) in [(1, "revision_request"), (2, "question")] {
+        told(&fixture, &core, &task, &format!("again-{repeat}"), intent);
+        wait_for("the same request to be refused", || fixture.count(REPEATS) == repeat);
+        wait_for("the turn to end", || {
+            fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'") == 1 + repeat
+        });
+    }
+    wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester to hear why", || fixture.count(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%until no resume was left%'") == 1);
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS)), (1, 0));
+    assert_eq!(posted.lock().unwrap().len(), 1, "no new notice for what was refused before");
+
+    let digest: String = fixture.sql(|db| db.query_row(
+        "SELECT json_extract(payload_json, '$.operation') FROM task_events WHERE kind = 'approval_wait'", [], |r| r.get(0),
+    ));
+    assert_eq!(digest.len(), 64);
+    let pm_thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'pm-a' ORDER BY rowid LIMIT 1", [], |r| r.get(0)));
+    let (status, got) = tool(&core, &fixture.key_of(&pm_thread), "get", json!({ "taskId": task }));
+    assert_eq!(status, 200, "{got}");
+    let mut shown = vec![got.to_string(), operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null).to_string()];
+    shown.push(operator(&core, "GET", "/a2a/notices", Value::Null).to_string());
+    shown.extend(posted.lock().unwrap().clone());
+    for query in [
+        // The request itself is for the person who answers it, and says what it is about.
+        "SELECT payload_json FROM durable_events WHERE event_type NOT LIKE 'inbox_%'",
+        "SELECT output_text FROM runs WHERE agent_id = 'pm-a' AND output_text IS NOT NULL",
+        "SELECT payload_json FROM task_events WHERE kind IN ('status_update', 'message')",
+    ] {
+        shown.extend(fixture.sql(|db| {
+            db.prepare(query)?.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()
+        }));
+    }
+    let all: Vec<String> = fixture.sql(|db| {
+        db.prepare("SELECT payload_json FROM durable_events")?.query_map([], |r| r.get(0))?.collect()
+    });
+    assert!(all.iter().all(|text| !text.contains(&digest)));
+    for text in &shown {
+        for hidden in [digest.as_str(), "synthetic.md", "synthetic write"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+    }
+}
+
+#[test]
+fn a_run_that_keeps_asking_for_what_was_refused_is_ended_and_the_task_can_go_on() {
+    let fixture = Fixture::new("approval-keeps-asking");
+    let core = fixture.start();
+    let task = delegated_asking_for(&fixture, &core, "[await-decision] [keep-asking] [then-another] build it");
+    let (asked_in, run) = answer_open(&fixture, &core, "deny");
+    wait_for("the run to be ended", || {
+        fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'cancelled'")) == 1
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+    assert_eq!(fixture.count(REPEATS), 10);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'approval_cut_off'"), 1);
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (1, 0, 1));
+    wait_for("the requester to hear why, once", || fixture.count(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%kept asking for what was refused%'") == 1);
+    // Sent on, the assignee is told what was refused and goes on with something else.
+    told(&fixture, &core, &task, "on", "revision_request");
+    wait_for("another operation to be asked for", || fixture.count(OPEN_REQUESTS) == 1);
+    answer_open(&fixture, &core, "allow");
+    wait_for("the turn to end", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'") == 1
+    });
+    let (status, answer) = tool(&core, &fixture.key_of(&asked_in), "report",
+        json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "done another way" }));
+    assert_eq!(status, 200, "{answer}");
+}
+
+#[test]
+fn a_persons_answer_after_a_refusal_is_delivered_and_the_refused_request_is_not_put_to_them_again() {
+    let fixture = Fixture::new("approval-answered");
+    let core = fixture.start();
+    let task = delegated_asking_for(&fixture, &core, "[await-decision] build it [pause]");
+    // Told to stand by before the person refuses, so it waits with no question of its own.
+    told(&fixture, &core, &task, "wait", "stand_by");
+    answer_open(&fixture, &core, "deny");
+    wait_for("the task to stand by", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/messages"),
+        json!({ "messageId": "answer", "text": "this only describes the last draft", "intent": "answer" }));
+    wait_for("the answered turn to ask again", || fixture.count(REPEATS) == 1);
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (1, 0, 2));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+}
+
+#[test]
+fn a_resume_waiting_for_its_thread_does_not_reach_an_assignee_replaced_after_the_refusal() {
+    let fixture = Fixture::new("approval-old-busy");
+    let core = fixture.start();
+    let task = delegated_asking(&fixture, &core);
+    let (asked_in, _) = answer_open(&fixture, &core, "allow");
+    wait_for("the resume to be decided", || {
+        fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status = 'pending'") == 1
+    });
+    let other = chat(&core, &asked_in, "[await-decision] build it [slow-cancel]");
+    wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+    let started = Instant::now();
+    while fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE status = 'created' AND last_error LIKE 'busy:%'") == 0 {
+        assert!(started.elapsed() < Duration::from_secs(60), "the resume did not wait for the thread");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    answer_open(&fixture, &core, "deny");
+    let free = thread(&core, "qa-a");
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/reassign"), json!({ "assigneeAgent": "qa-a", "servingThread": free }));
+    operator(&core, "POST", &format!("/runs/{other}/cancel"), json!({}));
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!((fixture.runs_of("dev-a"), fixture.runs_of("qa-a")), (2, 0));
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS)), (2, 0));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+}
+
+/// An inbox that answers the first registration with `first` and takes the later ones. `kept`: the
+/// first one was stored all the same, as when only its answer was lost.
+fn inbox_failing_once(first: u16, kept: bool) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = posted.clone();
+    std::thread::spawn(move || {
+        let (mut registrations, mut stored) = (0, Vec::<Value>::new());
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (mut status, mut answer) = (200, r#"{"item":{"id":"itm_1"}}"#.to_owned());
+            if head.starts_with("POST /api/v1/items ") {
+                registrations += 1;
+                seen.lock().unwrap().push("register".to_owned());
+                if registrations == 1 {
+                    status = first;
+                }
+                if registrations > 1 || kept {
+                    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    stored.push(json!({ "item": { "id": "itm_1", "source": request["source"] } }));
+                }
+            } else if head.starts_with("GET /api/v1/items?sourceSystem=grimoire&status=open&") {
+                answer = json!({ "items": stored, "nextCursor": null }).to_string();
+            } else if head.starts_with("POST /api/v1/items/itm_1/withdraw ") {
+                seen.lock().unwrap().push("withdraw".to_owned());
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.0 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (address, posted)
+}
+
+#[test]
+fn a_permission_notice_the_inbox_refuses_is_on_record_as_undelivered() {
+    let fixture = Fixture::new("approval-refused");
+    let (address, _) = inbox_failing_once(422, false);
+    let core = fixture.start_with_inbox(Some(address));
+    asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the refusal to be kept", || {
+        fixture.count("SELECT COUNT(*) FROM escalations WHERE status = 'undeliverable' AND last_error LIKE '%refused%'") == 1
+    });
+}
+
+#[test]
+fn a_notice_that_could_not_be_sent_is_not_shown_once_its_wait_is_over() {
+    for (kept, name) in [(false, "approval-unsent"), (true, "approval-unknown")] {
+        let fixture = Fixture::new(name);
+        let (address, posted) = inbox_failing_once(503, kept);
+        let core = fixture.start_with_inbox(Some(address));
+        let (_, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+        wait_for("the first try", || !posted.lock().unwrap().is_empty());
+        decide(&core, &question, "allow");
+        wait_for("nothing to wait to be sent", || {
+            fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued', 'sent')") == 0
+        });
+        std::thread::sleep(QUIET);
+        let expected: &[&str] = if kept { &["register", "withdraw"] } else { &["register"] };
+        assert_eq!(posted.lock().unwrap().as_slice(), expected, "kept: {kept}");
+    }
+}
+
+/// An inbox that loses its answer to the first registration (stored all the same when `kept`), refuses
+/// the second, and takes what comes after. Its list of open items fails while `list_down`.
+const LIST_UP: usize = 0;
+const LIST_DOWN: usize = 1;
+const LIST_STUCK: usize = 2;
+
+fn inbox_refusing_the_retry(kept: bool, list: Arc<AtomicUsize>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = posted.clone();
+    std::thread::spawn(move || {
+        let (mut registrations, mut stored) = (0, Vec::<Value>::new());
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (mut status, mut answer) = (200, "{}".to_owned());
+            if head.starts_with("POST /api/v1/items ") {
+                registrations += 1;
+                seen.lock().unwrap().push("register".to_owned());
+                status = match registrations {
+                    1 => 503,
+                    2 => 422,
+                    _ => 200,
+                };
+                let id = format!("itm_{registrations}");
+                if status == 200 || (registrations == 1 && kept) {
+                    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    stored.push(json!({ "item": { "id": id, "source": request["source"] } }));
+                }
+                answer = json!({ "item": { "id": id } }).to_string();
+            } else if head.starts_with("GET /api/v1/items?sourceSystem=grimoire&status=open&") {
+                match list.load(Ordering::SeqCst) {
+                    LIST_DOWN => status = 503,
+                    // Never comes to an end.
+                    LIST_STUCK => answer = json!({ "items": [], "nextCursor": "again" }).to_string(),
+                    _ => answer = json!({ "items": stored, "nextCursor": null }).to_string(),
+                }
+            } else if let Some(rest) = head.strip_prefix("POST /api/v1/items/")
+                && let Some((id, _)) = rest.split_once("/withdraw ")
+            {
+                seen.lock().unwrap().push(format!("withdraw {id}"));
+                stored.retain(|entry| entry["item"]["id"] != id);
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.0 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (address, posted)
+}
+
+fn refused_on_retry(fixture: &Fixture) -> bool {
+    fixture.count("SELECT COUNT(*) FROM escalations WHERE status = 'undeliverable' AND last_error LIKE '%refused%'") == 1
+}
+
+#[test]
+fn a_notice_refused_on_a_retry_is_withdrawn_if_an_earlier_try_arrived() {
+    for (kept, name) in [(true, "approval-retry-kept"), (false, "approval-retry-lost")] {
+        let fixture = Fixture::new(name);
+        let (address, posted) = inbox_refusing_the_retry(kept, Arc::default());
+        let core = fixture.start_with_inbox(Some(address));
+        let (_, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+        wait_for("the refusal to be kept", || refused_on_retry(&fixture));
+        std::thread::sleep(QUIET);
+        assert_eq!(posted.lock().unwrap().len(), 2, "not sent again after the refusal");
+        decide(&core, &question, "allow");
+        wait_for("nothing to be left to look for", || fixture.count("SELECT COUNT(*) FROM grimoire_tool_items") == i64::from(kept));
+        wait_for("the withdrawal to be done", || {
+            fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued')") == 0
+        });
+        let expected: &[&str] = if kept { &["register", "register", "withdraw itm_1"] } else { &["register", "register"] };
+        assert_eq!(posted.lock().unwrap().as_slice(), expected, "kept: {kept}");
+    }
+}
+
+#[test]
+fn a_refused_notice_is_looked_for_until_it_can_be_and_a_later_wait_keeps_its_own() {
+    looked_for_until_the_list_works("approval-retry-later", LIST_DOWN);
+}
+
+#[test]
+fn a_list_whose_cursor_does_not_move_keeps_the_record_and_lets_later_notices_be_sent() {
+    looked_for_until_the_list_works("approval-retry-stuck", LIST_STUCK);
+}
+
+fn looked_for_until_the_list_works(name: &str, broken: usize) {
+    let fixture = Fixture::new(name);
+    let list = Arc::new(AtomicUsize::new(broken));
+    let (address, posted) = inbox_refusing_the_retry(true, list.clone());
+    let core = fixture.start_with_inbox(Some(address));
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the refusal to be kept", || refused_on_retry(&fixture));
+    let (question, asked_in): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
+    operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": "allow", "expectedRevision": 1, "answer": "allow" }));
+    // Unreported, so it is resumed after the first backoff and asks again.
+    let resumed = Instant::now();
+    while posted.lock().unwrap().len() < 3 {
+        assert!(resumed.elapsed() < Duration::from_secs(60), "no second wait: {:?}", posted.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state = 'queued'"), 1, "still to be looked for");
+    list.store(LIST_UP, Ordering::SeqCst);
+    wait_for("the old notice to be withdrawn", || posted.lock().unwrap().iter().any(|p| p == "withdraw itm_1"));
+    std::thread::sleep(QUIET);
+    assert_eq!(posted.lock().unwrap().as_slice(), ["register", "register", "register", "withdraw itm_1"]);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state = 'sent'"), 1);
+}
+
+#[test]
+fn a_task_back_at_work_with_its_request_still_open_is_held_again_by_the_worker() {
+    let fixture = Fixture::new("approval-again");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    let (task, _) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    // As a reply leaves a task that was waiting for input while its run asked.
+    fixture.sql(|db| db.execute("UPDATE tasks SET state = 'TASK_STATE_WORKING' WHERE task_id = ?1", [&task]));
+    wait_for("the task to say it waits again", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to hear of the new wait", || fixture.runs_of("pm-a") == 2);
+    std::thread::sleep(QUIET);
+    assert_eq!(posted.lock().unwrap().len(), 1, "the same waiting period: one notice");
+}
+
+#[test]
+fn a_wake_delivered_after_the_request_was_answered_says_the_wait_is_over() {
+    let fixture = Fixture::new("approval-late");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "asks", "name": "Asks", "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'asks' WHERE id = 'developer'", []));
+    let pm_thread = thread(&core, "pm-a");
+    // The requester is in a turn, so its wake has to wait.
+    let (status, busy) = turn(&core, &pm_thread, "busy", "[slow-cancel]", json!({}));
+    assert_eq!(status, 201, "{busy}");
+    let busy = busy["run"]["id"].as_str().unwrap().to_owned();
+    operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": "ask", "parentThreadId": pm_thread, "childThreadId": "chat-ask",
+        "childRoleId": "developer", "childName": "Developer", "text": format!("[await-decision] {} [slow-cancel]", "carefully ".repeat(20)),
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "approval_required" }
+    }));
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    wait_for("the wake to be decided", || fixture.count("SELECT COUNT(*) FROM wake_dispatches d JOIN tasks t ON t.task_id = d.task_id WHERE d.agent_id = 'pm-a'") == 1);
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind = 'approval'", [], |r| r.get(0)));
+    decide(&core, &question, "deny");
+    operator(&core, "POST", &format!("/runs/{busy}/cancel"), json!({}));
+    let woke = || fixture.sql(|db| db.query_row::<i64, _, _>(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%That wait is over (last request: denied)%'
+            AND output_text LIKE '%nothing is needed for that approval%'", [], |r| r.get(0),
+    ));
+    wait_for("the late wake to say the wait is over", || woke() == 1);
 }

@@ -2,7 +2,7 @@
 //! of its thread, and Core registers with wordstation, which runs apart from
 //! Obsidian. See `core/docs/inbox-mailbox.md`.
 
-use crate::{AppState, provider::McpServer, runs::Runs};
+use crate::{AppState, events::DurableEvent, provider::McpServer, runs::Runs};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
@@ -12,6 +12,7 @@ use reqwest::blocking::Client;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::env;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -738,10 +739,12 @@ impl Runs {
     /// How many items wait to reach the server, and since when the oldest has.
     fn waiting_summary(&self) -> rusqlite::Result<(i64, i64, Option<i64>)> {
         self.db().query_row(
+            // A queued item without its request was refused: it is only looked for, not waiting to be sent.
             "SELECT COUNT(*) FILTER (WHERE state = 'queued'),
                     COUNT(*) FILTER (WHERE state = 'withdraw_queued'),
                     MIN(created_at)
-             FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued')",
+             FROM grimoire_tool_items
+             WHERE (state = 'queued' AND request IS NOT NULL) OR state = 'withdraw_queued'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -963,16 +966,25 @@ pub(crate) fn name_vault(
 
 /// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for
 /// nothing, so the item is addressed by `target` and the thread only keeps it from repeating.
-/// `task` is the task it is about. `Ok(false)` when there is no inbox to put it in.
+/// `task` is the task it is about.
+pub(crate) enum Noticed {
+    /// Registered, or waiting to be.
+    Kept,
+    /// The server will not take it.
+    Refused(String),
+    /// There is no inbox to put it in.
+    NoInbox,
+}
+
 pub(crate) fn register_notice(
     state: &AppState, thread: &str, task: Option<&str>, operation: &str, source_key: &str, request: &Value,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Noticed> {
     if !state.inbox_tools.configured() {
-        return Ok(false);
+        return Ok(Noticed::NoInbox);
     }
     let _sending = state.inbox_tools.lock();
     if state.runs.known_item(thread, operation, source_key)?.is_some() {
-        return Ok(true);
+        return Ok(Noticed::Kept);
     }
     let mut request = request.clone();
     name_vault(&state.runs.db(), thread, task, &mut request)?;
@@ -985,9 +997,73 @@ pub(crate) fn register_notice(
             }
         }
         Sent::Later => {}
-        Sent::Refused(..) => state.runs.forget_item(&id)?,
+        Sent::Refused(why, _) => {
+            state.runs.forget_item(&id)?;
+            return Ok(Noticed::Refused(why));
+        }
     }
-    Ok(true)
+    Ok(Noticed::Kept)
+}
+
+/// A permission notice still waiting to be sent: its wait, escalation and source key.
+struct ApprovalNotice {
+    period: String,
+    escalation: String,
+    source_key: String,
+}
+
+fn approval_notice(runs: &Runs, id: &str) -> rusqlite::Result<Option<ApprovalNotice>> {
+    let found: Option<(String, Option<String>, Option<String>)> = runs
+        .db()
+        .query_row(
+            "SELECT thread_id, operation_id, source_key FROM grimoire_tool_items WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(thread, escalation, source_key)| {
+        let period = thread.strip_prefix(crate::a2a::approval::NOTICE_THREAD)?.to_owned();
+        Some(ApprovalNotice { period, escalation: escalation?, source_key: source_key? })
+    }))
+}
+
+/// How far one lookup of the open items goes, since it is made with the sending lock held.
+const LOOKUP_PAGES: usize = 20;
+const LOOKUP_ITEMS: usize = 4000;
+
+/// The server's id of the open item registered under `source_key`, if it has one. `None` when the
+/// list could not be read to its end, which says nothing either way.
+fn registered_under(state: &AppState, source_key: &str) -> Option<Option<String>> {
+    find_open(source_key, |cursor| {
+        core_get(state, &format!("/api/v1/items?sourceSystem=grimoire&status=open&limit=200{cursor}"))
+    })
+}
+
+fn find_open(source_key: &str, mut get: impl FnMut(&str) -> Option<Value>) -> Option<Option<String>> {
+    let again = format!("{source_key}:");
+    let (mut cursor, mut items) = (String::new(), 0);
+    let mut followed = HashSet::new();
+    for _ in 0..LOOKUP_PAGES {
+        let page = get(&cursor)?;
+        let entries = page["items"].as_array()?;
+        let found = entries.iter().map(|entry| &entry["item"]).find(|item| {
+            item["source"]["key"].as_str().is_some_and(|key| key == source_key || key.starts_with(&again))
+        });
+        if let Some(item) = found {
+            return Some(Some(item["id"].as_str().filter(|id| safe_id(id))?.to_owned()));
+        }
+        items += entries.len();
+        let next = match &page["nextCursor"] {
+            Value::Null => return Some(None),
+            next => next.as_str()?,
+        };
+        cursor = format!("&cursor={}", crate::a2a_inbox::encoded(next));
+        // A cursor already followed leads round the same pages again.
+        if items >= LOOKUP_ITEMS || !followed.insert(cursor.clone()) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The inbox server as the waits for a person ask of it.
@@ -1320,6 +1396,29 @@ fn rusqlite_io(error: io::Error) -> rusqlite::Error {
 pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
     let _sending = state.inbox_tools.lock();
     for item in state.runs.waiting_items()? {
+        let notice = if item.state == "queued" { approval_notice(&state.runs, &item.id)? } else { None };
+        // A wait that is over is not shown any more. An earlier try may have arrived all the same:
+        // what the server has is withdrawn, and nothing is registered anew.
+        let open = match &notice {
+            Some(notice) => Some(state.runs.with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((crate::a2a::approval::period_open(tx, &notice.period)?, Vec::<DurableEvent>::new()))
+            })?),
+            None => None,
+        };
+        // Refused on a later try: kept, without its request, only to be looked for once its wait ends.
+        if open == Some(true) && item.request.is_none() {
+            continue;
+        }
+        if let Some(notice) = &notice
+            && open == Some(false)
+        {
+            match registered_under(state, &notice.source_key) {
+                Some(Some(server_id)) => state.runs.settle_item(&item.id, "withdraw_queued", Some(&server_id))?,
+                Some(None) => state.runs.forget_item(&item.id)?,
+                None => {}
+            }
+            continue;
+        }
         let (sent, done) = match (item.state.as_str(), &item.server_id, &item.request) {
             ("withdraw_queued", Some(server_id), _) => (state.inbox_tools.withdraw(server_id), "withdrawn"),
             ("queued", _, Some(request)) => match serde_json::from_str(request) {
@@ -1334,9 +1433,19 @@ pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
                 state.runs.settle_item(&item.id, done, server_id)?;
             }
             Sent::Later => break,
-            Sent::Refused(..) => {
-                eprintln!("Wordstation refused a waiting inbox request; it was dropped.");
-                state.runs.forget_item(&item.id)?;
+            Sent::Refused(why, _) => {
+                eprintln!("Wordstation refused a waiting inbox request; it is not sent again.");
+                if let Some(notice) = &notice {
+                    // An earlier try may have arrived: what it takes to find it later is kept.
+                    state.runs.settle_item(&item.id, "queued", None)?;
+                    state.runs.db().execute(
+                        "UPDATE escalations SET status = 'undeliverable', last_error = ?2, finished_ms = ?3
+                          WHERE escalation_id = ?1",
+                        params![notice.escalation, format!("the inbox refused it: {why}"), now()],
+                    )?;
+                } else {
+                    state.runs.forget_item(&item.id)?;
+                }
             }
         }
     }
@@ -1361,6 +1470,37 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
 
 #[cfg(test)]
 mod tests {
+    /// Looks up `k` in a list whose `n`th page is `page(n)`, and says how many pages were read.
+    fn looked_up(page: impl Fn(usize) -> Option<serde_json::Value>) -> (Option<Option<String>>, usize) {
+        let mut read = 0;
+        let found = super::find_open("k", |_| {
+            read += 1;
+            // Stops a lookup with no bound of its own.
+            if read > 1000 { None } else { page(read) }
+        });
+        (found, read)
+    }
+
+    #[test]
+    fn a_lookup_of_the_open_items_is_bounded_and_says_nothing_unless_it_read_them_all() {
+        let other = |count: usize| vec![serde_json::json!({ "item": { "id": "itm_0", "source": { "key": "other" } } }); count];
+        let more = |count: usize, next: serde_json::Value| Some(serde_json::json!({ "items": other(count), "nextCursor": next }));
+        // Pages without end.
+        assert_eq!(looked_up(|n| more(1, format!("c{n}").into())), (None, super::LOOKUP_PAGES));
+        assert_eq!(looked_up(|n| more(1000, format!("c{n}").into())), (None, 4));
+        // A cursor that does not move on, or comes round again.
+        assert_eq!(looked_up(|_| more(1, "same".into())), (None, 2));
+        assert_eq!(looked_up(|n| more(1, format!("c{}", n % 2).into())), (None, 3));
+        // An error part way, and a cursor that cannot be followed.
+        assert_eq!(looked_up(|n| if n < 3 { more(1, format!("c{n}").into()) } else { None }), (None, 3));
+        assert_eq!(looked_up(|_| more(1, 7.into())), (None, 1));
+        // Read to the end, and found on a later page.
+        assert_eq!(looked_up(|n| more(1, if n < 3 { format!("c{n}").into() } else { serde_json::Value::Null })), (Some(None), 3));
+        let found = serde_json::json!({ "items": [{ "item": { "id": "itm_7", "source": { "key": "k:2" } } }] });
+        assert_eq!(looked_up(|n| if n < 2 { more(1, "a+b/=".into()) } else { Some(found.clone()) }),
+            (Some(Some("itm_7".to_owned())), 2));
+    }
+
     use super::*;
 
     #[test]
