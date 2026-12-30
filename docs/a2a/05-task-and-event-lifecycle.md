@@ -55,12 +55,13 @@ Grimoire's). It is cancelled and the run fails with `permission_denied`, with no
 delegate. Run such a role under `workspace_write` or `approval_required`, where a person is asked and can choose
 among the options offered.
 
-**Observed with a real provider** (`acp-agy`, agy 1.6.6, Core 476cecde, 2026-12-30; other versions are not known).
-Under `read_only`, `delegate_task` and `report_task` were offered `allow_once` and `reject_once`, were allowed once
-without asking anybody, and the task completed; the unsupported case above did not occur. `allow_always` was not
-offered. Under `approval_required`, a person's refusal of a command was sent as that `reject_once` option, agy ended
-its turn and the task became `INPUT_REQUIRED` (with stall resumes set to 0; what agy does when resumed was not
-observed). No run under `workspace_write` was made.
+**Observed with a real provider** (`acp-agy`, agy 1.6.6, Core 476cecde and 95728d33, 2026-12-30; other versions
+are not known). Under `read_only`, `workspace_write` and `approval_required`, `delegate_task` and `report_task` were
+offered `allow_once` and `reject_once`, were allowed once without asking anybody, and the task completed; the
+unsupported case above did not occur. `allow_always` was not offered. Under `approval_required`, a person's refusal of
+a command was sent as that `reject_once` option and agy ended its turn. With stall resumes set to 0 the task became
+`INPUT_REQUIRED`; with the default, Core resumed it and agy completed it without asking for the refused command
+again. What Core does when a refused command is asked for again has not been observed.
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 

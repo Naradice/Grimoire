@@ -89,7 +89,7 @@ pub(crate) struct Tool {
 
 /// Why no usable answer came back.
 #[derive(Debug, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     /// Nothing was sent.
     NotSent,
     /// The request may have been acted on.
@@ -97,7 +97,7 @@ enum Failure {
 }
 
 /// One request, keeping apart what never left from what left and was not answered.
-fn exchange(
+pub(crate) fn exchange(
     address: SocketAddr, method: &str, path: &str, token: &str, body: &str, limit: Duration,
 ) -> Result<(u16, Option<Value>), Failure> {
     let deadline = Instant::now() + limit;
