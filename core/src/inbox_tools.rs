@@ -738,10 +738,12 @@ impl Runs {
     /// How many items wait to reach the server, and since when the oldest has.
     fn waiting_summary(&self) -> rusqlite::Result<(i64, i64, Option<i64>)> {
         self.db().query_row(
+            // A queued item without its request was refused: it is only looked for, not waiting to be sent.
             "SELECT COUNT(*) FILTER (WHERE state = 'queued'),
                     COUNT(*) FILTER (WHERE state = 'withdraw_queued'),
                     MIN(created_at)
-             FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued')",
+             FROM grimoire_tool_items
+             WHERE (state = 'queued' AND request IS NOT NULL) OR state = 'withdraw_queued'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )

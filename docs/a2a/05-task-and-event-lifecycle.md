@@ -42,15 +42,23 @@ it, the person is still told, and it is held if it goes back to work with the re
 again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows,
 denies or retries anything itself. An attempt refuses requests at once and is unaffected.
 
-The wait and its release are not progress: they do not renew the stalled-task resumes of section 4. A turn that
-was denied and ends without a report is not resumed: the task becomes `INPUT_REQUIRED`, and the requester is told
-not to retry the same operation or work around it. A refusal counts whatever was answered to the run's other
-requests. While that `INPUT_REQUIRED` lasts, the requester's wake says so instead of asking for an answer to a
-question, whatever else ran on the thread meanwhile. A role's `notification.input_required=none` is respected: no
-one is woken or told of the stop, and the task shows it. A held task is reassigned only to a thread that is free. A
+The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
+
+**After a refusal (implemented).** A refusal of a local request does not move the task to `REJECTED` or
+`FAILED`: answering it takes the task back to `WORKING`, like any answer, and the `denied` of the table above
+concerns `AUTH_REQUIRED` declared by an agent. Only if the turn then ends without a report, where it would be
+resumed as stalled, does the task become `INPUT_REQUIRED` instead. That holds while, since the refusal, nobody but
+the assignee has sent the task a message, the task has not changed state (other than by the permission wait itself)
+and it has not been reassigned. It does not matter what the run's other requests were answered, nor what else has
+run on the thread. A refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
+The requester is told not to retry the operation or work around it. While that `INPUT_REQUIRED` lasts, the
+requester's wake says so instead of asking for an answer to a question. A role's
+`notification.input_required=none` is respected: no one is woken or told of the stop, and the task shows it.
+
+A held task is reassigned only to a thread that is free. A
 notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,
 and one the server turns out to have is withdrawn. A refusal of a later try keeps what is needed to find an
-earlier one that arrived.
+earlier one that arrived (a queued row without its request, not counted as waiting to be sent).
 
 The default `person` for `AUTH_REQUIRED` in section 10 concerns an agent's own declaration. For a local permission
 request the person's notice is always sent. `notification.auth_required` cannot be set through the public policy

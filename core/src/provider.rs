@@ -278,6 +278,9 @@ pub(crate) struct ProviderRejection {
 pub(crate) struct DecisionOption {
     pub id: String,
     pub label: String,
+    /// Choosing it turns the operation down, whatever the provider calls it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refuses: bool,
 }
 
 /// A provider-originated request that only the person can settle.
@@ -334,8 +337,8 @@ impl Decision {
             subject: None,
             question,
             options: vec![
-                DecisionOption { id: "allow".into(), label: "Allow once".into() },
-                DecisionOption { id: "deny".into(), label: "Deny".into() },
+                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false },
+                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true },
             ],
         }
     }

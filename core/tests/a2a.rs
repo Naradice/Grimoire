@@ -3177,6 +3177,53 @@ fn a_denied_delegation_that_ends_unreported_is_not_resumed() {
     assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'"), 1);
 }
 
+#[test]
+fn a_denial_is_not_lost_to_another_conversation_that_starts_before_the_turn_is_judged() {
+    for (held, name) in [(false, "approval-race"), (true, "approval-race-held")] {
+        let fixture = Fixture::new(name);
+        let mut command = fixture.command(None, None);
+        if held {
+            command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+        }
+        let core = Fixture::spawned(command);
+        world(&core);
+        fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+        operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+        let pm_thread = thread(&core, "pm-a");
+        turn(&core, &pm_thread, "t1", "hello", json!({}));
+        wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+        let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+            json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+        assert_eq!(status, 200, "{answer}");
+        let task = answer["task"]["id"].as_str().unwrap().to_owned();
+        wait_for("the requester to hear of the wait", || {
+            fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 2
+        });
+        if held {
+            fs::write(fixture.root.join("hold-scheduler"), "").unwrap();
+            wait_for("the scheduler to stop", || fixture.root.join("hold-scheduler-reached").exists());
+        }
+        let (question, asked_in, run): (String, String, String) = fixture.sql(|db| db.query_row(
+            "SELECT q.external_id, r.thread_id, r.id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ));
+        operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+            json!({ "operationId": "deny", "expectedRevision": 1, "answer": "deny" }));
+        let ended = format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'completed'");
+        wait_for("the denied turn to end", || fixture.count(&ended) == 1);
+        let (status, other) = turn(&core, &asked_in, "other", "unrelated hello", json!({ "permissionMode": "approval_required" }));
+        assert_eq!(status, 201, "{other}");
+        if held {
+            let other = format!("SELECT COUNT(*) FROM runs WHERE id = '{}' AND status = 'completed'", other["run"]["id"].as_str().unwrap());
+            wait_for("the other turn to end", || fixture.count(&other) == 1);
+            fs::remove_file(fixture.root.join("hold-scheduler")).unwrap();
+        }
+        wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM task_events WHERE json_extract(payload_json, '$.decision') = 'stall_resume'"), 0);
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'"), 1);
+    }
+}
+
 /// An inbox that answers the first registration with `first` and takes the later ones. `kept`: the
 /// first one was stored all the same, as when only its answer was lost.
 fn inbox_failing_once(first: u16, kept: bool) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {

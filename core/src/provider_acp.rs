@@ -458,7 +458,8 @@ fn relay_permission(
         .filter_map(|option| {
             let id = option["optionId"].as_str()?.to_owned();
             let label = option["name"].as_str().unwrap_or(&id).to_owned();
-            Some(DecisionOption { id, label })
+            let refuses = option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"));
+            Some(DecisionOption { id, label, refuses })
         })
         .collect();
     if !offered.is_empty() {

@@ -460,7 +460,7 @@ pub(crate) fn answer_codex_request(
                 let Some(id) = item["id"].as_str() else { continue };
                 let options = item["options"].as_array().into_iter().flatten()
                     .filter_map(|option| option["label"].as_str())
-                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned() })
+                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false })
                     .collect();
                 let answer = sink.request_decision(Decision {
                     kind: "question",

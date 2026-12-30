@@ -9,8 +9,12 @@ use super::manager::{self, A2aError, ApplyStatus, Mechanism, Recovery, RecoveryL
 use super::model::TaskState;
 use super::outbox::ActionKind;
 use super::tests::{Db, T0, actions, events, make, message, row, run, sql, status};
+use crate::process_ownership::OwnedProcessControl;
+use crate::provider::{Answer, Decision, PermissionMode, ProviderEvent, ProviderRunRequest, ProviderSink};
+use crate::provider_acp::handle_server_message;
 use crate::runs::Runs;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// A working task of `dev`, served by `t-dev` in the run `r1`.
 fn working(runs: &Runs) -> String {
@@ -260,6 +264,60 @@ fn a_stop_after_a_denial_is_not_told_as_a_question_however_late() {
     }
     let asked = woken(&runs);
     assert!(asked.contains("answer with message_task") && !asked.contains("denied"), "{asked}");
+}
+
+/// Puts an ACP permission request to the person of run `r1`, who chooses `choice`.
+struct Person<'a> {
+    runs: &'a Runs,
+    choice: &'a str,
+}
+
+impl ProviderSink for Person<'_> {
+    fn on_process_started(&self, _: Arc<OwnedProcessControl>) {}
+    fn on_event(&self, _: ProviderEvent) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn request_decision(&self, decision: Decision) -> Option<Answer> {
+        let options = serde_json::to_value(&decision.options).unwrap();
+        let id = self.runs.open_provider_question("r1", decision.kind, &decision.question, &options, decision.subject.as_deref())
+            .ok()
+            .flatten()
+            .unwrap();
+        answer(self.runs, &id, self.choice);
+        let value = self.runs.provider_answer(&id).ok().flatten().unwrap();
+        Some(Answer { inbox_id: id, value })
+    }
+    fn answer_delivered(&self, _: &Answer, _: bool) {}
+}
+
+#[test]
+fn an_acp_refusal_is_known_by_its_kind_and_answered_by_its_own_id() {
+    for (kind, choice, resumed) in [
+        ("reject_once", "deny", false),
+        ("reject_once", "no", false),
+        ("reject_always", "reject", false),
+        ("reject_once", "r7", false),
+        ("allow_once", "yes-once", true),
+    ] {
+        let db = Db::new(&format!("approval-acp-{choice}"));
+        let runs = db.open();
+        let id = working(&runs);
+        let refusal = if resumed { "no" } else { choice };
+        let asked = json!({ "id": 1, "method": "session/request_permission", "params": { "options": [
+            { "optionId": refusal, "kind": if resumed { "reject_once" } else { kind }, "name": "Choose" },
+            { "optionId": "yes-once", "kind": "allow_once", "name": "Allow once" },
+        ] } });
+        let mut request = ProviderRunRequest::full_access();
+        request.permission_mode = PermissionMode::ApprovalRequired;
+        let mut written = Vec::new();
+        let handled = handle_server_message(&asked, &request, false, &mut written, &Person { runs: &runs, choice }, None);
+        assert!(matches!(handled, Ok(true)));
+        let reply: Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(reply["result"]["outcome"]["optionId"], choice);
+        let expected = if resumed { Recovery::Resumed } else { Recovery::NotNeeded };
+        assert_eq!(ended(&runs, &id), expected, "{kind} {choice}");
+    }
 }
 
 #[test]

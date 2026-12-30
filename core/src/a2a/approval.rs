@@ -165,17 +165,15 @@ pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Whether a person's refusal still stands: a request of the run that is its thread's newest was
-/// denied, whatever became of its others, nothing is open, and nobody has since said anything to the
-/// task or moved it.
+/// Whether a person's refusal still stands: a request of one of the task's runs was denied, whatever
+/// became of the others, nothing is open, and nobody has since said anything to the task, moved it or
+/// given it to another. Another conversation on the same thread is none of these.
 pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     let standing: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM task_events d JOIN tasks t ON t.task_id = d.task_id
-            JOIN runs r ON r.id = json_extract(d.payload_json, '$.runId')
           WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
-            AND r.rowid = (SELECT MAX(n.rowid) FROM runs n WHERE n.thread_id = r.thread_id)
             AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq
-                AND ((e.kind = 'message' AND e.source IS NOT t.assignee_agent)
+                AND (e.kind = 'reassigned' OR (e.kind = 'message' AND e.source IS NOT t.assignee_agent)
                   OR (e.kind = 'status_update' AND e.source != ?2
                       AND json_extract(e.payload_json, '$.from') != json_extract(e.payload_json, '$.to')))))",
         [task_id, SOURCE],
@@ -398,20 +396,23 @@ pub(crate) fn canceled_note(tx: &Transaction<'_>, task_id: &str, source: &str) -
         )
         .optional()?;
     let Some(question) = last else { return Ok(None) };
-    let answer: Option<String> = tx
-        .query_row("SELECT answer FROM local_inbox WHERE external_id = ?1", [&question], |r| r.get(0))
-        .optional()?
-        .flatten();
+    let outcome: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(payload_json, '$.outcome') FROM task_events WHERE event_id = ?1",
+            [stable_id("evt", &["approval_resolved", &question])],
+            |r| r.get(0),
+        )
+        .optional()?;
     let by = match source {
         "" => "unknown".to_owned(),
         "person" | "human" => "a person".to_owned(),
         other => other.to_owned(),
     };
-    let request = match answer.as_deref() {
-        Some("allow") => "was allowed".to_owned(),
-        Some("deny") => "was denied".to_owned(),
-        Some(_) => "was answered".to_owned(),
-        None => "was not answered".to_owned(),
+    let request = match outcome.as_deref() {
+        Some("allowed") => "was allowed".to_owned(),
+        Some("denied") => "was denied".to_owned(),
+        Some("answered") => "was answered".to_owned(),
+        _ => "was not answered".to_owned(),
     };
     let mut message = describe(&json!({ "questionId": question }));
     message.message_id = stable_id("msg", &["approval_canceled", task_id]);
