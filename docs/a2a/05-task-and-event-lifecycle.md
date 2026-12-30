@@ -46,19 +46,38 @@ The wait and its release are not progress: they do not renew the stalled-task re
 
 **After a refusal (implemented).** A refusal of a local request does not move the task to `REJECTED` or
 `FAILED`: answering it takes the task back to `WORKING`, like any answer, and the `denied` of the table above
-concerns `AUTH_REQUIRED` declared by an agent. Only if the turn then ends without a report, where it would be
-resumed as stalled, does the task become `INPUT_REQUIRED` instead. That holds while, since the refusal, nobody but
-the assignee has sent the task a message, the task has not changed state (other than by the permission wait itself)
-and it has not been reassigned. It does not matter what the run's other requests were answered, nor what else has
-run on the thread. That standing refusal is one state of the task, derived from its events, and is looked at in
-three places: when a turn is judged; when a resume decided earlier is about to run, which is then dropped (a wake
-with any other reason goes on); and when a turn that no wake stands for, such as a chat on the same thread, leaves
-the task with no run, wake or delegated piece to come. While a permission wait holds the task, a finished turn is
-not judged; it is judged once the last request is answered, also after a restart. A turn counts as the task's where
-Core records its requests on the task, an ordinary chat turn on its thread included. A refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
-The requester is told not to retry the operation or work around it. While that `INPUT_REQUIRED` lasts, the
-requester's wake says so instead of asking for an answer to a question. A role's
-`notification.input_required=none` is respected: no one is woken or told of the stop, and the task shows it.
+concerns `AUTH_REQUIRED` declared by an agent. A refusal is a chosen option that the provider marks as rejecting
+(ACP `reject_*`), or `deny`. It then *stands* on the task until one of the inputs marked "lifts" below, each coming
+after it:
+
+| After a refusal | Lifts it |
+|---|---|
+| A message with intent `instruction` or `revision_request` from the requester or the person | yes |
+| A message from the person with no intent, or `answer` | yes |
+| Another agent becomes the assignee | yes |
+| The same request is asked again, by the refused run or a run the task was woken for, and allowed | yes |
+| A message with intent `info`, `question` or `stand_by`; from an agent also `answer` or no intent | no |
+| A reassignment that leaves the assignee as it was (empty, same agent, only the thread) | no |
+| The assignee's report, including `INPUT_REQUIRED`; any other change of state | no |
+| An ordinary chat turn on the thread, whatever is allowed in it; another operation allowed | no |
+
+While it stands:
+
+- A running turn is left to finish and report. Where a turn ends with no report and would be resumed as
+  stalled, the task becomes `INPUT_REQUIRED` instead. This is judged when the turn ends; a finished turn is not
+  judged while a permission wait holds the task, but once the last request is answered, also after a restart. A
+  turn that no wake stands for, such as a chat on the thread, is covered once the task has no run, wake or
+  delegated piece to come.
+- A resume decided earlier is checked again right before it runs, and dropped. A wake with any other reason goes on.
+- A message that does not lift it starts nobody and does not take the task out of `INPUT_REQUIRED`. The one
+  exception: `intent answer` to a question the task itself waits on is heard, and lifts nothing.
+- A message that lifts it wakes the assignee whatever its intent, as a new start and not through the old resume.
+  A reassignment to another agent starts nobody by itself.
+- The requester is told not to retry the operation or work around it, and that `revision_request` gives new work.
+  A role's `notification.input_required=none` is respected: no one is woken or told of the stop.
+
+Here "message" is one sent to the task by somebody other than its assignee. A turn counts as the task's where
+Core records its requests on the task, an ordinary chat turn on its thread included.
 
 A held task is reassigned only to a thread that is free. A
 notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,

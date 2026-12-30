@@ -373,7 +373,8 @@ pub(crate) fn wake_context(
         ));
     }
     let stopped = !is_assignee && crate::a2a::approval::stopped_by_denial(tx, &request.task_id)?;
-    if stopped || (!is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?) {
+    let denied = !is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?;
+    if stopped || denied {
         out.push_str("A person denied the assignee's operation. Do not retry the same operation or work around it.\n");
     }
     if !artifacts.is_empty() {
@@ -417,7 +418,12 @@ pub(crate) fn wake_context(
         }
         TaskState::InputRequired if stopped => {
             "do not retry what was denied, yourself or through another agent or task. Tell the person, or ask them \
-             with ask_human how to go on; to call the work off, use cancel_task"
+             with ask_human how to go on. Only new work starts the assignee again (message_task with intent \
+             revision_request); to call the work off, use cancel_task"
+        }
+        TaskState::InputRequired if denied => {
+            "answer with message_task and intent answer, or ask the person with ask_human. A refusal still stands: \
+             intent revision_request gives new work, anything else said leaves the task waiting"
         }
         TaskState::InputRequired => {
             "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \

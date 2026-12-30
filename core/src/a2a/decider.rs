@@ -272,6 +272,16 @@ impl Decider for PolicyDecider {
                 if recipient == event.source {
                     return Ok(Vec::new());
                 }
+                let flag = |name: &str| event.payload.get(name).and_then(Value::as_bool) == Some(true);
+                let to_assignee = task.assignee_agent.as_deref() == Some(recipient);
+                // A refusal stands: what does not give the work anew waits to be read, and what
+                // does starts the assignee whatever its intent.
+                if to_assignee && flag("frozen") {
+                    return Ok(Vec::new());
+                }
+                if to_assignee && flag("lifts") {
+                    return Ok(vec![wake(task, purpose, recipient)]);
+                }
                 // A task waiting for input is resumed by whatever is said to its assignee.
                 let answers = event.payload.get("resumes").and_then(Value::as_bool) == Some(true);
                 let default = match intent {

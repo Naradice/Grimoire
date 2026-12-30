@@ -34,8 +34,12 @@ fn working(runs: &Runs) -> String {
 }
 
 fn ask(runs: &Runs, kind: &str) -> String {
+    ask_to(runs, kind, "this command")
+}
+
+fn ask_to(runs: &Runs, kind: &str, what: &str) -> String {
     let options = json!([{ "id": "allow", "label": "Allow once" }, { "id": "deny", "label": "Deny" }]);
-    runs.open_provider_question("r1", kind, "Allow this command? secret-token-value", &options, Some("command git"))
+    runs.open_provider_question("r1", kind, &format!("Allow {what}? secret-token-value"), &options, Some("command git"))
         .ok()
         .flatten()
         .unwrap()
@@ -220,9 +224,9 @@ fn a_denial_stands_whatever_is_answered_to_the_other_requests_of_the_run() {
         let runs = db.open();
         let id = working(&runs);
         let one = ask(&runs, "approval");
-        let other = together.then(|| ask(&runs, "approval"));
+        let other = together.then(|| ask_to(&runs, "approval", "that command"));
         answer(&runs, &one, first);
-        let other = other.unwrap_or_else(|| ask(&runs, "approval"));
+        let other = other.unwrap_or_else(|| ask_to(&runs, "approval", "that command"));
         answer(&runs, &other, second);
         let expected = if resumed { Recovery::Resumed } else { Recovery::NotNeeded };
         assert_eq!(ended(&runs, &id), expected, "{together} {first} {second}");
@@ -263,7 +267,7 @@ fn a_stop_after_a_denial_is_not_told_as_a_question_however_late() {
             .unwrap();
     }
     let asked = woken(&runs);
-    assert!(asked.contains("answer with message_task") && !asked.contains("denied"), "{asked}");
+    assert!(asked.contains("answer with message_task") && asked.contains("A refusal still stands"), "{asked}");
 }
 
 /// Puts an ACP permission request to the person of run `r1`, who chooses `choice`.
@@ -317,6 +321,65 @@ fn an_acp_refusal_is_known_by_its_kind_and_answered_by_its_own_id() {
         assert_eq!(reply["result"]["outcome"]["optionId"], choice);
         let expected = if resumed { Recovery::Resumed } else { Recovery::NotNeeded };
         assert_eq!(ended(&runs, &id), expected, "{kind} {choice}");
+    }
+}
+
+#[test]
+fn a_refusal_is_lifted_by_new_work_another_assignee_or_the_same_request_allowed_and_nothing_else() {
+    type Input = fn(&Runs, &str);
+    fn said_by(runs: &Runs, id: &str, source: &str, intent: Option<&str>) {
+        let mut said = message("said", intent.unwrap_or("info"));
+        if intent.is_none() {
+            said.metadata = None;
+        }
+        run(runs, T0, &PolicyDecider, |tx, ctx| manager::send_message(tx, ctx, id, said, source, &Remote::default())).unwrap();
+    }
+    fn moved(runs: &Runs, id: &str, thread: Option<&str>, agent: Option<&str>) {
+        run(runs, T0, &PolicyDecider, |tx, ctx| manager::reassign_task(tx, ctx, id, thread, agent, "human")).unwrap();
+    }
+    fn reported(runs: &Runs, id: &str) {
+        status(runs, T0, id, TaskState::InputRequired);
+    }
+    let cases: [(&str, Input, bool); 14] = [
+        ("parent info", |r, id| said_by(r, id, "pm", Some("info")), false),
+        ("parent without intent", |r, id| said_by(r, id, "pm", None), false),
+        ("parent stand_by", |r, id| said_by(r, id, "pm", Some("stand_by")), false),
+        ("parent question", |r, id| said_by(r, id, "pm", Some("question")), false),
+        ("parent answer", |r, id| said_by(r, id, "pm", Some("answer")), false),
+        ("person info", |r, id| said_by(r, id, "human", Some("info")), false),
+        ("input report", reported, false),
+        ("empty reassignment", |r, id| moved(r, id, None, None), false),
+        ("same assignee", |r, id| moved(r, id, Some("t-dev"), Some("dev")), false),
+        ("parent revision", |r, id| said_by(r, id, "pm", Some("revision_request")), true),
+        ("parent instruction", |r, id| said_by(r, id, "pm", Some("instruction")), true),
+        ("person without intent", |r, id| said_by(r, id, "human", None), true),
+        ("another assignee", |r, id| moved(r, id, None, Some("dev2")), true),
+        ("the same request allowed", |r, _| {
+            let again = ask(r, "approval");
+            answer(r, &again, "allow");
+        }, true),
+    ];
+    for (name, input, lifts) in cases {
+        let db = Db::new("approval-table");
+        let runs = db.open();
+        let id = working(&runs);
+        sql(&runs, |tx| {
+            tx.execute(
+                "INSERT INTO agents (id, name, project_id, role_id, status, updated_at_ms) VALUES ('dev2', 'dev2', 'p1', 'r', 'active', 0)",
+                [],
+            )
+        });
+        let question = ask(&runs, "approval");
+        answer(&runs, &question, "deny");
+        let woken = |runs: &Runs| {
+            actions(runs, &id).iter().filter(|a| a.kind == ActionKind::Wake.as_str() && a.target["agent"] == "dev").count()
+        };
+        let before = woken(&runs);
+        input(&runs, &id);
+        assert_eq!(!sql(&runs, |tx| approval::refusal_stands(tx, &id)), lifts, "{name}");
+        if !lifts {
+            assert_eq!(woken(&runs), before, "{name}");
+        }
     }
 }
 

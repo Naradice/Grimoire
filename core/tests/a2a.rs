@@ -3226,6 +3226,10 @@ fn a_denial_is_not_lost_to_another_conversation_that_starts_before_the_turn_is_j
 
 /// pm has delegated `[await-decision] build it` to dev, whose run asks, and has heard of the wait.
 fn delegated_asking(fixture: &Fixture, core: &Core) -> String {
+    delegated_asking_for(fixture, core, "[await-decision] build it")
+}
+
+fn delegated_asking_for(fixture: &Fixture, core: &Core, brief: &str) -> String {
     world(core);
     fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
     operator(core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
@@ -3233,7 +3237,7 @@ fn delegated_asking(fixture: &Fixture, core: &Core) -> String {
     turn(core, &pm_thread, "t1", "hello", json!({}));
     wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
     let (status, answer) = tool(core, &fixture.key_of(&pm_thread), "delegate",
-        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": brief }));
     assert_eq!(status, 200, "{answer}");
     wait_for("the requester to hear of the wait", || {
         fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND status = 'completed'") == 2
@@ -3347,6 +3351,77 @@ fn a_turn_is_judged_after_the_wait_another_conversation_opened_is_over() {
             assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
         }
         assert_eq!(fixture.count(REQUESTS), 2, "{name}");
+    }
+}
+
+/// A resume is pending, then a chat on the thread asks again and is refused while `meanwhile` says
+/// the task is to wait. Past the time the resume was due, nothing has started.
+fn an_old_resume_after(name: &str, prompt: &str, meanwhile: impl Fn(&Fixture, &Core, &str, &str, bool)) {
+    let fixture = Fixture::new(name);
+    let core = fixture.start();
+    let task = delegated_asking(&fixture, &core);
+    let (asked_in, _) = answer_open(&fixture, &core, "allow");
+    wait_for("the resume to be decided", || {
+        fixture.count("SELECT COUNT(*) FROM scheduler_actions WHERE purpose = 'stall_resume' AND status = 'pending'") == 1
+    });
+    chat(&core, &asked_in, prompt);
+    wait_for("the chat to ask", || fixture.count(OPEN_REQUESTS) == 1);
+    meanwhile(&fixture, &core, &task, &asked_in, false);
+    answer_open(&fixture, &core, "deny");
+    meanwhile(&fixture, &core, &task, &asked_in, true);
+    std::thread::sleep(Duration::from_secs(35));
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (2, 0, 2));
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+}
+
+fn told(fixture: &Fixture, core: &Core, task: &str, operation: &str, intent: &str) {
+    let pm_thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'pm-a' ORDER BY rowid LIMIT 1", [], |r| r.get(0)));
+    let (status, answer) = tool(core, &fixture.key_of(&pm_thread), "message",
+        json!({ "taskId": task, "operationId": operation, "text": "a word about it", "intent": intent }));
+    assert_eq!(status, 200, "{answer}");
+}
+
+#[test]
+fn an_old_resume_is_not_carried_out_after_a_stand_by_and_a_refusal() {
+    an_old_resume_after("approval-old-stand-by", "[await-decision] build it", |fixture, core, task, _, denied| {
+        if !denied {
+            told(fixture, core, task, "wait", "stand_by");
+        }
+    });
+}
+
+#[test]
+fn an_old_resume_is_not_carried_out_after_a_refusal_and_an_input_report() {
+    an_old_resume_after("approval-old-report", "[await-decision] build it [pause]", |fixture, core, task, asked_in, denied| {
+        if denied {
+            let (status, answer) = tool(core, &fixture.key_of(asked_in), "report",
+                json!({ "operationId": "stuck", "taskId": task, "state": "TASK_STATE_INPUT_REQUIRED", "text": "refused" }));
+            assert_eq!(status, 200, "{answer}");
+        }
+    });
+}
+
+#[test]
+fn what_gives_no_new_work_does_not_start_a_refused_task_again() {
+    for (input, name) in [("info", "approval-info"), ("empty", "approval-empty"), ("same", "approval-same")] {
+        let fixture = Fixture::new(name);
+        let core = fixture.start();
+        let task = delegated_asking_for(&fixture, &core, "[await-decision] build it [pause]");
+        answer_open(&fixture, &core, "deny");
+        wait_for("the task to be at work again", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        let reassign = format!("/a2a/tasks/{task}/reassign");
+        match input {
+            "info" => told(&fixture, &core, &task, "fyi", "info"),
+            "empty" => drop(operator(&core, "POST", &reassign, json!({}))),
+            _ => drop(operator(&core, "POST", &reassign, json!({ "assigneeAgent": "dev-a" }))),
+        }
+        wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+        told(&fixture, &core, &task, "later", "info");
+        std::thread::sleep(QUIET);
+        assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED", "{name}");
+        assert_eq!((fixture.count(RESUMES), fixture.count(REQUESTS), fixture.runs_of("dev-a")), (0, 1, 1), "{name}");
+        told(&fixture, &core, &task, "revise", "revision_request");
+        wait_for("new work to start the assignee", || fixture.runs_of("dev-a") == 2);
     }
 }
 

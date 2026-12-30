@@ -206,21 +206,48 @@ pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Whether a person's refusal still stands: a request of one of the task's runs was denied, whatever
-/// became of the others, nothing is open, and nobody has since said anything to the task, moved it or
-/// given it to another. Another conversation on the same thread is none of these.
-pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
-    let standing: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM task_events d JOIN tasks t ON t.task_id = d.task_id
+/// Whether a message from `source`, not the assignee, gives the work anew: an instruction or a request to
+/// revise, or whatever a person says without calling it something else (an answer included).
+pub(crate) fn gives_new_work(message: &Message, source: &str) -> bool {
+    let intent = message.metadata.as_ref().and_then(|metadata| metadata.get("grimoire.intent")).and_then(Value::as_str);
+    match intent {
+        Some("instruction" | "revision_request") => true,
+        None | Some("answer") => source == "human",
+        _ => false,
+    }
+}
+
+/// Whether a person's refusal still stands. Three things lift one, each recorded after it:
+/// a message that gives the work anew, another agent becoming the assignee, and the person allowing the
+/// same request when it is asked again, by the run that was refused or one the task was woken for.
+/// Nothing else does: not a change of state, a report, a chat on the thread, or another operation allowed.
+pub(crate) fn refusal_stands(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_events d
           WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
-            AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq
-                AND (e.kind = 'reassigned' OR (e.kind = 'message' AND e.source IS NOT t.assignee_agent)
-                  OR (e.kind = 'status_update' AND e.source != ?2
-                      AND json_extract(e.payload_json, '$.from') != json_extract(e.payload_json, '$.to')))))",
-        [task_id, SOURCE],
+            AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq AND (
+                (e.kind = 'message' AND json_extract(e.payload_json, '$.newWork'))
+                OR (e.kind = 'reassigned' AND json_extract(e.payload_json, '$.assignee') IS NOT NULL
+                    AND json_extract(e.payload_json, '$.assignee') IS NOT json_extract(e.payload_json, '$.previousAssignee'))
+                OR (e.kind = 'approval_resolved' AND json_extract(e.payload_json, '$.outcome') IN ('allowed', 'answered')
+                    AND EXISTS (SELECT 1 FROM task_events w
+                          JOIN local_inbox again ON again.external_id = json_extract(w.payload_json, '$.questionId')
+                          JOIN local_inbox refused ON refused.external_id = json_extract(d.payload_json, '$.questionId')
+                         WHERE w.task_id = ?1 AND w.kind = 'approval_wait' AND w.seq > d.seq
+                           AND again.external_id = json_extract(e.payload_json, '$.questionId')
+                           AND again.question = refused.question
+                           -- Not one an ordinary chat on the thread asked.
+                           AND (again.run_id = refused.run_id OR EXISTS (SELECT 1 FROM wake_dispatches x
+                                 JOIN workflow_operations o ON o.operation_id = x.dispatch_id AND o.action = 'start_run'
+                                WHERE x.task_id = ?1 AND o.subject_id = again.run_id)))))))",
+        [task_id],
         |r| r.get(0),
-    )?;
-    Ok(standing && !waiting(tx, task_id)?)
+    )
+}
+
+/// Whether a refusal stands and no request is open.
+pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    Ok(refusal_stands(tx, task_id)? && !waiting(tx, task_id)?)
 }
 
 /// Whether the task waits for input because a denied turn was stopped, and not for a question. Stays so
