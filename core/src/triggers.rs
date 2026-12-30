@@ -34,6 +34,7 @@ const MAX_TRIGGERS: usize = 16;
 const MIN_INTERVAL_SECONDS: u64 = 5;
 /// A folder with more entries is not read at all: nothing is picked out of part of it.
 const MAX_ENTRIES: usize = 1_000;
+const TOO_MANY: &str = "the folder holds too many files";
 const MAX_NEW_PER_SCAN: usize = 20;
 /// Detected and not yet answered, of one trigger. At this many, detection waits.
 const MAX_PENDING: i64 = 100;
@@ -49,6 +50,9 @@ const MAX_FAILURES: i64 = 100;
 const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// What is remembered of files that are gone, per trigger: the newest this many, for `KEPT_MS`.
 const MAX_GONE: i64 = 1_000;
+/// How often every file is read again whatever its metadata says: for a file system that does not tell
+/// one file from another put in its place.
+const RECHECK: Duration = Duration::from_secs(600);
 
 pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // `trigger_cursors` is what has been seen. An interval trigger has one row, with an empty name,
@@ -86,7 +90,33 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             PRIMARY KEY (trigger_id, event_id)
         );
         CREATE INDEX IF NOT EXISTS trigger_events_due ON trigger_events (state, trigger_id, next_at);",
-    )
+    )?;
+    // Added later. `stamp`: see `safe_file_stamp`. `refused`: the last event was turned down, kept here
+    // as the event itself is removed in time. `token_hash`: of the token the event was detected under.
+    add_column(tx, "trigger_cursors", "stamp", "TEXT")?;
+    add_column(tx, "trigger_events", "token_hash", "TEXT")?;
+    if add_column(tx, "trigger_cursors", "refused", "INTEGER NOT NULL DEFAULT 0")? {
+        tx.execute(
+            "UPDATE trigger_cursors SET refused = 1 WHERE EXISTS (SELECT 1 FROM trigger_events e
+               WHERE e.trigger_id = trigger_cursors.trigger_id AND e.event_id = trigger_cursors.event_id
+                 AND e.state IN ('rejected', 'failed'))",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether it had to be added.
+fn add_column(tx: &Transaction<'_>, table: &str, column: &str, kind: &str) -> rusqlite::Result<bool> {
+    let there: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )?;
+    if !there {
+        tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
+    }
+    Ok(!there)
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -204,6 +234,15 @@ fn min_interval() -> u64 {
     if test { 1 } else { MIN_INTERVAL_SECONDS }
 }
 
+/// A test of the debug build may shorten it, as with the intervals.
+fn recheck() -> Duration {
+    let test = std::env::var("GRIMOIRE_CORE_TEST_TRIGGER_RECHECK_SECONDS").ok().and_then(|value| value.parse().ok());
+    match test {
+        Some(seconds) if min_interval() == 1 => Duration::from_secs(seconds),
+        _ => RECHECK,
+    }
+}
+
 fn read_config(file: &Path) -> Config {
     let mut config = Config::default();
     let text = match fs::metadata(file) {
@@ -241,7 +280,37 @@ fn read_config(file: &Path) -> Config {
         };
         config.problems.push((id, problem));
     }
+    refuse(&mut config, "it holds a credential", |entry, _, tokens| {
+        [&entry.title, &entry.instructions, &entry.done_when, &entry.repository, &entry.project_id]
+            .into_iter()
+            .flatten()
+            .chain([&entry.task_folder])
+            .any(|text| holds_any(text, tokens))
+    });
+    // Two that watch one folder would give one file the same event id.
+    let same_folder = |a: &Entry, b: &Entry| {
+        a.kind == Kind::Files
+            && b.kind == Kind::Files
+            && a.folder.as_deref().map(str::to_lowercase) == b.folder.as_deref().map(str::to_lowercase)
+    };
+    refuse(&mut config, "another files trigger watches the same folder", |entry, entries, _| {
+        entries.iter().any(|other| other.id != entry.id && same_folder(entry, other))
+    });
     config
+}
+
+/// Sets aside the entries `bad` points at, each judged among all of them.
+fn refuse(config: &mut Config, problem: &'static str, bad: impl Fn(&Entry, &[Entry], &[String]) -> bool) {
+    let refused: Vec<bool> = config.entries.iter().map(|entry| bad(entry, &config.entries, &config.tokens)).collect();
+    let mut refused = refused.into_iter();
+    let problems = &mut config.problems;
+    config.entries.retain(|entry| {
+        let drop = refused.next() == Some(true);
+        if drop {
+            problems.push((entry.id.clone(), problem));
+        }
+        !drop
+    });
 }
 
 /// The folder watched: inside the vault, named by plain relative components, none of them hidden
@@ -337,6 +406,7 @@ fn read_settled(path: &Path, size: i64, modified: i64, limit: u64) -> Option<Vec
 struct Sighting {
     size: i64,
     modified: i64,
+    stamp: String,
     since: Instant,
 }
 
@@ -344,6 +414,8 @@ struct Sighting {
 struct Memory {
     next_scan: HashMap<String, Instant>,
     sightings: HashMap<(String, String), Sighting>,
+    /// When every file of a trigger is next read again.
+    recheck: HashMap<String, Instant>,
     /// Already said.
     problems: HashSet<(String, &'static str)>,
 }
@@ -353,6 +425,20 @@ struct Detected {
     event_id: String,
     subject: String,
     request: Result<String, &'static str>,
+    token_hash: String,
+}
+
+/// What must not be sent, wherever in the request it stands: every string of it is looked through.
+fn carries(body: &str, secrets: &[String]) -> bool {
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(fields)) => fields.values().any(|value| value.as_str().is_some_and(|text| holds_any(text, secrets))),
+        _ => true,
+    }
+}
+
+/// The request, unless it holds a credential.
+fn clean(body: String, secrets: &[String]) -> Result<String, &'static str> {
+    if carries(&body, secrets) { Err("holds_a_credential") } else { Ok(body) }
 }
 
 fn request(entry: &Entry, event_id: &str, title: &str, instructions: &str) -> String {
@@ -402,14 +488,16 @@ fn file_request(entry: &Entry, secrets: &[String], name: &str, content: &[u8], e
         return Err("too_large");
     }
     let title = entry.title.clone().unwrap_or_else(|| title_of(name));
-    Ok(request(entry, event_id, &title, &instructions))
+    clean(request(entry, event_id, &title, &instructions), secrets)
 }
 
-fn pending(state: &AppState, trigger: &str) -> rusqlite::Result<i64> {
+/// Waiting to be sent. Those held for a changed token are not: they wait for a person, not the service.
+fn pending(state: &AppState, entry: &Entry) -> rusqlite::Result<i64> {
     state.runs.with_transaction(|tx| {
         let count = tx.query_row(
-            "SELECT COUNT(*) FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1",
-            [trigger],
+            "SELECT COUNT(*) FROM trigger_events
+              WHERE state = 'detected' AND trigger_id = ?1 AND (token_hash IS NULL OR token_hash = ?2)",
+            [&entry.id, &sha256_hex(entry.token.as_bytes())],
             |r| r.get(0),
         )?;
         Ok::<_, rusqlite::Error>((count, Vec::new()))
@@ -420,8 +508,9 @@ struct Cursor {
     size: i64,
     modified: i64,
     hash: String,
-    /// The state of the event it last made, while that is kept.
-    state: Option<String>,
+    stamp: Option<String>,
+    /// The last event was turned down.
+    refused: bool,
     /// The file was not there at the last listing.
     gone: bool,
 }
@@ -430,29 +519,39 @@ fn cursor(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<Optio
     state.runs.with_transaction(|tx| {
         let found = tx
             .query_row(
-                "SELECT c.size, c.modified, c.hash, e.state,
+                "SELECT c.size, c.modified, c.hash, c.stamp, c.refused,
                         EXISTS (SELECT 1 FROM trigger_gone g WHERE g.trigger_id = c.trigger_id AND g.name = c.name)
-                   FROM trigger_cursors c
-                   LEFT JOIN trigger_events e ON e.trigger_id = c.trigger_id AND e.event_id = c.event_id
-                  WHERE c.trigger_id = ?1 AND c.name = ?2",
+                   FROM trigger_cursors c WHERE c.trigger_id = ?1 AND c.name = ?2",
                 [trigger, name],
-                |r| Ok(Cursor { size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, state: r.get(3)?, gone: r.get(4)? }),
+                |r| {
+                    Ok(Cursor {
+                        size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, stamp: r.get(3)?, refused: r.get(4)?, gone: r.get(5)?,
+                    })
+                },
             )
             .optional()?;
         Ok::<_, rusqlite::Error>((found, Vec::new()))
     })
 }
 
+/// A file, or an interval, as it was looked at.
+struct Seen<'a> {
+    size: i64,
+    modified: i64,
+    hash: &'a str,
+    stamp: Option<&'a str>,
+}
+
 /// Moves the cursor and records the event in one step, so that neither is there without the other.
-fn record(
-    state: &AppState, trigger: &str, name: &str, size: i64, modified: i64, hash: &str, detected: Option<&Detected>,
-) -> rusqlite::Result<()> {
+fn record(state: &AppState, trigger: &str, name: &str, seen: Seen<'_>, detected: Option<&Detected>) -> rusqlite::Result<()> {
+    let Seen { size, modified, hash, stamp } = seen;
     state.runs.with_transaction(|tx| {
         tx.execute(
-            "INSERT INTO trigger_cursors (trigger_id, name, size, modified, hash, event_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO trigger_cursors (trigger_id, name, size, modified, hash, event_id, stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (trigger_id, name) DO UPDATE SET size = excluded.size, modified = excluded.modified,
-               hash = excluded.hash, event_id = CASE excluded.event_id WHEN '' THEN event_id ELSE excluded.event_id END",
-            params![trigger, name, size, modified, hash, detected.map_or("", |d| d.event_id.as_str())],
+               hash = excluded.hash, stamp = excluded.stamp,
+               event_id = CASE excluded.event_id WHEN '' THEN event_id ELSE excluded.event_id END",
+            params![trigger, name, size, modified, hash, detected.map_or("", |d| d.event_id.as_str()), stamp],
         )?;
         tx.execute("DELETE FROM trigger_gone WHERE trigger_id = ?1 AND name = ?2", [trigger, name])?;
         if let Some(detected) = detected {
@@ -463,9 +562,16 @@ fn record(
             };
             tx.execute(
                 "INSERT OR IGNORE INTO trigger_events
-                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![trigger, detected.event_id, detected.subject, body, kept, reason, at],
+                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at, token_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
+                params![trigger, detected.event_id, detected.subject, body, kept, reason, at, detected.token_hash],
+            )?;
+            // From the event as stored: one with this id may have been there already.
+            tx.execute(
+                "UPDATE trigger_cursors SET refused = EXISTS (SELECT 1 FROM trigger_events
+                   WHERE trigger_id = ?1 AND event_id = ?3 AND state IN ('rejected', 'failed'))
+                 WHERE trigger_id = ?1 AND name = ?2",
+                params![trigger, name, detected.event_id],
             )?;
         }
         Ok::<_, rusqlite::Error>(((), Vec::new()))
@@ -517,7 +623,7 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
     let mut names = Vec::new();
     for (count, found) in fs::read_dir(&directory).map_err(|_| UNREADABLE)?.enumerate() {
         if count >= MAX_ENTRIES {
-            return Err("the folder holds too many files");
+            return Err(TOO_MANY);
         }
         // A name that is not UTF-8 cannot be told from another one, and is left alone.
         if let Ok(name) = found.map_err(|_| UNREADABLE)?.file_name().into_string() {
@@ -528,8 +634,18 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
     let present: HashSet<String> = names.iter().map(|name| known_as(name, secrets)).collect();
     forget(state, &entry.id, &present).map_err(|_| DATABASE)?;
     memory.sightings.retain(|(trigger, name), _| trigger != &entry.id || present.contains(name));
+    if Instant::now() >= *memory.recheck.entry(entry.id.clone()).or_insert_with(|| Instant::now() + recheck()) {
+        state
+            .runs
+            .with_transaction(|tx| {
+                tx.execute("UPDATE trigger_cursors SET stamp = NULL WHERE trigger_id = ?1", [&entry.id])?;
+                Ok::<_, rusqlite::Error>(((), Vec::new()))
+            })
+            .map_err(|_| DATABASE)?;
+        memory.recheck.insert(entry.id.clone(), Instant::now() + recheck());
+    }
 
-    let mut room = MAX_PENDING - pending(state, &entry.id).map_err(|_| DATABASE)?;
+    let mut room = MAX_PENDING - pending(state, entry).map_err(|_| DATABASE)?;
     let mut new = 0;
     for name in names {
         if is_temporary(&name) || name.contains('\u{fffd}') {
@@ -537,17 +653,19 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         }
         let path = directory.join(&name);
         let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
-        // Also one hard link only: another could bring a file from outside the folder.
-        if !metadata.is_file() || is_hidden(&metadata) || !database_path::is_safe_file(&path) {
+        if !metadata.is_file() || is_hidden(&metadata) {
             continue;
         }
+        // Also one hard link only: another could bring a file from outside the folder.
+        let Some(stamp) = database_path::safe_file_stamp(&path, &metadata) else { continue };
         let (size, modified) = (metadata.len() as i64, modified_of(&metadata));
         let known = known_as(&name, secrets);
         let withheld = known != name;
         let seen = cursor(state, &entry.id, &known).map_err(|_| DATABASE)?;
-        // Unchanged, and nothing to read again. One that was gone is read: size and time can be the
-        // same over other content.
-        if seen.as_ref().is_some_and(|c| !c.gone && c.size == size && c.modified == modified) {
+        // Unchanged, and nothing to read again. Size and time can be the same over other content, so the
+        // stamp is compared too, and one that was gone is read in any case.
+        let unchanged = |c: &Cursor| !c.gone && c.size == size && c.modified == modified && c.stamp.as_deref() == Some(&stamp);
+        if seen.as_ref().is_some_and(unchanged) {
             continue;
         }
         // At the limits no event is added, but what needs none is still taken note of.
@@ -560,11 +678,11 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
             .sightings
             .entry(key.clone())
             .and_modify(|s| {
-                if s.size != size || s.modified != modified {
-                    *s = Sighting { size, modified, since: Instant::now() };
+                if s.size != size || s.modified != modified || s.stamp != stamp {
+                    *s = Sighting { size, modified, stamp: stamp.clone(), since: Instant::now() };
                 }
             })
-            .or_insert_with(|| Sighting { size, modified, since: Instant::now() });
+            .or_insert_with(|| Sighting { size, modified, stamp: stamp.clone(), since: Instant::now() });
         if sighting.since.elapsed() < entry.settle() {
             continue;
         }
@@ -581,11 +699,9 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         let event_id = sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes());
         // Saved again with the same content is no event, unless the last one was turned down: then
         // saving it again is how a person asks once more. A file that was gone is the same one only
-        // with the same content and time: written anew, it is new, whatever it holds.
-        let same = seen.as_ref().is_some_and(|c| {
-            let asked_again = if c.gone { c.modified != modified } else { matches!(c.state.as_deref(), Some("rejected" | "failed")) };
-            c.hash == hash && !asked_again
-        });
+        // with the same content and time: written anew, it is new, whatever it holds. Read again with
+        // the same content and time, it was not saved.
+        let same = seen.as_ref().is_some_and(|c| c.hash == hash && (c.modified == modified || (!c.gone && !c.refused)));
         if !same && full {
             continue;
         }
@@ -603,8 +719,10 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
                 format!("{folder}/{name}")
             },
             event_id,
+            token_hash: sha256_hex(entry.token.as_bytes()),
         });
-        record(state, &entry.id, &known, size, modified, &hash, detected.as_ref()).map_err(|_| DATABASE)?;
+        let looked = Seen { size, modified, hash: &hash, stamp: Some(&stamp) };
+        record(state, &entry.id, &known, looked, detected.as_ref()).map_err(|_| DATABASE)?;
         memory.sightings.remove(&key);
         if detected.is_some() {
             new += 1;
@@ -616,29 +734,32 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
 
 /// One event for each slot of the interval that has begun since the last one looked at. Slots missed
 /// while Core was down are one, and none is added while one still waits for the service.
-fn tick_interval(state: &AppState, entry: &Entry) -> rusqlite::Result<()> {
+fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String]) -> rusqlite::Result<()> {
     let interval = entry.interval() as i64;
     let slot = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64) / interval;
     let last = cursor(state, &entry.id, "")?
         .filter(|c| c.size == interval)
         .and_then(|c| c.hash.parse::<i64>().ok());
     // The first look only starts the count: setting a trigger up registers nothing.
-    let Some(last) = last else { return record(state, &entry.id, "", interval, 0, &slot.to_string(), None) };
+    let hash = slot.to_string();
+    let looked = Seen { size: interval, modified: 0, hash: &hash, stamp: None };
+    let Some(last) = last else { return record(state, &entry.id, "", looked, None) };
     if slot <= last {
         return Ok(());
     }
-    let detected = (pending(state, &entry.id)? == 0).then(|| {
+    let detected = (pending(state, entry)? == 0).then(|| {
         // Named by the trigger too: triggers that share a token share the service's keys.
         let event_id = format!("interval-{}-{interval}-{slot}", entry.id);
         let (title, instructions) =
             (entry.title.as_deref().unwrap_or_default(), entry.instructions.as_deref().unwrap_or_default());
         Detected {
-            request: Ok(request(entry, &event_id, title, instructions)),
+            request: clean(request(entry, &event_id, title, instructions), secrets),
+            token_hash: sha256_hex(entry.token.as_bytes()),
             event_id,
             subject: format!("every {interval} s"),
         }
     });
-    record(state, &entry.id, "", interval, 0, &slot.to_string(), detected.as_ref())
+    record(state, &entry.id, "", looked, detected.as_ref())
 }
 
 enum Answer {
@@ -680,10 +801,29 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
     if config.entries.is_empty() {
         return Ok(());
     }
-    // The events of a trigger that is no longer set up wait.
-    let ids = json!(config.entries.iter().map(|entry| &entry.id).collect::<Vec<_>>()).to_string();
+    // The events of a trigger that is no longer set up wait. So do those detected under another token:
+    // the service tells senders apart by it, and would make a second Task of what it may have taken.
+    let tokens: serde_json::Map<String, Value> =
+        config.entries.iter().map(|entry| (entry.id.clone(), json!(sha256_hex(entry.token.as_bytes())))).collect();
+    let tokens = Value::Object(tokens).to_string();
+    state.runs.with_transaction(|tx| {
+        tx.execute(
+            "UPDATE trigger_events SET reason = 'token_changed' WHERE state = 'detected' AND reason IS NOT 'token_changed'
+               AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value <> token_hash)",
+            [&tokens],
+        )?;
+        tx.execute(
+            "UPDATE trigger_events SET reason = NULL WHERE state = 'detected' AND reason = 'token_changed'
+               AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value = token_hash)",
+            [&tokens],
+        )?;
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })?;
     // Without a Task service set up, events wait.
-    let Some(address) = state.task_service.config().map(|service| service.address) else { return Ok(()) };
+    let Some(service) = state.task_service.config() else { return Ok(()) };
+    let address = service.address;
+    let mut secrets = config.tokens.clone();
+    secrets.extend([service.tool_token, service.core_token, state.token.clone()]);
     for _ in 0..MAX_NEW_PER_SCAN {
         if *state.shutdown.borrow() {
             break;
@@ -691,11 +831,12 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
-                    "SELECT trigger_id, event_id, body, attempts, failures FROM trigger_events
+                    "SELECT trigger_id, event_id, body, attempts, failures, subject FROM trigger_events
                       WHERE state = 'detected' AND next_at <= ?1
-                        AND trigger_id IN (SELECT value FROM json_each(?2))
+                        AND EXISTS (SELECT 1 FROM json_each(?2) j
+                          WHERE j.key = trigger_id AND (token_hash IS NULL OR j.value = token_hash))
                       ORDER BY next_at, rowid LIMIT 1",
-                    params![now(), ids],
+                    params![now(), tokens],
                     |r| {
                         Ok((
                             r.get::<_, String>(0)?,
@@ -703,14 +844,29 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                             r.get::<_, String>(2)?,
                             r.get::<_, i64>(3)?,
                             r.get::<_, i64>(4)?,
+                            r.get::<_, String>(5)?,
                         ))
                     },
                 )
                 .optional()?;
             Ok::<_, rusqlite::Error>((found, Vec::new()))
         })?;
-        let Some((trigger, event_id, body, attempts, failures)) = due else { break };
+        let Some((trigger, event_id, body, attempts, failures, subject)) = due else { break };
         let Some(entry) = config.entries.iter().find(|entry| entry.id == trigger) else { break };
+        // Looked through again: what is a credential may have changed since the request was stored.
+        if carries(&body, &secrets) {
+            let subject = if holds_any(&subject, &secrets) { "(withheld)".to_owned() } else { subject };
+            state.runs.with_transaction(|tx| {
+                tx.execute(
+                    "UPDATE trigger_events SET state = 'rejected', reason = 'holds_a_credential', body = NULL,
+                       subject = ?3, updated_at = ?4 WHERE trigger_id = ?1 AND event_id = ?2",
+                    params![trigger, event_id, subject, now()],
+                )?;
+                refused(tx, &trigger, &event_id)?;
+                Ok::<_, rusqlite::Error>(((), Vec::new()))
+            })?;
+            continue;
+        }
         let attempts = attempts + 1;
         let result = task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT);
         let silent = result.is_err();
@@ -730,12 +886,21 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                  WHERE trigger_id = ?1 AND event_id = ?2",
                 params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now()],
             )?;
+            if matches!(kept, "rejected" | "failed") {
+                refused(tx, &trigger, &event_id)?;
+            }
             Ok::<_, rusqlite::Error>(((), Vec::new()))
         })?;
         if silent {
             break;
         }
     }
+    Ok(())
+}
+
+/// Keeps on the cursor that its last event was turned down.
+fn refused(tx: &Transaction<'_>, trigger: &str, event_id: &str) -> rusqlite::Result<()> {
+    tx.execute("UPDATE trigger_cursors SET refused = 1 WHERE trigger_id = ?1 AND event_id = ?2", [trigger, event_id])?;
     Ok(())
 }
 
@@ -772,7 +937,7 @@ fn pass(state: &AppState, memory: &mut Memory) {
             }
             let looked = match entry.kind {
                 Kind::Files => scan_files(state, entry, &secrets, memory),
-                Kind::Interval => tick_interval(state, entry).map_err(|_| "the database could not be used"),
+                Kind::Interval => tick_interval(state, entry, &secrets).map_err(|_| "the database could not be used"),
             };
             // Also after a failure, so that a folder that cannot be read is not listed every second.
             // An interval is looked at every pass: the slot says whether it is time.
@@ -847,10 +1012,30 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/triggers", get(list))
 }
 
+/// The triggers as they stand, each with what is wrong with it.
+fn set_up(config: &Config) -> Vec<Value> {
+    config
+        .entries
+        .iter()
+        .map(|entry| {
+            let problem = (entry.kind == Kind::Files)
+                .then(|| match watched(entry.folder.as_deref().unwrap_or_default()) {
+                    None => Some("the folder is not a plain folder inside the vault"),
+                    Some(directory) => fs::read_dir(directory)
+                        .is_ok_and(|entries| entries.take(MAX_ENTRIES + 1).count() > MAX_ENTRIES)
+                        .then_some(TOO_MANY),
+                })
+                .flatten();
+            json!({ "id": entry.id, "kind": entry.kind.name(), "problem": problem })
+        })
+        .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
+        .collect()
+}
+
 /// What is set up, and what became of what was detected. No token, no content.
 async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
     let reading = state.clone();
-    let config = tokio::task::spawn_blocking(move || read_config(&reading.triggers_file))
+    let triggers = tokio::task::spawn_blocking(move || set_up(&read_config(&reading.triggers_file)))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let events = database_call(move || {
@@ -878,16 +1063,6 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
         })
     })
     .await?;
-    let triggers: Vec<Value> = config
-        .entries
-        .iter()
-        .map(|entry| {
-            let outside = entry.kind == Kind::Files && watched(entry.folder.as_deref().unwrap_or_default()).is_none();
-            let problem = outside.then_some("the folder is not a plain folder inside the vault");
-            json!({ "id": entry.id, "kind": entry.kind.name(), "problem": problem })
-        })
-        .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
-        .collect();
     Ok(Json(json!({ "triggers": triggers, "events": events })))
 }
 
@@ -937,5 +1112,34 @@ mod tests {
         assert_eq!(names("b"), 1);
         let marks: i64 = tx.query_row("SELECT COUNT(*) FROM trigger_gone WHERE trigger_id = 'b'", [], |r| r.get(0)).unwrap();
         assert_eq!(marks, 0);
+    }
+
+    /// Rows stored by the build before the added columns keep what they said.
+    #[test]
+    fn what_an_earlier_build_stored_is_brought_up_to_date() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            "CREATE TABLE trigger_cursors (trigger_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+               modified INTEGER NOT NULL, hash TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY (trigger_id, name));
+             CREATE TABLE trigger_events (trigger_id TEXT NOT NULL, event_id TEXT NOT NULL, subject TEXT NOT NULL,
+               body TEXT, state TEXT NOT NULL, reason TEXT, task_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+               failures INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, detected_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL, PRIMARY KEY (trigger_id, event_id));
+             INSERT INTO trigger_cursors VALUES ('a', 'no', 1, 1, 'h', 'e1'), ('a', 'yes', 1, 1, 'h', 'e2');
+             INSERT INTO trigger_events (trigger_id, event_id, subject, state, detected_at, updated_at)
+               VALUES ('a', 'e1', 's', 'rejected', 0, 0), ('a', 'e2', 's', 'registered', 0, 0);",
+        )
+        .unwrap();
+        initialize(&tx).unwrap();
+        initialize(&tx).unwrap();
+        let refused = |name: &str| -> bool {
+            tx.query_row("SELECT refused FROM trigger_cursors WHERE name = ?1", [name], |r| r.get(0)).unwrap()
+        };
+        assert!(refused("no") && !refused("yes"));
+        let unmarked: i64 = tx
+            .query_row("SELECT COUNT(*) FROM trigger_events WHERE token_hash IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unmarked, 2);
     }
 }

@@ -61,7 +61,15 @@ impl Fixture {
     }
 
     /// Without `short`, the intervals a person may set are the ones allowed.
+    fn start_with(&self, extra: &[(&str, &str)]) -> Core {
+        self.spawn(true, extra)
+    }
+
     fn start_as(&self, short: bool) -> Core {
+        self.spawn(short, &[])
+    }
+
+    fn spawn(&self, short: bool, extra: &[(&str, &str)]) -> Core {
         let mut command = Command::new(env!("CARGO_BIN_EXE_grimoire-core"));
         command
             .arg("127.0.0.1:0")
@@ -81,6 +89,7 @@ impl Fixture {
         if !short {
             command.env_remove("GRIMOIRE_CORE_TEST_TRIGGER_INTERVALS");
         }
+        command.envs(extra.iter().copied());
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -699,4 +708,235 @@ fn a_file_put_back_while_events_are_full_is_not_asked_again_when_saved_again() {
     wait_for("the save to be seen", || cursor_at() != before);
     assert_eq!(own(), 1);
     assert_eq!(fixture.events("detected"), 100);
+}
+
+/// An address nothing listens on.
+fn nobody() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+}
+
+fn events_because(fixture: &Fixture, reason: &str) -> i64 {
+    fixture.sql(&format!("SELECT COUNT(*) FROM trigger_events WHERE reason = '{reason}'"))
+}
+
+/// The service tells senders apart by the token: a registration whose answer was lost is not sent as another's.
+#[test]
+fn an_event_is_only_sent_with_the_token_it_was_detected_under() {
+    const OTHER: &str = "wst_synthetic-other-token";
+    let fixture = Fixture::new("rebind");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Drop]);
+    let with = |token: &str| {
+        let mut entry = files();
+        entry["token"] = json!(token);
+        json!([entry])
+    };
+    fixture.set_up(stub.address, with(TRIGGER_TOKEN));
+    let core = fixture.start();
+    fixture.drop_file("once.md", "Do this once.");
+    wait_for("the request that is not answered", || stub.requests().len() == 1);
+    fixture.set_up(stub.address, with(OTHER));
+    wait_for("the event to be held", || events_because(&fixture, "token_changed") == 1);
+    drop(core);
+    let core = fixture.start();
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(fixture.events("detected"), 1);
+    let (_, list) = get(&core, "/triggers", TOKEN);
+    assert!(list.contains("token_changed") && !list.contains("Do this once"));
+    // Only the fingerprint of the token is kept.
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE token_hash LIKE 'wst_%'"), 0);
+
+    fixture.set_up(stub.address, with(TRIGGER_TOKEN));
+    wait_for("the registration", || fixture.events("registered") == 1);
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.bearer == TRIGGER_TOKEN));
+    assert_eq!(requests[0].body, requests[1].body);
+}
+
+/// A held event of an interval holds up none of its later slots.
+#[test]
+fn an_interval_goes_on_under_a_new_token_while_the_old_event_is_held() {
+    let fixture = Fixture::new("rebind-interval");
+    let stub = Stub::new();
+    let with = |token: &str| {
+        json!([{ "id": "tick", "kind": "interval", "intervalSeconds": 1, "token": token, "taskFolder": "work",
+                 "title": "Tick", "instructions": "Look." }])
+    };
+    fixture.set_up(nobody(), with(TRIGGER_TOKEN));
+    let _core = fixture.start();
+    wait_for("an event that waits", || fixture.events("detected") == 1);
+    fixture.set_up(stub.address, with("wst_synthetic-other-token"));
+    wait_for("a later slot", || fixture.events("registered") >= 1);
+    assert_eq!(events_because(&fixture, "token_changed"), 1);
+    assert!(stub.requests().iter().all(|request| request.bearer != TRIGGER_TOKEN));
+}
+
+/// Writes `content` beside the vault with the time of `file` and renames it over it.
+fn replace_keeping_time(fixture: &Fixture, file: &std::path::Path, content: &str) {
+    let modified = fs::metadata(file).unwrap().modified().unwrap();
+    let other = fixture.root.join("replacement");
+    fs::write(&other, content).unwrap();
+    fs::File::options().write(true).open(&other).unwrap().set_modified(modified).unwrap();
+    fs::rename(&other, file).unwrap();
+    assert_eq!(fs::metadata(file).unwrap().modified().unwrap(), modified);
+}
+
+/// Replaced in one step, so never seen to be gone.
+#[test]
+fn other_content_put_over_a_file_with_the_same_size_and_time_is_asked_once() {
+    let fixture = Fixture::new("stat");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    let file = fixture.inbox.join("fixed.md");
+    fixture.drop_file("fixed.md", "AAAA");
+    wait_for("the first registration", || fixture.events("registered") == 1);
+    replace_keeping_time(&fixture, &file, "BBBB");
+    wait_for("the second registration", || fixture.events("registered") == 2);
+    assert!(stub.requests()[1].body["instructions"].as_str().unwrap().ends_with("BBBB"));
+    // While Core is down too. Also written in place, keeping the time.
+    drop(core);
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&file, "CCCC").unwrap();
+    fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+    let _core = fixture.start();
+    wait_for("the third registration", || fixture.events("registered") == 3);
+    // The same content put over it is nothing new.
+    replace_keeping_time(&fixture, &file, "CCCC");
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 3);
+}
+
+/// Where the metadata cannot be trusted: every file is read again in time, and that alone asks nothing.
+#[test]
+fn every_file_is_read_again_in_time_without_being_asked_again() {
+    let fixture = Fixture::new("recheck");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Status(429, "trigger_open_limit")]);
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start_with(&[("GRIMOIRE_CORE_TEST_TRIGGER_RECHECK_SECONDS", "3")]);
+    fixture.drop_file("refused.md", "No room.");
+    wait_for("the refusal", || fixture.events("rejected") == 1);
+    let db = Connection::open(&fixture.db).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute("UPDATE trigger_cursors SET hash = 'not read'", []).unwrap();
+    wait_for("the file to be read again", || {
+        fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_cursors WHERE hash = 'not read'") == 0
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+}
+
+/// What became a credential after it was detected, and what the settings say, is looked for before sending.
+#[test]
+fn a_request_that_holds_a_credential_by_the_time_it_is_sent_is_not_sent() {
+    const SECRET: &str = "synthetic-later-secret";
+    let fixture = Fixture::new("guard");
+    let stub = Stub::new();
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("waits.md", &format!("Use {SECRET} here."));
+    wait_for("the event that waits", || fixture.events("detected") == 1);
+
+    let said = |id: &str, title: &str, instructions: &str| {
+        json!({ "id": id, "kind": "interval", "intervalSeconds": 1, "token": TRIGGER_TOKEN, "taskFolder": "work",
+                "title": title, "instructions": instructions })
+    };
+    fixture.set_up(
+        stub.address,
+        json!([
+            files(),
+            // Ignored, and its token is a secret all the same.
+            { "id": "broken", "token": SECRET },
+            said("set-up", "Settings", &format!("Use {SECRET} here.")),
+            said("service", "Holds tool-token", "Look."),
+        ]),
+    );
+    wait_for("the refusals", || events_because(&fixture, "holds_a_credential") >= 2);
+    std::thread::sleep(QUIET);
+    assert!(stub.requests().is_empty(), "a credential was sent");
+    let kept: i64 = fixture.sql(&format!(
+        "SELECT COUNT(*) FROM trigger_events WHERE instr(subject || coalesce(body, '') || coalesce(reason, ''), '{SECRET}') > 0
+            OR instr(coalesce(body, ''), 'tool-token') > 0"
+    ));
+    assert_eq!(kept, 0);
+    let (_, list) = get(&core, "/triggers", TOKEN);
+    assert!(list.contains("it holds a credential") && !list.contains(SECRET));
+}
+
+/// A refused file can be asked again also after its event has been removed, and only when saved again.
+#[test]
+fn a_refused_file_is_asked_again_when_saved_after_its_event_is_removed() {
+    let fixture = Fixture::new("retention");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Status(429, "trigger_open_limit")]);
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("full.md", "No room yet.");
+    wait_for("the refusal", || fixture.events("rejected") == 1);
+    drop(core);
+    let db = Connection::open(&fixture.db).unwrap();
+    db.execute("UPDATE trigger_events SET updated_at = 0", []).unwrap();
+    drop(db);
+    let core = fixture.start();
+    wait_for("the event to be removed", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events") == 0);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    fixture.drop_file("full.md", "No room yet.");
+    wait_for("the registration", || fixture.events("registered") == 1);
+    // Taken: saving again or restarting asks no more.
+    fixture.drop_file("full.md", "No room yet.");
+    std::thread::sleep(QUIET);
+    drop(core);
+    let db = Connection::open(&fixture.db).unwrap();
+    db.execute("UPDATE trigger_events SET updated_at = 0", []).unwrap();
+    drop(db);
+    let _core = fixture.start();
+    wait_for("the event to be removed", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events") == 0);
+    fixture.drop_file("full.md", "No room yet.");
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 2);
+}
+
+/// Two files triggers on one folder would give a file one event id: neither is used.
+#[test]
+fn files_triggers_that_watch_the_same_folder_are_set_aside() {
+    let fixture = Fixture::new("alias");
+    let stub = Stub::new();
+    let named = |id: &str, folder: &str| {
+        let mut entry = files();
+        entry["id"] = json!(id);
+        entry["folder"] = json!(folder);
+        entry["title"] = json!(id);
+        entry
+    };
+    fixture.set_up(stub.address, json!([named("a", "Triggers/inbox"), named("b", "Triggers/Inbox")]));
+    fixture.drop_file("one.md", "Do it.");
+    let core = fixture.start();
+    std::thread::sleep(QUIET);
+    assert!(stub.requests().is_empty());
+    let (_, list) = get(&core, "/triggers", TOKEN);
+    let list: Value = serde_json::from_str(&list).unwrap();
+    for (entry, id) in list["triggers"].as_array().unwrap().iter().zip(["a", "b"]) {
+        assert_eq!(entry["id"], id);
+        assert_eq!(entry["problem"], "another files trigger watches the same folder");
+    }
+    fixture.set_up(stub.address, json!([named("a", "Triggers/inbox")]));
+    wait_for("the registration", || fixture.events("registered") == 1);
+}
+
+#[test]
+fn a_folder_with_too_many_entries_is_listed_as_a_problem() {
+    let fixture = Fixture::new("crowded");
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    for n in 0..1001 {
+        fixture.drop_file(&format!("{n}.tmp"), "");
+    }
+    let core = fixture.start();
+    let (_, list) = get(&core, "/triggers", TOKEN);
+    let list: Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(list["triggers"][0]["problem"], "the folder holds too many files");
 }

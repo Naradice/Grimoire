@@ -170,6 +170,45 @@ pub(crate) fn is_safe_file(path: &Path) -> bool {
     }
 }
 
+/// Of a file `is_safe_file` would take: what tells it from another put in its place with the same
+/// size and modification time, which is its identity and the time the file system last changed it (a
+/// time a copy cannot carry over). `metadata` is the file's own, not followed. `None` if it is unsafe.
+#[cfg(windows)]
+pub(crate) fn safe_file_stamp(path: &Path, metadata: &Metadata) -> Option<String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+
+    if !metadata.is_file() || is_link(metadata) || !matches_canonical_path(path) {
+        return None;
+    }
+    let file = fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The live handle and initialized output buffer are valid for the duration of this call.
+    let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if result == 0 || info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    let mut basic = FILE_BASIC_INFO::default();
+    let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
+    // As above; the buffer is of the size passed. A file system without the time leaves it 0.
+    let result = unsafe {
+        GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, (&raw mut basic).cast(), size)
+    };
+    let changed = if result == 0 { 0 } else { basic.ChangeTime };
+    Some(format!("{}:{}:{}:{changed}", info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+#[cfg(unix)]
+pub(crate) fn safe_file_stamp(path: &Path, metadata: &Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    (metadata.is_file() && !is_link(metadata) && matches_canonical_path(path) && metadata.nlink() == 1)
+        .then(|| format!("{}:{}:{}.{}", metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()))
+}
+
 #[cfg(windows)]
 pub(crate) fn is_local_absolute(path: &Path) -> bool {
     let Some(path) = path.to_str() else {
