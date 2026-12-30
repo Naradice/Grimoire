@@ -1,8 +1,9 @@
 //! A task whose run waits for a permission is `AUTH_REQUIRED`: what enters, leaves and keeps the state.
 
+use super::approval;
 use super::authz::Caller;
 use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
-use super::manager::{self, Mechanism, Remote};
+use super::manager::{self, A2aError, ApplyStatus, Mechanism, Remote};
 use super::model::TaskState;
 use super::outbox::ActionKind;
 use super::tests::{Db, T0, actions, events, make, message, row, run, sql, status};
@@ -49,12 +50,96 @@ fn said(runs: &Runs, id: &str) -> String {
 /// (wakes of the requester, notices for the person) decided so far.
 fn told(runs: &Runs, id: &str) -> (usize, usize) {
     let all = actions(runs, id);
-    let of = |kind: ActionKind| all.iter().filter(|a| a.kind == kind.as_str()).count();
-    (of(ActionKind::Wake), of(ActionKind::Escalate))
+    let of = |kind: ActionKind| all.iter().filter(move |a| a.kind == kind.as_str());
+    (of(ActionKind::Wake).filter(|a| a.target["agent"] == "pm").count(), of(ActionKind::Escalate).count())
+}
+
+fn wake_reasons(runs: &Runs, id: &str) -> usize {
+    let all = actions(runs, id);
+    all.iter()
+        .filter(|a| a.kind == ActionKind::Wake.as_str() && a.target["agent"] == "pm")
+        .map(|a| a.target["reasons"].as_array().map_or(0, Vec::len))
+        .sum()
+}
+
+/// Another task served by the same thread.
+fn another(runs: &Runs) -> String {
+    make(runs, Mechanism::Managed, Some("t-dev")).task_id
 }
 
 #[test]
-fn a_request_holds_the_task_until_it_is_answered_and_the_requester_hears_once_a_run() {
+fn a_task_on_a_thread_held_by_a_request_cannot_begin() {
+    let db = Db::new("approval-busy");
+    let runs = db.open();
+    let id = working(&runs);
+    ask(&runs, "approval");
+    assert_eq!(state(&runs, &id), TaskState::AuthRequired);
+    let other = another(&runs);
+    let begun = run(&runs, T0, &manager::NoDecider, |tx, ctx| {
+        manager::apply_status(
+            tx,
+            ctx,
+            ApplyStatus { task_id: &other, to: TaskState::Working, message: None, source: "dev", event_id: None, failure_reason: None },
+        )
+    });
+    assert!(matches!(begun, Err(A2aError::ThreadBusy)), "{begun:?}");
+}
+
+#[test]
+fn a_release_that_cannot_happen_yet_is_recorded_and_done_later() {
+    let db = Db::new("approval-stuck");
+    let runs = db.open();
+    let id = working(&runs);
+    let question = ask(&runs, "approval");
+    let other = another(&runs);
+    // Nothing in Core lets this happen; the release must survive it all the same.
+    sql(&runs, |tx| tx.execute("UPDATE tasks SET state = 'TASK_STATE_WORKING' WHERE task_id = ?1", [&other]));
+    answer(&runs, &question, "allow");
+    assert_eq!(events(&runs, &id, "approval_resolved"), 1);
+    assert_eq!(state(&runs, &id), TaskState::AuthRequired);
+    runs.fail_provider_run("r1", "provider-failure", "gone").unwrap();
+    approval::sweep(&runs).unwrap();
+    assert_eq!(state(&runs, &id), TaskState::AuthRequired);
+    status(&runs, T0, &other, TaskState::Completed);
+    assert!(sql(&runs, |tx| approval::has_work(tx)));
+    approval::sweep(&runs).unwrap();
+    assert_eq!(state(&runs, &id), TaskState::Working);
+    assert!(!sql(&runs, |tx| approval::has_work(tx)));
+}
+
+#[test]
+fn a_task_waiting_for_input_tells_the_person_and_is_held_once_a_reply_takes_it_up() {
+    let db = Db::new("approval-input");
+    let runs = db.open();
+    let id = working(&runs);
+    status(&runs, T0, &id, TaskState::InputRequired);
+    ask(&runs, "approval");
+    assert_eq!(state(&runs, &id), TaskState::InputRequired);
+    assert_eq!((events(&runs, &id, "approval_wait"), told(&runs, &id)), (1, (0, 1)));
+
+    reply(&runs, &id);
+    assert_eq!(state(&runs, &id), TaskState::Working);
+    approval::sweep(&runs).unwrap();
+    assert_eq!(state(&runs, &id), TaskState::AuthRequired);
+    assert_eq!(told(&runs, &id), (1, 1), "the same wait: no second notice");
+}
+
+fn reply(runs: &Runs, id: &str) {
+    let sent = LocalEndpoint::new(runs).send_message(
+        &Caller::Human,
+        SendRequest {
+            task_id: Some(id.to_owned()),
+            new_task: None,
+            parent_task_id: None,
+            message: message("reply", "instruction"),
+            remote: Remote::default(),
+        },
+    );
+    assert!(sent.is_ok(), "{sent:?}");
+}
+
+#[test]
+fn a_request_holds_the_task_until_it_is_answered_and_each_wait_is_told_once() {
     let db = Db::new("approval-once");
     let runs = db.open();
     let id = working(&runs);
@@ -78,10 +163,12 @@ fn a_request_holds_the_task_until_it_is_answered_and_the_requester_hears_once_a_
     });
     assert_eq!(outcome, "allowed");
 
-    // A later request of the same run waits again: the person is told, the requester is not.
+    // A later request starts a new wait: both are told again. The requester's two wakes are one while
+    // the first is still to be delivered.
     let second = ask(&runs, "approval");
     assert_eq!(state(&runs, &id), TaskState::AuthRequired);
     assert_eq!(told(&runs, &id), (1, 2));
+    assert_eq!(wake_reasons(&runs, &id), 2);
     answer(&runs, &second, "deny");
     assert_eq!(state(&runs, &id), TaskState::Working);
 
@@ -101,17 +188,7 @@ fn the_task_waits_while_any_request_is_open_and_nothing_said_to_it_takes_it_up()
     let second = ask(&runs, "approval");
     assert_eq!(told(&runs, &id), (1, 1), "one wait");
 
-    let sent = LocalEndpoint::new(&runs).send_message(
-        &Caller::Human,
-        SendRequest {
-            task_id: Some(id.clone()),
-            new_task: None,
-            parent_task_id: None,
-            message: message("m1", "instruction"),
-            remote: Remote::default(),
-        },
-    );
-    assert!(sent.is_ok(), "{sent:?}");
+    reply(&runs, &id);
     assert_eq!(state(&runs, &id), TaskState::AuthRequired);
 
     answer(&runs, &first, "allow");
@@ -185,25 +262,29 @@ fn a_wait_the_agent_declared_itself_is_not_taken_back_by_an_answer() {
 }
 
 #[test]
-fn the_notice_is_withdrawn_only_once_the_run_has_nothing_left_to_allow() {
+fn a_notice_lasts_as_long_as_its_wait_and_no_longer() {
     let db = Db::new("approval-notice");
     let runs = db.open();
-    working(&runs);
+    let id = working(&runs);
     let first = ask(&runs, "approval");
     let second = ask(&runs, "approval");
     sql(&runs, |tx| {
         tx.execute(
             "INSERT INTO grimoire_tool_items (id, thread_id, server_id, state, created_at) VALUES ('n', ?1, 'srv', 'sent', ?2)",
-            rusqlite::params![format!("{}{first}", super::approval::NOTICE_THREAD), T0],
+            rusqlite::params![format!("{}{first}", approval::NOTICE_THREAD), T0],
         )
     });
     let shown = || {
         super::human::tick(&runs, &Silent, T0).unwrap();
         sql(&runs, |tx| tx.query_row("SELECT state FROM grimoire_tool_items WHERE id = 'n'", [], |r| r.get::<_, String>(0)))
     };
+    let wanted = |period: &str| sql(&runs, |tx| Ok(approval::notice(tx, &id, period)?.is_some()));
     answer(&runs, &first, "allow");
     assert_eq!(shown(), "sent");
     answer(&runs, &second, "deny");
+    // The next wait begins before anything has looked at the old notice.
+    let third = ask(&runs, "approval");
+    assert!(!wanted(&first) && wanted(&third));
     assert_eq!(shown(), "withdraw_queued");
 }
 
@@ -220,16 +301,36 @@ impl super::human::HumanInbox for Silent {
 }
 
 #[test]
-fn only_a_program_or_tool_name_is_repeated_outside_a_request() {
-    use crate::provider::safe_name;
+fn an_agents_own_wait_is_not_counted_as_work_after_an_earlier_request() {
+    let db = Db::new("approval-own");
+    let runs = db.open();
+    let id = working(&runs);
+    let question = ask(&runs, "approval");
+    answer(&runs, &question, "allow");
+    status(&runs, T0, &id, TaskState::AuthRequired);
+    let busy: bool = sql(&runs, |tx| {
+        tx.query_row(&format!("SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = ?1 AND {})", approval::BUSY), [&id], |r| r.get(0))
+    });
+    assert!(!busy);
+}
+
+#[test]
+fn only_a_listed_program_or_tool_is_named_outside_a_request() {
+    use crate::provider::{program_name, tool_name};
     for (asked, named) in [
         ("git push https://token@example.invalid", Some("git")),
-        (r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command secret"#, Some("pwsh.exe")),
+        (r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command secret"#, Some("pwsh")),
         ("/usr/bin/curl -H 'Authorization: x'", Some("curl")),
+        ("Python.EXE -c 1", Some("python")),
+        ("./acme-merger-plan.sh", None),
+        ("sk-ant-api03-abcdefgh", None),
+        ("ghp_abcdefgh1234", None),
+        (r"C:\Users\Taro Yamada\bin\tool.exe", None),
         ("API_KEY=abc123 ./run.sh", None),
-        ("mcp__server__tool", Some("mcp__server__tool")),
         ("", None),
     ] {
-        assert_eq!(safe_name(asked), named, "{asked}");
+        assert_eq!(program_name(asked), named, "{asked}");
     }
+    assert_eq!(tool_name("Bash"), Some("Bash"));
+    assert_eq!(tool_name("mcp__acme__merger"), None);
 }

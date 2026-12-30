@@ -112,14 +112,14 @@ impl AgentEndpoint for LocalEndpoint<'_> {
             if !super::state::allowed(task.state, report.to) {
                 crate::a2a_service::note_started(tx, &mut ctx, &task)?;
             }
-            // An agent that reports is not held up by a request still open, so what it says is taken as
-            // it would have been. Progress leaves the task waiting.
+            // An agent that reports is not held up by a request, so what it says is taken as it would
+            // have been. Progress leaves a task with an open one waiting.
             let task = manager::read_task(tx, &report.task_id)?;
-            let awaiting = task.state == super::model::TaskState::AuthRequired && super::approval::waiting(tx, &task.task_id)?;
-            if awaiting && report.to == super::model::TaskState::Working {
+            let held = super::approval::held(tx, &task.task_id)?;
+            if held && report.to == super::model::TaskState::Working && super::approval::waiting(tx, &task.task_id)? {
                 return Ok((Ok(manager::get_task(tx, &report.task_id, Some(0), true)?), ctx.feed));
             }
-            if awaiting && !super::state::allowed(task.state, report.to) {
+            if held && !super::state::allowed(task.state, report.to) {
                 super::approval::release(tx, &mut ctx, &task)?;
             }
             let outcome = manager::apply_status(

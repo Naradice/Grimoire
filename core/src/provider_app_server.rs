@@ -494,7 +494,7 @@ pub(crate) fn answer_codex_request(
                 false
             } else {
                 let question = format!("Allow this MCP tool? {server}\n{}", params["message"].as_str().unwrap_or(""));
-                let decided = sink.request_decision(Decision::approval(question).about("MCP tool of server", Some(server)))
+                let decided = sink.request_decision(Decision::approval(question).about("MCP tool", None))
                     .ok_or(AppServerError::Cancelled)?;
                 let allowed = decided.value == "allow";
                 answer = Some(decided);
@@ -534,7 +534,8 @@ pub(crate) fn answer_codex_request(
         );
     }
     let decision = match method {
-        "item/commandExecution/requestApproval" => Decision::approval(question).about("command", params["command"].as_str()),
+        "item/commandExecution/requestApproval" => Decision::approval(question)
+            .about("command", params["command"].as_str().and_then(crate::provider::program_name)),
         "item/fileChange/requestApproval" => Decision::approval(question).about("file changes", None),
         _ => Decision::approval(question),
     };

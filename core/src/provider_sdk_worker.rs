@@ -333,7 +333,7 @@ pub(crate) fn answer_tool_frame(
                     .map(|input| format!("\n{input}"))
                     .unwrap_or_default();
                 let answer = sink
-                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")).about("tool", Some(tool)))
+                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")).about("tool", crate::provider::tool_name(tool)))
                     .ok_or(WorkerError::Cancelled)?;
                 let sent = send_worker_frame(writer, &json!({
                     "type": "tool_decision", "requestId": frame["requestId"],

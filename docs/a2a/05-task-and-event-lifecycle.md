@@ -34,11 +34,13 @@ Re-work after a terminal state is a new task referencing the old one (`reference
 refuse messages (N, 3.1.1).
 
 **A permission request (implemented).** While a run working on a managed task waits for a person to allow an
-operation, the task is `AUTH_REQUIRED`. The requester is woken once for that run, and the person gets an inbox
-notice for each wait that says where to answer; answering the notice does nothing. A message to the task does not
-end the wait. Answering the last open request, or the end of the run, returns the task to `WORKING`. Core records
-`approval_wait` and `approval_resolved` events and never allows, denies or retries anything itself. An attempt
-refuses requests at once and is unaffected.
+operation, the task is `AUTH_REQUIRED`. A waiting period lasts from its first open request until none is open:
+the requester is woken each time the task enters the state, and the person gets one inbox notice per period that
+says where to answer; answering the notice does nothing. A task in another state, such as `INPUT_REQUIRED`, keeps
+it, the person is still told, and it is held if it goes back to work with the request open. Core records
+`approval_wait`, `approval_held` and `approval_resolved` events; where the state cannot move yet the worker tries
+again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows,
+denies or retries anything itself. An attempt refuses requests at once and is unaffected.
 
 ## 3. Thread close, task cancel (review P1-02)
 

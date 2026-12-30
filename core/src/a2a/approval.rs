@@ -1,7 +1,10 @@
 //! A task whose run waits for a person to allow an operation is `AUTH_REQUIRED`.
 //!
-//! The approval itself stays where it is (`local_inbox`); this only mirrors it onto the task, in the
-//! same transaction that opens, answers or closes it. Nothing here allows, denies or retries anything.
+//! The approval itself stays where it is (`local_inbox`). Each request and its end are recorded on the
+//! task in the transaction that opens, answers or closes it, and the task's state is then brought into
+//! line by `reconcile`. Where the state cannot move yet, the records stay and the worker tries again.
+//! A waiting period runs from the first open request of a task to the moment it has none; the person
+//! gets one notice for each. Nothing here allows, denies or retries an operation.
 //! What is kept and told of the operation is the kind and the program or tool name, never the request
 //! itself: that can hold secrets, and the person reads it where they answer it.
 
@@ -13,8 +16,10 @@ use super::endpoint::now_ms;
 use super::ids::stable_id;
 use super::lineage;
 use super::manager::{self, ApplyStatus, Ctx, Remote, TaskRow};
+use super::outbox::{self, ActionKind, ActionPurpose, NewAction};
 use super::model::{Message, Part, Role, TaskState, rfc3339};
 use crate::events::DurableEvent;
+use crate::runs::Runs;
 
 /// The source of the changes made here.
 pub(crate) const SOURCE: &str = "core:approval";
@@ -22,56 +27,144 @@ pub(crate) const SOURCE: &str = "core:approval";
 /// The thread key of the person's notice for a request, which no real thread has.
 pub(crate) const NOTICE_THREAD: &str = "a2a-notice:approval:";
 
-/// Whether a task is still being worked on: `WORKING`, or held up by one of these requests. An external
-/// agent's `AUTH_REQUIRED` is not. `t` names the tasks table.
-pub(crate) const BUSY: &str = "(t.state = 'TASK_STATE_WORKING' OR (t.state = 'TASK_STATE_AUTH_REQUIRED'
-    AND EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = t.task_id AND e.kind = 'approval_wait')))";
-
-/// The requests of a task that are still open, oldest first, as their `approval_wait` payloads.
-fn open_requests(tx: &Connection, task_id: &str) -> rusqlite::Result<Vec<Value>> {
-    let asked: Vec<String> = tx
-        .prepare("SELECT payload_json FROM task_events WHERE task_id = ?1 AND kind = 'approval_wait' ORDER BY seq")?
-        .query_map([task_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut open = Vec::new();
-    for payload in asked.iter().filter_map(|text| serde_json::from_str::<Value>(text).ok()) {
-        let still: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM local_inbox WHERE external_id = ?1 AND status = 'open' AND closed = 0)",
-            [payload["questionId"].as_str().unwrap_or_default()],
-            |r| r.get(0),
-        )?;
-        if still {
-            open.push(payload);
-        }
-    }
-    Ok(open)
+/// Whether the task `t` is in a state set here: an agent can declare `AUTH_REQUIRED` itself, and that is
+/// not this module's to take back.
+macro_rules! set_here {
+    () => {
+        "(SELECT s.source FROM task_events s WHERE s.task_id = t.task_id AND s.kind = 'status_update'
+            ORDER BY s.seq DESC LIMIT 1) = 'core:approval'"
+    };
 }
 
-/// Whether the state the task is in was set here. An agent can declare `AUTH_REQUIRED` itself, and that
-/// is not this module's to take back.
-fn ours(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
-    let source: Option<String> = tx
-        .query_row(
-            "SELECT source FROM task_events WHERE task_id = ?1 AND kind = 'status_update' ORDER BY seq DESC LIMIT 1",
-            [task_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(source.as_deref() == Some(SOURCE))
+/// The open requests, each with the `approval_wait` record that put it on a task. From the requests'
+/// side, of which there are few.
+macro_rules! open_waits {
+    () => {
+        "local_inbox q CROSS JOIN task_events e
+            ON e.kind = 'approval_wait' AND json_extract(e.payload_json, '$.questionId') = q.external_id
+          WHERE q.kind = 'approval' AND q.status = 'open' AND q.closed = 0"
+    };
+}
+
+/// Whether a task is still being worked on: `WORKING`, or held up by one of these requests. An external
+/// agent's `AUTH_REQUIRED` is not. `t` names the tasks table.
+pub(crate) const BUSY: &str = concat!(
+    "(t.state = 'TASK_STATE_WORKING' OR (t.state = 'TASK_STATE_AUTH_REQUIRED' AND ",
+    set_here!(),
+    "))"
+);
+
+/// The requests of a task that are still open, oldest first, as their `approval_wait` records.
+fn open_requests(tx: &Connection, task_id: &str) -> rusqlite::Result<Vec<Value>> {
+    let asked: Vec<String> = tx
+        .prepare(concat!("SELECT e.payload_json FROM ", open_waits!(), " AND e.task_id = ?1 ORDER BY e.seq"))?
+        .query_map([task_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(asked.iter().filter_map(|text| serde_json::from_str(text).ok()).collect())
 }
 
 pub(crate) fn waiting(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     Ok(!open_requests(tx, task_id)?.is_empty())
 }
 
-/// Whether the run of `question` still has a request open: its notice is still wanted.
-pub(crate) fn notice_wanted(tx: &Connection, question: &str) -> rusqlite::Result<bool> {
+/// Whether the task is `AUTH_REQUIRED` because of a request, answered since or not.
+pub(crate) fn held(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM local_inbox q JOIN local_inbox o ON o.run_id = q.run_id
-          WHERE q.external_id = ?1 AND o.kind = 'approval' AND o.status = 'open' AND o.closed = 0)",
-        [question],
+        concat!(
+            "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = ?1 AND t.state = 'TASK_STATE_AUTH_REQUIRED' AND ",
+            set_here!(),
+            ")"
+        ),
+        [task_id],
         |r| r.get(0),
     )
+}
+
+/// Whether an open request is what keeps the task from working.
+pub(crate) fn holds(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    Ok(held(tx, task_id)? && waiting(tx, task_id)?)
+}
+
+/// Whether nothing is open any more and the task has still to be taken back to work. Its turn is not
+/// judged before that.
+pub(crate) fn release_pending(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    Ok(held(tx, task_id)? && !waiting(tx, task_id)?)
+}
+
+/// The tasks whose state is out of line with their requests.
+const OUT_OF_LINE: &str = concat!(
+    "SELECT e.task_id FROM ", open_waits!(), " AND EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = e.task_id
+        AND t.state = 'TASK_STATE_WORKING')
+     UNION SELECT t.task_id FROM tasks t WHERE t.state = 'TASK_STATE_AUTH_REQUIRED' AND ", set_here!(), "
+        AND NOT EXISTS (SELECT 1 FROM ", open_waits!(), " AND e.task_id = t.task_id)"
+);
+
+pub(crate) fn has_work(tx: &Connection) -> rusqlite::Result<bool> {
+    tx.query_row(&format!("SELECT EXISTS ({OUT_OF_LINE})"), [], |r| r.get(0))
+}
+
+/// Brings into line what could not be moved when its request opened or closed, or has moved since: a
+/// reply took a task back to work while a request was still open.
+pub(crate) fn sweep(runs: &Runs) -> rusqlite::Result<()> {
+    runs.with_transaction(|tx| {
+        let tasks: Vec<String> = tx
+            .prepare(OUT_OF_LINE)?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut feed = Vec::new();
+        for task_id in tasks {
+            feed.extend(apart(tx, |ctx| reconcile(tx, ctx, &task_id))?);
+        }
+        Ok::<_, rusqlite::Error>(((), feed))
+    })
+}
+
+/// `WORKING` with a request open is `AUTH_REQUIRED`; `AUTH_REQUIRED` set here with none is `WORKING`.
+fn reconcile(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str) -> Result<(), manager::A2aError> {
+    let task = manager::read_task(tx, task_id)?;
+    let open = open_requests(tx, task_id)?;
+    match open.first() {
+        Some(request) if task.state == TaskState::Working => {
+            // What the task last said, to be said again once nothing is waited for.
+            manager::record_event(
+                tx,
+                ctx,
+                task_id,
+                "approval_held",
+                json!({ "period": request["period"], "previous": task.status_message }),
+                SOURCE,
+                None,
+                &Remote::default(),
+            )?;
+            change(tx, ctx, task_id, TaskState::AuthRequired, Some(describe(request)))?;
+        }
+        Some(request) if held(tx, task_id)? => set_message(tx, task_id, &describe(request))?,
+        None if held(tx, task_id)? => release(tx, ctx, &task)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The period's notice, while it lasts: the thread that asked, and what to say.
+pub(crate) fn notice(tx: &Connection, task_id: &str, period: &str) -> rusqlite::Result<Option<(String, String)>> {
+    let open = open_requests(tx, task_id)?;
+    let Some(request) = open.iter().find(|request| request["period"] == period) else { return Ok(None) };
+    let said = describe(request).parts.first().and_then(|part| serde_json::to_value(part).ok());
+    Ok(Some((
+        request["threadId"].as_str().unwrap_or_default().to_owned(),
+        said.and_then(|part| part["text"].as_str().map(str::to_owned)).unwrap_or_default(),
+    )))
+}
+
+/// How the last request of a task to end did so.
+pub(crate) fn last_outcome(tx: &Connection, task_id: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT json_extract(payload_json, '$.outcome') FROM task_events
+          WHERE task_id = ?1 AND kind = 'approval_resolved' ORDER BY seq DESC LIMIT 1",
+        [task_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 fn describe(request: &Value) -> Message {
@@ -127,7 +220,10 @@ fn apart(
     tx.execute_batch("SAVEPOINT approval")?;
     let done = step(&mut ctx);
     if let Err(error) = &done {
-        eprintln!("Could not show a permission request on its task: {error:?}");
+        // A thread busy with another task is waited for; the next pass tries again.
+        if !matches!(error, manager::A2aError::ThreadBusy) {
+            eprintln!("Could not show a permission request on its task: {error:?}");
+        }
         tx.execute_batch("ROLLBACK TO approval")?;
     }
     tx.execute_batch("RELEASE approval")?;
@@ -138,44 +234,48 @@ fn apart(
 pub(crate) fn opened(
     tx: &Transaction<'_>, run_id: &str, question: &str, subject: Option<&str>,
 ) -> rusqlite::Result<Vec<DurableEvent>> {
-    apart(tx, |ctx| {
-        let Some(task) = lineage::worked_by_run(tx, run_id)? else { return Ok(()) };
-        if crate::attempts::is_attempt(tx, &task.task_id)? {
-            return Ok(());
-        }
-        crate::a2a_service::note_started(tx, ctx, &task)?;
-        let task = manager::read_task(tx, &task.task_id)?;
-        // A task waiting for something else already stays as it is.
-        let entered = task.state == TaskState::Working;
-        if !entered && !(task.state == TaskState::AuthRequired && ours(tx, &task.task_id)?) {
-            return Ok(());
-        }
-        let thread: String = tx.query_row("SELECT thread_id FROM runs WHERE id = ?1", [run_id], |r| r.get(0))?;
-        let request = json!({
+    let task = match lineage::worked_by_run(tx, run_id) {
+        Ok(Some(task)) if !crate::attempts::is_attempt(tx, &task.task_id)? => task,
+        _ => return Ok(Vec::new()),
+    };
+    let mut feed = apart(tx, |ctx| crate::a2a_service::note_started(tx, ctx, &task))?;
+    // Recorded and told whatever state the task is in: a person has to answer either way.
+    feed.extend(apart(tx, |ctx| record_request(tx, ctx, &task.task_id, run_id, question, subject))?);
+    feed.extend(apart(tx, |ctx| reconcile(tx, ctx, &task.task_id))?);
+    Ok(feed)
+}
+
+fn record_request(
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str, run_id: &str, question: &str, subject: Option<&str>,
+) -> Result<(), manager::A2aError> {
+    let current = open_requests(tx, task_id)?.first().and_then(|request| request["period"].as_str().map(str::to_owned));
+    let period = current.clone().unwrap_or_else(|| question.to_owned());
+    let thread: String = tx.query_row("SELECT thread_id FROM runs WHERE id = ?1", [run_id], |r| r.get(0))?;
+    let event = manager::record_event(
+        tx,
+        ctx,
+        task_id,
+        "approval_wait",
+        json!({
             "questionId": question,
             "runId": run_id,
             "threadId": thread,
             "subject": subject.unwrap_or("an operation (see the request for what it is)"),
             "requestedAtMs": ctx.now,
-            "entered": entered,
-            // What the task last said, to be said again once nothing is waited for.
-            "previous": if entered { serde_json::to_value(&task.status_message).unwrap_or(Value::Null) } else { Value::Null },
-        });
-        manager::record_event(
-            tx,
-            ctx,
-            &task.task_id,
-            "approval_wait",
-            request.clone(),
-            SOURCE,
-            Some(stable_id("evt", &["approval_wait", question])),
-            &Remote::default(),
-        )?;
-        if entered {
-            change(tx, ctx, &task.task_id, TaskState::AuthRequired, Some(describe(&request)))?;
-        }
-        Ok(())
-    })
+            "period": period,
+        }),
+        SOURCE,
+        Some(stable_id("evt", &["approval_wait", question])),
+        &Remote::default(),
+    )?;
+    if let Some(event) = event.filter(|_| current.is_none()) {
+        let mut told = NewAction::new(ActionKind::Escalate, ActionPurpose::Escalation, task_id);
+        told.trigger_event_id = event.event_id;
+        told.effect_key = format!("escalate:{task_id}:approval:{period}");
+        told.target = json!({ "to": "person", "reason": "auth_required", "detail": { "approval": period } });
+        outbox::enqueue(tx, ctx.now, &told)?;
+    }
+    Ok(())
 }
 
 /// `question` was answered (`outcome` is what was chosen), or its run ended without an answer.
@@ -189,7 +289,7 @@ pub(crate) fn closed(tx: &Transaction<'_>, question: &str, outcome: &str) -> rus
         .optional()?;
     let Some((task_id, request)) = asked else { return Ok(Vec::new()) };
     let request: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
-    apart(tx, |ctx| {
+    let mut feed = apart(tx, |ctx| {
         let waited = ctx.now - request["requestedAtMs"].as_i64().unwrap_or(ctx.now);
         manager::record_event(
             tx,
@@ -201,16 +301,10 @@ pub(crate) fn closed(tx: &Transaction<'_>, question: &str, outcome: &str) -> rus
             Some(stable_id("evt", &["approval_resolved", question])),
             &Remote::default(),
         )?;
-        let task = manager::read_task(tx, &task_id)?;
-        if task.state != TaskState::AuthRequired || !ours(tx, &task_id)? {
-            return Ok(());
-        }
-        match open_requests(tx, &task_id)?.first() {
-            Some(next) => set_message(tx, &task_id, &describe(next))?,
-            None => release(tx, ctx, &task)?,
-        }
         Ok(())
-    })
+    })?;
+    feed.extend(apart(tx, |ctx| reconcile(tx, ctx, &task_id))?);
+    Ok(feed)
 }
 
 /// Takes a task that waits here back to work: nothing is open any more, or the assignee itself has
@@ -219,7 +313,7 @@ pub(crate) fn release(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &TaskRow) -
     let previous: Option<String> = tx
         .query_row(
             "SELECT json_extract(payload_json, '$.previous') FROM task_events
-              WHERE task_id = ?1 AND kind = 'approval_wait' AND json_extract(payload_json, '$.entered')
+              WHERE task_id = ?1 AND kind = 'approval_held'
               ORDER BY seq DESC LIMIT 1",
             [&task.task_id],
             |r| r.get(0),
@@ -254,7 +348,7 @@ pub(crate) fn canceled_note(tx: &Transaction<'_>, task_id: &str, source: &str) -
     let request = match answer.as_deref() {
         Some("allow") => "was allowed".to_owned(),
         Some("deny") => "was denied".to_owned(),
-        Some(other) => format!("was answered '{}'", other.chars().take(40).collect::<String>()),
+        Some(_) => "was answered".to_owned(),
         None => "was not answered".to_owned(),
     };
     let mut message = describe(&json!({ "questionId": question }));

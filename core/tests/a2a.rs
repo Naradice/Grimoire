@@ -3145,3 +3145,48 @@ fn a_delegated_task_waiting_for_permission_says_so_too() {
     wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
     wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 2);
 }
+
+#[test]
+fn a_task_back_at_work_with_its_request_still_open_is_held_again_by_the_worker() {
+    let fixture = Fixture::new("approval-again");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    let (task, _) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    // As a reply leaves a task that was waiting for input while its run asked.
+    fixture.sql(|db| db.execute("UPDATE tasks SET state = 'TASK_STATE_WORKING' WHERE task_id = ?1", [&task]));
+    wait_for("the task to say it waits again", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to hear of the new wait", || fixture.runs_of("pm-a") == 2);
+    std::thread::sleep(QUIET);
+    assert_eq!(posted.lock().unwrap().len(), 1, "the same waiting period: one notice");
+}
+
+#[test]
+fn a_wake_delivered_after_the_request_was_answered_says_the_wait_is_over() {
+    let fixture = Fixture::new("approval-late");
+    let core = fixture.start();
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "asks", "name": "Asks", "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'asks' WHERE id = 'developer'", []));
+    let pm_thread = thread(&core, "pm-a");
+    // The requester is in a turn, so its wake has to wait.
+    let (status, busy) = turn(&core, &pm_thread, "busy", "[slow-cancel]", json!({}));
+    assert_eq!(status, 201, "{busy}");
+    let busy = busy["run"]["id"].as_str().unwrap().to_owned();
+    operator(&core, "POST", "/a2a/spawn", json!({
+        "operationId": "ask", "parentThreadId": pm_thread, "childThreadId": "chat-ask",
+        "childRoleId": "developer", "childName": "Developer", "text": format!("[await-decision] {} [slow-cancel]", "carefully ".repeat(20)),
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "approval_required" }
+    }));
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    wait_for("the wake to be decided", || fixture.count("SELECT COUNT(*) FROM wake_dispatches d JOIN tasks t ON t.task_id = d.task_id WHERE d.agent_id = 'pm-a'") == 1);
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind = 'approval'", [], |r| r.get(0)));
+    decide(&core, &question, "deny");
+    operator(&core, "POST", &format!("/runs/{busy}/cancel"), json!({}));
+    let woke = || fixture.sql(|db| db.query_row::<i64, _, _>(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%That wait is over (last request: denied)%'
+            AND output_text LIKE '%nothing is needed for that approval%'", [], |r| r.get(0),
+    ));
+    wait_for("the late wake to say the wait is over", || woke() == 1);
+}

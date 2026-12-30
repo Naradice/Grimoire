@@ -449,7 +449,8 @@ fn relay_permission(
         question.push_str(&format!("\n{input}"));
     }
     // Never the title: agents put the command itself there.
-    let mut decision = Decision::approval(question).about("tool call", params["toolCall"]["kind"].as_str());
+    let mut decision = Decision::approval(question)
+        .about("tool call", params["toolCall"]["kind"].as_str().and_then(crate::provider::tool_name));
     let offered: Vec<DecisionOption> = params["options"]
         .as_array()
         .into_iter()

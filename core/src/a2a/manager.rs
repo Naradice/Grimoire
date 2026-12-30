@@ -486,7 +486,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
     // A request nobody has answered holds the task too, whatever is said to or by it.
     if (from, to) == (TaskState::AuthRequired, TaskState::Working)
         && change.source != super::approval::SOURCE
-        && super::approval::waiting(tx, change.task_id)?
+        && super::approval::holds(tx, change.task_id)?
     {
         return Ok(StatusOutcome::Rejected { from, to });
     }
@@ -495,9 +495,15 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             return Err(A2aError::Held);
         }
         if let Some(thread) = &row.serving_thread {
+            // A task held by a permission request still has the thread. Its own way back only has to
+            // yield to one that is working.
+            let taken = if change.source == super::approval::SOURCE {
+                "t.state = 'TASK_STATE_WORKING'"
+            } else {
+                super::approval::BUSY
+            };
             let busy: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks
-                  WHERE serving_thread = ?1 AND state = 'TASK_STATE_WORKING' AND task_id != ?2)",
+                &format!("SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.serving_thread = ?1 AND {taken} AND t.task_id != ?2)"),
                 params![thread, row.task_id],
                 |r| r.get(0),
             )?;
@@ -661,7 +667,7 @@ pub(crate) fn send_message(
     let resumes = row.state.is_interrupted()
         && !from_assignee
         && !stand_by
-        && !(row.state == TaskState::AuthRequired && super::approval::waiting(tx, task_id)?);
+        && !(row.state == TaskState::AuthRequired && super::approval::holds(tx, task_id)?);
     let event = record_event(
         tx,
         ctx,
@@ -818,8 +824,10 @@ pub(crate) fn reassign_task(
     if row.state == TaskState::Working {
         if let Some(thread) = serving_thread {
             let busy: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks
-                  WHERE serving_thread = ?1 AND state = 'TASK_STATE_WORKING' AND task_id != ?2)",
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.serving_thread = ?1 AND {} AND t.task_id != ?2)",
+                    super::approval::BUSY
+                ),
                 params![thread, task_id],
                 |r| r.get(0),
             )?;

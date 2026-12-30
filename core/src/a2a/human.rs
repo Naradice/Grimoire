@@ -139,10 +139,10 @@ pub(crate) fn close_for_task(tx: &Transaction<'_>, task_id: &str, ended: TaskSta
 const OUTDATED: &str = "FROM grimoire_tool_items i
    WHERE i.state = 'sent' AND (EXISTS (SELECT 1 FROM human_waits w
             WHERE (i.id = w.item_id AND w.status = 'dropped') OR (i.thread_id = 'a2a-notice:' || w.item_id AND w.status != 'open'))
-     OR (i.thread_id LIKE 'a2a-notice:approval:%' AND NOT EXISTS (SELECT 1 FROM local_inbox q
-            JOIN local_inbox o ON o.run_id = q.run_id
-            WHERE q.external_id = substr(i.thread_id, length('a2a-notice:approval:') + 1)
-              AND o.kind = 'approval' AND o.status = 'open' AND o.closed = 0)))";
+     OR (i.thread_id LIKE 'a2a-notice:approval:%' AND NOT EXISTS (SELECT 1 FROM local_inbox q CROSS JOIN task_events e
+            ON e.kind = 'approval_wait' AND json_extract(e.payload_json, '$.questionId') = q.external_id
+            WHERE q.kind = 'approval' AND q.status = 'open' AND q.closed = 0
+              AND json_extract(e.payload_json, '$.period') = substr(i.thread_id, length('a2a-notice:approval:') + 1))))";
 
 pub(crate) fn has_work(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     tx.query_row(
@@ -296,7 +296,7 @@ fn apply(runs: &Runs, wait: &Due, step: &Step, dismissed: bool, now: i64) -> rus
                 // A task that carried on without the answer is not failed for it.
                 // Nor one held by a permission request, which has its own answer to come.
                 if matches!(task.state, TaskState::InputRequired | TaskState::AuthRequired)
-                    && !super::approval::waiting(tx, &wait.task)?
+                    && !super::approval::holds(tx, &wait.task)?
                 {
                     manager::apply_status(
                         tx,

@@ -345,6 +345,25 @@ pub(crate) fn wake_context(
         }
     }
     also_ended(tx, request, &mut out)?;
+    // A wake for a permission wait that is over by now says so, and how it ended.
+    let mut answered = false;
+    if !is_assignee && !task.state.is_terminal() && !crate::a2a::approval::holds(tx, &request.task_id)? {
+        for event in request.reasons.iter().filter_map(|r| r["event"].as_str()) {
+            answered |= tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_events WHERE event_id = ?1 AND task_id = ?2 AND kind = 'status_update'
+                    AND source = ?3 AND json_extract(payload_json, '$.to') = 'TASK_STATE_AUTH_REQUIRED')",
+                [event, request.task_id.as_str(), crate::a2a::approval::SOURCE],
+                |r| r.get::<_, bool>(0),
+            )?;
+        }
+    }
+    if answered {
+        let outcome = crate::a2a::approval::last_outcome(tx, &request.task_id)?.unwrap_or_else(|| "unknown".to_owned());
+        out.push_str(&format!(
+            "You were woken because the assignee waited for a person's permission approval. That wait is over \
+             (last request: {outcome}).\n"
+        ));
+    }
     if !artifacts.is_empty() {
         let named: Vec<String> = artifacts
             .iter()
@@ -379,7 +398,7 @@ pub(crate) fn wake_context(
         return Ok(out);
     }
     let next = match task.state {
-        TaskState::AuthRequired if crate::a2a::approval::waiting(tx, &request.task_id)? => {
+        TaskState::AuthRequired if crate::a2a::approval::holds(tx, &request.task_id)? => {
             "the assignee waits for a person's permission approval. You cannot approve it, and must not work around \
              it, retry it elsewhere or cancel only because of it. Tell the person if they may not have seen it, then \
              end your turn: you are woken when the task ends"
@@ -388,6 +407,7 @@ pub(crate) fn wake_context(
             "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \
              to leave it waiting, send intent stand_by or nothing; to call the work off, use cancel_task"
         }
+        _ if answered => "nothing is needed for that approval: end your turn unless something else here needs you",
         _ => "decide the next step",
     };
     let more = if omitted || !artifacts.is_empty() {
@@ -888,8 +908,8 @@ impl EscalationSink for InboxSink {
             return Ok(());
         }
         // A permission request of one of our own runs. Its notice only points to where it is answered.
-        if let Some(question) = item.detail["detail"]["approval"].as_str() {
-            return self.tell_of_approval(item, question);
+        if let Some(period) = item.detail["detail"]["approval"].as_str() {
+            return self.tell_of_approval(item, period);
         }
         let (thread, said) = self
             .state
@@ -944,37 +964,26 @@ impl EscalationSink for InboxSink {
 }
 
 impl InboxSink {
-    /// One notice per wait, withdrawn once the run has nothing left to allow. Answering it does nothing:
+    /// One notice per waiting period, withdrawn when it is over. Answering it does nothing:
     /// it cannot allow or deny, so nothing said to it reaches the task.
-    fn tell_of_approval(&self, item: &EscalationItem, question: &str) -> Result<(), SinkError> {
-        let found: Option<(String, Option<String>)> = self
+    fn tell_of_approval(&self, item: &EscalationItem, period: &str) -> Result<(), SinkError> {
+        let found = self
             .state
             .runs
             .with_transaction(|tx| {
-                if !crate::a2a::approval::notice_wanted(tx, question)? {
-                    return Ok::<_, rusqlite::Error>((None, Vec::<DurableEvent>::new()));
-                }
-                let found = tx
-                    .query_row(
-                        "SELECT q.thread_id, json_extract(t.status_message_json, '$.parts[0].text')
-                           FROM local_inbox q JOIN tasks t ON t.task_id = ?2 WHERE q.external_id = ?1",
-                        [question, item.task_id.as_str()],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                Ok((found, Vec::new()))
+                Ok::<_, rusqlite::Error>((crate::a2a::approval::notice(tx, &item.task_id, period)?, Vec::<DurableEvent>::new()))
             })
             .map_err(|e| SinkError::Transient(e.to_string()))?;
         let Some((asked_in, said)) = found else { return Ok(()) };
         let core = self.state.runs.core_id().map_err(|e| SinkError::Transient(e.to_string()))?;
-        let thread = format!("{}{question}", crate::a2a::approval::NOTICE_THREAD);
+        let thread = format!("{}{period}", crate::a2a::approval::NOTICE_THREAD);
         let key = format!("grimoire:{asked_in}:a2a-{core}-{}", item.escalation_id);
         let target = json!({ "conversationId": asked_in });
         let request = json!({
             "source": { "system": "grimoire", "key": key, "displayName": "Grimoire tasks", "ref": target },
             "deliverTo": {
                 "mode": "adapter", "adapter": a2a_inbox::ADAPTER,
-                "target": { "reminderFor": question, "conversationId": asked_in },
+                "target": { "reminderFor": period, "conversationId": asked_in },
                 "idempotencyGuarantee": "guaranteed"
             },
             "dangerLevel": "normal",
@@ -983,7 +992,7 @@ impl InboxSink {
             "question": format!(
                 "Task {} waits for a permission approval. Allow or deny it in the chat of thread {asked_in}; \
                  answering this notice does neither.\n\n{}",
-                item.task_id, clip(&said.unwrap_or_default(), 1500),
+                item.task_id, clip(&said, 1500),
             ),
         });
         match inbox_tools::register_notice(&self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request) {
@@ -1034,7 +1043,8 @@ pub(crate) fn settle(runs: &crate::runs::Runs, now: i64, limits: &RecoveryLimits
                 // it is now, not as it was while still only submitted.
                 task = manager::read_task(tx, &row.task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
             }
-            if !finished {
+            // A task still to be released from a permission wait has its turn judged once it is.
+            if !finished || (assignee && crate::a2a::approval::release_pending(tx, &row.task_id)?) {
                 continue;
             }
             dispatch::record_completion(tx, now, &row.dispatch_id, row.run_status == "completed")?;
@@ -1314,6 +1324,9 @@ fn settle_answered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryLim
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (run_id, task_id, operation, status) in ended {
+        if crate::a2a::approval::release_pending(tx, &task_id)? {
+            continue;
+        }
         tx.execute("DELETE FROM a2a_resumed WHERE run_id = ?1 AND task_id = ?2", [&run_id, &task_id])?;
         let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
         if task.state == TaskState::Working {
@@ -1343,6 +1356,9 @@ fn settle_background(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, limits: &RecoveryL
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (task_id, operation, status) in ended {
+        if crate::a2a::approval::release_pending(tx, &task_id)? {
+            continue;
+        }
         let task = manager::read_task(tx, &task_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
         // Also where the task has ended by other means: the row goes.
         assignee_turn_ended(tx, ctx, &task, &operation, &status, limits)?;
@@ -1356,6 +1372,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
     let runtime = CoreRuntime { state: state.clone() };
     let sink = InboxSink { state: state.clone() };
     let services = scheduler::Services { runtime: &runtime, sink: &sink, decider: &PolicyDecider };
+    crate::a2a::approval::sweep(&state.runs)?;
     settle(&state.runs, now_ms(), &limits)?;
     crate::a2a::human::tick(&state.runs, &inbox_tools::CoreInbox(state), now_ms())?;
     crate::a2a::groups::tick(&state.runs, now_ms())?;
@@ -1374,7 +1391,7 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
 /// Whether there is anything a pass could do; an idle Core does no writes and no work.
 fn has_work(state: &AppState) -> rusqlite::Result<bool> {
     state.runs.with_transaction(|tx| {
-        if crate::a2a::human::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)?
+        if crate::a2a::human::has_work(tx)? || crate::a2a::approval::has_work(tx)? || crate::a2a::groups::has_work(tx)? || manager::has_deadlines(tx)?
             || crate::attempts::has_unstarted(tx)?
         {
             return Ok((true, Vec::new()));

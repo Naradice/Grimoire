@@ -291,22 +291,37 @@ pub(crate) struct Decision {
     pub subject: Option<String>,
 }
 
-/// A program or tool name that may be repeated outside the request: the file name of the first word,
-/// of plain characters only. Anything else, such as `KEY=value` before a command, is not repeated.
-pub(crate) fn safe_name(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let first = match text.strip_prefix('"') {
+/// The programs and tools whose names may be repeated outside a request. Nothing else is: any other
+/// word can be a file, a folder, a user's name or a secret.
+const PROGRAMS: [&str; 28] = [
+    "bash", "cargo", "cmake", "cmd", "curl", "docker", "dotnet", "gh", "git", "go", "gradle", "java", "make", "mvn",
+    "node", "npm", "npx", "pip", "pnpm", "powershell", "pwsh", "python", "python3", "rg", "rustc", "rustup", "sh", "yarn",
+];
+const TOOLS: [&str; 20] = [
+    "Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "WebFetch",
+    "WebSearch", "Task", "read", "edit", "delete", "move", "search", "execute", "fetch", "think",
+];
+
+/// The listed program a command starts with, by the file name of its first word.
+pub(crate) fn program_name(command: &str) -> Option<&'static str> {
+    let command = command.trim_start();
+    let first = match command.strip_prefix('"') {
         Some(quoted) => quoted.split('"').next(),
-        None => text.split_whitespace().next(),
+        None => command.split_whitespace().next(),
     }?;
-    let name = first.rsplit(['/', '\\']).next()?;
-    (!name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some(name)
+    let name = first.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(&name);
+    PROGRAMS.into_iter().find(|known| *known == name)
+}
+
+pub(crate) fn tool_name(tool: &str) -> Option<&'static str> {
+    TOOLS.into_iter().find(|known| *known == tool)
 }
 
 impl Decision {
-    pub(crate) fn about(mut self, kind: &str, name: Option<&str>) -> Self {
-        self.subject = Some(match name.and_then(safe_name) {
+    /// `name` comes from `program_name` or `tool_name`, so it is one of the listed words.
+    pub(crate) fn about(mut self, kind: &str, name: Option<&'static str>) -> Self {
+        self.subject = Some(match name {
             Some(name) => format!("{kind} {name}"),
             None => kind.to_owned(),
         });
