@@ -71,7 +71,12 @@ is open it is judged when the turn ends.
 **The same refusal.** The answer is an offered option that the provider marks as rejecting and that reaches as far
 as the one the person chose: `reject_once` for `reject_once`, `reject_always` only for `reject_always`. No reach
 is read, and the person is asked, where an option's name and kind disagree, a name is offered twice, or the kind
-is another. An allowing option is never chosen.
+is another. An allowing option is never chosen. Where nothing is offered, the person is asked.
+
+**An id that means two things.** Where one ACP option id is offered with different kinds (allowing and refusing,
+or once and for all time), it is never sent: an answer naming it, the person's included, is answered `cancelled`
+and recorded as neither allowed nor refused. An attempt takes a `reject_once` option under an id of its own, and
+is otherwise answered `cancelled`.
 
 **The same operation.** Core keeps a SHA-256 digest of the provider, the kind of operation, the folder and what
 was asked, in its own database (`task_events.payload_json.operation`). The digest is not in any event, message,

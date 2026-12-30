@@ -277,7 +277,7 @@ pub(crate) fn answer_tool_frame(
                     let Some(question) = item["question"].as_str() else { continue };
                     let options = item["options"].as_array().into_iter().flatten()
                         .filter_map(Value::as_str)
-                        .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false, scope: None })
+                        .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false, scope: None, ambiguous: false })
                         .collect();
                     let answer = sink.request_decision(Decision {
                         kind: "question",

@@ -285,6 +285,9 @@ pub(crate) struct DecisionOption {
     /// Only a refusal of the same reach is ever given in the person's place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<&'static str>,
+    /// Its id is offered for something else too, so an answer naming it says nothing and is not sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ambiguous: bool,
 }
 
 /// A provider-originated request that only the person can settle.
@@ -364,8 +367,8 @@ impl Decision {
             operation: None,
             question,
             options: vec![
-                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false, scope: None },
-                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true, scope: Some("once") },
+                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false, scope: None, ambiguous: false },
+                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true, scope: Some("once"), ambiguous: false },
             ],
         }
     }

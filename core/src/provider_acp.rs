@@ -429,9 +429,26 @@ fn allow_permission(
     )
 }
 
+/// Whether everything offered under `id` is of `kind`. A provider resolves the id its own way.
+fn only_means(offered: &Value, id: &str, kind: &str) -> bool {
+    offered.as_array().into_iter().flatten().filter(|option| option["optionId"] == id).all(|option| option["kind"] == kind)
+}
+
+/// The first option of `kind` whose id means nothing else.
+fn sole_option<'a>(offered: &'a Value, kind: &str) -> Option<&'a str> {
+    offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|option| option["kind"] == kind)
+        .filter_map(|option| option["optionId"].as_str())
+        .find(|id| only_means(offered, id, kind))
+}
+
 /// The options offered, as the person sees them. A refusal's reach is read from its kind alone; where
 /// the names and the kinds of a request disagree, or a name is offered twice, no reach is taken from it.
 fn permission_options(offered: &Value) -> Vec<DecisionOption> {
+    let all = offered;
     let offered: Vec<(&str, &str, &Value)> = offered
         .as_array()
         .into_iter()
@@ -450,6 +467,7 @@ fn permission_options(offered: &Value) -> Vec<DecisionOption> {
             id: id.to_owned(),
             label: option["name"].as_str().unwrap_or(id).to_owned(),
             refuses: kind.starts_with("reject"),
+            ambiguous: !only_means(all, id, kind),
             scope: match kind {
                 "reject_once" if !unclear => Some("once"),
                 "reject_always" if !unclear => Some("always"),
@@ -487,9 +505,8 @@ fn relay_permission(
     let params = &msg["params"];
     // Nobody answers in an attempt. A list of commands is not offered for these providers.
     if sink.unattended().is_some() {
-        // By what an option is, never by its name, and never one that lasts.
-        let reject = params["options"].as_array().into_iter().flatten().find(|option| option["kind"] == "reject_once");
-        let outcome = match reject.and_then(|option| option["optionId"].as_str()) {
+        // By what an option is, never by its name, never one that lasts, and only an id that means that.
+        let outcome = match sole_option(&params["options"], "reject_once") {
             Some(option) => json!({ "outcome": "selected", "optionId": option }),
             None => json!({ "outcome": "cancelled" }),
         };
@@ -513,22 +530,23 @@ fn relay_permission(
         .about("tool call", params["toolCall"]["kind"].as_str().and_then(crate::provider::tool_name));
     let offered = permission_options(&params["options"]);
     if !offered.is_empty() {
-        decision.options = offered;
+        decision.options = offered.clone();
     }
-    if let Some((kind, target)) = operation_of(&params["toolCall"]) {
+    // With nothing offered there is no option to give again in the person's place.
+    let operation = operation_of(&params["toolCall"]).filter(|_| !offered.is_empty());
+    if let Some((kind, target)) = operation {
         decision = decision.of("acp", kind, place, &target);
     }
+    let unsendable: Vec<String> =
+        decision.options.iter().filter(|option| option.ambiguous).map(|option| option.id.clone()).collect();
     let answer = sink.request_decision(decision).ok_or(AcpError::Cancelled)?;
-    let sent = send_json_line(
-        writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": msg["id"],
-            "result": { "outcome": { "outcome": "selected", "optionId": answer.value } }
-        }),
-        sink,
-    );
-    sink.answer_delivered(&answer, sent.is_ok());
+    let sendable = !unsendable.contains(&answer.value);
+    let outcome = match sendable {
+        true => json!({ "outcome": "selected", "optionId": answer.value }),
+        false => json!({ "outcome": "cancelled" }),
+    };
+    let sent = send_json_line(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "outcome": outcome } }), sink);
+    sink.answer_delivered(&answer, sendable && sent.is_ok());
     sent
 }
 

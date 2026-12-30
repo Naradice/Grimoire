@@ -793,7 +793,7 @@ fn edit_call() -> Value {
 #[test]
 fn a_repeated_refusal_never_allows_and_never_reaches_further_than_the_persons() {
     // (the person's choice first, what is offered the second time, who answers then, what is sent)
-    let cases: [(&str, &[(&str, &str)], &str, &str, i64); 7] = [
+    let cases: [(&str, &[(&str, &str)], &str, &str, i64); 6] = [
         // A name that says no on an option that allows: nothing can be read from the request.
         ("reject_once", &[("deny", "allow_once"), ("r8", "reject_once")], "r8", "r8", 2),
         ("reject_once", &[("r2", "reject_always"), ("r3", "reject_once"), ("a", "allow_once")], "a", "r3", 1),
@@ -801,7 +801,6 @@ fn a_repeated_refusal_never_allows_and_never_reaches_further_than_the_persons() 
         ("reject_always", &[("r3", "reject_once"), ("r2", "reject_always")], "r3", "r2", 1),
         ("reject_always", &[("r3", "reject_once"), ("a", "allow_once")], "a", "a", 2),
         ("reject_once", &[("deny", ""), ("a", "allow_once")], "a", "a", 2),
-        ("reject_once", &[("r1", "reject_once"), ("r1", "allow_once")], "r1", "r1", 2),
     ];
     for (first, offered, person, sent, asked) in cases {
         let db = Db::new("approval-scope");
@@ -871,4 +870,76 @@ fn a_run_that_goes_on_asking_for_what_was_refused_is_ended() {
     // Sent on again after the run, it does not stop for the repeats of before.
     reply(&runs, &id);
     assert_eq!(ended(&runs, &id), Recovery::Resumed);
+}
+
+/// An attempt: nobody answers it.
+struct Unattended;
+
+impl ProviderSink for Unattended {
+    fn on_process_started(&self, _: Arc<OwnedProcessControl>) {}
+    fn on_event(&self, _: ProviderEvent) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn unattended(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+    fn request_decision(&self, _: Decision) -> Option<Answer> {
+        panic!("an attempt asked a person")
+    }
+    fn answer_delivered(&self, _: &Answer, _: bool) {}
+}
+
+/// The outcome sent back for these options.
+fn acp_outcome(sink: &dyn ProviderSink, options: &[(&str, &str)]) -> Value {
+    let options: Vec<Value> =
+        options.iter().map(|(id, kind)| json!({ "optionId": id, "kind": kind, "name": id })).collect();
+    let message = json!({ "id": 1, "method": "session/request_permission",
+        "params": { "toolCall": edit_call(), "options": options } });
+    let mut request = ProviderRunRequest::full_access();
+    request.permission_mode = PermissionMode::ApprovalRequired;
+    let mut written = Vec::new();
+    assert!(matches!(handle_server_message(&message, &request, false, &mut written, sink, None), Ok(true)));
+    serde_json::from_slice::<Value>(&written).unwrap()["result"]["outcome"].clone()
+}
+
+#[test]
+fn an_id_that_means_two_things_is_never_sent_and_never_recorded_as_a_refusal() {
+    let cancelled = json!({ "outcome": "cancelled" });
+    for other in ["allow_once", "allow_always", "reject_always", ""] {
+        for options in [[("x", other), ("x", "reject_once")], [("x", "reject_once"), ("x", other)]] {
+            // Asked of a person, first and again.
+            let db = Db::new("approval-same-id");
+            let runs = db.open();
+            let id = working(&runs);
+            let person = Person { runs: &runs, choice: "x" };
+            for asked in 1..=2 {
+                assert_eq!(acp_outcome(&person, &options), cancelled, "{options:?}");
+                assert_eq!(requests(&runs), asked, "{options:?}");
+                assert_eq!(sql(&runs, |tx| approval::last_outcome(tx, &id)).as_deref(), Some("answered"), "{options:?}");
+            }
+            // In an attempt.
+            assert_eq!(acp_outcome(&Unattended, &options), cancelled, "{options:?}");
+        }
+    }
+    // A sole refusal under its own id is given as before, also beside the ambiguous one.
+    let beside = [("x", "allow_once"), ("x", "reject_once"), ("r", "reject_once")];
+    let sent = json!({ "outcome": "selected", "optionId": "r" });
+    assert_eq!(acp_outcome(&Unattended, &beside), sent);
+    let db = Db::new("approval-same-id-beside");
+    let runs = db.open();
+    let id = working(&runs);
+    assert_eq!(acp_outcome(&Person { runs: &runs, choice: "r" }, &beside), sent);
+    assert_eq!(sql(&runs, |tx| approval::last_outcome(tx, &id)).as_deref(), Some("denied"));
+}
+
+#[test]
+fn a_refusal_is_not_given_again_where_nothing_is_offered() {
+    let db = Db::new("approval-nothing-offered");
+    let runs = db.open();
+    let id = working(&runs);
+    let person = Person { runs: &runs, choice: "deny" };
+    acp_outcome(&Person { runs: &runs, choice: "r" }, &[("r", "reject_once")]);
+    acp_outcome(&person, &[]);
+    assert_eq!((requests(&runs), events(&runs, &id, "approval_repeat_denied")), (2, 0));
 }

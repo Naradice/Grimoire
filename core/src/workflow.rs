@@ -370,6 +370,8 @@ impl Runs {
         if accepted.kind.as_deref() == Some("approval") {
             // What the chosen option means counts, not what the provider calls it.
             let outcome = match answer {
+                // Neither a refusal nor a permission: what was chosen cannot be told.
+                _ if accepted.ambiguous(answer) => "answered",
                 _ if accepted.refuses(answer) => "denied",
                 "allow" => "allowed",
                 _ => "answered",
@@ -594,6 +596,12 @@ impl Question {
     fn refuses(&self, option_id: &str) -> bool {
         self.options.as_ref().and_then(|value| value.as_array())
             .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id) && item["refuses"] == true))
+    }
+
+    /// Whether the id names options of different meanings.
+    fn ambiguous(&self, option_id: &str) -> bool {
+        self.options.as_ref().and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item["id"].as_str() == Some(option_id) && item["ambiguous"] == true))
     }
 
     fn offers(&self, option_id: &str) -> bool {
