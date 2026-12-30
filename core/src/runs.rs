@@ -181,6 +181,7 @@ impl Runs {
         crate::a2a_spawn::initialize(&transaction)?;
         crate::task_waits::initialize(&transaction)?;
         crate::ceiling::initialize(&transaction)?;
+        crate::triggers::initialize(&transaction)?;
         events::prune(&transaction, retention)?;
         transaction.commit()?;
         Ok(Self {

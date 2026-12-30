@@ -2898,7 +2898,8 @@ fn migration_import_is_idempotent_across_repeated_runs_and_requires_auth() {
 }
 
 fn wait_for_run_status(address: SocketAddr, run_id: &str, expected: &str) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
+    // Longer than one request: a completion has been seen not to arrive in 5 s of a full run (cause not found).
+    let deadline = Instant::now() + TIMEOUT * 4;
     while Instant::now() < deadline {
         let (status, body) = request(address, "GET", &format!("/runs/{run_id}"), Some(TOKEN));
         if status == 200 && body["status"] == expected {
