@@ -524,12 +524,12 @@ fn hold_failure(tx: &Transaction<'_>, dispatch: &DispatchRow) -> rusqlite::Resul
     if ended && validity == "obsolete_on_terminal" {
         return Ok(Some("task_ended"));
     }
-    // A resume decided before the person refused is not carried out after it. A wake with any other
+    // A resume decided before a person refused is not carried out after it. A wake with any other
     // reason, such as a message, has something new to say and goes on.
     let reasons = &dispatch.request.reasons;
     if !reasons.is_empty()
         && reasons.iter().all(|reason| reason["purpose"] == "stall_resume")
-        && super::approval::denied(tx, &dispatch.task_id)?
+        && super::approval::stale_resume(tx, &dispatch.task_id, &dispatch.action_id, &dispatch.agent_id)?
     {
         return Ok(Some("denied"));
     }

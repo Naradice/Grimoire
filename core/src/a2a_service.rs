@@ -373,8 +373,11 @@ pub(crate) fn wake_context(
         ));
     }
     let stopped = !is_assignee && crate::a2a::approval::stopped_by_denial(tx, &request.task_id)?;
-    let denied = !is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?;
-    if stopped || denied {
+    let refused = match task.state.is_terminal() {
+        true => Vec::new(),
+        false => crate::a2a::approval::refused_subjects(tx, &request.task_id)?,
+    };
+    if !is_assignee && (stopped || !refused.is_empty()) {
         out.push_str("A person denied the assignee's operation. Do not retry the same operation or work around it.\n");
     }
     if !artifacts.is_empty() {
@@ -403,6 +406,14 @@ pub(crate) fn wake_context(
         if why.contains(&"stall_resume") {
             out.push_str("Your last turn ended with the task still open and nothing it waits for.\n");
         }
+        if !refused.is_empty() {
+            out.push_str(&format!(
+                "A person refused these operations of this task: {}. Do not try them again or work around the refusal. \
+                 Go on with other permitted ways or the remaining work; if there is none, report \
+                 TASK_STATE_INPUT_REQUIRED and say why.\n",
+                refused.join(", "),
+            ));
+        }
         out.push_str(
             "Required: do the task, as changed by any later message. Report progress and the result with report_task. \
              If nothing is left to do, or you were told to stop or stand by, report TASK_STATE_COMPLETED and say so; \
@@ -418,12 +429,8 @@ pub(crate) fn wake_context(
         }
         TaskState::InputRequired if stopped => {
             "do not retry what was denied, yourself or through another agent or task. Tell the person, or ask them \
-             with ask_human how to go on. Only new work starts the assignee again (message_task with intent \
-             revision_request); to call the work off, use cancel_task"
-        }
-        TaskState::InputRequired if denied => {
-            "answer with message_task and intent answer, or ask the person with ask_human. A refusal still stands: \
-             intent revision_request gives new work, anything else said leaves the task waiting"
+             with ask_human how to go on. message_task sets the assignee to work on the rest again (what was refused \
+             stays refused); to call the work off, use cancel_task"
         }
         TaskState::InputRequired => {
             "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \

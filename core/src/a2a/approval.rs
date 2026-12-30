@@ -4,7 +4,8 @@
 //! task in the transaction that opens, answers or closes it, and the task's state is then brought into
 //! line by `reconcile`. Where the state cannot move yet, the records stay and the worker tries again.
 //! A waiting period runs from the first open request of a task to the moment it has none; the person
-//! gets one notice for each. Nothing here allows, denies or retries an operation.
+//! gets one notice for each. Nothing here allows or retries an operation; what a person has refused in
+//! a task is refused again when it is asked for, and nothing else is answered for them.
 //! What is kept and told of the operation is the kind and the program or tool name, never the request
 //! itself: that can hold secrets, and the person reads it where they answer it.
 
@@ -98,10 +99,10 @@ pub(crate) fn has_work(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     Ok(out_of_line || !left_denied(tx)?.is_empty())
 }
 
-/// The tasks a refusal stands on that nothing is left to judge: still `WORKING` with no run, wake or
+/// The tasks with a refusal that nothing is left to judge: still `WORKING` with no run, wake or
 /// delegated piece of their own to come, after a turn of the assignee was already judged. A turn that
-/// was not a wake, such as a chat on the same thread, ends like this. Read from the database, so a
-/// restart loses nothing.
+/// was not a wake, such as a chat on the same thread, ends like this, and a refusal may have ended the
+/// resume that was to come. Read from the database, so a restart loses nothing.
 pub(crate) fn left_denied(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>> {
     let idle: Vec<String> = tx
         .prepare(
@@ -116,7 +117,7 @@ pub(crate) fn left_denied(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>>
                 AND NOT EXISTS (SELECT 1 FROM wake_dispatches d WHERE d.task_id = t.task_id AND d.agent_id = t.assignee_agent
                       AND d.settled_ms IS NULL AND d.status IN ('created', 'attempted', 'started', 'completed'))
                 AND NOT EXISTS (SELECT 1 FROM scheduler_actions a WHERE a.task_id = t.task_id
-                      AND a.status IN ('pending', 'claimed', 'executing') AND a.purpose != 'stall_resume'
+                      AND a.status IN ('pending', 'claimed', 'executing')
                       AND json_extract(a.target_json, '$.agent') = t.assignee_agent)
                 AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.status IN ('queued', 'running')
                       AND (r.thread_id = t.serving_thread OR r.thread_id IN (SELECT thread FROM asked WHERE asked.task_id = t.task_id)))
@@ -133,7 +134,7 @@ pub(crate) fn left_denied(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String>>
         .collect::<rusqlite::Result<_>>()?;
     let mut left = Vec::new();
     for task_id in idle {
-        if denied(tx, &task_id)?
+        if !waiting(tx, &task_id)?
             && !super::waits::has_active(tx, &task_id)?
             && !super::human::has_open(tx, &task_id)?
             && !crate::task_waits::turn_is_waiting(tx, &task_id)?
@@ -206,48 +207,154 @@ pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Whether a message from `source`, not the assignee, gives the work anew: an instruction or a request to
-/// revise, or whatever a person says without calling it something else (an answer included).
-pub(crate) fn gives_new_work(message: &Message, source: &str) -> bool {
-    let intent = message.metadata.as_ref().and_then(|metadata| metadata.get("grimoire.intent")).and_then(Value::as_str);
-    match intent {
-        Some("instruction" | "revision_request") => true,
-        None | Some("answer") => source == "human",
-        _ => false,
-    }
+// What a person's refusal does. It refuses an operation, not the task.
+//
+// | After a refusal                              | Core                                               |
+// |----------------------------------------------|----------------------------------------------------|
+// | the same operation is asked for again        | refuses it as the person did; nobody is asked      |
+// | it is asked for `REPEATS` times              | the task waits for input                           |
+// | another operation, or one Core cannot tell   | the person is asked, as ever                       |
+// | a resume decided before the refusal          | never carried out; a new one is decided            |
+// | stall resumes used up                        | the task waits for input, and does not fail        |
+// | messages, reports, reassignment              | work as ever; none of them lifts the refusal       |
+
+/// How often the same refused operation may be asked for again before the task stops to wait.
+const REPEATS: i64 = 3;
+
+/// The kinds of operation a person has refused in this task, in words safe to repeat.
+pub(crate) fn refused_subjects(tx: &Connection, task_id: &str) -> rusqlite::Result<Vec<String>> {
+    tx.prepare(
+        "SELECT DISTINCT COALESCE(json_extract(payload_json, '$.subject'), 'an operation') FROM task_events
+          WHERE task_id = ?1 AND kind = 'approval_resolved' AND json_extract(payload_json, '$.outcome') = 'denied'
+          ORDER BY 1",
+    )?
+    .query_map([task_id], |r| r.get(0))?
+    .collect()
 }
 
-/// Whether a person's refusal still stands. Three things lift one, each recorded after it:
-/// a message that gives the work anew, another agent becoming the assignee, and the person allowing the
-/// same request when it is asked again, by the run that was refused or one the task was woken for.
-/// Nothing else does: not a change of state, a report, a chat on the thread, or another operation allowed.
-pub(crate) fn refusal_stands(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+/// The run asks for `operation` (a digest of it). Where the person's last answer on the same one in this
+/// task was a refusal, returns the option that refuses it: theirs if it is offered. Nothing is ever
+/// allowed here, and anything in doubt is left to the person.
+pub(crate) fn refused_again(
+    tx: &Transaction<'_>, run_id: &str, operation: &str, refusing: &[&str],
+) -> rusqlite::Result<(Option<String>, Vec<DurableEvent>)> {
+    let task_id = match lineage::worked_by_run(tx, run_id) {
+        Ok(Some(task)) if !crate::attempts::is_attempt(tx, &task.task_id)? => task.task_id,
+        _ => return Ok((None, Vec::new())),
+    };
+    let last: Option<(String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT json_extract(r.payload_json, '$.outcome'), COALESCE(q.answer, ''),
+                    json_extract(r.payload_json, '$.subject')
+               FROM task_events r JOIN local_inbox q ON q.external_id = json_extract(r.payload_json, '$.questionId')
+              WHERE r.task_id = ?1 AND r.kind = 'approval_resolved'
+                AND json_extract(r.payload_json, '$.operation') = ?2
+                AND json_extract(r.payload_json, '$.outcome') IN ('allowed', 'denied', 'answered')
+              ORDER BY r.seq DESC LIMIT 1",
+            [task_id.as_str(), operation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((outcome, chosen, subject)) = last else { return Ok((None, Vec::new())) };
+    let option = refusing.iter().find(|id| **id == chosen).or_else(|| refusing.first());
+    let Some(option) = option.filter(|_| outcome == "denied") else { return Ok((None, Vec::new())) };
+    let mut feed = apart(tx, |ctx| {
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) + 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
+                AND json_extract(payload_json, '$.operation') = ?2
+                AND seq > COALESCE((SELECT MAX(seq) FROM task_events
+                                     WHERE task_id = ?1 AND kind = 'approval_cut_off'), 0)",
+            [task_id.as_str(), operation],
+            |r| r.get(0),
+        )?;
+        manager::record_event(
+            tx,
+            ctx,
+            &task_id,
+            "approval_repeat_denied",
+            json!({ "runId": run_id, "operation": operation, "subject": subject, "count": count }),
+            SOURCE,
+            None,
+            &Remote::default(),
+        )?;
+        Ok(())
+    })?;
+    feed.extend(apart(tx, |ctx| {
+        if manager::read_task(tx, &task_id)?.state == TaskState::Working && repeated_too_often(tx, &task_id)? {
+            stop(tx, ctx, &task_id, REPEATED)?;
+        }
+        Ok(())
+    })?);
+    Ok((Some((*option).to_owned()), feed))
+}
+
+pub(crate) const REPEATED: &str = "The assignee kept asking for what was refused.";
+pub(crate) const EXHAUSTED: &str = "The assignee ended its turns without a report until no resume was left.";
+
+/// Whether a refused operation has been asked for `REPEATS` times since the task last stopped for it.
+pub(crate) fn repeated_too_often(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM task_events d
-          WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
-            AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq AND (
-                (e.kind = 'message' AND json_extract(e.payload_json, '$.newWork'))
-                OR (e.kind = 'reassigned' AND json_extract(e.payload_json, '$.assignee') IS NOT NULL
-                    AND json_extract(e.payload_json, '$.assignee') IS NOT json_extract(e.payload_json, '$.previousAssignee'))
-                OR (e.kind = 'approval_resolved' AND json_extract(e.payload_json, '$.outcome') IN ('allowed', 'answered')
-                    AND EXISTS (SELECT 1 FROM task_events w
-                          JOIN local_inbox again ON again.external_id = json_extract(w.payload_json, '$.questionId')
-                          JOIN local_inbox refused ON refused.external_id = json_extract(d.payload_json, '$.questionId')
-                         WHERE w.task_id = ?1 AND w.kind = 'approval_wait' AND w.seq > d.seq
-                           AND again.external_id = json_extract(e.payload_json, '$.questionId')
-                           AND again.question = refused.question
-                           -- Not one an ordinary chat on the thread asked.
-                           AND (again.run_id = refused.run_id OR EXISTS (SELECT 1 FROM wake_dispatches x
-                                 JOIN workflow_operations o ON o.operation_id = x.dispatch_id AND o.action = 'start_run'
-                                WHERE x.task_id = ?1 AND o.subject_id = again.run_id)))))))",
-        [task_id],
+        "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
+            AND json_extract(payload_json, '$.count') >= ?2
+            AND seq > COALESCE((SELECT MAX(seq) FROM task_events
+                                 WHERE task_id = ?1 AND kind = 'approval_cut_off'), 0))",
+        params![task_id, REPEATS],
         |r| r.get(0),
     )
 }
 
-/// Whether a refusal stands and no request is open.
-pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
-    Ok(refusal_stands(tx, task_id)? && !waiting(tx, task_id)?)
+/// Nothing is left that goes on by itself: the task waits for whoever asked for it to decide.
+pub(crate) fn stop(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str, why: &str) -> Result<(), manager::A2aError> {
+    let said = format!(
+        "A person refused a permission request of this task ({}). {why} It is not resumed automatically. Do not \
+         retry the refused operation or work around it.",
+        refused_subjects(tx, task_id)?.join(", "),
+    );
+    let message = Message {
+        message_id: stable_id("msg", &["approval_denied", task_id, &ctx.now.to_string()]),
+        context_id: None,
+        task_id: None,
+        role: Role::Agent,
+        parts: vec![Part::text(&said)],
+        metadata: None,
+        extensions: Vec::new(),
+        reference_task_ids: Vec::new(),
+    };
+    manager::record_event(tx, ctx, task_id, "approval_cut_off", json!({}), SOURCE, None, &Remote::default())?;
+    outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
+    change(tx, ctx, task_id, TaskState::InputRequired, Some(message))
+}
+
+/// A refusal ends every resume that was decided before it, also one already waiting for its thread.
+/// None of those ran, so they do not count against the resumes in a row.
+fn end_resumes(tx: &Transaction<'_>, task_id: &str, now: i64) -> rusqlite::Result<()> {
+    let pending = outbox::drop_stall_resume(tx, task_id, "denied", now)?;
+    let waiting = tx.execute(
+        "UPDATE wake_dispatches SET status = 'cancelled', last_error = 'denied', finished_ms = ?2
+          WHERE task_id = ?1 AND status = 'created'
+            AND json_array_length(request_json, '$.reasons') > 0
+            AND NOT EXISTS (SELECT 1 FROM json_each(request_json, '$.reasons')
+                             WHERE json_extract(value, '$.purpose') IS NOT 'stall_resume')",
+        params![task_id, now],
+    )?;
+    if pending || waiting > 0 {
+        tx.execute("UPDATE tasks SET stall_consecutive = MAX(stall_consecutive - 1, 0) WHERE task_id = ?1", [task_id])?;
+    }
+    Ok(())
+}
+
+/// Whether a resume, in a task with a refusal, is no longer to be carried out: it was decided before
+/// the refusal, or for somebody who is no longer the assignee.
+pub(crate) fn stale_resume(tx: &Connection, task_id: &str, action_id: &str, agent: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_events d JOIN tasks t ON t.task_id = d.task_id
+          WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
+            AND (t.assignee_agent IS NOT ?3
+                 OR d.seq > COALESCE((SELECT e.seq FROM scheduler_actions a
+                        JOIN task_events e ON e.event_id = a.trigger_event_id WHERE a.action_id = ?2), 0)))",
+        params![task_id, action_id, agent],
+        |r| r.get(0),
+    )
 }
 
 /// Whether the task waits for input because a denied turn was stopped, and not for a question. Stays so
@@ -264,26 +371,6 @@ pub(crate) fn stopped_by_denial(tx: &Connection, task_id: &str) -> rusqlite::Res
         )
         .optional()?;
     Ok(source.as_deref() == Some(SOURCE))
-}
-
-/// The turn that was denied ended without a report. Resuming it would give the same brief and so
-/// ask the same again: the task waits for whoever asked for it to decide.
-pub(crate) fn stop_after_denial(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str) -> Result<(), manager::A2aError> {
-    let said = "A person denied a permission request of this task. The assignee ended its turn without a report and \
-                is not resumed automatically. Do not retry the same operation or work around it.";
-    let message = Message {
-        message_id: stable_id("msg", &["approval_denied", task_id, &ctx.now.to_string()]),
-        context_id: None,
-        task_id: None,
-        role: Role::Agent,
-        parts: vec![Part::text(said)],
-        metadata: None,
-        extensions: Vec::new(),
-        reference_task_ids: Vec::new(),
-    };
-    // A resume decided before the refusal would ask the same again.
-    outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
-    change(tx, ctx, task_id, TaskState::InputRequired, Some(message))
 }
 
 /// How the last request of a task to end did so.
@@ -362,7 +449,7 @@ fn apart(
 
 /// The run `run_id` has just asked for permission, as `question`.
 pub(crate) fn opened(
-    tx: &Transaction<'_>, run_id: &str, question: &str, subject: Option<&str>,
+    tx: &Transaction<'_>, run_id: &str, question: &str, subject: Option<&str>, operation: Option<&str>,
 ) -> rusqlite::Result<Vec<DurableEvent>> {
     let task = match lineage::worked_by_run(tx, run_id) {
         Ok(Some(task)) if !crate::attempts::is_attempt(tx, &task.task_id)? => task,
@@ -370,13 +457,14 @@ pub(crate) fn opened(
     };
     let mut feed = apart(tx, |ctx| crate::a2a_service::note_started(tx, ctx, &task))?;
     // Recorded and told whatever state the task is in: a person has to answer either way.
-    feed.extend(apart(tx, |ctx| record_request(tx, ctx, &task.task_id, run_id, question, subject))?);
+    feed.extend(apart(tx, |ctx| record_request(tx, ctx, &task.task_id, run_id, question, subject, operation))?);
     feed.extend(apart(tx, |ctx| reconcile(tx, ctx, &task.task_id))?);
     Ok(feed)
 }
 
 fn record_request(
     tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str, run_id: &str, question: &str, subject: Option<&str>,
+    operation: Option<&str>,
 ) -> Result<(), manager::A2aError> {
     let current = open_requests(tx, task_id)?.first().and_then(|request| request["period"].as_str().map(str::to_owned));
     let period = current.clone().unwrap_or_else(|| question.to_owned());
@@ -392,6 +480,7 @@ fn record_request(
             "threadId": thread,
             "subject": subject.unwrap_or("an operation (see the request for what it is)"),
             "requestedAtMs": ctx.now,
+            "operation": operation,
             "period": period,
         }),
         SOURCE,
@@ -426,11 +515,17 @@ pub(crate) fn closed(tx: &Transaction<'_>, question: &str, outcome: &str) -> rus
             ctx,
             &task_id,
             "approval_resolved",
-            json!({ "questionId": question, "runId": request["runId"], "outcome": outcome, "waitedMs": waited }),
+            json!({
+                "questionId": question, "runId": request["runId"], "outcome": outcome, "waitedMs": waited,
+                "subject": request["subject"], "operation": request["operation"],
+            }),
             SOURCE,
             Some(stable_id("evt", &["approval_resolved", question])),
             &Remote::default(),
         )?;
+        if outcome == "denied" {
+            end_resumes(tx, &task_id, ctx.now)?;
+        }
         Ok(())
     })?;
     feed.extend(apart(tx, |ctx| reconcile(tx, ctx, &task_id))?);

@@ -388,6 +388,7 @@ impl Runs {
         text: &str,
         options: &serde_json::Value,
         subject: Option<&str>,
+        operation: Option<&str>,
     ) -> Result<Option<String>> {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -420,10 +421,19 @@ impl Runs {
         )?;
         let mut feed = vec![event];
         if kind == "approval" {
-            feed.extend(crate::a2a::approval::opened(&tx, run_id, &id, subject)?);
+            feed.extend(crate::a2a::approval::opened(&tx, run_id, &id, subject, operation)?);
         }
         self.commit_with_events(tx, feed)?;
         Ok(Some(id))
+    }
+
+    /// The option that refuses `operation` again, where the person has refused it in the run's task.
+    pub(crate) fn repeat_of_refused(&self, run_id: &str, operation: &str, refusing: &[&str]) -> Result<Option<String>> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (option, feed) = crate::a2a::approval::refused_again(&tx, run_id, operation, refusing)?;
+        self.commit_with_events(tx, feed)?;
+        Ok(option)
     }
 
     /// `Ok(None)` while unanswered, `Err` once the question can no longer be answered.

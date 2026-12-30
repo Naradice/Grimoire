@@ -295,6 +295,17 @@ fn extract_session_update_delta(params: &Value) -> Option<&str> {
     None
 }
 
+/// What the fixture asks permission for. `[no-details]` asks without saying what; `[then-another]` asks
+/// for something else once it is told that the first was refused.
+fn synthetic_tool_call(prompt: &str) -> Value {
+    if prompt.contains("[no-details]") {
+        return json!({ "title": "synthetic write" });
+    }
+    let other = prompt.contains("[then-another]") && prompt.contains("A person refused these operations");
+    let file = if other { "other.md" } else { "synthetic.md" };
+    json!({ "title": "synthetic write", "kind": "edit", "rawInput": { "file_path": file } })
+}
+
 pub(crate) fn handle_server_message(
     msg: &Value,
     request: &ProviderRunRequest,
@@ -331,7 +342,8 @@ pub(crate) fn handle_server_message(
                 return Ok(true);
             }
             if ask {
-                relay_permission(msg, writer, sink)?;
+                let place = request.project.as_ref().map(|project| project.working_dir.as_path());
+                relay_permission(msg, place, writer, sink)?;
                 return Ok(true);
             }
             if is_real_cli {
@@ -419,6 +431,7 @@ fn allow_permission(
 
 fn relay_permission(
     msg: &Value,
+    place: Option<&std::path::Path>,
     writer: &mut impl Write,
     sink: &dyn ProviderSink,
 ) -> Result<(), AcpError> {
@@ -464,6 +477,16 @@ fn relay_permission(
         .collect();
     if !offered.is_empty() {
         decision.options = offered;
+    }
+    let call = &params["toolCall"];
+    let input = call["rawInput"].as_object().filter(|input| !input.is_empty());
+    if let (Some(kind), Some(input)) = (call["kind"].as_str(), input) {
+        let mut input = input.clone();
+        if kind == "execute" {
+            // The agent's own words about a command, which differ each time it asks.
+            input.remove("description");
+        }
+        decision = decision.of("acp", kind, place, &json!([input, call["locations"]]));
     }
     let answer = sink.request_decision(decision).ok_or(AcpError::Cancelled)?;
     let sent = send_json_line(
@@ -904,7 +927,7 @@ fn run_synthetic_acp_provider() -> ExitCode {
                             "method": "session/request_permission",
                             "params": {
                                 "sessionId": session_id,
-                                "toolCall": { "title": "synthetic write" },
+                                "toolCall": synthetic_tool_call(prompt),
                                 "options": [
                                     { "optionId": "allow", "name": "Allow once" },
                                     { "optionId": "deny", "name": "Deny" }

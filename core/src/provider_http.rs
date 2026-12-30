@@ -689,11 +689,26 @@ impl ProviderSink for CoreProviderSink {
         if text.contains(&self.state.token) {
             text = "[redacted]".to_owned();
         }
+        // What the person has refused in this task is refused again without asking them.
+        if let Some(operation) = &decision.operation {
+            let refusing: Vec<&str> =
+                decision.options.iter().filter(|option| option.turns_down()).map(|option| option.id.as_str()).collect();
+            if let Ok(Some(value)) = self.state.runs.repeat_of_refused(&self.run_id, operation, &refusing) {
+                return Some(Answer { inbox_id: String::new(), value });
+            }
+        }
         let options = serde_json::to_value(&decision.options).ok()?;
         let id = self
             .state
             .runs
-            .open_provider_question(&self.run_id, decision.kind, &text, &options, decision.subject.as_deref())
+            .open_provider_question(
+                &self.run_id,
+                decision.kind,
+                &text,
+                &options,
+                decision.subject.as_deref(),
+                decision.operation.as_deref(),
+            )
             .ok()??;
         loop {
             if self.is_cancelled() || *self.state.shutdown.borrow() {

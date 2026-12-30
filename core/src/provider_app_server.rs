@@ -465,6 +465,7 @@ pub(crate) fn answer_codex_request(
                 let answer = sink.request_decision(Decision {
                     kind: "question",
                     subject: None,
+                    operation: None,
                     question: item["question"].as_str().unwrap_or("Codex needs input.").to_owned(),
                     options,
                 }).ok_or(AppServerError::Cancelled)?;
@@ -534,8 +535,22 @@ pub(crate) fn answer_codex_request(
         );
     }
     let decision = match method {
-        "item/commandExecution/requestApproval" => Decision::approval(question)
-            .about("command", params["command"].as_str().and_then(crate::provider::program_name)),
+        "item/commandExecution/requestApproval" => {
+            let decision = Decision::approval(question)
+                .about("command", params["command"].as_str().and_then(crate::provider::program_name));
+            // Without the command and its folder, two requests cannot be told to be the same.
+            match (params.as_object(), params["command"].is_null(), params["cwd"].as_str()) {
+                (Some(asked), false, Some(cwd)) => {
+                    let mut asked = asked.clone();
+                    // What names this one request, or says why it is made.
+                    for name in ["itemId", "threadId", "turnId", "approvalId", "reason", "startedAtMs"] {
+                        asked.remove(name);
+                    }
+                    decision.of("codex", "command", Some(std::path::Path::new(cwd)), &Value::Object(asked))
+                }
+                _ => decision,
+            }
+        }
         "item/fileChange/requestApproval" => Decision::approval(question).about("file changes", None),
         _ => Decision::approval(question),
     };

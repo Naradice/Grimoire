@@ -44,40 +44,45 @@ denies or retries anything itself. An attempt refuses requests at once and is un
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 
-**After a refusal (implemented).** A refusal of a local request does not move the task to `REJECTED` or
-`FAILED`: answering it takes the task back to `WORKING`, like any answer, and the `denied` of the table above
-concerns `AUTH_REQUIRED` declared by an agent. A refusal is a chosen option that the provider marks as rejecting
-(ACP `reject_*`), or `deny`. It then *stands* on the task until one of the inputs marked "lifts" below, each coming
-after it:
+**After a refusal (implemented).** A refusal of a local request refuses that **operation**, not the task: the
+task does not move to `REJECTED` or `FAILED`, answering takes it back to `WORKING` like any answer, and it is
+resumed like any other. (The `denied` of the table above concerns `AUTH_REQUIRED` declared by an agent.) A
+refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
 
-| After a refusal | Lifts it |
+| After a refusal | Core |
 |---|---|
-| A message with intent `instruction` or `revision_request` from the requester or the person | yes |
-| A message from the person with no intent, or `answer` | yes |
-| Another agent becomes the assignee | yes |
-| The same request is asked again, by the refused run or a run the task was woken for, and allowed | yes |
-| A message with intent `info`, `question` or `stand_by`; from an agent also `answer` or no intent | no |
-| A reassignment that leaves the assignee as it was (empty, same agent, only the thread) | no |
-| The assignee's report, including `INPUT_REQUIRED`; any other change of state | no |
-| An ordinary chat turn on the thread, whatever is allowed in it; another operation allowed | no |
+| The same operation is asked for again | refuses it as the person did; nobody is asked, no notice; `approval_repeat_denied` is recorded with its count |
+| It is asked for 3 times in this task | the task becomes `INPUT_REQUIRED` |
+| Another operation, or one that cannot be told to be the same | the person is asked, as ever |
+| A resume decided before the refusal | never carried out, also one already waiting for its thread; a new one is decided |
+| A turn ends with no report | resumed as stalled, told which kinds of operation were refused |
+| The stall resumes are used up | the task becomes `INPUT_REQUIRED` and does not fail as `stalled` |
+| Any message, report or reassignment | works as usual; none of them lifts the refusal |
 
-While it stands:
+So a task waits for input after a refusal only when (a) its assignee reports `INPUT_REQUIRED`, (b) it keeps asking
+for what was refused, or (c) it keeps ending turns without a report until no resume is left. In (b) and (c) the
+status message names the kinds of operation refused, and the requester is told as of any `INPUT_REQUIRED`
+(`notification.input_required` is respected). (b) is counted again after each such stop, and where another request
+is open it is judged when the turn ends.
 
-- A running turn is left to finish and report. Where a turn ends with no report and would be resumed as
-  stalled, the task becomes `INPUT_REQUIRED` instead. This is judged when the turn ends; a finished turn is not
-  judged while a permission wait holds the task, but once the last request is answered, also after a restart. A
-  turn that no wake stands for, such as a chat on the thread, is covered once the task has no run, wake or
-  delegated piece to come.
-- A resume decided earlier is checked again right before it runs, and dropped. A wake with any other reason goes on.
-- A message that does not lift it starts nobody and does not take the task out of `INPUT_REQUIRED`. The one
-  exception: `intent answer` to a question the task itself waits on is heard, and lifts nothing.
-- A message that lifts it wakes the assignee whatever its intent, as a new start and not through the old resume.
-  A reassignment to another agent starts nobody by itself.
-- The requester is told not to retry the operation or work around it, and that `revision_request` gives new work.
-  A role's `notification.input_required=none` is respected: no one is woken or told of the stop.
+**The same operation.** Core keeps a digest, never shown, of the provider, the kind of operation, the folder and
+what was asked. Where the person's last answer on it in this task was a refusal, the same is answered again.
+Nothing is ever allowed this way. Where a request does not say enough, the person is asked:
 
-Here "message" is one sent to the task by somebody other than its assignee. A turn counts as the task's where
-Core records its requests on the task, an ordinary chat turn on its thread included.
+| Provider | Compared | Always asked again |
+|---|---|---|
+| Claude | tool name, input (without `description` for `Bash` / `PowerShell`), folder of the run | empty input |
+| Codex | the command request without its ids and reason, its `cwd` | no command or no `cwd`; file changes; MCP tools |
+| ACP | `kind`, `rawInput` (without `description` for `execute`), `locations`, folder of the run | no `kind` or no `rawInput` |
+
+The folder of a run is its project folder; a change of directory the agent made inside its shell is not seen, which
+can only refuse more. An operation refused here can be done after all only in another task.
+
+A resume is also checked right before it runs: one decided before the refusal, or for somebody who is no longer the
+assignee, is dropped. A wake with any other reason goes on. Reassignment by itself starts nobody. A turn that no
+wake stands for, such as a chat on the thread, is judged once the task has no run, wake or delegated piece to come.
+A turn counts as the task's where Core records its requests on the task, an ordinary chat turn on its thread
+included, and the same applies to it.
 
 A held task is reassigned only to a thread that is free. A
 notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,

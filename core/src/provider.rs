@@ -283,6 +283,13 @@ pub(crate) struct DecisionOption {
     pub refuses: bool,
 }
 
+impl DecisionOption {
+    /// As an answer is recorded: by what the provider says of it, or by the name `deny`.
+    pub(crate) fn turns_down(&self) -> bool {
+        self.refuses || self.id == "deny"
+    }
+}
+
 /// A provider-originated request that only the person can settle.
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
@@ -292,6 +299,9 @@ pub(crate) struct Decision {
     pub options: Vec<DecisionOption>,
     /// What an approval is about, in words safe to repeat elsewhere: a kind and a program or tool name.
     pub subject: Option<String>,
+    /// A digest of the operation asked for, by which Core knows it again; `None` where the request does
+    /// not say enough to tell. It is never shown.
+    pub operation: Option<String>,
 }
 
 /// The programs and tools whose names may be repeated outside a request. Nothing else is: any other
@@ -331,10 +341,19 @@ impl Decision {
         self
     }
 
+    /// `target` holds everything that makes the operation the one it is, `place` the folder it is run in.
+    pub(crate) fn of(mut self, provider: &str, kind: &str, place: Option<&std::path::Path>, target: &serde_json::Value) -> Self {
+        let whole = serde_json::json!([provider, kind, place, target]).to_string();
+        let digest = ring::digest::digest(&ring::digest::SHA256, whole.as_bytes());
+        self.operation = Some(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect());
+        self
+    }
+
     pub(crate) fn approval(question: String) -> Self {
         Self {
             kind: "approval",
             subject: None,
+            operation: None,
             question,
             options: vec![
                 DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false },

@@ -667,17 +667,8 @@ pub(crate) fn send_message(
             return Err(A2aError::Unsupported("this task cannot stand by; use cancel_task to stop it"));
         }
     }
-    // While a refusal stands, only what gives the work anew starts the assignee. An answer to a
-    // question the task is really waiting on is heard all the same; it lifts nothing.
-    let new_work = !from_assignee && super::approval::gives_new_work(&message, source);
-    let refused = !from_assignee && super::approval::refusal_stands(tx, task_id)?;
-    let answers_question = message.intent() == "answer"
-        && row.state == TaskState::InputRequired
-        && !super::approval::stopped_by_denial(tx, task_id)?;
-    let frozen = refused && !new_work && !answers_question;
     let resumes = row.state.is_interrupted()
         && !from_assignee
-        && !frozen
         && !stand_by
         && !(row.state == TaskState::AuthRequired && super::approval::holds(tx, task_id)?);
     let event = record_event(
@@ -686,10 +677,7 @@ pub(crate) fn send_message(
         task_id,
         "message",
         // `resumes`: said to a task that was waiting for somebody, by somebody other than its assignee.
-        json!({
-            "message": message, "intent": intent, "resumes": resumes,
-            "newWork": new_work, "frozen": frozen, "lifts": refused && new_work,
-        }),
+        json!({ "message": message, "intent": intent, "resumes": resumes }),
         source,
         Some(event_id),
         remote,
@@ -697,10 +685,6 @@ pub(crate) fn send_message(
     let Some(event) = event else {
         return Ok(MessageOutcome::Replayed(row));
     };
-    // A resume decided before the refusal is not what carries the new work: the message is.
-    if refused && new_work {
-        outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
-    }
     let mut resumed = false;
     // A turn still running may yet report a result, so its end parks the task (`turn_ended`). Between
     // turns, only a resume is to come: it is dropped, and the task parked now.
@@ -856,8 +840,8 @@ pub(crate) fn reassign_task(
             }
         }
     }
-    let previous = row.assignee_agent.as_deref();
-    if assignee_agent.is_some_and(|agent| Some(agent) != previous) && super::approval::refusal_stands(tx, task_id)? {
+    let moved = assignee_agent.is_some_and(|agent| row.assignee_agent.as_deref() != Some(agent));
+    if moved && !super::approval::refused_subjects(tx, task_id)?.is_empty() {
         // The resume to come would wake the one who is no longer the assignee.
         outbox::drop_stall_resume(tx, task_id, "denied", ctx.now)?;
     }
@@ -875,7 +859,7 @@ pub(crate) fn reassign_task(
         ctx,
         task_id,
         "reassigned",
-        json!({ "servingThread": serving_thread, "assignee": assignee_agent, "previousAssignee": previous }),
+        json!({ "servingThread": serving_thread, "assignee": assignee_agent }),
         source,
         None,
         &Remote::default(),
@@ -1065,12 +1049,17 @@ pub(crate) fn turn_ended(
         park(tx, ctx, &task)?;
         return Ok(Recovery::NotNeeded);
     }
-    if super::approval::denied(tx, task_id)? {
-        super::approval::stop_after_denial(tx, ctx, task_id)?;
+    if super::approval::repeated_too_often(tx, task_id)? {
+        super::approval::stop(tx, ctx, task_id, super::approval::REPEATED)?;
         return Ok(Recovery::NotNeeded);
     }
     let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;
     if task.stall_consecutive + 1 > limits.max_consecutive.min(role.max_consecutive) {
+        // Where a person refused something, running out is for them or the requester to settle.
+        if !super::approval::refused_subjects(tx, task_id)?.is_empty() {
+            super::approval::stop(tx, ctx, task_id, super::approval::EXHAUSTED)?;
+            return Ok(Recovery::NotNeeded);
+        }
         fail_for(tx, ctx, &task, "stalled")?;
         return Ok(Recovery::Failed("stalled"));
     }
