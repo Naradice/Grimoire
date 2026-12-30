@@ -269,7 +269,8 @@ impl Services {
         if let Some(parent) = parent.filter(|_| !starter.is_empty()) {
             request["source"]["parentRef"] = json!(parent);
         }
-        register_notice(state, thread, None, &format!("service-exit-{}", service.id), &key, &request)
+        let noticed = register_notice(state, thread, None, &format!("service-exit-{}", service.id), &key, &request)?;
+        Ok(!matches!(noticed, crate::inbox_tools::Noticed::NoInbox))
     }
 
     fn live(&self, runs: &Runs, project: &str, name: &str) -> rusqlite::Result<Option<Row>> {

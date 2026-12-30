@@ -4,7 +4,8 @@ use super::approval;
 use super::authz::Caller;
 use super::dispatch::DispatchRequest;
 use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
-use super::manager::{self, A2aError, ApplyStatus, Mechanism, Remote};
+use super::decider::PolicyDecider;
+use super::manager::{self, A2aError, ApplyStatus, Mechanism, Recovery, RecoveryLimits, Remote};
 use super::model::TaskState;
 use super::outbox::ActionKind;
 use super::tests::{Db, T0, actions, events, make, message, row, run, sql, status};
@@ -163,6 +164,101 @@ fn a_wake_does_not_call_a_wait_over_while_its_request_is_open() {
     answer(&runs, &question, "allow");
     let over = woken(&runs);
     assert!(over.contains("That wait is over") && !over.contains("still unanswered"), "{over}");
+}
+
+/// One automatic resume, and no more.
+fn ended(runs: &Runs, id: &str) -> Recovery {
+    let limits = RecoveryLimits { max_consecutive: 1, ..RecoveryLimits::default() };
+    run(runs, T0, &PolicyDecider, |tx, ctx| manager::turn_ended(tx, ctx, id, &limits)).unwrap()
+}
+
+#[test]
+fn an_allowed_request_does_not_renew_the_resumes_left() {
+    let db = Db::new("approval-limit-allow");
+    let runs = db.open();
+    let id = working(&runs);
+    assert_eq!(ended(&runs, &id), Recovery::Resumed);
+    let question = ask(&runs, "approval");
+    answer(&runs, &question, "allow");
+    assert_eq!(state(&runs, &id), TaskState::Working);
+    assert_eq!(ended(&runs, &id), Recovery::Failed("stalled"));
+}
+
+#[test]
+fn a_denied_turn_is_not_resumed_until_somebody_says_how_to_go_on() {
+    let db = Db::new("approval-limit-deny");
+    let runs = db.open();
+    let id = working(&runs);
+    let question = ask(&runs, "approval");
+    answer(&runs, &question, "deny");
+    assert_eq!(ended(&runs, &id), Recovery::NotNeeded);
+    assert_eq!(state(&runs, &id), TaskState::InputRequired);
+    assert!(said(&runs, &id).contains("denied"), "{}", said(&runs, &id));
+    assert_eq!(events(&runs, &id, "policy_decision"), 0);
+    // A new word on it is a new turn, with the limit it had.
+    reply(&runs, &id);
+    assert_eq!(state(&runs, &id), TaskState::Working);
+    assert_eq!(ended(&runs, &id), Recovery::Resumed);
+}
+
+#[test]
+fn a_turn_that_asked_for_nothing_is_resumed_as_before() {
+    let db = Db::new("approval-limit-control");
+    let runs = db.open();
+    let id = working(&runs);
+    assert_eq!(ended(&runs, &id), Recovery::Resumed);
+    assert_eq!(ended(&runs, &id), Recovery::Failed("stalled"));
+}
+
+#[test]
+fn a_report_sent_again_moves_nothing() {
+    let db = Db::new("approval-resend");
+    let runs = db.open();
+    let id = working(&runs);
+    ask(&runs, "approval");
+    let report = |to: TaskState, event: &str| {
+        LocalEndpoint::new(&runs).report_status(
+            &Caller::agent("dev"),
+            StatusReport { task_id: id.clone(), to, message: None, event_id: Some(event.to_owned()), failure_reason: None },
+        )
+    };
+    let seen = |runs: &Runs| (state(runs, &id), events(runs, &id, "approval_held"), events(runs, &id, "status_update"), wake_reasons(runs, &id));
+    report(TaskState::Working, "progress").unwrap();
+    report(TaskState::InputRequired, "input").unwrap();
+    reply(&runs, &id);
+    approval::sweep(&runs).unwrap();
+    assert_eq!(state(&runs, &id), TaskState::AuthRequired);
+    let before = seen(&runs);
+    report(TaskState::InputRequired, "input").unwrap();
+    report(TaskState::Working, "progress").unwrap();
+    approval::sweep(&runs).unwrap();
+    assert_eq!(seen(&runs), before);
+}
+
+#[test]
+fn a_held_task_is_not_moved_to_a_thread_at_work() {
+    let db = Db::new("approval-reassign");
+    let runs = db.open();
+    let id = working(&runs);
+    sql(&runs, |tx| {
+        tx.execute(
+            "INSERT INTO agents (id, name, project_id, role_id, status, updated_at_ms) VALUES ('dev2', 'dev2', 'p1', 'r', 'active', 0)",
+            [],
+        )
+    });
+    let question = ask(&runs, "approval");
+    let other = make(&runs, Mechanism::Managed, Some("t-busy")).task_id;
+    status(&runs, T0, &other, TaskState::Working);
+    let moved = |runs: &Runs, agent: Option<&str>| {
+        run(runs, T0, &PolicyDecider, |tx, ctx| manager::reassign_task(tx, ctx, &id, Some("t-busy"), agent, "person"))
+    };
+    for agent in [None, Some("dev"), Some("dev2")] {
+        let refused = moved(&runs, agent);
+        assert!(matches!(refused, Err(A2aError::ThreadBusy)), "{agent:?}: {refused:?}");
+        assert_eq!(row(&runs, &id).serving_thread.as_deref(), Some("t-dev"));
+    }
+    answer(&runs, &question, "allow");
+    assert_eq!(state(&runs, &id), TaskState::Working);
 }
 
 fn reply(runs: &Runs, id: &str) {

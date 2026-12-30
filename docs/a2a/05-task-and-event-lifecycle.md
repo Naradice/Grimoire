@@ -42,6 +42,17 @@ it, the person is still told, and it is held if it goes back to work with the re
 again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows,
 denies or retries anything itself. An attempt refuses requests at once and is unaffected.
 
+The wait and its release are not progress: they do not renew the stalled-task resumes of section 4. A turn that
+was denied and ends without a report is not resumed: the task becomes `INPUT_REQUIRED`, and the requester is told
+not to retry the same operation or work around it. A held task is reassigned only to a thread that is free. A
+notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,
+and one the server turns out to have is withdrawn.
+
+The default `person` for `AUTH_REQUIRED` in section 10 concerns an agent's own declaration. For a local permission
+request the person's notice is always sent. `notification.auth_required` cannot be set through the public policy
+API (it is refused with 400, not supported); where a policy version holds `none` all the same, it stops only the
+requester's wake.
+
 ## 3. Thread close, task cancel (review P1-02)
 
 | Operation | Effect on thread | Effect on task |

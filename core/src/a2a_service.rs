@@ -372,6 +372,10 @@ pub(crate) fn wake_context(
              (last request: {outcome}).\n"
         ));
     }
+    let denied = !is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?;
+    if denied {
+        out.push_str("A person denied the assignee's operation. Do not retry the same operation or work around it.\n");
+    }
     if !artifacts.is_empty() {
         let named: Vec<String> = artifacts
             .iter()
@@ -410,6 +414,10 @@ pub(crate) fn wake_context(
             "the assignee waits for a person's permission approval. You cannot approve it, and must not work around \
              it, retry it elsewhere or cancel only because of it. Tell the person if they may not have seen it, then \
              end your turn: you are woken when the task ends"
+        }
+        TaskState::InputRequired if denied => {
+            "do not retry what was denied, yourself or through another agent or task. Tell the person, or ask them \
+             with ask_human how to go on; to call the work off, use cancel_task"
         }
         TaskState::InputRequired => {
             "answer with message_task, or ask the person with ask_human. Any answer sets the agent to work again: \
@@ -964,8 +972,8 @@ impl EscalationSink for InboxSink {
         match inbox_tools::register_notice(
             &self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request,
         ) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(SinkError::Transient("no inbox is configured".to_owned())),
+            Ok(inbox_tools::Noticed::Kept | inbox_tools::Noticed::Refused(_)) => Ok(()),
+            Ok(inbox_tools::Noticed::NoInbox) => Err(SinkError::Transient("no inbox is configured".to_owned())),
             Err(error) => Err(SinkError::Transient(error.to_string())),
         }
     }
@@ -1004,8 +1012,10 @@ impl InboxSink {
             ),
         });
         match inbox_tools::register_notice(&self.state, &thread, Some(&item.task_id), &item.escalation_id, &key, &request) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(SinkError::Transient("no inbox is configured".to_owned())),
+            Ok(inbox_tools::Noticed::Kept) => Ok(()),
+            // The person cannot be told this way: kept as an escalation that did not arrive.
+            Ok(inbox_tools::Noticed::Refused(why)) => Err(SinkError::Permanent(format!("the inbox refused it: {why}"))),
+            Ok(inbox_tools::Noticed::NoInbox) => Err(SinkError::Transient("no inbox is configured".to_owned())),
             Err(error) => Err(SinkError::Transient(error.to_string())),
         }
     }

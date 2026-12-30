@@ -521,7 +521,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
     tx.execute(
         "UPDATE tasks SET state = ?2, state_changed_ms = CASE WHEN ?3 THEN ?4 ELSE state_changed_ms END,
                 status_message_json = ?5,
-                stall_consecutive = CASE WHEN ?3 THEN 0 ELSE stall_consecutive END,
+                stall_consecutive = CASE WHEN ?7 THEN 0 ELSE stall_consecutive END,
                 failure_reason = COALESCE(?6, failure_reason), updated_ms = ?4
          WHERE task_id = ?1",
         params![
@@ -531,6 +531,9 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             ctx.now,
             message.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
             change.failure_reason,
+            // Waiting for a permission and coming back is not progress of the agent's: it must not
+            // renew the resumes left to it.
+            progressed && change.source != super::approval::SOURCE,
         ],
     )?;
     let event = record_event(
@@ -821,7 +824,8 @@ pub(crate) fn reassign_task(
     if row.state.is_terminal() {
         return Err(A2aError::Unsupported("the task has ended"));
     }
-    if row.state == TaskState::Working {
+    // One held for a permission still has its thread, and takes another only if that one is free.
+    if row.state == TaskState::Working || super::approval::held(tx, task_id)? {
         if let Some(thread) = serving_thread {
             let busy: bool = tx.query_row(
                 &format!(
@@ -1038,6 +1042,10 @@ pub(crate) fn turn_ended(
     }
     if standing_by(tx, &task)? {
         park(tx, ctx, &task)?;
+        return Ok(Recovery::NotNeeded);
+    }
+    if super::approval::denied(tx, task_id)? {
+        super::approval::stop_after_denial(tx, ctx, task_id)?;
         return Ok(Recovery::NotNeeded);
     }
     let role = super::resolver::recovery_limits_for(tx, task.assignee_agent.as_deref())?;

@@ -2,7 +2,7 @@
 //! of its thread, and Core registers with wordstation, which runs apart from
 //! Obsidian. See `core/docs/inbox-mailbox.md`.
 
-use crate::{AppState, provider::McpServer, runs::Runs};
+use crate::{AppState, events::DurableEvent, provider::McpServer, runs::Runs};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
@@ -963,16 +963,25 @@ pub(crate) fn name_vault(
 
 /// Puts an item Core itself raises into the inbox, once for `operation`: a thread asked for
 /// nothing, so the item is addressed by `target` and the thread only keeps it from repeating.
-/// `task` is the task it is about. `Ok(false)` when there is no inbox to put it in.
+/// `task` is the task it is about.
+pub(crate) enum Noticed {
+    /// Registered, or waiting to be.
+    Kept,
+    /// The server will not take it.
+    Refused(String),
+    /// There is no inbox to put it in.
+    NoInbox,
+}
+
 pub(crate) fn register_notice(
     state: &AppState, thread: &str, task: Option<&str>, operation: &str, source_key: &str, request: &Value,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Noticed> {
     if !state.inbox_tools.configured() {
-        return Ok(false);
+        return Ok(Noticed::NoInbox);
     }
     let _sending = state.inbox_tools.lock();
     if state.runs.known_item(thread, operation, source_key)?.is_some() {
-        return Ok(true);
+        return Ok(Noticed::Kept);
     }
     let mut request = request.clone();
     name_vault(&state.runs.db(), thread, task, &mut request)?;
@@ -985,9 +994,54 @@ pub(crate) fn register_notice(
             }
         }
         Sent::Later => {}
-        Sent::Refused(..) => state.runs.forget_item(&id)?,
+        Sent::Refused(why, _) => {
+            state.runs.forget_item(&id)?;
+            return Ok(Noticed::Refused(why));
+        }
     }
-    Ok(true)
+    Ok(Noticed::Kept)
+}
+
+/// A permission notice still waiting to be sent: its wait, escalation and source key.
+struct ApprovalNotice {
+    period: String,
+    escalation: String,
+    source_key: String,
+}
+
+fn approval_notice(runs: &Runs, id: &str) -> rusqlite::Result<Option<ApprovalNotice>> {
+    let found: Option<(String, Option<String>, Option<String>)> = runs
+        .db()
+        .query_row(
+            "SELECT thread_id, operation_id, source_key FROM grimoire_tool_items WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(thread, escalation, source_key)| {
+        let period = thread.strip_prefix(crate::a2a::approval::NOTICE_THREAD)?.to_owned();
+        Some(ApprovalNotice { period, escalation: escalation?, source_key: source_key? })
+    }))
+}
+
+/// The server's id of the open item registered under `source_key`, if it has one. `None` when it
+/// cannot be asked, which says nothing either way.
+fn registered_under(state: &AppState, source_key: &str) -> Option<Option<String>> {
+    let again = format!("{source_key}:");
+    let mut cursor = String::new();
+    loop {
+        let page = core_get(state, &format!("/api/v1/items?sourceSystem=grimoire&status=open&limit=200{cursor}"))?;
+        let found = page["items"].as_array()?.iter().map(|entry| &entry["item"]).find(|item| {
+            item["source"]["key"].as_str().is_some_and(|key| key == source_key || key.starts_with(&again))
+        });
+        if let Some(item) = found {
+            return Some(Some(item["id"].as_str().filter(|id| safe_id(id))?.to_owned()));
+        }
+        match page["nextCursor"].as_str().filter(|next| safe_id(next)) {
+            Some(next) => cursor = format!("&cursor={next}"),
+            None => return Some(None),
+        }
+    }
 }
 
 /// The inbox server as the waits for a person ask of it.
@@ -1320,6 +1374,21 @@ fn rusqlite_io(error: io::Error) -> rusqlite::Error {
 pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
     let _sending = state.inbox_tools.lock();
     for item in state.runs.waiting_items()? {
+        let notice = if item.state == "queued" { approval_notice(&state.runs, &item.id)? } else { None };
+        // A wait that is over is not shown any more. An earlier try may have arrived all the same:
+        // what the server has is withdrawn, and nothing is registered anew.
+        if let Some(notice) = &notice
+            && !state.runs.with_transaction(|tx| {
+                Ok::<_, rusqlite::Error>((crate::a2a::approval::period_open(tx, &notice.period)?, Vec::<DurableEvent>::new()))
+            })?
+        {
+            match registered_under(state, &notice.source_key) {
+                Some(Some(server_id)) => state.runs.settle_item(&item.id, "withdraw_queued", Some(&server_id))?,
+                Some(None) => state.runs.forget_item(&item.id)?,
+                None => {}
+            }
+            continue;
+        }
         let (sent, done) = match (item.state.as_str(), &item.server_id, &item.request) {
             ("withdraw_queued", Some(server_id), _) => (state.inbox_tools.withdraw(server_id), "withdrawn"),
             ("queued", _, Some(request)) => match serde_json::from_str(request) {
@@ -1334,8 +1403,15 @@ pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
                 state.runs.settle_item(&item.id, done, server_id)?;
             }
             Sent::Later => break,
-            Sent::Refused(..) => {
+            Sent::Refused(why, _) => {
                 eprintln!("Wordstation refused a waiting inbox request; it was dropped.");
+                if let Some(notice) = &notice {
+                    state.runs.db().execute(
+                        "UPDATE escalations SET status = 'undeliverable', last_error = ?2, finished_ms = ?3
+                          WHERE escalation_id = ?1",
+                        params![notice.escalation, format!("the inbox refused it: {why}"), now()],
+                    )?;
+                }
                 state.runs.forget_item(&item.id)?;
             }
         }

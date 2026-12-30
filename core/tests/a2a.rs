@@ -3147,6 +3147,115 @@ fn a_delegated_task_waiting_for_permission_says_so_too() {
 }
 
 #[test]
+fn a_denied_delegation_that_ends_unreported_is_not_resumed() {
+    let fixture = Fixture::new("approval-denied-stop");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    let (question, asked_in): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
+    operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": "deny", "expectedRevision": 1, "answer": "deny" }));
+    wait_for("the task to wait for a word", || state_of(&core, &task) == "TASK_STATE_INPUT_REQUIRED");
+    wait_for("the requester to hear of the denial", || fixture.sql(|db| db.query_row::<i64, _, _>(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%do not retry what was denied%'", [], |r| r.get(0),
+    )) == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.runs_of("dev-a"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'"), 1);
+}
+
+/// An inbox that answers the first registration with `first` and takes the later ones. `kept`: the
+/// first one was stored all the same, as when only its answer was lost.
+fn inbox_failing_once(first: u16, kept: bool) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = posted.clone();
+    std::thread::spawn(move || {
+        let (mut registrations, mut stored) = (0, Vec::<Value>::new());
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (mut status, mut answer) = (200, r#"{"item":{"id":"itm_1"}}"#.to_owned());
+            if head.starts_with("POST /api/v1/items ") {
+                registrations += 1;
+                seen.lock().unwrap().push("register".to_owned());
+                if registrations == 1 {
+                    status = first;
+                }
+                if registrations > 1 || kept {
+                    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    stored.push(json!({ "item": { "id": "itm_1", "source": request["source"] } }));
+                }
+            } else if head.starts_with("GET /api/v1/items?sourceSystem=grimoire&status=open&") {
+                answer = json!({ "items": stored, "nextCursor": null }).to_string();
+            } else if head.starts_with("POST /api/v1/items/itm_1/withdraw ") {
+                seen.lock().unwrap().push("withdraw".to_owned());
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.0 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (address, posted)
+}
+
+#[test]
+fn a_permission_notice_the_inbox_refuses_is_on_record_as_undelivered() {
+    let fixture = Fixture::new("approval-refused");
+    let (address, _) = inbox_failing_once(422, false);
+    let core = fixture.start_with_inbox(Some(address));
+    asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the refusal to be kept", || {
+        fixture.count("SELECT COUNT(*) FROM escalations WHERE status = 'undeliverable' AND last_error LIKE '%refused%'") == 1
+    });
+}
+
+#[test]
+fn a_notice_that_could_not_be_sent_is_not_shown_once_its_wait_is_over() {
+    for (kept, name) in [(false, "approval-unsent"), (true, "approval-unknown")] {
+        let fixture = Fixture::new(name);
+        let (address, posted) = inbox_failing_once(503, kept);
+        let core = fixture.start_with_inbox(Some(address));
+        let (_, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+        wait_for("the first try", || !posted.lock().unwrap().is_empty());
+        decide(&core, &question, "allow");
+        wait_for("nothing to wait to be sent", || {
+            fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued', 'sent')") == 0
+        });
+        std::thread::sleep(QUIET);
+        let expected: &[&str] = if kept { &["register", "withdraw"] } else { &["register"] };
+        assert_eq!(posted.lock().unwrap().as_slice(), expected, "kept: {kept}");
+    }
+}
+
+#[test]
 fn a_task_back_at_work_with_its_request_still_open_is_held_again_by_the_worker() {
     let fixture = Fixture::new("approval-again");
     let (address, posted) = inbox();

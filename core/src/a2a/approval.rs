@@ -156,6 +156,52 @@ pub(crate) fn notice(tx: &Connection, task_id: &str, period: &str) -> rusqlite::
     )))
 }
 
+/// Whether a request of the waiting period `period` is still open.
+pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        concat!("SELECT EXISTS (SELECT 1 FROM ", open_waits!(), " AND json_extract(e.payload_json, '$.period') = ?1)"),
+        [period],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the person denied the task's last request and that still stands: the run that asked is
+/// its thread's newest, nothing is open, and nobody has since said anything to the task or moved it.
+pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    let standing: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_events d JOIN tasks t ON t.task_id = d.task_id
+            JOIN runs r ON r.id = json_extract(d.payload_json, '$.runId')
+          WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
+            AND d.seq = (SELECT MAX(l.seq) FROM task_events l WHERE l.task_id = ?1 AND l.kind = 'approval_resolved')
+            AND r.rowid = (SELECT MAX(n.rowid) FROM runs n WHERE n.thread_id = r.thread_id)
+            AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq
+                AND ((e.kind = 'message' AND e.source IS NOT t.assignee_agent)
+                  OR (e.kind = 'status_update' AND e.source != ?2
+                      AND json_extract(e.payload_json, '$.from') != json_extract(e.payload_json, '$.to')))))",
+        [task_id, SOURCE],
+        |r| r.get(0),
+    )?;
+    Ok(standing && !waiting(tx, task_id)?)
+}
+
+/// The turn that was denied ended without a report. Resuming it would give the same brief and so
+/// ask the same again: the task waits for whoever asked for it to decide.
+pub(crate) fn stop_after_denial(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task_id: &str) -> Result<(), manager::A2aError> {
+    let said = "A person denied a permission request of this task. The assignee ended its turn without a report and \
+                is not resumed automatically. Do not retry the same operation or work around it.";
+    let message = Message {
+        message_id: stable_id("msg", &["approval_denied", task_id, &ctx.now.to_string()]),
+        context_id: None,
+        task_id: None,
+        role: Role::Agent,
+        parts: vec![Part::text(said)],
+        metadata: None,
+        extensions: Vec::new(),
+        reference_task_ids: Vec::new(),
+    };
+    change(tx, ctx, task_id, TaskState::InputRequired, Some(message))
+}
+
 /// How the last request of a task to end did so.
 pub(crate) fn last_outcome(tx: &Connection, task_id: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
