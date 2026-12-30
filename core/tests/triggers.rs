@@ -1819,3 +1819,29 @@ fn the_next_one_keeps_the_interval_when_the_one_tried_is_given_up() {
     let after = at[2].duration_since(at[1]).as_secs_f64();
     assert!(after >= 3.9, "{after}");
 }
+
+#[test]
+fn a_service_not_reached_after_no_room_does_not_shorten_the_interval_also_after_a_restart() {
+    let (fixture, stub, core) = two_waiting_then("full-unreached", Reply::Task);
+    drop(core);
+    stub.replies.lock().unwrap().clear();
+    // The one tried was asked to wait 8 s; its next try finds no service.
+    let db = Connection::open(&fixture.db).unwrap();
+    db.execute("UPDATE trigger_events SET capacity_wait = 8, next_at = 0, not_before = 0 WHERE subject LIKE '%a.md'", [])
+        .unwrap();
+    drop(db);
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    wait_for("not reached", || events_because(&fixture, "unreachable") == 1);
+    let failed = Instant::now();
+    drop(core);
+    let next: i64 = fixture.sql("SELECT next_at - updated_at FROM trigger_events WHERE reason = 'unreachable'");
+    assert!((7_900..=8_000).contains(&next), "{next}");
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE waiting > 0"), 2);
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    wait_for("both registered", || fixture.events("registered") == 2);
+    assert_eq!(titles(&stub), ["a", "a", "b"]);
+    let after = stub.requests()[1].at.duration_since(failed).as_secs_f64();
+    assert!(after >= 7.5, "{after}");
+}

@@ -1097,8 +1097,8 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         // for another reason than room, to a new request or to the one tried for the waiting ones. What is
         // said to another one the service may already have says nothing about room.
         let release = (waiting > 0 || !maybe_before) && matches!(answer, Answer::Registered(_) | Answer::Refused(_));
-        // No answer, or one that decides nothing, to the one tried: there is no more room than before.
-        let undecided = waiting > 0 && matches!(answer, Answer::Unusable(_));
+        // Not reached, no answer, or one that decides nothing, to the one tried: there is no more room than before.
+        let undecided = waiting > 0 && matches!(answer, Answer::Unusable(_) | Answer::NotSent);
         let mut asked = match capacity_wait {
             0 => DEFAULT_RETRY_AFTER.min(entry.max_retry_seconds()) as i64,
             seconds => seconds,

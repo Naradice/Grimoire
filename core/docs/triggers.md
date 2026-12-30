@@ -205,7 +205,7 @@ is **not** refused:
   `Retry-After` given as a date is not read.
 - **One of the waiting requests of the trigger is tried**, the oldest; the others, also newly detected ones, wait.
   They are sent once the service decides: it takes the one tried, or turns it down for another reason than room.
-  **An answer that decides nothing** (no answer, a timeout, 503, …) releases none: the same one is tried again, no
+  **A try that decides nothing** (the service not reached, no answer, a timeout, 503, …) releases none: the same one is tried again, no
   sooner than the interval of the last "no room". If it is given up after too many such answers, the next one is tried
   after that interval. Other triggers are not held up.
 - **An event the service may already have** (an answer lost, a timeout, a stop before the answer was written down) does
