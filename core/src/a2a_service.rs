@@ -345,7 +345,8 @@ pub(crate) fn wake_context(
         }
     }
     also_ended(tx, request, &mut out)?;
-    // A wake for a permission wait that is over by now says so, and how it ended.
+    // A wake for a permission wait that is over by now says so, and how it ended. A request still open
+    // outside AUTH_REQUIRED (the assignee reported something else) is not over.
     let mut answered = false;
     if !is_assignee && !task.state.is_terminal() && !crate::a2a::approval::holds(tx, &request.task_id)? {
         for event in request.reasons.iter().filter_map(|r| r["event"].as_str()) {
@@ -356,6 +357,13 @@ pub(crate) fn wake_context(
                 |r| r.get::<_, bool>(0),
             )?;
         }
+    }
+    if answered && crate::a2a::approval::waiting(tx, &request.task_id)? {
+        answered = false;
+        out.push_str(
+            "You were woken because the assignee waits for a person's permission approval. It is still unanswered: \
+             a person has to allow or deny it. You cannot approve it, and must not work around it.\n",
+        );
     }
     if answered {
         let outcome = crate::a2a::approval::last_outcome(tx, &request.task_id)?.unwrap_or_else(|| "unknown".to_owned());

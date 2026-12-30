@@ -2,6 +2,7 @@
 
 use super::approval;
 use super::authz::Caller;
+use super::dispatch::DispatchRequest;
 use super::endpoint::{AgentEndpoint, LocalEndpoint, SendRequest, StatusReport};
 use super::manager::{self, A2aError, ApplyStatus, Mechanism, Remote};
 use super::model::TaskState;
@@ -122,6 +123,46 @@ fn a_task_waiting_for_input_tells_the_person_and_is_held_once_a_reply_takes_it_u
     approval::sweep(&runs).unwrap();
     assert_eq!(state(&runs, &id), TaskState::AuthRequired);
     assert_eq!(told(&runs, &id), (1, 1), "the same wait: no second notice");
+}
+
+#[test]
+fn a_wake_does_not_call_a_wait_over_while_its_request_is_open() {
+    let db = Db::new("approval-wake-open");
+    let runs = db.open();
+    let id = working(&runs);
+    let question = ask(&runs, "approval");
+    let held: String = sql(&runs, |tx| {
+        tx.query_row(
+            "SELECT event_id FROM task_events WHERE task_id = ?1 AND kind = 'status_update' AND source = ?2
+                AND json_extract(payload_json, '$.to') = 'TASK_STATE_AUTH_REQUIRED'",
+            [id.as_str(), approval::SOURCE],
+            |r| r.get(0),
+        )
+    });
+    // Delivered only after the assignee reported that it needs input, the request still open.
+    LocalEndpoint::new(&runs)
+        .report_status(
+            &Caller::agent("dev"),
+            StatusReport { task_id: id.clone(), to: TaskState::InputRequired, message: None, event_id: None, failure_reason: None },
+        )
+        .unwrap();
+    assert_eq!(state(&runs, &id), TaskState::InputRequired);
+    let request = DispatchRequest {
+        dispatch_id: "d1".to_owned(),
+        task_id: id.clone(),
+        agent_id: "pm".to_owned(),
+        thread_id: None,
+        provider_id: None,
+        reasons: vec![json!({ "purpose": "state", "event": held })],
+    };
+    let woken = |runs: &Runs| sql(runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    let open = woken(&runs);
+    assert!(!open.contains("wait is over"), "{open}");
+    assert!(open.contains("still unanswered") && open.contains("You cannot approve it"), "{open}");
+
+    answer(&runs, &question, "allow");
+    let over = woken(&runs);
+    assert!(over.contains("That wait is over") && !over.contains("still unanswered"), "{over}");
 }
 
 fn reply(runs: &Runs, id: &str) {
