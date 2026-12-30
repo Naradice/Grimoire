@@ -311,7 +311,9 @@ fn masked(text: &str, hidden: &Hidden) -> String {
         // How far the last match was hidden. Matches come in order, so no byte is walked twice.
         let mut reach = 0;
         for (at, window) in plain.bytes.windows(folder.len()).enumerate() {
-            if window == folder {
+            // The first byte is looked at alone first: this runs at every byte of the words, once
+            // for each folder.
+            if window[0] == folder[0] && window == folder {
                 let (start, end) = (plain.from[at], plain.to[at + folder.len() - 1]);
                 let filled = reach;
                 if end >= reach {
@@ -519,18 +521,16 @@ fn page(
         )?;
         let mut rows = events.query(params![run, at.seq])?;
         while let Some(row) = rows.next()? {
-            if entries.len() == query.limit {
+            let seq = row.get(0)?;
+            let entry = progress(run, seq, row.get(1)?, &row.get::<_, String>(2)?, hidden);
+            // A row that gives nothing is passed over also when the page is full, so that
+            // `more` is said only of what can be read.
+            if entry.is_some() && entries.len() == query.limit {
                 more = true;
                 break 'runs;
             }
-            at.seq = row.get(0)?;
-            entries.extend(progress(
-                run,
-                at.seq,
-                row.get(1)?,
-                &row.get::<_, String>(2)?,
-                hidden,
-            ));
+            at.seq = seq;
+            entries.extend(entry);
         }
         if !terminal(status) {
             break;

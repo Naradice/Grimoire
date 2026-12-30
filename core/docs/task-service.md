@@ -232,6 +232,13 @@ follow. It reads Core's own records each time: nothing is copied or kept for it,
   that is no attempt, and for an attempt whose conversation a person deleted (an archived one is still read);
   `400 invalid_cursor` for a cursor that is not this attempt's.
 
+**Reading a long text takes long.** Each page masks the whole text of a run it takes text from, so reading a text to
+its end takes time that grows with the square of its length, and also with the number of folders Core knows. With a
+release build on one development PC and 20 such folders, reading to the end took 0.6 to 0.9 s for 512 KiB of ASCII text
+and 2.7 to 3.6 s for 1 MiB (34 pages of at most about 0.12 s each). Core puts no limit on the length; longer texts were not
+measured, and twice the text should be expected to take about four times as long. A reader follows with the cursor
+and does not read the whole again.
+
 **What is left out.** Answers are built field by field. No thread or session id, error message, provider, brief or
 prompt, tool input, tool result or thinking is in one. A tool's name is given only when it is a plain name (ASCII
 letters, digits, `_-.`).

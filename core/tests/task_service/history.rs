@@ -430,6 +430,98 @@ fn a_history_takes_in_the_turns_background_work_woke() {
 }
 
 #[test]
+fn a_page_says_there_is_more_only_when_the_next_one_has_an_entry() {
+    let (fixture, core) = started("history-more");
+    made(&core, "run:s1:1:1", "dev-a", "work", read_only());
+    let run = run_of(&ended(&core, "run:s1:1:1"));
+    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1", [&run]));
+    say(&fixture, &run, "");
+    keep_event(&fixture, &run, 1, json!({ "kind": "thinking" }));
+    keep_event(&fixture, &run, 2, json!({ "kind": "something_else" }));
+
+    // What is left is of a kind that is never given.
+    let first = read_page(&core, "run:s1:1:1", None, 1);
+    assert_eq!(first["entries"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["more"], false, "{first}");
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    let next = read_page(&core, "run:s1:1:1", Some(&cursor), 1);
+    assert_eq!(
+        (next["entries"].clone(), next["more"].clone()),
+        (json!([]), json!(false))
+    );
+    assert_eq!(next["cursor"], first["cursor"]);
+
+    // With an entry behind it, or words, there is more, and the next page has them.
+    keep_event(&fixture, &run, 3, json!({ "kind": "tool_use" }));
+    let first = read_page(&core, "run:s1:1:1", None, 1);
+    assert_eq!(first["more"], true, "{first}");
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    let next = read_page(&core, "run:s1:1:1", Some(&cursor), 1);
+    assert_eq!(seqs(next["entries"].as_array().unwrap(), &run), [3]);
+    assert_eq!(next["more"], false, "{next}");
+    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1 AND seq = 3", [&run]));
+    say(&fixture, &run, "words");
+    let first = read_page(&core, "run:s1:1:1", None, 1);
+    assert_eq!(first["more"], true, "{first}");
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    let next = read_page(&core, "run:s1:1:1", Some(&cursor), 1);
+    assert_eq!(
+        text_of(next["entries"].as_array().unwrap(), &run),
+        "words",
+        "{next}"
+    );
+    assert_eq!(next["more"], false, "{next}");
+}
+
+#[test]
+fn a_page_holds_no_more_entries_and_text_than_its_limits() {
+    let (fixture, core) = started("history-limits");
+    made(&core, "run:s1:1:1", "dev-a", "work", read_only());
+    let run = run_of(&ended(&core, "run:s1:1:1"));
+    fixture.sql(|db| db.execute("DELETE FROM run_events WHERE run_id = ?1", [&run]));
+    for seq in 1..=205 {
+        keep_event(&fixture, &run, seq, json!({ "kind": "thinking" }));
+    }
+    let words = "a".repeat(41_019);
+    say(&fixture, &run, &words);
+
+    // 100 entries unless asked, and never more than 200.
+    for (query, entries) in [
+        ("", 100),
+        ("?limit=200", 200),
+        ("?limit=201", 200),
+        ("?limit=100000", 200),
+    ] {
+        let (status, page) = history(&core, "run:s1:1:1", query);
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["entries"].as_array().unwrap().len(), entries, "{query}");
+        assert_eq!(page["more"], true, "{query}");
+    }
+
+    // The text of a page, over all its entries.
+    let (mut entries, mut cursor, mut most) = (Vec::new(), None::<String>, 0);
+    for limit in [1, 200, 3, 200, 1, 2].into_iter().cycle().take(100) {
+        let page = read_page(&core, "run:s1:1:1", cursor.as_deref(), limit);
+        let read = page["entries"].as_array().unwrap();
+        let units: usize = read
+            .iter()
+            .filter_map(|entry| entry["text"].as_str())
+            .map(|text| text.encode_utf16().count())
+            .sum();
+        assert!(units <= 32_000, "{units} units in one page");
+        most = most.max(units);
+        entries.extend(read.clone());
+        cursor = page["cursor"].as_str().map(str::to_owned);
+        if page["more"] == false {
+            break;
+        }
+    }
+    assert_eq!(most, 32_000);
+    assert_eq!(text_of(&entries, &run), words);
+    assert_eq!(seqs(&entries, &run), (1..=205).collect::<Vec<i64>>());
+}
+
+#[test]
 fn a_history_is_refused_to_everyone_but_the_service_and_for_everything_but_an_attempt() {
     let fixture = Fixture::new("history-refused");
     let core = fixture.start();
