@@ -151,8 +151,12 @@ enum Reply {
     Status(u16, &'static str),
 }
 
+/// Run once, with the body of the next request, before it is answered.
+type Meanwhile = Arc<Mutex<Option<Box<dyn FnOnce(&Value) + Send>>>>;
+
 /// A Task service's trigger route: the same key is the same Task.
 struct Stub {
+    meanwhile: Meanwhile,
     address: SocketAddr,
     received: Arc<Mutex<Vec<Received>>>,
     replies: Arc<Mutex<Vec<Reply>>>,
@@ -171,6 +175,8 @@ impl Stub {
         let received: Arc<Mutex<Vec<Received>>> = Arc::default();
         let replies: Arc<Mutex<Vec<Reply>>> = Arc::default();
         let failing: Arc<Mutex<Option<String>>> = Arc::default();
+        let meanwhile: Meanwhile = Arc::default();
+        let hook = meanwhile.clone();
         let (seen, planned, broken) = (received.clone(), replies.clone(), failing.clone());
         std::thread::spawn(move || {
             let mut keys: Vec<String> = Vec::new();
@@ -203,6 +209,10 @@ impl Stub {
                 }
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let key = body["eventId"].as_str().unwrap_or_default().to_owned();
+                let run = hook.lock().unwrap().take();
+                if let Some(run) = run {
+                    run(&body);
+                }
                 seen.lock().unwrap().push(Received { path, bearer, body });
                 let fails = broken.lock().unwrap().as_deref() == seen.lock().unwrap().last().unwrap().body["title"].as_str();
                 let reply = if fails {
@@ -228,7 +238,7 @@ impl Stub {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
             }
         });
-        Self { address, received, replies, failing }
+        Self { address, received, replies, failing, meanwhile }
     }
 
     fn requests(&self) -> Vec<Received> {
@@ -939,4 +949,205 @@ fn a_folder_with_too_many_entries_is_listed_as_a_problem() {
     let (_, list) = get(&core, "/triggers", TOKEN);
     let list: Value = serde_json::from_str(&list).unwrap();
     assert_eq!(list["triggers"][0]["problem"], "the folder holds too many files");
+}
+
+/// Writes `triggers.json` with another entry that cannot be used, whose "token" is then looked for.
+fn also_look_for(data: &std::path::Path, secret: &str) {
+    fs::write(data.join("triggers.json"), json!({ "triggers": [files(), { "id": "other", "token": secret }] }).to_string())
+        .unwrap();
+}
+
+fn listed(core: &Core) -> Value {
+    let (status, body) = get(core, "/triggers", TOKEN);
+    assert_eq!(status, 200);
+    serde_json::from_str(&body).unwrap()
+}
+
+fn post(core: &Core, path: &str, body: Value) -> (u16, String) {
+    let body = body.to_string();
+    let mut stream = TcpStream::connect_timeout(&core.address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.0\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status = response.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, response.split_once("\r\n\r\n").unwrap().1.to_owned())
+}
+
+/// Makes the stored events look as a build that kept no token left them.
+fn as_an_earlier_build_left_them(fixture: &Fixture) {
+    let db = Connection::open(&fixture.db).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute("UPDATE trigger_events SET token_hash = NULL, next_at = 0", []).unwrap();
+}
+
+fn with_token(token: &str) -> Value {
+    let mut entry = files();
+    entry["token"] = json!(token);
+    entry
+}
+
+#[test]
+fn an_unanswered_event_of_an_earlier_build_is_sent_under_no_token() {
+    let fixture = Fixture::new("legacy-unknown");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Drop]);
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "the work");
+    wait_for("the unanswered request", || events_because(&fixture, "no_answer") == 1);
+    drop(core);
+    as_an_earlier_build_left_them(&fixture);
+
+    fixture.set_up(stub.address, json!([with_token("wst_another-token")]));
+    let core = fixture.start();
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(events_because(&fixture, "sender_unknown"), 1);
+    assert_eq!(listed(&core)["held"]["byReason"]["sender_unknown"], 1);
+    // Not even under the token it may have been sent with: that cannot be told.
+    fixture.set_up(stub.address, json!([files()]));
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn an_untried_event_of_an_earlier_build_is_sent_with_the_token_in_use() {
+    let fixture = Fixture::new("legacy-untried");
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "the work");
+    wait_for("the event to wait", || events_because(&fixture, "unreachable") == 1);
+    drop(core);
+    as_an_earlier_build_left_them(&fixture);
+
+    let stub = Stub::new();
+    fixture.set_up(stub.address, json!([files()]));
+    let _core = fixture.start();
+    wait_for("the registration", || fixture.events("registered") == 1);
+    assert_eq!(stub.requests()[0].bearer, TRIGGER_TOKEN);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE token_hash IS NULL"), 0);
+}
+
+/// Two events wait; while the first is unanswered, `change` is applied to the data directory.
+fn changed_while_the_first_is_in_flight(label: &str, change: fn(&std::path::Path, &str)) -> (Fixture, Stub, Core) {
+    let fixture = Fixture::new(label);
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "words-of-a");
+    fixture.drop_file("b.md", "words-of-b");
+    wait_for("both events", || fixture.events("detected") == 2);
+    drop(core);
+    Connection::open(&fixture.db).unwrap().execute("UPDATE trigger_events SET next_at = 0", []).unwrap();
+
+    let stub = Stub::new();
+    let data = fixture.db.parent().unwrap().to_owned();
+    *stub.meanwhile.lock().unwrap() = Some(Box::new(move |body: &Value| {
+        let first = body["instructions"].as_str().unwrap();
+        change(&data, if first.contains("words-of-a") { "words-of-b" } else { "words-of-a" });
+    }));
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    (fixture, stub, core)
+}
+
+#[test]
+fn a_credential_added_while_one_request_waits_stops_the_next() {
+    let (fixture, stub, _core) = changed_while_the_first_is_in_flight("meanwhile-secret", also_look_for);
+    wait_for("the second to be turned down", || events_because(&fixture, "holds_a_credential") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn a_token_changed_while_one_request_waits_holds_the_next() {
+    let (fixture, stub, _core) = changed_while_the_first_is_in_flight("meanwhile-token", |data, _| {
+        fs::write(data.join("triggers.json"), json!({ "triggers": [with_token("wst_another-token")] }).to_string()).unwrap();
+    });
+    wait_for("the second to be held", || events_because(&fixture, "token_changed") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn held_events_are_counted_beyond_the_newest_stop_detection_and_can_be_given_up() {
+    let fixture = Fixture::new("held");
+    let entry = |token: &str| {
+        let mut entry = with_token(token);
+        entry["maxHeld"] = json!(2);
+        entry
+    };
+    fixture.set_up(nobody(), json!([entry(TRIGGER_TOKEN)]));
+    let core = fixture.start();
+    for name in ["a.md", "b.md", "c.md"] {
+        fixture.drop_file(name, name);
+    }
+    wait_for("the events", || fixture.events("detected") == 3);
+    fixture.set_up(nobody(), json!([entry("wst_another-token")]));
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 3);
+    fixture.drop_file("d.md", "more");
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.events("detected"), 3);
+    // Newer events push the held ones out of the list.
+    Connection::open(&fixture.db)
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             INSERT INTO trigger_events (trigger_id, event_id, subject, state, reason, detected_at, updated_at)
+             SELECT 'drop', 'filler-' || i, 'filler', 'rejected', 'broken', 9999999999999, 9999999999999 FROM n",
+        )
+        .unwrap();
+    let answer = listed(&core);
+    assert!(answer["events"].as_array().unwrap().iter().all(|event| event["state"] == "rejected"));
+    assert_eq!(answer["held"]["total"], 3);
+    assert_eq!(answer["held"]["byReason"]["token_changed"], 3);
+    assert_eq!(answer["held"]["byTrigger"]["drop"], 3);
+    assert!(answer["held"]["oldestDetectedAt"].as_i64().is_some_and(|at| at > 0));
+    assert!(answer["triggers"][0]["problem"].as_str().unwrap().starts_with("too many events are held"));
+    // Also while the configuration cannot be read, and then nothing may be given up.
+    fs::write(fixture.db.parent().unwrap().join("triggers.json"), "{ broken").unwrap();
+    let answer = listed(&core);
+    assert_eq!(answer["held"]["total"], 3);
+    assert_eq!(answer["held"]["byReason"]["not_set_up"], 3);
+    assert_eq!(post(&core, "/triggers/discard", json!({ "triggerId": "drop" })).0, 409);
+
+    fixture.set_up(nobody(), json!([entry("wst_another-token")]));
+    let (status, body) = post(&core, "/triggers/discard", json!({ "triggerId": "drop" }));
+    assert_eq!((status, body.as_str()), (200, r#"{"discarded":3}"#));
+    assert_eq!(events_because(&fixture, "discarded"), 3);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE reason = 'discarded' AND body IS NOT NULL"), 0);
+    wait_for("detection to go on", || fixture.events("detected") == 1);
+    // What only waits for the service is not held, and stays.
+    assert_eq!(post(&core, "/triggers/discard", json!({ "triggerId": "drop" })).1, r#"{"discarded":0}"#);
+}
+
+#[test]
+fn a_stored_name_that_has_become_a_credential_is_not_shown_or_kept() {
+    let fixture = Fixture::new("late-name");
+    let data = fixture.db.parent().unwrap().to_owned();
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("late-secret-name.md", "the work");
+    wait_for("the event", || fixture.events("detected") == 1);
+    fixture.set_up(nobody(), json!([with_token("wst_another-token")]));
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+
+    also_look_for(&data, "late-secret");
+    // In the answer at once, whether or not the stored names have been looked through yet.
+    assert!(!get(&core, "/triggers", TOKEN).1.contains("late-secret"));
+    let named = "SELECT (SELECT COUNT(*) FROM trigger_cursors WHERE name LIKE '%late-secret%')
+                      + (SELECT COUNT(*) FROM trigger_events WHERE subject LIKE '%late-secret%')";
+    wait_for("the stored names", || fixture.sql::<i64>(named) == 0);
+    std::thread::sleep(QUIET);
+    // Known by its other name, the unchanged file is no new event.
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events"), 1);
+    // Without the configuration, what is a credential cannot be told.
+    fs::remove_file(data.join("triggers.json")).unwrap();
+    assert!(listed(&core)["events"][0]["subject"].as_str().unwrap().starts_with("(withheld"));
 }

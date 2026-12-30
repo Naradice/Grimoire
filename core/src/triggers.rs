@@ -11,12 +11,12 @@ use crate::task_service::{self, Failure};
 use crate::{AppState, database_call};
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,12 @@ const TOO_MANY: &str = "the folder holds too many files";
 const MAX_NEW_PER_SCAN: usize = 20;
 /// Detected and not yet answered, of one trigger. At this many, detection waits.
 const MAX_PENDING: i64 = 100;
+/// Held for a person (see `held`), of one trigger. At this many, it detects nothing new.
+const DEFAULT_MAX_HELD: u64 = 20;
+const MAX_HELD_LIMIT: u64 = 1_000;
+const TOO_HELD: &str = "too many events are held: nothing new is detected until they are resolved";
+/// In `token_hash`: who it may have been sent as is not known. No token has this.
+const UNKNOWN_SENDER: &str = "";
 /// The Task service's own limits.
 const MAX_TITLE: usize = 80;
 const MAX_INSTRUCTIONS: usize = 8_000;
@@ -95,6 +101,14 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // as the event itself is removed in time. `token_hash`: of the token the event was detected under.
     add_column(tx, "trigger_cursors", "stamp", "TEXT")?;
     add_column(tx, "trigger_events", "token_hash", "TEXT")?;
+    // Stored before the token was kept, sent, and not answered usably: the service may have made a Task
+    // for a token that is not known any more, so it is sent with none. Those never answered that way are
+    // bound to the token in use when first looked at by `send`.
+    tx.execute(
+        "UPDATE trigger_events SET token_hash = ?1, reason = 'sender_unknown'
+          WHERE state = 'detected' AND token_hash IS NULL AND failures > 0",
+        [UNKNOWN_SENDER],
+    )?;
     if add_column(tx, "trigger_cursors", "refused", "INTEGER NOT NULL DEFAULT 0")? {
         tx.execute(
             "UPDATE trigger_cursors SET refused = 1 WHERE EXISTS (SELECT 1 FROM trigger_events e
@@ -164,6 +178,8 @@ struct Entry {
     instructions: Option<String>,
     #[serde(default)]
     done_when: Option<String>,
+    #[serde(default)]
+    max_held: Option<u64>,
 }
 
 impl Entry {
@@ -177,6 +193,10 @@ impl Entry {
 
     fn max_bytes(&self) -> u64 {
         self.max_bytes.unwrap_or(DEFAULT_MAX_BYTES)
+    }
+
+    fn max_held(&self) -> u64 {
+        self.max_held.unwrap_or(DEFAULT_MAX_HELD)
     }
 
     fn problem(&self, min_interval: u64) -> Option<&'static str> {
@@ -196,6 +216,8 @@ impl Entry {
             Some("settleSeconds")
         } else if !(1..=MAX_BYTES_LIMIT).contains(&self.max_bytes()) {
             Some("maxBytes")
+        } else if !(1..=MAX_HELD_LIMIT).contains(&self.max_held()) {
+            Some("maxHeld")
         } else if !text(&self.title, MAX_TITLE) {
             Some("title")
         } else if !text(&self.instructions, MAX_INSTRUCTIONS) {
@@ -416,6 +438,8 @@ struct Memory {
     sightings: HashMap<(String, String), Sighting>,
     /// When every file of a trigger is next read again.
     recheck: HashMap<String, Instant>,
+    /// Of the set of credentials the stored names were last looked through for.
+    withheld: Option<String>,
     /// Already said.
     problems: HashSet<(String, &'static str)>,
 }
@@ -502,6 +526,23 @@ fn pending(state: &AppState, entry: &Entry) -> rusqlite::Result<i64> {
         )?;
         Ok::<_, rusqlite::Error>((count, Vec::new()))
     })
+}
+
+/// Detected under a token the trigger no longer has, or an unknown one: waits for a person.
+fn held(state: &AppState, entry: &Entry) -> rusqlite::Result<i64> {
+    state.runs.with_transaction(|tx| {
+        let count = tx.query_row(
+            "SELECT COUNT(*) FROM trigger_events
+              WHERE state = 'detected' AND trigger_id = ?1 AND token_hash <> ?2",
+            [&entry.id, &sha256_hex(entry.token.as_bytes())],
+            |r| r.get(0),
+        )?;
+        Ok::<_, rusqlite::Error>((count, Vec::new()))
+    })
+}
+
+fn too_held(state: &AppState, entry: &Entry) -> rusqlite::Result<bool> {
+    Ok(held(state, entry)? >= entry.max_held() as i64)
 }
 
 struct Cursor {
@@ -615,7 +656,13 @@ fn forget(state: &AppState, trigger: &str, present: &HashSet<String>) -> rusqlit
     })
 }
 
-fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut Memory) -> Result<(), &'static str> {
+fn scan_files(
+    state: &AppState,
+    entry: &Entry,
+    secrets: &[String],
+    stopped: bool,
+    memory: &mut Memory,
+) -> Result<(), &'static str> {
     const DATABASE: &str = "the database could not be used";
     const UNREADABLE: &str = "the folder could not be listed";
     let folder = entry.folder.as_deref().unwrap_or_default();
@@ -645,7 +692,7 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
         memory.recheck.insert(entry.id.clone(), Instant::now() + recheck());
     }
 
-    let mut room = MAX_PENDING - pending(state, entry).map_err(|_| DATABASE)?;
+    let mut room = if stopped { 0 } else { MAX_PENDING - pending(state, entry).map_err(|_| DATABASE)? };
     let mut new = 0;
     for name in names {
         if is_temporary(&name) || name.contains('\u{fffd}') {
@@ -734,7 +781,7 @@ fn scan_files(state: &AppState, entry: &Entry, secrets: &[String], memory: &mut 
 
 /// One event for each slot of the interval that has begun since the last one looked at. Slots missed
 /// while Core was down are one, and none is added while one still waits for the service.
-fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String]) -> rusqlite::Result<()> {
+fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String], stopped: bool) -> rusqlite::Result<()> {
     let interval = entry.interval() as i64;
     let slot = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64) / interval;
     let last = cursor(state, &entry.id, "")?
@@ -744,7 +791,8 @@ fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String]) -> rusqlit
     let hash = slot.to_string();
     let looked = Seen { size: interval, modified: 0, hash: &hash, stamp: None };
     let Some(last) = last else { return record(state, &entry.id, "", looked, None) };
-    if slot <= last {
+    // Stopped, the count stays where it is: the slots missed are one event once it goes on.
+    if slot <= last || stopped {
         return Ok(());
     }
     let detected = (pending(state, entry)? == 0).then(|| {
@@ -797,44 +845,54 @@ fn answer(result: Result<(u16, Option<Value>), Failure>) -> Answer {
 /// nothing answered at all, which would likely be the same for the next one; that one is tried on the
 /// next pass, so one event that is never answered holds up none of the others.
 fn send(state: &AppState) -> rusqlite::Result<()> {
-    let config = read_config(&state.triggers_file);
-    if config.entries.is_empty() {
-        return Ok(());
-    }
-    // The events of a trigger that is no longer set up wait. So do those detected under another token:
-    // the service tells senders apart by it, and would make a second Task of what it may have taken.
-    let tokens: serde_json::Map<String, Value> =
-        config.entries.iter().map(|entry| (entry.id.clone(), json!(sha256_hex(entry.token.as_bytes())))).collect();
-    let tokens = Value::Object(tokens).to_string();
-    state.runs.with_transaction(|tx| {
-        tx.execute(
-            "UPDATE trigger_events SET reason = 'token_changed' WHERE state = 'detected' AND reason IS NOT 'token_changed'
-               AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value <> token_hash)",
-            [&tokens],
-        )?;
-        tx.execute(
-            "UPDATE trigger_events SET reason = NULL WHERE state = 'detected' AND reason = 'token_changed'
-               AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value = token_hash)",
-            [&tokens],
-        )?;
-        Ok::<_, rusqlite::Error>(((), Vec::new()))
-    })?;
-    // Without a Task service set up, events wait.
-    let Some(service) = state.task_service.config() else { return Ok(()) };
-    let address = service.address;
-    let mut secrets = config.tokens.clone();
-    secrets.extend([service.tool_token, service.core_token, state.token.clone()]);
     for _ in 0..MAX_NEW_PER_SCAN {
         if *state.shutdown.borrow() {
             break;
         }
+        // Read again before every request: while the one before waited for its answer, a token, a
+        // credential to look for, or whether a trigger is set up at all may have changed.
+        let config = read_config(&state.triggers_file);
+        if config.entries.is_empty() {
+            break;
+        }
+        // The events of a trigger that is no longer set up wait. So do those detected under another
+        // token: the service tells senders apart by it, and would make a second Task of what it may
+        // have taken.
+        let tokens: serde_json::Map<String, Value> =
+            config.entries.iter().map(|entry| (entry.id.clone(), json!(sha256_hex(entry.token.as_bytes())))).collect();
+        let tokens = Value::Object(tokens).to_string();
+        state.runs.with_transaction(|tx| {
+            // Stored by an earlier build and never answered: from now on it has this sender.
+            tx.execute(
+                "UPDATE trigger_events SET token_hash = (SELECT j.value FROM json_each(?1) j WHERE j.key = trigger_id)
+                  WHERE state = 'detected' AND token_hash IS NULL
+                    AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id)",
+                [&tokens],
+            )?;
+            tx.execute(
+                "UPDATE trigger_events SET reason = 'token_changed' WHERE state = 'detected' AND reason IS NOT 'token_changed'
+                   AND token_hash <> ?2
+                   AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value <> token_hash)",
+                [tokens.as_str(), UNKNOWN_SENDER],
+            )?;
+            tx.execute(
+                "UPDATE trigger_events SET reason = NULL WHERE state = 'detected' AND reason = 'token_changed'
+                   AND EXISTS (SELECT 1 FROM json_each(?1) j WHERE j.key = trigger_id AND j.value = token_hash)",
+                [&tokens],
+            )?;
+            Ok::<_, rusqlite::Error>(((), Vec::new()))
+        })?;
+        // Without a Task service set up, events wait.
+        let Some(service) = state.task_service.config() else { break };
+        let address = service.address;
+        let mut secrets = config.tokens.clone();
+        secrets.extend([service.tool_token, service.core_token, state.token.clone()]);
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
                     "SELECT trigger_id, event_id, body, attempts, failures, subject FROM trigger_events
                       WHERE state = 'detected' AND next_at <= ?1
-                        AND EXISTS (SELECT 1 FROM json_each(?2) j
-                          WHERE j.key = trigger_id AND (token_hash IS NULL OR j.value = token_hash))
+                        AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE j.key = trigger_id AND j.value = token_hash)
                       ORDER BY next_at, rowid LIMIT 1",
                     params![now(), tokens],
                     |r| {
@@ -883,7 +941,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             tx.execute(
                 "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
                    next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END
-                 WHERE trigger_id = ?1 AND event_id = ?2",
+                 WHERE trigger_id = ?1 AND event_id = ?2 AND (state = 'detected' OR ?3 = 'registered')",
                 params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now()],
             )?;
             if matches!(kept, "rejected" | "failed") {
@@ -911,9 +969,50 @@ fn prune(state: &AppState) -> rusqlite::Result<()> {
     })
 }
 
+/// Rewrites the names already stored that hold a credential, which they did not when stored: cursors and
+/// the gone files to what `known_as` gives them, so that they are still found, and subjects to nothing.
+fn withhold(state: &AppState, secrets: &[String]) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        for table in ["trigger_cursors", "trigger_gone"] {
+            let named: Vec<(String, String)> = tx
+                .prepare(&format!("SELECT trigger_id, name FROM {table} WHERE name NOT LIKE '/withheld/%'"))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (trigger, name) in named.iter().filter(|(_, name)| holds_any(name, secrets)) {
+                tx.execute(
+                    &format!("UPDATE OR REPLACE {table} SET name = ?3 WHERE trigger_id = ?1 AND name = ?2"),
+                    [trigger, name, &known_as(name, secrets)],
+                )?;
+            }
+        }
+        let subjects: Vec<(i64, String)> = tx
+            .prepare("SELECT rowid, subject FROM trigger_events")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (row, _) in subjects.iter().filter(|(_, subject)| holds_any(subject, secrets)) {
+            tx.execute("UPDATE trigger_events SET subject = '(withheld)' WHERE rowid = ?1", [row])?;
+        }
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
+}
+
 fn pass(state: &AppState, memory: &mut Memory) {
     let config = read_config(&state.triggers_file);
     let mut problems = config.problems.clone();
+    // Once for each set of what is looked for: names stored before it do not hold it.
+    let mut known = config.tokens.clone();
+    if let Some(service) = state.task_service.config() {
+        known.extend([service.tool_token, service.core_token]);
+    }
+    known.push(state.token.clone());
+    known.sort();
+    let fingerprint = sha256_hex(known.join("\0").as_bytes());
+    if memory.withheld.as_ref() != Some(&fingerprint) {
+        match withhold(state, &known) {
+            Ok(()) => memory.withheld = Some(fingerprint),
+            Err(_) => problems.push((String::new(), "the database could not be used")),
+        }
+    }
     if config.entries.is_empty() {
         memory.next_scan.clear();
         memory.sightings.clear();
@@ -932,12 +1031,21 @@ fn pass(state: &AppState, memory: &mut Memory) {
                 problems.push((entry.id.clone(), "task-service.json cannot be read; files wait"));
                 continue;
             }
+            let Ok(stopped) = too_held(state, entry) else {
+                problems.push((entry.id.clone(), "the database could not be used"));
+                continue;
+            };
+            if stopped {
+                problems.push((entry.id.clone(), TOO_HELD));
+            }
             if memory.next_scan.get(&entry.id).is_some_and(|at| Instant::now() < *at) {
                 continue;
             }
             let looked = match entry.kind {
-                Kind::Files => scan_files(state, entry, &secrets, memory),
-                Kind::Interval => tick_interval(state, entry, &secrets).map_err(|_| "the database could not be used"),
+                Kind::Files => scan_files(state, entry, &secrets, stopped, memory),
+                Kind::Interval => {
+                    tick_interval(state, entry, &secrets, stopped).map_err(|_| "the database could not be used")
+                }
             };
             // Also after a failure, so that a folder that cannot be read is not listed every second.
             // An interval is looked at every pass: the slot says whether it is time.
@@ -1009,11 +1117,117 @@ async fn keep_sending(state: Arc<AppState>) {
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/triggers", get(list))
+    Router::new().route("/triggers", get(list)).route("/triggers/discard", post(discard))
+}
+
+/// What is held, over all events however old: the list of the newest does not show them all.
+#[derive(Default)]
+struct Held {
+    total: i64,
+    by_reason: BTreeMap<&'static str, i64>,
+    by_trigger: BTreeMap<String, i64>,
+    /// Held because of the token, which is what `maxHeld` counts.
+    of_token: HashMap<String, i64>,
+    oldest: Option<i64>,
+}
+
+fn held_summary(tx: &Transaction<'_>, config: &Config) -> rusqlite::Result<Held> {
+    let mut held = Held::default();
+    let groups: Vec<(String, Option<String>, i64, i64)> = tx
+        .prepare(
+            "SELECT trigger_id, token_hash, COUNT(*), MIN(detected_at) FROM trigger_events
+              WHERE state = 'detected' GROUP BY trigger_id, token_hash",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (trigger, hash, count, oldest) in groups {
+        let current = config.entries.iter().find(|entry| entry.id == trigger).map(|e| sha256_hex(e.token.as_bytes()));
+        let reason = match (hash.as_deref(), current) {
+            (Some(UNKNOWN_SENDER), current) => {
+                if current.is_some() {
+                    *held.of_token.entry(trigger.clone()).or_default() += count;
+                }
+                "sender_unknown"
+            }
+            (_, None) => "not_set_up",
+            (Some(hash), Some(current)) if hash != current => {
+                *held.of_token.entry(trigger.clone()).or_default() += count;
+                "token_changed"
+            }
+            _ => continue,
+        };
+        held.total += count;
+        *held.by_reason.entry(reason).or_default() += count;
+        *held.by_trigger.entry(trigger).or_default() += count;
+        held.oldest = Some(held.oldest.map_or(oldest, |at| at.min(oldest)));
+    }
+    Ok(held)
+}
+
+/// Every string of an answer that holds a credential, and every subject while what would be one cannot
+/// be told.
+fn redact(value: &mut Value, secrets: &[String], blind: bool) {
+    match value {
+        Value::String(text) if holds_any(text, secrets) => *text = "(withheld)".to_owned(),
+        Value::Array(values) => values.iter_mut().for_each(|value| redact(value, secrets, blind)),
+        Value::Object(fields) => {
+            for (name, value) in fields.iter_mut() {
+                if blind && name == "subject" {
+                    *value = json!("(withheld: credentials cannot be checked)");
+                } else {
+                    redact(value, secrets, blind);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Discard {
+    trigger_id: String,
+}
+
+/// A person gives up the held events of one trigger. They stay listed, as `rejected` (`discarded`), with
+/// no text, and are not sent. Nothing else does this.
+async fn discard(State(state): State<Arc<AppState>>, Json(body): Json<Discard>) -> Result<Json<Value>, StatusCode> {
+    let reading = state.clone();
+    let config = tokio::task::spawn_blocking(move || read_config(&reading.triggers_file))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let current = config.entries.iter().find(|e| e.id == body.trigger_id).map(|e| sha256_hex(e.token.as_bytes()));
+    // Of a trigger that is set aside, or of a file that cannot be read, what waits cannot be told from
+    // what is held.
+    if current.is_none() && config.problems.iter().any(|(id, _)| id.is_empty() || *id == body.trigger_id) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let discarded = database_call(move || {
+        state.runs.with_transaction(|tx| {
+            let events: Vec<String> = tx
+                .prepare(
+                    "SELECT event_id FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1
+                      AND (?2 IS NULL OR token_hash <> ?2)",
+                )?
+                .query_map(params![body.trigger_id, current], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for event_id in &events {
+                tx.execute(
+                    "UPDATE trigger_events SET state = 'rejected', reason = 'discarded', body = NULL, updated_at = ?3
+                      WHERE trigger_id = ?1 AND event_id = ?2",
+                    params![body.trigger_id, event_id, now()],
+                )?;
+                refused(tx, &body.trigger_id, event_id)?;
+            }
+            Ok::<_, rusqlite::Error>((events.len(), Vec::new()))
+        })
+    })
+    .await?;
+    Ok(Json(json!({ "discarded": discarded })))
 }
 
 /// The triggers as they stand, each with what is wrong with it.
-fn set_up(config: &Config) -> Vec<Value> {
+fn set_up(config: &Config, held: &Held) -> Vec<Value> {
     config
         .entries
         .iter()
@@ -1025,7 +1239,10 @@ fn set_up(config: &Config) -> Vec<Value> {
                         .is_ok_and(|entries| entries.take(MAX_ENTRIES + 1).count() > MAX_ENTRIES)
                         .then_some(TOO_MANY),
                 })
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    (held.of_token.get(&entry.id).copied().unwrap_or(0) >= entry.max_held() as i64).then_some(TOO_HELD)
+                });
             json!({ "id": entry.id, "kind": entry.kind.name(), "problem": problem })
         })
         .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
@@ -1034,12 +1251,17 @@ fn set_up(config: &Config) -> Vec<Value> {
 
 /// What is set up, and what became of what was detected. No token, no content.
 async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
-    let reading = state.clone();
-    let triggers = tokio::task::spawn_blocking(move || set_up(&read_config(&reading.triggers_file)))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let events = database_call(move || {
-        state.runs.with_transaction(|tx| {
+    database_call(move || {
+        let config = read_config(&state.triggers_file);
+        let service = state.task_service.config();
+        // Without either file, what would be a credential is not known.
+        let blind = service.is_none() || config.tokens.is_empty();
+        let mut secrets = config.tokens.clone();
+        if let Some(service) = service {
+            secrets.extend([service.tool_token, service.core_token]);
+        }
+        secrets.push(state.token.clone());
+        let (events, held) = state.runs.with_transaction(|tx| {
             let events = tx
                 .prepare(
                     "SELECT trigger_id, event_id, subject, state, reason, task_id, attempts, detected_at, updated_at
@@ -1059,11 +1281,23 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<_, rusqlite::Error>((events, Vec::new()))
-        })
+            Ok::<_, rusqlite::Error>(((events, held_summary(tx, &config)?), Vec::new()))
+        })?;
+        let mut answer = json!({
+            "triggers": set_up(&config, &held),
+            "held": {
+                "total": held.total,
+                "byReason": held.by_reason,
+                "byTrigger": held.by_trigger,
+                "oldestDetectedAt": held.oldest,
+            },
+            "events": events,
+        });
+        redact(&mut answer, &secrets, blind);
+        Ok(answer)
     })
-    .await?;
-    Ok(Json(json!({ "triggers": triggers, "events": events })))
+    .await
+    .map(Json)
 }
 
 #[cfg(test)]

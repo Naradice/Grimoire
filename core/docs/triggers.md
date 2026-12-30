@@ -30,6 +30,7 @@ user only.
 | `intervalSeconds` | How often the folder is listed, or the length of a slot. Default 30, 5 to 86400. An entry outside that is ignored, with the reason. |
 | `settleSeconds` | `files`: how long a file must stay unchanged. Default 5. |
 | `maxBytes` | `files`: default 16384, at most 32768 |
+| `maxHeld` | How many held events (see *Held events*) stop the trigger from detecting. Default 20, 1 to 1000. |
 | `title`, `instructions` | Required for `interval`. For `files`, `title` replaces the file name and `instructions` goes above the file. |
 
 At most 16 triggers. An entry that cannot be used is ignored, said once on stderr, and listed by `GET /triggers`. So are:
@@ -44,8 +45,10 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
 - **Files**: the plain files directly in the folder. Not subfolders, links, files with more than one hard link, hidden
   names, files with the Windows hidden or system attribute (such as `desktop.ini`), `~` names, or `.tmp` `.temp` `.part` `.partial` `.crdownload` `.swp`. Files already there count as new.
 - A file is looked at again when its size, modification time, identity or change time (NTFS) differs, so that other
-  content put in its place with the same size and time is found. Every file is also read again every 10 minutes, for
-  file systems that keep no change time. Neither makes an event unless the content or modification time differs.
+  content put in its place with the same size and time is found. Every file is also read again about every 10 minutes, for
+  file systems that keep no change time. The 10 minutes are counted from Core's start and looked at when the folder
+  is listed: with a longer `intervalSeconds`, or a Core restarted more often than that, no detection within 10
+  minutes is promised. Neither makes an event unless the content or modification time differs.
 - A file is read once it has stayed unchanged for `settleSeconds` over at least two listings and no process holds it
   open for writing. Writing under a temporary name and renaming is the surest way.
 - Not sent, and recorded as `rejected`: not UTF-8, empty, holding NUL, `.json` that does not parse (`broken`); more than
@@ -57,12 +60,15 @@ At most 16 triggers. An entry that cannot be used is ignored, said once on stder
   unless the last one was `rejected` or `failed` (remembered with the file, also once the event itself is removed). A file removed and put back with the same modification time is not
   asked again; removed and written anew (a newer modification time), it makes a new Task. Renaming a file, also only in
   upper and lower case, makes a new Task.
+- Changing the `id` of a `drop` (`files`) trigger starts it afresh: every file there is new, also one whose event
+  was not answered yet and may have made a Task. Check the service before renaming.
 - A file saved again and moved away before Core has read that save (within `settleSeconds`, or before the next
   listing), then put back, makes a new Task: it cannot be told from a file written anew.
 - What was seen of a file that is gone is kept for 30 days, the newest 1000 per trigger. Beyond that, a file put back
   is a new one (the Task service still refuses to make a second Task for an event id it knows).
 - **Interval**: one event per slot of `intervalSeconds` (counted from the Unix epoch). Setting it up registers nothing
-  until the next slot. Slots missed while Core was down are one event, and none is added while one still waits. The
+  until the next slot. Slots missed while Core was down are one event, and none is added while one still waits (one
+  held for a changed token does not count: the slots go on under the new token until `maxHeld`). The
   event id names the trigger, so that interval triggers may share a token.
 - At most 20 new events per listing, and 100 waiting per trigger; the rest are found later. A folder with more than
   1000 entries (of any kind, temporary and hidden ones too) is not read, and `GET /triggers` says so.
@@ -84,14 +90,44 @@ tried a second, until each has had its turn and backed off. Looking for files go
 `triggers.json`, its events stay `detected`. While `task-service.json` cannot be read, no file is read either, since
 its tokens could not be looked for; the files are picked up once it can.
 
-Just before sending, the whole request is looked through again for the tokens of Core, the Task service and
-`triggers.json`; one that holds one is `rejected` (`holds_a_credential`) and its text removed.
+Just before each request, `triggers.json` and `task-service.json` are read again and the whole request is looked
+through for the tokens of Core, the Task service and `triggers.json`; one that holds one is `rejected`
+(`holds_a_credential`) and its text removed. A change made while a request is already on its way does not reach that one.
+
+## Held events
 
 The service tells senders apart by the token it issued, so an event is only sent with the token it was detected under
-(its SHA-256 is kept, not the token). After a change of `token` it stays `detected` with the reason `token_changed` until
-the old token is put back; it does not count against the waiting limit. This is so also when the same trigger was
-revoked and issued again on the service: the new token is another to Core. To ask such a file again, remove it and write
-it anew, after checking on the service that no Task was made of it. Events stored before this was kept are sent as before.
+(its SHA-256 is kept, not the token). An event that waits for a person rather than for the service is **held**: it
+stays `detected` and is never sent or removed by itself.
+
+| Reason | Why | How it ends |
+|---|---|---|
+| `token_changed` | `token` is another one now. So also when the same trigger was revoked and issued again on the service. | Put the old token back, or see below |
+| `sender_unknown` | Stored by an earlier build that kept no token, sent, and not answered usably: the service may have made a Task. Not sent with any token. | See below |
+| `not_set_up` (only in the counts) | Its trigger is not in `triggers.json`, is set aside, or the file cannot be read | Set the trigger up again |
+
+To ask the work of a held event again: **first check on the service that no Task was made of it**, then write the file
+anew (remove it, wait until Core has listed the folder without it, or save it with a newer modification time). The new
+file is a new event; the held one stays until it is given up. To give held events up:
+
+```
+POST /triggers/discard   {"triggerId": "drop"}      (Core's operator token)
+```
+
+Every held event of that trigger becomes `rejected` (`discarded`), its text is removed, and it is not sent; the answer
+is `{"discarded": n}`. Events that only wait for the service are left. It answers 409 for a trigger that is set aside,
+or while `triggers.json` cannot be read.
+
+Once `maxHeld` events of a trigger are held for its token (`token_changed`, `sender_unknown`), it **detects nothing
+new** and `GET /triggers` says so, until they are resolved. An interval trigger goes on with one event for the slots
+missed. A change of token can hold up to 100 waiting events at once, more than `maxHeld`.
+
+Events an earlier build stored and never had answered unusably (not sent, or the service not reachable) are bound to
+the token in use when Core first looks at them. One limit: if that build stopped between sending a request and writing
+down the answer, the event looks never sent.
+
+To ask a `failed` event again, check first on the service whether it registered the request: `failed` means no usable
+answer, not that no Task was made.
 
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
 after the open-Task limit, 429), save its content again; moving it away and back does not.
@@ -105,8 +141,19 @@ which is a second Run of the same Task.
 
 ## State
 
-`GET /triggers` (Core's operator token) returns the triggers and their 200 newest events: `triggerId`, `eventId`,
-`subject`, `state`, `reason`, `taskId`, `attempts`, `detectedAt`, `updatedAt`. No token and no file content.
+`GET /triggers` (Core's operator token) returns:
+
+- `triggers`: each with its `problem`, if any;
+- `held`: `total`, `byReason`, `byTrigger` and `oldestDetectedAt` of **all** held events, however old;
+- `events`: the 200 newest, with `triggerId`, `eventId`, `subject`, `state`, `reason`, `taskId`, `attempts`,
+  `detectedAt`, `updatedAt`. Held events may be older than these.
+
+No token and no file content. Names are checked when the answer is made: a string that holds a token of Core, the Task
+service or `triggers.json` as they are **now** is `(withheld)`. While `task-service.json` cannot be read, or
+`triggers.json` yields no token, every `subject` is withheld, since what would be a credential cannot be told.
+When the set of tokens changes, names already stored that hold one are rewritten as well (file names to a hash, subjects
+to `(withheld)`). The text of a waiting or held request is not rewritten: it stays in the database until it is sent,
+rejected or discarded, and SQLite may keep removed bytes in free pages of the file.
 
 The tables `trigger_cursors`, `trigger_gone` and `trigger_events` are in Core's database. The request (with the file's text) is removed
 from it once answered; answered events are removed after 30 days. No history of runs is kept here.
