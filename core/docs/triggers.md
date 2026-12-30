@@ -13,6 +13,14 @@ passed: the paired service in place, and the end-to-end check with it (isolated 
 one Run per event, also over a lost answer and a restart) accepted for the heads being deployed. It includes the automatic
 re-sending after a full trigger's 429 (*No room at the service*), checked against the service that answers so.
 
+After **both** changes are merged, run that end-to-end check again on the final heads, with at least: an event whose answer
+was lost is found again while the trigger is full; the others are sent once there is room; a restart in between; no
+second Task or Run. Until then leave `triggers.json` absent.
+
+What fills a trigger (`maxOpen`): every Task of it that is not done, cancelled or stopped, so also one that waits for
+approval or assignment or needs attention. Known limit: a Task whose agent ended without a report also keeps its work
+folder, so later Tasks of that folder do not start and count as open until a person ends it.
+
 ## Configuration
 
 `triggers.json` in Core's data directory (beside `task-service.json`) is the whole allow-list. Without it nothing is
@@ -190,10 +198,16 @@ is **not** refused:
 
 - It keeps its text and event id, also across restarts, and `GET /triggers` shows it as `waiting_capacity`. The same
   request is sent until it is taken, so it becomes one Task.
-- The wait grows from what the service asks (60 s where it does not say): N, 2N, 4N, …, at most `maxRetrySeconds`, and
-  never less than N. A `Retry-After` given as a date is not read.
-- **One event of the trigger is tried**, the oldest; the others, also newly detected ones, wait with it and are sent as
-  soon as it gets another answer than 429. Other triggers are not held up.
+- The wait grows from what the service asks (60 s where it does not say): N, 2N, 4N, …, at most `maxRetrySeconds`.
+  Where the service names N (the larger of `Retry-After` and `retryAfterSeconds`), **that request is never sent again
+  sooner than N**, whatever else happens, also when `maxRetrySeconds` is smaller. Two exceptions: more than 86400 s is
+  taken as 86400 s; and the 60 s assumed where nothing is named is cut by a smaller `maxRetrySeconds`. A
+  `Retry-After` given as a date is not read.
+- **One new request of the trigger is tried**, the oldest; the other new ones, also newly detected, wait with it and are
+  sent once one of them gets another answer than 429. Other triggers are not held up.
+- **An event the service may already have** (an answer lost, a timeout, a stop before the answer was written down) does
+  not wait with them: it is sent on its own schedule, because a full service still answers an event it knows with its
+  Task. What is answered to it says nothing about room.
 - At `maxWaiting` such events the trigger **detects nothing new** and `GET /triggers` says so. Nothing is dropped; files are
   found once there is room. Events already detected when the service first said no (up to 100) wait also above a smaller
   `maxWaiting`.

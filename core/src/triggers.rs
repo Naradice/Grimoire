@@ -118,6 +118,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     add_column(tx, "trigger_cursors", "resend_token", "TEXT")?;
     // Above 0: the service had no room (`waiting_capacity`), and how often it has said so to this event.
     add_column(tx, "trigger_events", "waiting", "INTEGER NOT NULL DEFAULT 0")?;
+    // The service's own `Retry-After` of this request: not sent again before, whatever else makes it due.
+    add_column(tx, "trigger_events", "not_before", "INTEGER NOT NULL DEFAULT 0")?;
     // Stored before the token was kept, sent, and not answered usably: the service may have made a Task
     // for a token that is not known any more, so it is sent with none. Those never answered that way are
     // bound to the token in use when first looked at by `send`.
@@ -1014,14 +1016,16 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
-                    // Of a trigger the service had no room for, one event is tried, the first of those that wait.
+                    // Of a trigger the service had no room for, one new request is tried, the first of those that
+                    // wait. One the service may have the Task of is asked on its own schedule all the same: a
+                    // full service still answers what it knows.
                     "SELECT trigger_id, event_id, body, attempts, failures, subject, maybe_sent, waiting, token_hash
                        FROM trigger_events e
-                      WHERE state = 'detected' AND next_at <= ?1
+                      WHERE state = 'detected' AND next_at <= ?1 AND not_before <= ?1
                         AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE j.key = trigger_id AND j.value = token_hash)
-                        AND NOT EXISTS (SELECT 1 FROM trigger_events w WHERE w.state = 'detected' AND w.waiting > 0
-                              AND w.trigger_id = e.trigger_id AND w.token_hash = e.token_hash
-                              AND (e.waiting = 0 OR w.rowid < e.rowid))
+                        AND (maybe_sent OR NOT EXISTS (SELECT 1 FROM trigger_events w WHERE w.state = 'detected'
+                              AND w.waiting > 0 AND NOT w.maybe_sent AND w.trigger_id = e.trigger_id
+                              AND w.token_hash = e.token_hash AND (e.waiting = 0 OR w.rowid < e.rowid)))
                       ORDER BY next_at, rowid LIMIT 1",
                     params![now(), tokens],
                     |r| {
@@ -1042,7 +1046,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             *sending() = found.as_ref().map(|due| (due.0.clone(), due.1.clone()));
             Ok::<_, rusqlite::Error>((found, Vec::new()))
         })?;
-        let Some((trigger, event_id, body, attempts, failures, subject, maybe_sent, waiting, token_hash)) = due else {
+        let Some((trigger, event_id, body, attempts, failures, subject, maybe_before, waiting, token_hash)) = due else {
             break;
         };
         let Some(entry) = config.entries.iter().find(|entry| entry.id == trigger) else { break };
@@ -1076,15 +1080,17 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let answer = answer(result);
         // Nothing sent, or turned down, says nothing about an earlier try. A conflict is of a Task there is.
         let maybe_sent = match &answer {
-            Answer::NotSent => maybe_sent,
-            Answer::Refused(reason) => maybe_sent || reason.starts_with("http_409"),
-            Answer::Full(..) => maybe_sent,
+            Answer::NotSent => maybe_before,
+            Answer::Refused(reason) => maybe_before || reason.starts_with("http_409"),
+            Answer::Full(..) => maybe_before,
             Answer::Registered(_) | Answer::Unusable(_) => true,
         };
         // How often the service has had no room for this one: kept while it cannot be asked.
         let mut still_waiting = 0;
-        // Anything but "no room" from the service lets the others of the trigger be tried again.
-        let release = !matches!(answer, Answer::NotSent | Answer::Full(..));
+        let mut not_before = 0;
+        // Anything but "no room" to a new request lets the others of the trigger be tried again. What is
+        // said to one the service may already have says nothing about room.
+        let release = !maybe_before && !matches!(answer, Answer::NotSent | Answer::Full(..));
         let (kept, reason, task, failures) = match answer {
             Answer::Full(reason, said) => {
                 let said = said.map(|seconds| seconds.min(86_400) as i64);
@@ -1092,6 +1098,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                 let longest = entry.max_retry_seconds() as i64;
                 let wait = (base << waiting.min(20)).min(longest).max(said.unwrap_or(0));
                 next_at = now() + wait * 1000;
+                not_before = said.map_or(0, |seconds| now() + seconds * 1000);
                 still_waiting = waiting + 1;
                 ("detected", Some(reason), None, failures)
             }
@@ -1108,15 +1115,20 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             tx.execute(
                 "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
                    next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END, maybe_sent = ?10,
-                   waiting = ?11
+                   waiting = ?11, not_before = MAX(not_before, ?12)
                  WHERE trigger_id = ?1 AND event_id = ?2 AND (state = 'detected' OR ?3 = 'registered')",
-                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now(), maybe_sent, still_waiting],
+                params![
+                    trigger, event_id, kept, reason, task, attempts, failures, next_at, now(), maybe_sent, still_waiting,
+                    not_before
+                ],
             )?;
             if still_waiting > waiting {
-                // The rest of the trigger would be told the same: they wait for this one to get through.
+                // The other new requests of the trigger would be told the same: they wait for one to get
+                // through. Those that waited already keep their time.
                 tx.execute(
-                    "UPDATE trigger_events SET waiting = MAX(waiting, 1), next_at = ?4, reason = 'capacity'
-                      WHERE state = 'detected' AND trigger_id = ?1 AND token_hash = ?2 AND event_id <> ?3",
+                    "UPDATE trigger_events SET waiting = 1, next_at = ?4, reason = 'capacity'
+                      WHERE state = 'detected' AND trigger_id = ?1 AND token_hash = ?2 AND event_id <> ?3
+                        AND waiting = 0 AND NOT maybe_sent",
                     params![trigger, token_hash, event_id, next_at],
                 )?;
             } else if release {
@@ -1530,17 +1542,17 @@ fn waiting_summary(tx: &Transaction<'_>, config: &Config) -> rusqlite::Result<Wa
     let mut waiting = Waiting::default();
     for entry in &config.entries {
         let of = [&entry.id, &sha256_hex(entry.token.as_bytes())];
-        // The next try is that of the first of them.
-        let found: Option<(i64, i64, i64)> = tx
-            .query_row(
-                "SELECT COUNT(*) OVER (), MIN(detected_at) OVER (), next_at FROM trigger_events
-                  WHERE state = 'detected' AND waiting > 0 AND trigger_id = ?1 AND token_hash = ?2
-                  ORDER BY rowid LIMIT 1",
-                of,
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((count, oldest, next)) = found else { continue };
+        // The next try: of the first new request, or of one the service may already have.
+        let (count, oldest, next): (i64, Option<i64>, Option<i64>) = tx.query_row(
+            "SELECT COUNT(*), MIN(detected_at), MIN(CASE WHEN maybe_sent OR rowid =
+                   (SELECT MIN(rowid) FROM trigger_events w WHERE w.state = 'detected' AND w.waiting > 0
+                      AND NOT w.maybe_sent AND w.trigger_id = ?1 AND w.token_hash = ?2)
+                 THEN MAX(next_at, not_before) END)
+               FROM trigger_events WHERE state = 'detected' AND waiting > 0 AND trigger_id = ?1 AND token_hash = ?2",
+            of,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let (Some(oldest), Some(next)) = (oldest, next) else { continue };
         waiting.total += count;
         waiting.by_trigger.insert(entry.id.clone(), count);
         waiting.oldest = Some(waiting.oldest.map_or(oldest, |at| at.min(oldest)));

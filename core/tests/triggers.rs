@@ -140,6 +140,7 @@ struct Received {
     path: String,
     bearer: String,
     body: Value,
+    at: Instant,
 }
 
 /// How the stub answers the next request.
@@ -163,6 +164,8 @@ struct Stub {
     meanwhile: Meanwhile,
     /// Every request with this token is answered as a full trigger.
     full: Arc<Mutex<Option<String>>>,
+    /// As the service at `maxOpen`: past this many keys a new one finds no room, a known one is answered.
+    room: Arc<Mutex<Option<(usize, u64)>>>,
     address: SocketAddr,
     received: Arc<Mutex<Vec<Received>>>,
     replies: Arc<Mutex<Vec<Reply>>>,
@@ -185,6 +188,8 @@ impl Stub {
         let hook = meanwhile.clone();
         let full: Arc<Mutex<Option<String>>> = Arc::default();
         let no_room = full.clone();
+        let room: Arc<Mutex<Option<(usize, u64)>>> = Arc::default();
+        let places = room.clone();
         let (seen, planned, broken) = (received.clone(), replies.clone(), failing.clone());
         std::thread::spawn(move || {
             let mut keys: Vec<String> = Vec::new();
@@ -221,7 +226,7 @@ impl Stub {
                 if let Some(run) = run {
                     run(&body);
                 }
-                seen.lock().unwrap().push(Received { path, bearer, body });
+                seen.lock().unwrap().push(Received { path, bearer, body, at: Instant::now() });
                 let fails = broken.lock().unwrap().as_deref() == seen.lock().unwrap().last().unwrap().body["title"].as_str();
                 let full_here = no_room.lock().unwrap().as_deref() == Some(&seen.lock().unwrap().last().unwrap().bearer);
                 let reply = if full_here {
@@ -234,6 +239,10 @@ impl Stub {
                 };
                 // A dropped answer comes after the Task is made: the hard case.
                 let duplicate = keys.contains(&key);
+                let reply = match (*places.lock().unwrap(), reply) {
+                    (Some((most, seconds)), Reply::Task) if !duplicate && keys.len() >= most => Reply::Full(seconds),
+                    (_, reply) => reply,
+                };
                 if !duplicate && !matches!(reply, Reply::Status(..) | Reply::Full(_) | Reply::Budget) {
                     keys.push(key.clone());
                 }
@@ -255,7 +264,7 @@ impl Stub {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\n{header}Content-Length: {}\r\n\r\n{answer}", answer.len());
             }
         });
-        Self { address, received, replies, failing, meanwhile, full }
+        Self { address, received, replies, failing, meanwhile, full, room }
     }
 
     fn requests(&self) -> Vec<Received> {
@@ -1671,4 +1680,77 @@ fn an_event_waiting_for_room_is_looked_through_again_before_it_is_sent() {
     also_look_for(fixture.db.parent().unwrap(), "fixed");
     wait_for("the refusal", || events_because(&fixture, "holds_a_credential") == 1);
     assert_eq!(stub.requests().len(), 1);
+}
+
+/// Seconds between the first and the second request for the file of this title.
+fn gap(stub: &Stub, title: &str) -> f64 {
+    let at: Vec<Instant> = stub.requests().iter().filter(|r| r.body["title"] == title).map(|r| r.at).collect();
+    at[1].duration_since(at[0]).as_secs_f64()
+}
+
+/// `a` was never sent and `b` arrived without its answer; `b` is due first and takes the one place.
+fn one_place_taken_by_an_event_with_no_answer(label: &str, restart: bool) {
+    let fixture = Fixture::new(label);
+    fixture.set_up(nobody(), json!([files()]));
+    let mut core = fixture.start();
+    fixture.drop_file("a.md", "a");
+    fixture.drop_file("b.md", "b");
+    wait_for("both", || fixture.events("detected") == 2);
+    drop(core);
+    let db = Connection::open(&fixture.db).unwrap();
+    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + 3_000;
+    db.execute("UPDATE trigger_events SET next_at = CASE subject WHEN 'Triggers/inbox/a.md' THEN ?1 ELSE 0 END", [later]).unwrap();
+    drop(db);
+
+    let stub = Stub::new();
+    stub.reply(&[Reply::Drop]);
+    *stub.room.lock().unwrap() = Some((1, 30));
+    fixture.set_up(stub.address, json!([files()]));
+    core = fixture.start();
+    wait_for("no room for the other", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE waiting > 0") == 1);
+    if restart {
+        drop(core);
+        core = fixture.start();
+    }
+    // Asked while the trigger is full, the service answers with the Task it has.
+    wait_for("the unanswered one", || fixture.events("registered") == 1);
+    assert_eq!(fixture.sql::<String>("SELECT subject FROM trigger_events WHERE state = 'registered'"), "Triggers/inbox/b.md");
+    let titles: Vec<String> = stub.requests().iter().map(|r| r.body["title"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(titles, ["b", "a", "b"]);
+    let answer = listed(&core);
+    let states: Vec<(&str, &str)> = answer["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["subject"].as_str().unwrap(), e["state"].as_str().unwrap()))
+        .collect();
+    assert!(states.contains(&("Triggers/inbox/a.md", "waiting_capacity")), "{states:?}");
+    assert!(states.contains(&("Triggers/inbox/b.md", "registered")), "{states:?}");
+    assert_eq!(answer["waitingCapacity"]["total"], 1);
+}
+
+#[test]
+fn a_full_trigger_still_asks_after_an_event_that_may_have_arrived() {
+    one_place_taken_by_an_event_with_no_answer("full-unknown", false);
+}
+
+#[test]
+fn a_full_trigger_still_asks_after_an_event_that_may_have_arrived_also_after_a_restart() {
+    one_place_taken_by_an_event_with_no_answer("full-unknown-restart", true);
+}
+
+#[test]
+fn an_older_event_that_comes_back_does_not_shorten_what_the_service_asked_of_another() {
+    let stub = Stub::new();
+    let (fixture, core) = given_up_with_no_answer("full-come-back", &stub);
+    fixture.set_up(stub.address, json!([files()]));
+    *stub.room.lock().unwrap() = Some((1, 8));
+    fixture.drop_file("y.md", "y");
+    wait_for("no room", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE waiting > 0") == 1);
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the older one", || fixture.events("registered") == 1);
+    *stub.room.lock().unwrap() = None;
+    wait_for("the newer one", || fixture.events("registered") == 2);
+    assert!(gap(&stub, "y") >= 7.9, "{}", gap(&stub, "y"));
+    drop(core);
 }
