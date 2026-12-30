@@ -49,11 +49,18 @@ own; without one the request goes the ordinary way (asked, or refused or cancell
 lasts. What a person allowed beforehand, such as `full_access`, is not covered by this.
 
 This concerns ACP only; of the real providers Core runs, that is `acp-agy` (Antigravity). Codex and Claude let
-Grimoire's own tools through their own way. Which options `agy acp` offers for such a call has not been observed.
+Grimoire's own tools through their own way.
 **Not supported: `acp-agy` under `read_only`, where the call offers no `allow_once`** (or is not recognisably
 Grimoire's). It is cancelled and the run fails with `permission_denied`, with nobody asked, so it cannot report or
 delegate. Run such a role under `workspace_write` or `approval_required`, where a person is asked and can choose
 among the options offered.
+
+**Observed with a real provider** (`acp-agy`, agy 1.6.6, Core 476cecde, 2026-12-30; other versions are not known).
+Under `read_only`, `delegate_task` and `report_task` were offered `allow_once` and `reject_once`, were allowed once
+without asking anybody, and the task completed; the unsupported case above did not occur. `allow_always` was not
+offered. Under `approval_required`, a person's refusal of a command was sent as that `reject_once` option, agy ended
+its turn and the task became `INPUT_REQUIRED` (with stall resumes set to 0; what agy does when resumed was not
+observed). No run under `workspace_write` was made.
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 
@@ -100,6 +107,13 @@ refused again. Where a request does not name its operation, the person is asked:
 | Claude | tool name, input (without `description` for `Bash` / `PowerShell`), folder of the run | no tool name; nothing but `description`; a shell tool without a command |
 | Codex | the command request without its ids and reason, its `cwd` | an empty command or `cwd`; file changes; MCP tools |
 | ACP | `kind`, title, `rawInput` (without `description` for `execute`), `locations`, folder of the run | a kind other than `execute` (needs `command`), `edit`, `delete`, `move` (need a path) |
+
+**Known limit: `acp-agy` commands are not identified.** agy 1.6.6 names the command `CommandLine`, not `command`, so
+Core records no operation for it (`operation: null`). From the code, not observed: when a refused command is asked
+for again, it is not refused automatically; **the person is asked again**. It is never allowed automatically. The stop
+at 3 repeats and the run cancellation at 10 therefore do not apply to `acp-agy` commands. The argument names of its
+file operations have not been observed. Follow-up, not implemented: identify the operation by `CommandLine` too, and
+keep a table of the argument names each provider uses.
 
 The folder of a run is its project folder; a change of directory the agent made inside its shell is not seen, which
 can only refuse more. No operation of its own takes a refusal back: to decide again, give the work as a new task.
