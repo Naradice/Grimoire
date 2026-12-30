@@ -12,6 +12,7 @@ use reqwest::blocking::Client;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::env;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -1026,24 +1027,43 @@ fn approval_notice(runs: &Runs, id: &str) -> rusqlite::Result<Option<ApprovalNot
     }))
 }
 
-/// The server's id of the open item registered under `source_key`, if it has one. `None` when it
-/// cannot be asked, which says nothing either way.
+/// How far one lookup of the open items goes, since it is made with the sending lock held.
+const LOOKUP_PAGES: usize = 20;
+const LOOKUP_ITEMS: usize = 4000;
+
+/// The server's id of the open item registered under `source_key`, if it has one. `None` when the
+/// list could not be read to its end, which says nothing either way.
 fn registered_under(state: &AppState, source_key: &str) -> Option<Option<String>> {
+    find_open(source_key, |cursor| {
+        core_get(state, &format!("/api/v1/items?sourceSystem=grimoire&status=open&limit=200{cursor}"))
+    })
+}
+
+fn find_open(source_key: &str, mut get: impl FnMut(&str) -> Option<Value>) -> Option<Option<String>> {
     let again = format!("{source_key}:");
-    let mut cursor = String::new();
-    loop {
-        let page = core_get(state, &format!("/api/v1/items?sourceSystem=grimoire&status=open&limit=200{cursor}"))?;
-        let found = page["items"].as_array()?.iter().map(|entry| &entry["item"]).find(|item| {
+    let (mut cursor, mut items) = (String::new(), 0);
+    let mut followed = HashSet::new();
+    for _ in 0..LOOKUP_PAGES {
+        let page = get(&cursor)?;
+        let entries = page["items"].as_array()?;
+        let found = entries.iter().map(|entry| &entry["item"]).find(|item| {
             item["source"]["key"].as_str().is_some_and(|key| key == source_key || key.starts_with(&again))
         });
         if let Some(item) = found {
             return Some(Some(item["id"].as_str().filter(|id| safe_id(id))?.to_owned()));
         }
-        match page["nextCursor"].as_str().filter(|next| safe_id(next)) {
-            Some(next) => cursor = format!("&cursor={next}"),
-            None => return Some(None),
+        items += entries.len();
+        let next = match &page["nextCursor"] {
+            Value::Null => return Some(None),
+            next => next.as_str()?,
+        };
+        cursor = format!("&cursor={}", crate::a2a_inbox::encoded(next));
+        // A cursor already followed leads round the same pages again.
+        if items >= LOOKUP_ITEMS || !followed.insert(cursor.clone()) {
+            return None;
         }
     }
+    None
 }
 
 /// The inbox server as the waits for a person ask of it.
@@ -1450,6 +1470,37 @@ pub(crate) async fn keep_retrying(state: Arc<AppState>) {
 
 #[cfg(test)]
 mod tests {
+    /// Looks up `k` in a list whose `n`th page is `page(n)`, and says how many pages were read.
+    fn looked_up(page: impl Fn(usize) -> Option<serde_json::Value>) -> (Option<Option<String>>, usize) {
+        let mut read = 0;
+        let found = super::find_open("k", |_| {
+            read += 1;
+            // Stops a lookup with no bound of its own.
+            if read > 1000 { None } else { page(read) }
+        });
+        (found, read)
+    }
+
+    #[test]
+    fn a_lookup_of_the_open_items_is_bounded_and_says_nothing_unless_it_read_them_all() {
+        let other = |count: usize| vec![serde_json::json!({ "item": { "id": "itm_0", "source": { "key": "other" } } }); count];
+        let more = |count: usize, next: serde_json::Value| Some(serde_json::json!({ "items": other(count), "nextCursor": next }));
+        // Pages without end.
+        assert_eq!(looked_up(|n| more(1, format!("c{n}").into())), (None, super::LOOKUP_PAGES));
+        assert_eq!(looked_up(|n| more(1000, format!("c{n}").into())), (None, 4));
+        // A cursor that does not move on, or comes round again.
+        assert_eq!(looked_up(|_| more(1, "same".into())), (None, 2));
+        assert_eq!(looked_up(|n| more(1, format!("c{}", n % 2).into())), (None, 3));
+        // An error part way, and a cursor that cannot be followed.
+        assert_eq!(looked_up(|n| if n < 3 { more(1, format!("c{n}").into()) } else { None }), (None, 3));
+        assert_eq!(looked_up(|_| more(1, 7.into())), (None, 1));
+        // Read to the end, and found on a later page.
+        assert_eq!(looked_up(|n| more(1, if n < 3 { format!("c{n}").into() } else { serde_json::Value::Null })), (Some(None), 3));
+        let found = serde_json::json!({ "items": [{ "item": { "id": "itm_7", "source": { "key": "k:2" } } }] });
+        assert_eq!(looked_up(|n| if n < 2 { more(1, "a+b/=".into()) } else { Some(found.clone()) }),
+            (Some(Some("itm_7".to_owned())), 2));
+    }
+
     use super::*;
 
     #[test]

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -3639,7 +3639,11 @@ fn a_notice_that_could_not_be_sent_is_not_shown_once_its_wait_is_over() {
 
 /// An inbox that loses its answer to the first registration (stored all the same when `kept`), refuses
 /// the second, and takes what comes after. Its list of open items fails while `list_down`.
-fn inbox_refusing_the_retry(kept: bool, list_down: Arc<AtomicBool>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+const LIST_UP: usize = 0;
+const LIST_DOWN: usize = 1;
+const LIST_STUCK: usize = 2;
+
+fn inbox_refusing_the_retry(kept: bool, list: Arc<AtomicUsize>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let posted = Arc::new(Mutex::new(Vec::new()));
@@ -3677,10 +3681,11 @@ fn inbox_refusing_the_retry(kept: bool, list_down: Arc<AtomicBool>) -> (SocketAd
                 }
                 answer = json!({ "item": { "id": id } }).to_string();
             } else if head.starts_with("GET /api/v1/items?sourceSystem=grimoire&status=open&") {
-                if list_down.load(Ordering::SeqCst) {
-                    status = 503;
-                } else {
-                    answer = json!({ "items": stored, "nextCursor": null }).to_string();
+                match list.load(Ordering::SeqCst) {
+                    LIST_DOWN => status = 503,
+                    // Never comes to an end.
+                    LIST_STUCK => answer = json!({ "items": [], "nextCursor": "again" }).to_string(),
+                    _ => answer = json!({ "items": stored, "nextCursor": null }).to_string(),
                 }
             } else if let Some(rest) = head.strip_prefix("POST /api/v1/items/")
                 && let Some((id, _)) = rest.split_once("/withdraw ")
@@ -3724,9 +3729,18 @@ fn a_notice_refused_on_a_retry_is_withdrawn_if_an_earlier_try_arrived() {
 
 #[test]
 fn a_refused_notice_is_looked_for_until_it_can_be_and_a_later_wait_keeps_its_own() {
-    let fixture = Fixture::new("approval-retry-later");
-    let list_down = Arc::new(AtomicBool::new(true));
-    let (address, posted) = inbox_refusing_the_retry(true, list_down.clone());
+    looked_for_until_the_list_works("approval-retry-later", LIST_DOWN);
+}
+
+#[test]
+fn a_list_whose_cursor_does_not_move_keeps_the_record_and_lets_later_notices_be_sent() {
+    looked_for_until_the_list_works("approval-retry-stuck", LIST_STUCK);
+}
+
+fn looked_for_until_the_list_works(name: &str, broken: usize) {
+    let fixture = Fixture::new(name);
+    let list = Arc::new(AtomicUsize::new(broken));
+    let (address, posted) = inbox_refusing_the_retry(true, list.clone());
     let core = fixture.start_with_inbox(Some(address));
     world(&core);
     fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
@@ -3751,7 +3765,7 @@ fn a_refused_notice_is_looked_for_until_it_can_be_and_a_later_wait_keeps_its_own
         std::thread::sleep(Duration::from_millis(200));
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state = 'queued'"), 1, "still to be looked for");
-    list_down.store(false, Ordering::SeqCst);
+    list.store(LIST_UP, Ordering::SeqCst);
     wait_for("the old notice to be withdrawn", || posted.lock().unwrap().iter().any(|p| p == "withdraw itm_1"));
     std::thread::sleep(QUIET);
     assert_eq!(posted.lock().unwrap().as_slice(), ["register", "register", "register", "withdraw itm_1"]);

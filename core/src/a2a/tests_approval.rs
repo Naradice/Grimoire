@@ -813,6 +813,18 @@ fn a_repeated_refusal_never_allows_and_never_reaches_further_than_the_persons() 
     }
 }
 
+/// The way on for an ACP agent that asks about a Grimoire tool without offering one call only.
+#[test]
+fn a_person_can_let_an_own_tool_through_where_no_single_call_is_offered() {
+    let db = Db::new("approval-own-tool");
+    let runs = db.open();
+    working(&runs);
+    let call = json!({ "title": "MCP Tool report_task", "kind": "other",
+        "rawInput": { "ServerName": "grimoire", "ToolName": "report_task", "Arguments": {} } });
+    assert_eq!(acp_asks(&runs, call, &[("always", "allow_always"), ("no", "reject_once")], "always"), "always");
+    assert_eq!(requests(&runs), 1);
+}
+
 #[test]
 fn what_is_recorded_as_refused_goes_by_the_kind_of_the_option_chosen() {
     for (choice, kind, outcome) in [

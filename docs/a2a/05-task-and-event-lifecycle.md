@@ -48,6 +48,13 @@ those tools reach the person through the inbox. It takes only an offered `allow_
 own; without one the request goes the ordinary way (asked, or refused or cancelled), never to an option that
 lasts. What a person allowed beforehand, such as `full_access`, is not covered by this.
 
+This concerns ACP only; of the real providers Core runs, that is `acp-agy` (Antigravity). Codex and Claude let
+Grimoire's own tools through their own way. Which options `agy acp` offers for such a call has not been observed.
+**Not supported: `acp-agy` under `read_only`, where the call offers no `allow_once`** (or is not recognisably
+Grimoire's). It is cancelled and the run fails with `permission_denied`, with nobody asked, so it cannot report or
+delegate. Run such a role under `workspace_write` or `approval_required`, where a person is asked and can choose
+among the options offered.
+
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 
 **After a refusal (implemented).** A refusal of a local request refuses that **operation**, not the task: the
