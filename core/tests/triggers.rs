@@ -1754,3 +1754,68 @@ fn an_older_event_that_comes_back_does_not_shorten_what_the_service_asked_of_ano
     assert!(gap(&stub, "y") >= 7.9, "{}", gap(&stub, "y"));
     drop(core);
 }
+
+/// `a` is turned down for want of room, `b` waits behind it, and the next try of `a` decides nothing.
+fn two_waiting_then(label: &str, reply: Reply) -> (Fixture, Stub, Core) {
+    let fixture = Fixture::new(label);
+    let stub = Stub::new();
+    stub.reply(&[Reply::Full(4), reply]);
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("a.md", "a");
+    wait_for("no room", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE waiting > 0") == 1);
+    fixture.drop_file("b.md", "b");
+    wait_for("both waiting", || fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE waiting > 0") == 2);
+    (fixture, stub, core)
+}
+
+fn titles(stub: &Stub) -> Vec<String> {
+    stub.requests().iter().map(|r| r.body["title"].as_str().unwrap().to_owned()).collect()
+}
+
+fn the_batch_waits_over_an_undecided_answer(label: &str, reply: Reply, restart: bool) {
+    let (fixture, stub, mut core) = two_waiting_then(label, reply);
+    wait_for("the undecided answer", || {
+        fixture.sql::<i64>("SELECT COUNT(*) FROM trigger_events WHERE failures = 1") == 1
+    });
+    if restart {
+        drop(core);
+        core = fixture.start();
+    }
+    assert_eq!(listed(&core)["waitingCapacity"]["total"], 2);
+    wait_for("both registered", || fixture.events("registered") == 2);
+    assert_eq!(titles(&stub), ["a", "a", "a", "b"]);
+    let at: Vec<Instant> = stub.requests().iter().map(|r| r.at).collect();
+    let after = at[2].duration_since(at[1]).as_secs_f64();
+    assert!(after >= 3.9, "{after}");
+    assert_eq!(listed(&core)["waitingCapacity"]["total"], 0);
+}
+
+#[test]
+fn a_503_after_no_room_does_not_release_those_waiting() {
+    the_batch_waits_over_an_undecided_answer("full-503", Reply::Status(503, "unavailable"), false);
+}
+
+#[test]
+fn no_answer_after_no_room_does_not_release_those_waiting_also_after_a_restart() {
+    the_batch_waits_over_an_undecided_answer("full-silent", Reply::Drop, true);
+}
+
+#[test]
+fn the_next_one_keeps_the_interval_when_the_one_tried_is_given_up() {
+    let (fixture, stub, core) = two_waiting_then("full-given-up", Reply::Task);
+    drop(core);
+    let db = Connection::open(&fixture.db).unwrap();
+    db.execute("UPDATE trigger_events SET failures = 99, next_at = 0, not_before = 0 WHERE subject LIKE '%a.md'", [])
+        .unwrap();
+    drop(db);
+    stub.replies.lock().unwrap().clear();
+    stub.reply(&[Reply::Status(503, "unavailable")]);
+    let _core = fixture.start();
+    wait_for("the one given up", || fixture.events("failed") == 1);
+    wait_for("the next one", || fixture.events("registered") == 1);
+    assert_eq!(titles(&stub), ["a", "a", "b"]);
+    let at: Vec<Instant> = stub.requests().iter().map(|r| r.at).collect();
+    let after = at[2].duration_since(at[1]).as_secs_f64();
+    assert!(after >= 3.9, "{after}");
+}
