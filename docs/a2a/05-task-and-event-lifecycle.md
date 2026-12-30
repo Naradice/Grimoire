@@ -39,44 +39,58 @@ the requester is woken each time the task enters the state, and the person gets 
 says where to answer; answering the notice does nothing. A task in another state, such as `INPUT_REQUIRED`, keeps
 it, the person is still told, and it is held if it goes back to work with the request open. Core records
 `approval_wait`, `approval_held` and `approval_resolved` events; where the state cannot move yet the worker tries
-again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows,
-denies or retries anything itself. An attempt refuses requests at once and is unaffected.
+again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows or
+retries anything itself. The one answer it gives is to repeat a refusal the person has already given (below).
+An attempt refuses requests at once and is unaffected.
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 
 **After a refusal (implemented).** A refusal of a local request refuses that **operation**, not the task: the
 task does not move to `REJECTED` or `FAILED`, answering takes it back to `WORKING` like any answer, and it is
 resumed like any other. (The `denied` of the table above concerns `AUTH_REQUIRED` declared by an agent.) A
-refusal is a chosen option that the provider marks as rejecting (ACP `reject_*`), or `deny`.
+refusal is a chosen option that the provider marks as rejecting: its kind (ACP `reject_*`), never its name.
 
 | After a refusal | Core |
 |---|---|
-| The same operation is asked for again | refuses it as the person did; nobody is asked, no notice; `approval_repeat_denied` is recorded with its count |
-| It is asked for 3 times in this task | the task becomes `INPUT_REQUIRED` |
-| Another operation, or one that cannot be told to be the same | the person is asked, as ever |
+| The same operation is asked for again | refuses it as far as the person did; nobody is asked, no notice; `approval_repeat_denied` is recorded with its count |
+| It is asked for again 3 times in this task, the first refusal not counted | the task becomes `INPUT_REQUIRED` |
+| One run asks for it again 10 times | the run is cancelled; `approval_run_ended` is recorded |
+| Another operation, one that cannot be told to be the same, or no option of the same reach | the person is asked, as ever |
 | A resume decided before the refusal | never carried out, also one already waiting for its thread; a new one is decided |
 | A turn ends with no report | resumed as stalled, told which kinds of operation were refused |
 | The stall resumes are used up | the task becomes `INPUT_REQUIRED` and does not fail as `stalled` |
 | Any message, report or reassignment | works as usual; none of them lifts the refusal |
 
 So a task waits for input after a refusal only when (a) its assignee reports `INPUT_REQUIRED`, (b) it keeps asking
-for what was refused, or (c) it keeps ending turns without a report until no resume is left. In (b) and (c) the
+for what was refused, or (c) it keeps ending turns without a report until no resume is left. It also waits for
+input as any task does, when it is told to stand by or its assignee asks the person something. In (b) and (c) the
 status message names the kinds of operation refused, and the requester is told as of any `INPUT_REQUIRED`
 (`notification.input_required` is respected). (b) is counted again after each such stop, and where another request
 is open it is judged when the turn ends.
 
-**The same operation.** Core keeps a digest, never shown, of the provider, the kind of operation, the folder and
-what was asked. Where the person's last answer on it in this task was a refusal, the same is answered again.
-Nothing is ever allowed this way. Where a request does not say enough, the person is asked:
+**The same refusal.** The answer is an offered option that the provider marks as rejecting and that reaches as far
+as the one the person chose: `reject_once` for `reject_once`, `reject_always` only for `reject_always`. No reach
+is read, and the person is asked, where an option's name and kind disagree, a name is offered twice, or the kind
+is another. An allowing option is never chosen.
+
+**The same operation.** Core keeps a SHA-256 digest of the provider, the kind of operation, the folder and what
+was asked, in its own database (`task_events.payload_json.operation`). The digest is not in any event, message,
+response or notice it sends. Where the person's last answer on the operation in this task was a refusal, it is
+refused again. Where a request does not name its operation, the person is asked:
 
 | Provider | Compared | Always asked again |
 |---|---|---|
-| Claude | tool name, input (without `description` for `Bash` / `PowerShell`), folder of the run | empty input |
-| Codex | the command request without its ids and reason, its `cwd` | no command or no `cwd`; file changes; MCP tools |
-| ACP | `kind`, `rawInput` (without `description` for `execute`), `locations`, folder of the run | no `kind` or no `rawInput` |
+| Claude | tool name, input (without `description` for `Bash` / `PowerShell`), folder of the run | no tool name; nothing but `description`; a shell tool without a command |
+| Codex | the command request without its ids and reason, its `cwd` | an empty command or `cwd`; file changes; MCP tools |
+| ACP | `kind`, title, `rawInput` (without `description` for `execute`), `locations`, folder of the run | a kind other than `execute` (needs `command`), `edit`, `delete`, `move` (need a path) |
 
 The folder of a run is its project folder; a change of directory the agent made inside its shell is not seen, which
-can only refuse more. An operation refused here can be done after all only in another task.
+can only refuse more. No operation of its own takes a refusal back: to decide again, give the work as a new task.
+One exception: where the same operation was asked twice before the refusal and both were open, allowing the other
+afterwards is the last answer and stands.
+
+The limit on stall resumes in a row is not the only limit: the total and root recovery budgets and the deadline
+still fail a task (with `max_recovery_total` 0 it is `Failed`, `recovery_budget`).
 
 A resume is also checked right before it runs: one decided before the refusal, or for somebody who is no longer the
 assignee, is dropped. A wake with any other reason goes on. Reassignment by itself starts nobody. A turn that no
@@ -89,7 +103,7 @@ notice the inbox refuses is kept as an `undeliverable` escalation; one still uns
 and one the server turns out to have is withdrawn. A refusal of a later try keeps what is needed to find an
 earlier one that arrived (a queued row without its request, not counted as waiting to be sent).
 
-The default `person` for `AUTH_REQUIRED` in section 10 concerns an agent's own declaration. For a local permission
+The default `person` for `AUTH_REQUIRED` in section 10 concerns only an agent's own declaration of that state. For a local permission
 request the person's notice is always sent. `notification.auth_required` cannot be set through the public policy
 API (it is refused with 400, not supported); where a policy version holds `none` all the same, it stops only the
 requester's wake.
@@ -230,7 +244,8 @@ identity (ADR-016). Scenario G.
 | `serving_thread_closed` | yes | yes | `requester` (default) |
 | `message` | yes | yes | by intent, doc 06 section 8 |
 
-The `INPUT_REQUIRED` of a denied, unreported turn (section 2) follows the same routing: with
+The `INPUT_REQUIRED` that stops a task after a refusal (section 2: asked for again too often, or no resume left)
+follows the same routing: with
 `notification.input_required=none` nothing is sent for it.
 
 ## 11. Reliability matrix

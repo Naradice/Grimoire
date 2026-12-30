@@ -3456,6 +3456,64 @@ fn the_same_operation_is_refused_without_asking_until_no_resume_is_left() {
         "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%until no resume was left%'") == 1);
     assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS)), (1, 0));
     assert_eq!(posted.lock().unwrap().len(), 1, "no new notice for what was refused before");
+
+    let digest: String = fixture.sql(|db| db.query_row(
+        "SELECT json_extract(payload_json, '$.operation') FROM task_events WHERE kind = 'approval_wait'", [], |r| r.get(0),
+    ));
+    assert_eq!(digest.len(), 64);
+    let pm_thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'pm-a' ORDER BY rowid LIMIT 1", [], |r| r.get(0)));
+    let (status, got) = tool(&core, &fixture.key_of(&pm_thread), "get", json!({ "taskId": task }));
+    assert_eq!(status, 200, "{got}");
+    let mut shown = vec![got.to_string(), operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null).to_string()];
+    shown.push(operator(&core, "GET", "/a2a/notices", Value::Null).to_string());
+    shown.extend(posted.lock().unwrap().clone());
+    for query in [
+        // The request itself is for the person who answers it, and says what it is about.
+        "SELECT payload_json FROM durable_events WHERE event_type NOT LIKE 'inbox_%'",
+        "SELECT output_text FROM runs WHERE agent_id = 'pm-a' AND output_text IS NOT NULL",
+        "SELECT payload_json FROM task_events WHERE kind IN ('status_update', 'message')",
+    ] {
+        shown.extend(fixture.sql(|db| {
+            db.prepare(query)?.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()
+        }));
+    }
+    let all: Vec<String> = fixture.sql(|db| {
+        db.prepare("SELECT payload_json FROM durable_events")?.query_map([], |r| r.get(0))?.collect()
+    });
+    assert!(all.iter().all(|text| !text.contains(&digest)));
+    for text in &shown {
+        for hidden in [digest.as_str(), "synthetic.md", "synthetic write"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+    }
+}
+
+#[test]
+fn a_run_that_keeps_asking_for_what_was_refused_is_ended_and_the_task_can_go_on() {
+    let fixture = Fixture::new("approval-keeps-asking");
+    let core = fixture.start();
+    let task = delegated_asking_for(&fixture, &core, "[await-decision] [keep-asking] [then-another] build it");
+    let (asked_in, run) = answer_open(&fixture, &core, "deny");
+    wait_for("the run to be ended", || {
+        fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE id = '{run}' AND status = 'cancelled'")) == 1
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_INPUT_REQUIRED");
+    assert_eq!(fixture.count(REPEATS), 10);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'approval_cut_off'"), 1);
+    assert_eq!((fixture.count(REQUESTS), fixture.count(OPEN_REQUESTS), fixture.runs_of("dev-a")), (1, 0, 1));
+    wait_for("the requester to hear why, once", || fixture.count(
+        "SELECT COUNT(*) FROM runs WHERE agent_id = 'pm-a' AND output_text LIKE '%kept asking for what was refused%'") == 1);
+    // Sent on, the assignee is told what was refused and goes on with something else.
+    told(&fixture, &core, &task, "on", "revision_request");
+    wait_for("another operation to be asked for", || fixture.count(OPEN_REQUESTS) == 1);
+    answer_open(&fixture, &core, "allow");
+    wait_for("the turn to end", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'completed'") == 1
+    });
+    let (status, answer) = tool(&core, &fixture.key_of(&asked_in), "report",
+        json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "done another way" }));
+    assert_eq!(status, 200, "{answer}");
 }
 
 #[test]

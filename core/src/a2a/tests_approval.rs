@@ -40,11 +40,15 @@ fn ask(runs: &Runs, kind: &str) -> String {
 }
 
 fn ask_to(runs: &Runs, kind: &str, what: &str) -> String {
-    let options = json!([{ "id": "allow", "label": "Allow once" }, { "id": "deny", "label": "Deny" }]);
-    runs.open_provider_question("r1", kind, &format!("Allow {what}? secret-token-value"), &options, Some("command git"), None)
+    runs.open_provider_question("r1", kind, &format!("Allow {what}? secret-token-value"), &own_options(), Some("command git"), None)
         .ok()
         .flatten()
         .unwrap()
+}
+
+/// The options of Core's own approvals.
+fn own_options() -> Value {
+    serde_json::to_value(Decision::approval(String::new()).options).unwrap()
 }
 
 fn answer(runs: &Runs, question: &str, choice: &str) {
@@ -215,7 +219,11 @@ fn a_refused_turn_is_resumed_like_any_other_and_waits_only_when_no_resume_is_lef
 
 /// The run asks for `operation`: what Core answers in the person's place, if anything.
 fn again(runs: &Runs, operation: &str) -> Option<String> {
-    runs.repeat_of_refused("r1", operation, &["deny"]).ok().unwrap()
+    match runs.repeat_of_refused("r1", operation, &Decision::approval(String::new()).options).ok().unwrap() {
+        Some(approval::Again::Refuse(option)) => Some(option),
+        Some(approval::Again::EndRun) => Some("end the run".to_owned()),
+        None => None,
+    }
 }
 
 /// Asks for `operation` and answers `choice`.
@@ -225,9 +233,8 @@ fn decided(runs: &Runs, operation: &str, choice: &str) {
 }
 
 fn ask_for(runs: &Runs, operation: &str) -> String {
-    let options = json!([{ "id": "allow", "label": "Allow once" }, { "id": "deny", "label": "Deny" }]);
     let asked = format!("Allow {operation}? secret-token-value");
-    runs.open_provider_question("r1", "approval", &asked, &options, Some("command git"), Some(operation))
+    runs.open_provider_question("r1", "approval", &asked, &own_options(), Some("command git"), Some(operation))
         .ok()
         .flatten()
         .unwrap()
@@ -343,9 +350,8 @@ impl ProviderSink for Person<'_> {
     }
     fn request_decision(&self, decision: Decision) -> Option<Answer> {
         let options = serde_json::to_value(&decision.options).unwrap();
-        let refusing: Vec<&str> = decision.options.iter().filter(|o| o.turns_down()).map(|o| o.id.as_str()).collect();
         if let Some(operation) = &decision.operation
-            && let Ok(Some(value)) = self.runs.repeat_of_refused("r1", operation, &refusing)
+            && let Ok(Some(approval::Again::Refuse(value))) = self.runs.repeat_of_refused("r1", operation, &decision.options)
         {
             return Some(Answer { inbox_id: String::new(), value });
         }
@@ -446,7 +452,13 @@ fn an_operation_is_known_again_only_where_the_request_says_enough() {
     claude("Write", json!({ "file_path": "a", "content": "one" }), "red");
     claude("Write", json!({ "file_path": "a", "content": "two" }), "red");
     claude("Write", json!({}), "red");
+    // Words about it, or empty text, are not an operation.
+    claude("Bash", json!({ "description": "list drafts" }), "red");
+    claude("Write", json!({ "description": "count notes" }), "red");
+    codex(command, json!({ "itemId": "6", "command": "", "cwd": "", "reason": "a" }));
+    codex(command, json!({ "itemId": "7", "command": "git status", "cwd": " " }));
     let seen = asked.0.into_inner().unwrap();
+    assert!(seen[12..].iter().all(Option::is_none) && seen.len() == 16, "{seen:?}");
     let same = |a: usize, b: usize| seen[a].is_some() && seen[a] == seen[b];
     assert!(same(0, 1) && !same(0, 2) && seen[3].is_none() && seen[4].is_none(), "{seen:?}");
     assert!(same(5, 6) && !same(5, 7) && !same(5, 8) && !same(9, 10) && seen[11].is_none(), "{seen:?}");
@@ -758,4 +770,105 @@ fn only_a_listed_program_or_tool_is_named_outside_a_request() {
     }
     assert_eq!(tool_name("Bash"), Some("Bash"));
     assert_eq!(tool_name("mcp__acme__merger"), None);
+}
+
+/// An ACP edit request with these options, answered by `person` where Core does not: the option sent back.
+fn acp_asks(runs: &Runs, call: Value, options: &[(&str, &str)], person: &str) -> String {
+    let options: Vec<Value> =
+        options.iter().map(|(id, kind)| json!({ "optionId": id, "kind": kind, "name": id })).collect();
+    let message = json!({ "id": 1, "method": "session/request_permission", "params": { "toolCall": call, "options": options } });
+    let mut request = ProviderRunRequest::full_access();
+    request.permission_mode = PermissionMode::ApprovalRequired;
+    let mut written = Vec::new();
+    let handled = handle_server_message(&message, &request, false, &mut written, &Person { runs, choice: person }, None);
+    assert!(matches!(handled, Ok(true)));
+    let reply: Value = serde_json::from_slice(&written).unwrap();
+    reply["result"]["outcome"]["optionId"].as_str().unwrap().to_owned()
+}
+
+fn edit_call() -> Value {
+    json!({ "kind": "edit", "rawInput": { "file_path": "example.md", "content": "A" } })
+}
+
+#[test]
+fn a_repeated_refusal_never_allows_and_never_reaches_further_than_the_persons() {
+    // (the person's choice first, what is offered the second time, who answers then, what is sent)
+    let cases: [(&str, &[(&str, &str)], &str, &str, i64); 7] = [
+        // A name that says no on an option that allows: nothing can be read from the request.
+        ("reject_once", &[("deny", "allow_once"), ("r8", "reject_once")], "r8", "r8", 2),
+        ("reject_once", &[("r2", "reject_always"), ("r3", "reject_once"), ("a", "allow_once")], "a", "r3", 1),
+        ("reject_once", &[("r2", "reject_always"), ("a", "allow_once")], "a", "a", 2),
+        ("reject_always", &[("r3", "reject_once"), ("r2", "reject_always")], "r3", "r2", 1),
+        ("reject_always", &[("r3", "reject_once"), ("a", "allow_once")], "a", "a", 2),
+        ("reject_once", &[("deny", ""), ("a", "allow_once")], "a", "a", 2),
+        ("reject_once", &[("r1", "reject_once"), ("r1", "allow_once")], "r1", "r1", 2),
+    ];
+    for (first, offered, person, sent, asked) in cases {
+        let db = Db::new("approval-scope");
+        let runs = db.open();
+        let id = working(&runs);
+        assert_eq!(acp_asks(&runs, edit_call(), &[("a1", "allow_once"), ("r7", first)], "r7"), "r7");
+        assert_eq!(acp_asks(&runs, edit_call(), offered, person), sent, "{first} {offered:?}");
+        assert_eq!(requests(&runs), asked, "{first} {offered:?}");
+        assert_eq!(events(&runs, &id, "approval_repeat_denied"), i64::from(asked == 1), "{first} {offered:?}");
+    }
+}
+
+#[test]
+fn what_is_recorded_as_refused_goes_by_the_kind_of_the_option_chosen() {
+    for (choice, kind, outcome) in [
+        ("deny", "allow_once", "answered"),
+        ("allow", "reject_once", "denied"),
+        ("deny", "", "answered"),
+        ("x", "reject_always", "denied"),
+    ] {
+        let db = Db::new("approval-kind");
+        let runs = db.open();
+        let id = working(&runs);
+        acp_asks(&runs, edit_call(), &[(choice, kind)], choice);
+        assert_eq!(sql(&runs, |tx| approval::last_outcome(tx, &id)).as_deref(), Some(outcome), "{choice} {kind}");
+    }
+}
+
+#[test]
+fn a_request_that_does_not_name_its_operation_is_put_to_the_person() {
+    let calls = [
+        // Two tools that only the title tells apart.
+        (json!({ "title": "MCP Tool notes.lookup", "kind": "other", "rawInput": { "key": "demo" } }),
+         json!({ "title": "MCP Tool archive.lookup", "kind": "other", "rawInput": { "key": "demo" } })),
+        // Two titles, the same target.
+        (json!({ "title": "notes.write", "kind": "edit", "rawInput": { "path": "a" } }),
+         json!({ "title": "archive.write", "kind": "edit", "rawInput": { "path": "a" } })),
+        // Nothing but words about it.
+        (json!({ "title": "list drafts", "kind": "execute", "rawInput": { "description": "list drafts" } }),
+         json!({ "title": "count notes", "kind": "execute", "rawInput": { "description": "count notes" } })),
+        (json!({ "kind": "execute", "rawInput": { "command": "" } }), json!({ "kind": "execute", "rawInput": { "command": "" } })),
+        (json!({ "kind": "edit", "rawInput": { "content": "A" } }), json!({ "kind": "edit", "rawInput": { "content": "A" } })),
+    ];
+    for (one, other) in calls {
+        let db = Db::new("approval-unnamed");
+        let runs = db.open();
+        let id = working(&runs);
+        let options: &[(&str, &str)] = &[("a", "allow_once"), ("r", "reject_once")];
+        acp_asks(&runs, one.clone(), options, "r");
+        acp_asks(&runs, other, options, "r");
+        assert_eq!((requests(&runs), events(&runs, &id, "approval_repeat_denied")), (2, 0), "{one}");
+    }
+}
+
+#[test]
+fn a_run_that_goes_on_asking_for_what_was_refused_is_ended() {
+    let db = Db::new("approval-run-limit");
+    let runs = db.open();
+    let id = working(&runs);
+    decided(&runs, "one", "deny");
+    for repeat in 1..10 {
+        assert_eq!(again(&runs, "one").as_deref(), Some("deny"), "{repeat}");
+    }
+    assert_eq!(again(&runs, "one").as_deref(), Some("end the run"));
+    assert_eq!((events(&runs, &id, "approval_run_ended"), events(&runs, &id, "approval_cut_off")), (1, 1));
+    assert_eq!((requests(&runs), state(&runs, &id)), (1, TaskState::InputRequired));
+    // Sent on again after the run, it does not stop for the repeats of before.
+    reply(&runs, &id);
+    assert_eq!(ended(&runs, &id), Recovery::Resumed);
 }

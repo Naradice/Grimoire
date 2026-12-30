@@ -372,7 +372,6 @@ impl Runs {
             let outcome = match answer {
                 _ if accepted.refuses(answer) => "denied",
                 "allow" => "allowed",
-                "deny" => "denied",
                 _ => "answered",
             };
             feed.extend(crate::a2a::approval::closed(&tx, id, outcome)?);
@@ -427,11 +426,13 @@ impl Runs {
         Ok(Some(id))
     }
 
-    /// The option that refuses `operation` again, where the person has refused it in the run's task.
-    pub(crate) fn repeat_of_refused(&self, run_id: &str, operation: &str, refusing: &[&str]) -> Result<Option<String>> {
+    /// What to answer in the person's place, where they have refused `operation` in the run's task.
+    pub(crate) fn repeat_of_refused(
+        &self, run_id: &str, operation: &str, offered: &[crate::provider::DecisionOption],
+    ) -> Result<Option<crate::a2a::approval::Again>> {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (option, feed) = crate::a2a::approval::refused_again(&tx, run_id, operation, refusing)?;
+        let (option, feed) = crate::a2a::approval::refused_again(&tx, run_id, operation, offered)?;
         self.commit_with_events(tx, feed)?;
         Ok(option)
     }

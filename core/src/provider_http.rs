@@ -1,3 +1,4 @@
+use crate::a2a::approval::Again;
 use crate::agents_http::check_memory_ref_list;
 use crate::process_ownership::{OwnedProcessControl, TERMINATE_TIMEOUT};
 use crate::profiles::{self, ResolveRunInput};
@@ -691,10 +692,16 @@ impl ProviderSink for CoreProviderSink {
         }
         // What the person has refused in this task is refused again without asking them.
         if let Some(operation) = &decision.operation {
-            let refusing: Vec<&str> =
-                decision.options.iter().filter(|option| option.turns_down()).map(|option| option.id.as_str()).collect();
-            if let Ok(Some(value)) = self.state.runs.repeat_of_refused(&self.run_id, operation, &refusing) {
-                return Some(Answer { inbox_id: String::new(), value });
+            match self.state.runs.repeat_of_refused(&self.run_id, operation, &decision.options) {
+                Ok(Some(Again::Refuse(value))) => return Some(Answer { inbox_id: String::new(), value }),
+                // It is not taking the answer: the run ends, with nothing said to it.
+                Ok(Some(Again::EndRun)) => {
+                    if stop_run(&self.state, &self.run_id).is_err() {
+                        eprintln!("Could not end a run that kept asking for what was refused.");
+                    }
+                    return None;
+                }
+                Ok(None) | Err(_) => {}
             }
         }
         let options = serde_json::to_value(&decision.options).ok()?;

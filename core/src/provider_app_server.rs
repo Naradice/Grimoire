@@ -460,7 +460,7 @@ pub(crate) fn answer_codex_request(
                 let Some(id) = item["id"].as_str() else { continue };
                 let options = item["options"].as_array().into_iter().flatten()
                     .filter_map(|option| option["label"].as_str())
-                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false })
+                    .map(|label| DecisionOption { id: label.to_owned(), label: label.to_owned(), refuses: false, scope: None })
                     .collect();
                 let answer = sink.request_decision(Decision {
                     kind: "question",
@@ -539,8 +539,9 @@ pub(crate) fn answer_codex_request(
             let decision = Decision::approval(question)
                 .about("command", params["command"].as_str().and_then(crate::provider::program_name));
             // Without the command and its folder, two requests cannot be told to be the same.
-            match (params.as_object(), params["command"].is_null(), params["cwd"].as_str()) {
-                (Some(asked), false, Some(cwd)) => {
+            let cwd = params["cwd"].as_str().filter(|cwd| !cwd.trim().is_empty());
+            match (params.as_object(), Decision::says_something(&params["command"]), cwd) {
+                (Some(asked), true, Some(cwd)) => {
                     let mut asked = asked.clone();
                     // What names this one request, or says why it is made.
                     for name in ["itemId", "threadId", "turnId", "approvalId", "reason", "startedAtMs"] {

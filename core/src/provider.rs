@@ -281,13 +281,10 @@ pub(crate) struct DecisionOption {
     /// Choosing it turns the operation down, whatever the provider calls it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub refuses: bool,
-}
-
-impl DecisionOption {
-    /// As an answer is recorded: by what the provider says of it, or by the name `deny`.
-    pub(crate) fn turns_down(&self) -> bool {
-        self.refuses || self.id == "deny"
-    }
+    /// How far a refusal reaches, `once` or `always`, where the provider says it without contradiction.
+    /// Only a refusal of the same reach is ever given in the person's place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<&'static str>,
 }
 
 /// A provider-originated request that only the person can settle.
@@ -341,6 +338,17 @@ impl Decision {
         self
     }
 
+    /// Whether `value` has anything in it to tell one operation from another.
+    pub(crate) fn says_something(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(text) => !text.trim().is_empty(),
+            serde_json::Value::Array(items) => items.iter().any(Self::says_something),
+            serde_json::Value::Object(fields) => fields.values().any(Self::says_something),
+            _ => true,
+        }
+    }
+
     /// `target` holds everything that makes the operation the one it is, `place` the folder it is run in.
     pub(crate) fn of(mut self, provider: &str, kind: &str, place: Option<&std::path::Path>, target: &serde_json::Value) -> Self {
         let whole = serde_json::json!([provider, kind, place, target]).to_string();
@@ -356,8 +364,8 @@ impl Decision {
             operation: None,
             question,
             options: vec![
-                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false },
-                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true },
+                DecisionOption { id: "allow".into(), label: "Allow once".into(), refuses: false, scope: None },
+                DecisionOption { id: "deny".into(), label: "Deny".into(), refuses: true, scope: Some("once") },
             ],
         }
     }

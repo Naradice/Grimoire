@@ -429,6 +429,55 @@ fn allow_permission(
     )
 }
 
+/// The options offered, as the person sees them. A refusal's reach is read from its kind alone; where
+/// the names and the kinds of a request disagree, or a name is offered twice, no reach is taken from it.
+fn permission_options(offered: &Value) -> Vec<DecisionOption> {
+    let offered: Vec<(&str, &str, &Value)> = offered
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| Some((option["optionId"].as_str()?, option["kind"].as_str().unwrap_or(""), option)))
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    let unclear = offered.iter().any(|(id, kind, _)| {
+        let id = id.to_ascii_lowercase();
+        let says_no = id.starts_with("deny") || id.starts_with("reject");
+        (id.starts_with("allow") && kind.starts_with("reject")) || (says_no && kind.starts_with("allow")) || !names.insert(id)
+    });
+    offered
+        .into_iter()
+        .map(|(id, kind, option)| DecisionOption {
+            id: id.to_owned(),
+            label: option["name"].as_str().unwrap_or(id).to_owned(),
+            refuses: kind.starts_with("reject"),
+            scope: match kind {
+                "reject_once" if !unclear => Some("once"),
+                "reject_always" if !unclear => Some("always"),
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+/// What tells this operation from another: a command that is run, or a file that is changed. A tool that
+/// only a title or a general kind names cannot be told apart from another, so it is asked every time.
+/// The title is compared with the rest, never shown.
+fn operation_of(call: &Value) -> Option<(&str, Value)> {
+    let kind = call["kind"].as_str()?;
+    let mut input = call["rawInput"].as_object()?.clone();
+    let named: &[&str] = match kind {
+        "execute" => {
+            // The agent's own words about a command, which differ each time it asks.
+            input.remove("description");
+            &["command"]
+        }
+        "edit" | "delete" | "move" => &["file_path", "filePath", "path"],
+        _ => return None,
+    };
+    let told = named.iter().any(|name| input.get(*name).is_some_and(Decision::says_something));
+    told.then(|| (kind, json!([call["title"], input, call["locations"]])))
+}
+
 fn relay_permission(
     msg: &Value,
     place: Option<&std::path::Path>,
@@ -438,10 +487,8 @@ fn relay_permission(
     let params = &msg["params"];
     // Nobody answers in an attempt. A list of commands is not offered for these providers.
     if sink.unattended().is_some() {
-        let reject = params["options"].as_array().into_iter().flatten().find(|option| {
-            option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"))
-                || matches!(option["optionId"].as_str(), Some("deny" | "reject"))
-        });
+        // By what an option is, never by its name, and never one that lasts.
+        let reject = params["options"].as_array().into_iter().flatten().find(|option| option["kind"] == "reject_once");
         let outcome = match reject.and_then(|option| option["optionId"].as_str()) {
             Some(option) => json!({ "outcome": "selected", "optionId": option }),
             None => json!({ "outcome": "cancelled" }),
@@ -464,29 +511,12 @@ fn relay_permission(
     // Never the title: agents put the command itself there.
     let mut decision = Decision::approval(question)
         .about("tool call", params["toolCall"]["kind"].as_str().and_then(crate::provider::tool_name));
-    let offered: Vec<DecisionOption> = params["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|option| {
-            let id = option["optionId"].as_str()?.to_owned();
-            let label = option["name"].as_str().unwrap_or(&id).to_owned();
-            let refuses = option["kind"].as_str().is_some_and(|kind| kind.starts_with("reject"));
-            Some(DecisionOption { id, label, refuses })
-        })
-        .collect();
+    let offered = permission_options(&params["options"]);
     if !offered.is_empty() {
         decision.options = offered;
     }
-    let call = &params["toolCall"];
-    let input = call["rawInput"].as_object().filter(|input| !input.is_empty());
-    if let (Some(kind), Some(input)) = (call["kind"].as_str(), input) {
-        let mut input = input.clone();
-        if kind == "execute" {
-            // The agent's own words about a command, which differ each time it asks.
-            input.remove("description");
-        }
-        decision = decision.of("acp", kind, place, &json!([input, call["locations"]]));
+    if let Some((kind, target)) = operation_of(&params["toolCall"]) {
+        decision = decision.of("acp", kind, place, &target);
     }
     let answer = sink.request_decision(decision).ok_or(AcpError::Cancelled)?;
     let sent = send_json_line(
@@ -919,36 +949,43 @@ fn run_synthetic_acp_provider() -> ExitCode {
                 // Under approval_required the fixture waits for the decision and echoes it,
                 // which shows the answer reaching the session that asked.
                 if permission_mode == "approval_required" && prompt.contains("[await-decision]") {
-                    let _ = write_rpc(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": 900,
-                            "method": "session/request_permission",
-                            "params": {
-                                "sessionId": session_id,
-                                "toolCall": synthetic_tool_call(prompt),
-                                "options": [
-                                    { "optionId": "allow", "name": "Allow once" },
-                                    { "optionId": "deny", "name": "Deny" }
-                                ]
-                            }
-                        }),
-                    );
-                    let reply = lines
-                        .next()
-                        .and_then(Result::ok)
-                        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
-                        .unwrap_or_default();
-                    let chosen = reply["result"]["outcome"]["optionId"].as_str().unwrap_or("none");
-                    let _ = write_rpc(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "method": "session/update",
-                            "params": { "sessionId": session_id, "delta": format!("decision:{chosen};") }
-                        }),
-                    );
+                    // `[keep-asking]` asks again each time it is refused, as an agent that does not take no.
+                    let times = if prompt.contains("[keep-asking]") { 30 } else { 1 };
+                    for asked in 0..times {
+                        let _ = write_rpc(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 900 + asked,
+                                "method": "session/request_permission",
+                                "params": {
+                                    "sessionId": session_id,
+                                    "toolCall": synthetic_tool_call(prompt),
+                                    "options": [
+                                        { "optionId": "allow", "kind": "allow_once", "name": "Allow once" },
+                                        { "optionId": "deny", "kind": "reject_once", "name": "Deny" }
+                                    ]
+                                }
+                            }),
+                        );
+                        let reply = lines
+                            .next()
+                            .and_then(Result::ok)
+                            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+                            .unwrap_or_default();
+                        let chosen = reply["result"]["outcome"]["optionId"].as_str().unwrap_or("none");
+                        let _ = write_rpc(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": { "sessionId": session_id, "delta": format!("decision:{chosen};") }
+                            }),
+                        );
+                        if chosen != "deny" {
+                            break;
+                        }
+                    }
                 }
 
                 if prompt.contains("[deny-permission]")

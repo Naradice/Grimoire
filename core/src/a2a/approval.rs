@@ -20,6 +20,7 @@ use super::manager::{self, ApplyStatus, Ctx, Remote, TaskRow};
 use super::outbox::{self, ActionKind, ActionPurpose, NewAction};
 use super::model::{Message, Part, Role, TaskState, rfc3339};
 use crate::events::DurableEvent;
+use crate::provider::DecisionOption;
 use crate::runs::Runs;
 
 /// The source of the changes made here.
@@ -221,6 +222,28 @@ pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<boo
 /// How often the same refused operation may be asked for again before the task stops to wait.
 const REPEATS: i64 = 3;
 
+/// How often one run may ask for the same refused operation before Core ends the run: it is not
+/// taking the answer.
+const REPEATS_OF_A_RUN: i64 = 10;
+
+/// What Core answers a repeated request with.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Again {
+    /// This option, which refuses as far as the person did.
+    Refuse(String),
+    /// Nothing: the run is to be ended.
+    EndRun,
+}
+
+/// Where the counting of repeats starts: the last stop for them, or the last time the task was sent on
+/// after waiting.
+macro_rules! since {
+    () => {
+        "seq > COALESCE((SELECT MAX(seq) FROM task_events WHERE task_id = ?1 AND (kind = 'approval_cut_off'
+            OR (kind = 'status_update' AND json_extract(payload_json, '$.from') = 'TASK_STATE_INPUT_REQUIRED'))), 0)"
+    };
+}
+
 /// The kinds of operation a person has refused in this task, in words safe to repeat.
 pub(crate) fn refused_subjects(tx: &Connection, task_id: &str) -> rusqlite::Result<Vec<String>> {
     tx.prepare(
@@ -233,37 +256,49 @@ pub(crate) fn refused_subjects(tx: &Connection, task_id: &str) -> rusqlite::Resu
 }
 
 /// The run asks for `operation` (a digest of it). Where the person's last answer on the same one in this
-/// task was a refusal, returns the option that refuses it: theirs if it is offered. Nothing is ever
-/// allowed here, and anything in doubt is left to the person.
+/// task was a refusal, returns an offered option that refuses as far as they did: theirs if it is there.
+/// Nothing is ever allowed here, nothing is refused further than the person refused it, and anything in
+/// doubt is left to them.
 pub(crate) fn refused_again(
-    tx: &Transaction<'_>, run_id: &str, operation: &str, refusing: &[&str],
-) -> rusqlite::Result<(Option<String>, Vec<DurableEvent>)> {
+    tx: &Transaction<'_>, run_id: &str, operation: &str, offered: &[DecisionOption],
+) -> rusqlite::Result<(Option<Again>, Vec<DurableEvent>)> {
     let task_id = match lineage::worked_by_run(tx, run_id) {
         Ok(Some(task)) if !crate::attempts::is_attempt(tx, &task.task_id)? => task.task_id,
         _ => return Ok((None, Vec::new())),
     };
-    let last: Option<(String, String, Option<String>)> = tx
+    let last: Option<(String, String, Option<String>, Option<String>)> = tx
         .query_row(
             "SELECT json_extract(r.payload_json, '$.outcome'), COALESCE(q.answer, ''),
-                    json_extract(r.payload_json, '$.subject')
+                    json_extract(r.payload_json, '$.subject'),
+                    (SELECT json_extract(o.value, '$.scope') FROM json_each(q.options) o
+                      WHERE json_extract(o.value, '$.id') = q.answer LIMIT 1)
                FROM task_events r JOIN local_inbox q ON q.external_id = json_extract(r.payload_json, '$.questionId')
               WHERE r.task_id = ?1 AND r.kind = 'approval_resolved'
                 AND json_extract(r.payload_json, '$.operation') = ?2
                 AND json_extract(r.payload_json, '$.outcome') IN ('allowed', 'denied', 'answered')
               ORDER BY r.seq DESC LIMIT 1",
             [task_id.as_str(), operation],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((outcome, chosen, subject)) = last else { return Ok((None, Vec::new())) };
-    let option = refusing.iter().find(|id| **id == chosen).or_else(|| refusing.first());
+    let Some((outcome, chosen, subject, Some(scope))) = last else { return Ok((None, Vec::new())) };
+    let same = || offered.iter().filter(|option| option.refuses && option.scope == Some(scope.as_str()));
+    let option = same().find(|option| option.id == chosen).or_else(|| same().next());
     let Some(option) = option.filter(|_| outcome == "denied") else { return Ok((None, Vec::new())) };
+    let of_the_run: i64 = tx.query_row(
+        "SELECT COUNT(*) + 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
+            AND json_extract(payload_json, '$.operation') = ?2 AND json_extract(payload_json, '$.runId') = ?3",
+        [task_id.as_str(), operation, run_id],
+        |r| r.get(0),
+    )?;
+    let end = of_the_run >= REPEATS_OF_A_RUN;
     let mut feed = apart(tx, |ctx| {
         let count: i64 = tx.query_row(
-            "SELECT COUNT(*) + 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
-                AND json_extract(payload_json, '$.operation') = ?2
-                AND seq > COALESCE((SELECT MAX(seq) FROM task_events
-                                     WHERE task_id = ?1 AND kind = 'approval_cut_off'), 0)",
+            concat!(
+                "SELECT COUNT(*) + 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
+                    AND json_extract(payload_json, '$.operation') = ?2 AND ",
+                since!()
+            ),
             [task_id.as_str(), operation],
             |r| r.get(0),
         )?;
@@ -277,6 +312,18 @@ pub(crate) fn refused_again(
             None,
             &Remote::default(),
         )?;
+        if end {
+            manager::record_event(
+                tx,
+                ctx,
+                &task_id,
+                "approval_run_ended",
+                json!({ "runId": run_id, "reason": "kept asking for what was refused" }),
+                SOURCE,
+                Some(stable_id("evt", &["approval_run_ended", run_id])),
+                &Remote::default(),
+            )?;
+        }
         Ok(())
     })?;
     feed.extend(apart(tx, |ctx| {
@@ -285,7 +332,7 @@ pub(crate) fn refused_again(
         }
         Ok(())
     })?);
-    Ok((Some((*option).to_owned()), feed))
+    Ok((Some(if end { Again::EndRun } else { Again::Refuse(option.id.clone()) }), feed))
 }
 
 pub(crate) const REPEATED: &str = "The assignee kept asking for what was refused.";
@@ -294,10 +341,12 @@ pub(crate) const EXHAUSTED: &str = "The assignee ended its turns without a repor
 /// Whether a refused operation has been asked for `REPEATS` times since the task last stopped for it.
 pub(crate) fn repeated_too_often(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
-            AND json_extract(payload_json, '$.count') >= ?2
-            AND seq > COALESCE((SELECT MAX(seq) FROM task_events
-                                 WHERE task_id = ?1 AND kind = 'approval_cut_off'), 0))",
+        concat!(
+            "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'approval_repeat_denied'
+                AND json_extract(payload_json, '$.count') >= ?2 AND ",
+            since!(),
+            ")"
+        ),
         params![task_id, REPEATS],
         |r| r.get(0),
     )
