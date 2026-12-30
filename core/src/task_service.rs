@@ -100,6 +100,16 @@ pub(crate) enum Failure {
 pub(crate) fn exchange(
     address: SocketAddr, method: &str, path: &str, token: &str, body: &str, limit: Duration,
 ) -> Result<(u16, Option<Value>), Failure> {
+    exchange_with_wait(address, method, path, token, body, limit).map(|(status, body, _)| (status, body))
+}
+
+/// The status, the JSON body and the seconds of a `Retry-After`.
+pub(crate) type Answered = (u16, Option<Value>, Option<u64>);
+
+/// `exchange`, for a caller that waits as long as it is asked to.
+pub(crate) fn exchange_with_wait(
+    address: SocketAddr, method: &str, path: &str, token: &str, body: &str, limit: Duration,
+) -> Result<Answered, Failure> {
     let deadline = Instant::now() + limit;
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|_| Failure::NotSent)?;
     stream.set_write_timeout(Some(limit)).map_err(|_| Failure::NotSent)?;
@@ -131,7 +141,7 @@ pub(crate) fn exchange(
 
 /// The status and JSON body, once all of it is here. Without a length, the end of the connection
 /// ends the body.
-fn complete(response: &[u8], closed: bool) -> Option<(u16, Option<Value>)> {
+fn complete(response: &[u8], closed: bool) -> Option<Answered> {
     let split = response.windows(4).position(|window| window == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&response[..split]);
     let status: u16 = head.split_whitespace().nth(1)?.parse().ok()?;
@@ -140,9 +150,14 @@ fn complete(response: &[u8], closed: bool) -> Option<(u16, Option<Value>)> {
         let (name, value) = line.split_once(':')?;
         name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok())?
     });
+    // Only the form in seconds; a date is not read.
+    let wait = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("retry-after").then(|| value.trim().parse().ok())?
+    });
     match length {
-        Some(length) if body.len() >= length => Some((status, serde_json::from_slice(&body[..length]).ok())),
-        None if closed => Some((status, serde_json::from_slice(body).ok())),
+        Some(length) if body.len() >= length => Some((status, serde_json::from_slice(&body[..length]).ok(), wait)),
+        None if closed => Some((status, serde_json::from_slice(body).ok(), wait)),
         _ => None,
     }
 }

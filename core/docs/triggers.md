@@ -10,7 +10,16 @@ Triggers need the Task service's `POST /trigger/tasks` and its issued trigger to
 Naradice-lab/wordstation #53). Core may be merged and run without it: **leave `triggers.json` absent**, and nothing is
 watched, detected or sent. Do not set up a trigger on an installation that does real work until the integration gate has
 passed: the paired service in place, and the end-to-end check with it (isolated service, synthetic provider: one Task and
-one Run per event, also over a lost answer and a restart) accepted for the heads being deployed.
+one Run per event, also over a lost answer and a restart) accepted for the heads being deployed. It includes the automatic
+re-sending after a full trigger's 429 (*No room at the service*), checked against the service that answers so.
+
+After **both** changes are merged, run that end-to-end check again on the final heads, with at least: an event whose answer
+was lost is found again while the trigger is full; the others are sent once there is room; a restart in between; no
+second Task or Run. Until then leave `triggers.json` absent.
+
+What fills a trigger (`maxOpen`): every Task of it that is not done, cancelled or stopped, so also one that waits for
+approval or assignment or needs attention. Known limit: a Task whose agent ended without a report also keeps its work
+folder, so later Tasks of that folder do not start and count as open until a person ends it.
 
 ## Configuration
 
@@ -39,6 +48,8 @@ user only.
 | `settleSeconds` | `files`: how long a file must stay unchanged. Default 5. |
 | `maxBytes` | `files`: default 16384, at most 32768 |
 | `maxHeld` | How many held events (see *Held events*) stop the trigger from detecting. Default 20, 1 to 1000. |
+| `maxWaiting` | How many events waiting for room at the service stop the trigger from detecting. Default 200, 1 to 10000. |
+| `maxRetrySeconds` | The longest wait between tries of a full service, unless it asks for more. Default 900, 1 to 86400. |
 | `title`, `instructions` | Required for `interval`. For `files`, `title` replaces the file name and `instructions` goes above the file. |
 
 At most 16 triggers. An entry that cannot be used is ignored, said once on stderr, and listed by `GET /triggers`. So are:
@@ -93,7 +104,8 @@ The request is stored before it is sent and the same bytes are sent until there 
 | Answer | State |
 |---|---|
 | 200 (also `duplicate: true`) | `registered`, with `taskId` |
-| 400, 401, 403, 409, 413, 415, 422, 429 | `rejected`; not sent again |
+| 429 without `retryable: false` | waits for room (`waiting_capacity`) and is sent again, without limit |
+| 400, 401, 403, 409, 413, 415, 422, and 429 with `retryable: false` | `rejected`; not sent again |
 | Not reachable | stays `detected`; retried after 2, 4, 8, … up to 300 seconds, without limit |
 | Anything else, or no answer | the same, but `failed` after 100 such answers |
 
@@ -140,6 +152,7 @@ To give held events up:
 POST /triggers/discard   {"triggerId": "drop", "dryRun": true}      (Core's operator token)
 POST /triggers/discard   {"triggerId": "drop", "expectedCount": 3}
 POST /triggers/discard   {"triggerId": "drop", "acceptUnknownResult": true}
+POST /triggers/discard   {"triggerId": "drop", "waitingCapacity": true}
 ```
 
 Every held event of that trigger becomes `rejected` (`discarded`), its text is removed, and it is not sent. There is no
@@ -148,7 +161,7 @@ choosing among them and no undoing, and a Task the service already made stays. `
 service), `sending` and `checkedAt`. With `expectedCount`, nothing is given up (409) unless exactly that
 many would be. The answer is `{"discarded": n, "sending": m}`: an event whose request is on its way at that moment is
 not given up, is not in `n`, and becomes what the service answers; ask again if it is still held afterwards. Events
-that only wait for the service are left.
+that only wait for the service are left, and so are those that wait for room unless `waitingCapacity` is true.
 
 While one of them may have reached the service, nothing is given up: 409 with `reason: "result_unknown"`, unless
 `acceptUnknownResult` is true. Such an event becomes `rejected` (`discarded_unknown`) and **keeps its event id and
@@ -176,19 +189,43 @@ down the answer, the event looks never sent.
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file, save its
 content again, at any later time (also after the event itself is removed, 30 days on); moving it away and back does not.
 
-### 429: the open-Task limit
+### No room at the service
 
-The only 429 the service's trigger route gives is `trigger_open_limit`: the trigger already has `maxOpen` unresolved
-Tasks (1 to 200, default 50, set when the token is issued), and no new key is taken. It is not a rate limit or a passing
-lack of capacity, and it may last as long as a person leaves those Tasks unresolved, so Core treats it as a refusal for
-good: `rejected`, never sent again by itself. A repeat of an event the service already has is still answered.
+A trigger may have only so many unresolved Tasks on the service (`maxOpen`, set when its token is issued). Above that
+the service answers 429 with `Retry-After` and `{"error":"trigger_open_limit","retryable":true,"retryAfterSeconds":N,
+"maxOpen":N}`. A 429 that says nothing of `retryable` (a service from before it did) is taken the same way. Such an event
+is **not** refused:
 
-- A file: nothing is lost. Resolve Tasks (or issue the token again with a larger `maxOpen`), then save the file again.
-- An interval: **the slot is missed and is not made up**. The first slot after there is room is taken. While the trigger is
-  full, each slot leaves one `rejected` event in `GET /triggers`.
+- It keeps its text and event id, also across restarts, and `GET /triggers` shows it as `waiting_capacity`. The same
+  request is sent until it is taken, so it becomes one Task.
+- The wait grows from what the service asks (60 s where it does not say): N, 2N, 4N, …, at most `maxRetrySeconds`.
+  Where the service names N (the larger of `Retry-After` and `retryAfterSeconds`), **that request is never sent again
+  sooner than N**, whatever else happens, also when `maxRetrySeconds` is smaller. Two exceptions: more than 86400 s is
+  taken as 86400 s; and the 60 s assumed where nothing is named is cut by a smaller `maxRetrySeconds`. A
+  `Retry-After` given as a date is not read.
+- **One of the waiting requests of the trigger is tried**, the oldest; the others, also newly detected ones, wait.
+  They are sent once the service decides: it takes the one tried, or turns it down for another reason than room.
+  **A try that decides nothing** (the service not reached, no answer, a timeout, 503, …) releases none: the same one is tried again, no
+  sooner than the interval of the last "no room". If it is given up after too many such answers, the next one is tried
+  after that interval. Other triggers are not held up.
+- **An event the service may already have** (an answer lost, a timeout, a stop before the answer was written down) does
+  not wait for room: it is sent on its own schedule, because a full service still answers an event it knows with its
+  Task. What is answered to it says nothing about room, unless it is the one tried for the waiting ones. That one also
+  may have arrived after an answer that decided nothing, so giving it up needs `acceptUnknownResult`.
+- At `maxWaiting` such events the trigger **detects nothing new** and `GET /triggers` says so. Nothing is dropped; files are
+  found once there is room. Events already detected when the service first said no (up to 100) wait also above a smaller
+  `maxWaiting`.
+- **Interval:** nothing is added while an event waits. **The slots that pass meanwhile are missed and are not made up**; the
+  waiting event is sent as it was made, and the next new slot after it is a new event.
+- Room comes when Tasks of the trigger are over, which may need a person: a Task that waits for approval or needs
+  attention counts.
 
-Should the service ever answer 429 for something that passes by itself, this has to change first: Core would drop the
-event.
+A 429 with `retryable: false` (a limit that waiting does not lift, such as a budget) is a refusal like the others. Core
+raises no limit.
+
+A change of `token` holds a waiting event like any other (*Held events*), and its text is looked through for credentials
+again before each try. To give waiting events up, `POST /triggers/discard` with `"waitingCapacity": true`; without it they
+are left.
 
 A Task whose agent ends without a report needs a person's attention and keeps its work folder: later Tasks of the same
 folder wait until a person ends it. Meanwhile an interval trigger goes on making Tasks, up to the token's open-Task
@@ -203,6 +240,7 @@ which is a second Run of the same Task.
 
 - `triggers`: each with its `problem`, if any;
 - `held`: `total`, `byReason`, `byTrigger` and `oldestDetectedAt` of **all** held events, however old;
+- `waitingCapacity`: `total`, `byTrigger`, `oldestDetectedAt` and `nextRetryAt` of the events waiting for room;
 - `events`: the 200 newest, with `triggerId`, `eventId`, `subject`, `state`, `reason`, `taskId`, `attempts`,
   `detectedAt`, `updatedAt`. Held events may be older than these.
 
