@@ -44,9 +44,13 @@ denies or retries anything itself. An attempt refuses requests at once and is un
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4. A turn that
 was denied and ends without a report is not resumed: the task becomes `INPUT_REQUIRED`, and the requester is told
-not to retry the same operation or work around it. A held task is reassigned only to a thread that is free. A
+not to retry the same operation or work around it. A refusal counts whatever was answered to the run's other
+requests. While that `INPUT_REQUIRED` lasts, the requester's wake says so instead of asking for an answer to a
+question, whatever else ran on the thread meanwhile. A role's `notification.input_required=none` is respected: no
+one is woken or told of the stop, and the task shows it. A held task is reassigned only to a thread that is free. A
 notice the inbox refuses is kept as an `undeliverable` escalation; one still unsent when its wait ends is not sent,
-and one the server turns out to have is withdrawn.
+and one the server turns out to have is withdrawn. A refusal of a later try keeps what is needed to find an
+earlier one that arrived.
 
 The default `person` for `AUTH_REQUIRED` in section 10 concerns an agent's own declaration. For a local permission
 request the person's notice is always sent. `notification.auth_required` cannot be set through the public policy
@@ -188,6 +192,9 @@ identity (ADR-016). Scenario G.
 | `CANCELED` | yes | yes | no if the requester cancelled; else policy |
 | `serving_thread_closed` | yes | yes | `requester` (default) |
 | `message` | yes | yes | by intent, doc 06 section 8 |
+
+The `INPUT_REQUIRED` of a denied, unreported turn (section 2) follows the same routing: with
+`notification.input_required=none` nothing is sent for it.
 
 ## 11. Reliability matrix
 

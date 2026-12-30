@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -3253,6 +3254,127 @@ fn a_notice_that_could_not_be_sent_is_not_shown_once_its_wait_is_over() {
         let expected: &[&str] = if kept { &["register", "withdraw"] } else { &["register"] };
         assert_eq!(posted.lock().unwrap().as_slice(), expected, "kept: {kept}");
     }
+}
+
+/// An inbox that loses its answer to the first registration (stored all the same when `kept`), refuses
+/// the second, and takes what comes after. Its list of open items fails while `list_down`.
+fn inbox_refusing_the_retry(kept: bool, list_down: Arc<AtomicBool>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = posted.clone();
+    std::thread::spawn(move || {
+        let (mut registrations, mut stored) = (0, Vec::<Value>::new());
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (mut status, mut answer) = (200, "{}".to_owned());
+            if head.starts_with("POST /api/v1/items ") {
+                registrations += 1;
+                seen.lock().unwrap().push("register".to_owned());
+                status = match registrations {
+                    1 => 503,
+                    2 => 422,
+                    _ => 200,
+                };
+                let id = format!("itm_{registrations}");
+                if status == 200 || (registrations == 1 && kept) {
+                    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    stored.push(json!({ "item": { "id": id, "source": request["source"] } }));
+                }
+                answer = json!({ "item": { "id": id } }).to_string();
+            } else if head.starts_with("GET /api/v1/items?sourceSystem=grimoire&status=open&") {
+                if list_down.load(Ordering::SeqCst) {
+                    status = 503;
+                } else {
+                    answer = json!({ "items": stored, "nextCursor": null }).to_string();
+                }
+            } else if let Some(rest) = head.strip_prefix("POST /api/v1/items/")
+                && let Some((id, _)) = rest.split_once("/withdraw ")
+            {
+                seen.lock().unwrap().push(format!("withdraw {id}"));
+                stored.retain(|entry| entry["item"]["id"] != id);
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.0 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (address, posted)
+}
+
+fn refused_on_retry(fixture: &Fixture) -> bool {
+    fixture.count("SELECT COUNT(*) FROM escalations WHERE status = 'undeliverable' AND last_error LIKE '%refused%'") == 1
+}
+
+#[test]
+fn a_notice_refused_on_a_retry_is_withdrawn_if_an_earlier_try_arrived() {
+    for (kept, name) in [(true, "approval-retry-kept"), (false, "approval-retry-lost")] {
+        let fixture = Fixture::new(name);
+        let (address, posted) = inbox_refusing_the_retry(kept, Arc::default());
+        let core = fixture.start_with_inbox(Some(address));
+        let (_, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+        wait_for("the refusal to be kept", || refused_on_retry(&fixture));
+        std::thread::sleep(QUIET);
+        assert_eq!(posted.lock().unwrap().len(), 2, "not sent again after the refusal");
+        decide(&core, &question, "allow");
+        wait_for("nothing to be left to look for", || fixture.count("SELECT COUNT(*) FROM grimoire_tool_items") == i64::from(kept));
+        wait_for("the withdrawal to be done", || {
+            fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state IN ('queued', 'withdraw_queued')") == 0
+        });
+        let expected: &[&str] = if kept { &["register", "register", "withdraw itm_1"] } else { &["register", "register"] };
+        assert_eq!(posted.lock().unwrap().as_slice(), expected, "kept: {kept}");
+    }
+}
+
+#[test]
+fn a_refused_notice_is_looked_for_until_it_can_be_and_a_later_wait_keeps_its_own() {
+    let fixture = Fixture::new("approval-retry-later");
+    let list_down = Arc::new(AtomicBool::new(true));
+    let (address, posted) = inbox_refusing_the_retry(true, list_down.clone());
+    let core = fixture.start_with_inbox(Some(address));
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it" }));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the refusal to be kept", || refused_on_retry(&fixture));
+    let (question, asked_in): (String, String) = fixture.sql(|db| db.query_row(
+        "SELECT q.external_id, r.thread_id FROM local_inbox q JOIN runs r ON r.id = q.run_id WHERE q.kind = 'approval'",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
+    operator(&core, "POST", &format!("/fixtures/threads/{asked_in}/inbox/{question}/answer"),
+        json!({ "operationId": "allow", "expectedRevision": 1, "answer": "allow" }));
+    // Unreported, so it is resumed after the first backoff and asks again.
+    let resumed = Instant::now();
+    while posted.lock().unwrap().len() < 3 {
+        assert!(resumed.elapsed() < Duration::from_secs(60), "no second wait: {:?}", posted.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state = 'queued'"), 1, "still to be looked for");
+    list_down.store(false, Ordering::SeqCst);
+    wait_for("the old notice to be withdrawn", || posted.lock().unwrap().iter().any(|p| p == "withdraw itm_1"));
+    std::thread::sleep(QUIET);
+    assert_eq!(posted.lock().unwrap().as_slice(), ["register", "register", "register", "withdraw itm_1"]);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM grimoire_tool_items WHERE state = 'sent'"), 1);
 }
 
 #[test]

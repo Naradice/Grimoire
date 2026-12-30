@@ -165,14 +165,14 @@ pub(crate) fn period_open(tx: &Connection, period: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Whether the person denied the task's last request and that still stands: the run that asked is
-/// its thread's newest, nothing is open, and nobody has since said anything to the task or moved it.
+/// Whether a person's refusal still stands: a request of the run that is its thread's newest was
+/// denied, whatever became of its others, nothing is open, and nobody has since said anything to the
+/// task or moved it.
 pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     let standing: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM task_events d JOIN tasks t ON t.task_id = d.task_id
             JOIN runs r ON r.id = json_extract(d.payload_json, '$.runId')
           WHERE d.task_id = ?1 AND d.kind = 'approval_resolved' AND json_extract(d.payload_json, '$.outcome') = 'denied'
-            AND d.seq = (SELECT MAX(l.seq) FROM task_events l WHERE l.task_id = ?1 AND l.kind = 'approval_resolved')
             AND r.rowid = (SELECT MAX(n.rowid) FROM runs n WHERE n.thread_id = r.thread_id)
             AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = ?1 AND e.seq > d.seq
                 AND ((e.kind = 'message' AND e.source IS NOT t.assignee_agent)
@@ -182,6 +182,22 @@ pub(crate) fn denied(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
         |r| r.get(0),
     )?;
     Ok(standing && !waiting(tx, task_id)?)
+}
+
+/// Whether the task waits for input because a denied turn was stopped, and not for a question. Stays so
+/// whatever else runs meanwhile, until the task moves or its assignee asks something itself.
+pub(crate) fn stopped_by_denial(tx: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    let source: Option<String> = tx
+        .query_row(
+            "SELECT e.source FROM task_events e JOIN tasks t ON t.task_id = e.task_id
+              WHERE e.task_id = ?1 AND e.kind = 'status_update' AND t.state = 'TASK_STATE_INPUT_REQUIRED'
+                AND json_extract(e.payload_json, '$.to') = 'TASK_STATE_INPUT_REQUIRED'
+              ORDER BY e.seq DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(source.as_deref() == Some(SOURCE))
 }
 
 /// The turn that was denied ended without a report. Resuming it would give the same brief and so

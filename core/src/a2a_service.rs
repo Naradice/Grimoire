@@ -372,8 +372,8 @@ pub(crate) fn wake_context(
              (last request: {outcome}).\n"
         ));
     }
-    let denied = !is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?;
-    if denied {
+    let stopped = !is_assignee && crate::a2a::approval::stopped_by_denial(tx, &request.task_id)?;
+    if stopped || (!is_assignee && !task.state.is_terminal() && crate::a2a::approval::denied(tx, &request.task_id)?) {
         out.push_str("A person denied the assignee's operation. Do not retry the same operation or work around it.\n");
     }
     if !artifacts.is_empty() {
@@ -415,7 +415,7 @@ pub(crate) fn wake_context(
              it, retry it elsewhere or cancel only because of it. Tell the person if they may not have seen it, then \
              end your turn: you are woken when the task ends"
         }
-        TaskState::InputRequired if denied => {
+        TaskState::InputRequired if stopped => {
             "do not retry what was denied, yourself or through another agent or task. Tell the person, or ask them \
              with ask_human how to go on; to call the work off, use cancel_task"
         }

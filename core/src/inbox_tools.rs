@@ -1377,10 +1377,18 @@ pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
         let notice = if item.state == "queued" { approval_notice(&state.runs, &item.id)? } else { None };
         // A wait that is over is not shown any more. An earlier try may have arrived all the same:
         // what the server has is withdrawn, and nothing is registered anew.
-        if let Some(notice) = &notice
-            && !state.runs.with_transaction(|tx| {
+        let open = match &notice {
+            Some(notice) => Some(state.runs.with_transaction(|tx| {
                 Ok::<_, rusqlite::Error>((crate::a2a::approval::period_open(tx, &notice.period)?, Vec::<DurableEvent>::new()))
-            })?
+            })?),
+            None => None,
+        };
+        // Refused on a later try: kept, without its request, only to be looked for once its wait ends.
+        if open == Some(true) && item.request.is_none() {
+            continue;
+        }
+        if let Some(notice) = &notice
+            && open == Some(false)
         {
             match registered_under(state, &notice.source_key) {
                 Some(Some(server_id)) => state.runs.settle_item(&item.id, "withdraw_queued", Some(&server_id))?,
@@ -1404,15 +1412,18 @@ pub(crate) fn retry_waiting(state: &AppState) -> rusqlite::Result<()> {
             }
             Sent::Later => break,
             Sent::Refused(why, _) => {
-                eprintln!("Wordstation refused a waiting inbox request; it was dropped.");
+                eprintln!("Wordstation refused a waiting inbox request; it is not sent again.");
                 if let Some(notice) = &notice {
+                    // An earlier try may have arrived: what it takes to find it later is kept.
+                    state.runs.settle_item(&item.id, "queued", None)?;
                     state.runs.db().execute(
                         "UPDATE escalations SET status = 'undeliverable', last_error = ?2, finished_ms = ?3
                           WHERE escalation_id = ?1",
                         params![notice.escalation, format!("the inbox refused it: {why}"), now()],
                     )?;
+                } else {
+                    state.runs.forget_item(&item.id)?;
                 }
-                state.runs.forget_item(&item.id)?;
             }
         }
     }

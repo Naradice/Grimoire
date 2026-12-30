@@ -202,6 +202,67 @@ fn a_denied_turn_is_not_resumed_until_somebody_says_how_to_go_on() {
 }
 
 #[test]
+fn a_denial_stands_whatever_is_answered_to_the_other_requests_of_the_run() {
+    // (opened together, first answer, second answer, resumed)
+    for (together, first, second, resumed) in [
+        (true, "deny", "allow", false),
+        (true, "allow", "deny", false),
+        (false, "deny", "allow", false),
+        (false, "allow", "deny", false),
+        (true, "allow", "allow", true),
+        (false, "allow", "allow", true),
+    ] {
+        let db = Db::new(&format!("approval-two-{together}-{first}-{second}"));
+        let runs = db.open();
+        let id = working(&runs);
+        let one = ask(&runs, "approval");
+        let other = together.then(|| ask(&runs, "approval"));
+        answer(&runs, &one, first);
+        let other = other.unwrap_or_else(|| ask(&runs, "approval"));
+        answer(&runs, &other, second);
+        let expected = if resumed { Recovery::Resumed } else { Recovery::NotNeeded };
+        assert_eq!(ended(&runs, &id), expected, "{together} {first} {second}");
+        let now = if resumed { TaskState::Working } else { TaskState::InputRequired };
+        assert_eq!(state(&runs, &id), now, "{together} {first} {second}");
+    }
+}
+
+#[test]
+fn a_stop_after_a_denial_is_not_told_as_a_question_however_late() {
+    let db = Db::new("approval-stop-late");
+    let runs = db.open();
+    let id = working(&runs);
+    let question = ask(&runs, "approval");
+    answer(&runs, &question, "deny");
+    assert_eq!(ended(&runs, &id), Recovery::NotNeeded);
+    // The thread is used for something else before the requester is woken.
+    sql(&runs, |tx| tx.execute("INSERT INTO runs (id, thread_id, status) VALUES ('r2', 't-dev', 'completed')", []));
+    let request = DispatchRequest {
+        dispatch_id: "d1".to_owned(),
+        task_id: id.clone(),
+        agent_id: "pm".to_owned(),
+        thread_id: None,
+        provider_id: None,
+        reasons: Vec::new(),
+    };
+    let woken = |runs: &Runs| sql(runs, |tx| crate::a2a_service::wake_context(tx, &request, None));
+    let late = woken(&runs);
+    assert!(late.contains("do not retry what was denied") && !late.contains("answer with message_task"), "{late}");
+
+    // A question the assignee asks itself, once at work again, is answered as any other.
+    for to in [TaskState::Working, TaskState::InputRequired] {
+        LocalEndpoint::new(&runs)
+            .report_status(
+                &Caller::agent("dev"),
+                StatusReport { task_id: id.clone(), to, message: None, event_id: None, failure_reason: None },
+            )
+            .unwrap();
+    }
+    let asked = woken(&runs);
+    assert!(asked.contains("answer with message_task") && !asked.contains("denied"), "{asked}");
+}
+
+#[test]
 fn a_turn_that_asked_for_nothing_is_resumed_as_before() {
     let db = Db::new("approval-limit-control");
     let runs = db.open();
