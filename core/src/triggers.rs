@@ -7,7 +7,7 @@
 use crate::database_path;
 use crate::inbox_tools::now;
 use crate::knowledge::sha256_hex;
-use crate::task_service::{self, Failure};
+use crate::task_service::{self, Answered, Failure};
 use crate::{AppState, database_call};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -41,6 +41,14 @@ const MAX_PENDING: i64 = 100;
 /// Held for a person (see `held`), of one trigger. At this many, it detects nothing new.
 const DEFAULT_MAX_HELD: u64 = 20;
 const MAX_HELD_LIMIT: u64 = 1_000;
+/// Waiting for the service to have room, of one trigger. At this many, it detects nothing new.
+const DEFAULT_MAX_WAITING: u64 = 200;
+const MAX_WAITING_LIMIT: u64 = 10_000;
+const TOO_WAITING: &str = "too many events wait for room at the Task service: nothing new is detected until there is some";
+/// Between tries of a full service: at least what it says, at most this unless it says more.
+const DEFAULT_MAX_RETRY_SECONDS: u64 = 900;
+/// Where the service does not say (one from before it did).
+const DEFAULT_RETRY_AFTER: u64 = 60;
 const TOO_HELD: &str = "too many events are held: nothing new is detected until they are resolved";
 /// In `token_hash`: who it may have been sent as is not known. No token has this.
 const UNKNOWN_SENDER: &str = "";
@@ -108,6 +116,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         tx.execute("UPDATE trigger_events SET maybe_sent = 1 WHERE failures > 0", [])?;
     }
     add_column(tx, "trigger_cursors", "resend_token", "TEXT")?;
+    // Above 0: the service had no room (`waiting_capacity`), and how often it has said so to this event.
+    add_column(tx, "trigger_events", "waiting", "INTEGER NOT NULL DEFAULT 0")?;
     // Stored before the token was kept, sent, and not answered usably: the service may have made a Task
     // for a token that is not known any more, so it is sent with none. Those never answered that way are
     // bound to the token in use when first looked at by `send`.
@@ -187,6 +197,10 @@ struct Entry {
     done_when: Option<String>,
     #[serde(default)]
     max_held: Option<u64>,
+    #[serde(default)]
+    max_waiting: Option<u64>,
+    #[serde(default)]
+    max_retry_seconds: Option<u64>,
 }
 
 impl Entry {
@@ -204,6 +218,14 @@ impl Entry {
 
     fn max_held(&self) -> u64 {
         self.max_held.unwrap_or(DEFAULT_MAX_HELD)
+    }
+
+    fn max_waiting(&self) -> u64 {
+        self.max_waiting.unwrap_or(DEFAULT_MAX_WAITING)
+    }
+
+    fn max_retry_seconds(&self) -> u64 {
+        self.max_retry_seconds.unwrap_or(DEFAULT_MAX_RETRY_SECONDS)
     }
 
     fn problem(&self, min_interval: u64) -> Option<&'static str> {
@@ -225,6 +247,10 @@ impl Entry {
             Some("maxBytes")
         } else if !(1..=MAX_HELD_LIMIT).contains(&self.max_held()) {
             Some("maxHeld")
+        } else if !(1..=MAX_WAITING_LIMIT).contains(&self.max_waiting()) {
+            Some("maxWaiting")
+        } else if !(1..=86_400).contains(&self.max_retry_seconds()) {
+            Some("maxRetrySeconds")
         } else if !text(&self.title, MAX_TITLE) {
             Some("title")
         } else if !text(&self.instructions, MAX_INSTRUCTIONS) {
@@ -563,13 +589,14 @@ fn file_request(entry: &Entry, secrets: &[String], name: &str, content: &[u8], e
 }
 
 /// Waiting to be sent. Those held for a changed token are not: they wait for a person, not the service.
-fn pending(state: &AppState, entry: &Entry) -> rusqlite::Result<i64> {
+/// All of them, and of those the ones waiting for room at the service.
+fn pending(state: &AppState, entry: &Entry) -> rusqlite::Result<(i64, i64)> {
     state.runs.with_transaction(|tx| {
         let count = tx.query_row(
-            "SELECT COUNT(*) FROM trigger_events
+            "SELECT COUNT(*), COUNT(NULLIF(waiting, 0)) FROM trigger_events
               WHERE state = 'detected' AND trigger_id = ?1 AND (token_hash IS NULL OR token_hash = ?2)",
             [&entry.id, &sha256_hex(entry.token.as_bytes())],
-            |r| r.get(0),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )?;
         Ok::<_, rusqlite::Error>((count, Vec::new()))
     })
@@ -654,11 +681,13 @@ fn record(state: &AppState, trigger: &str, name: &str, seen: Seen<'_>, detected:
             };
             tx.execute(
                 "INSERT INTO trigger_events
-                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at, token_hash, maybe_sent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
+                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at, token_hash, maybe_sent, waiting)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?5 = 'detected' AND EXISTS (SELECT 1 FROM trigger_events w
+                   WHERE w.state = 'detected' AND w.trigger_id = ?1 AND w.token_hash = ?8 AND w.waiting > 0))
                  ON CONFLICT (trigger_id, event_id) DO UPDATE SET body = excluded.body, state = excluded.state,
                    reason = excluded.reason, updated_at = excluded.updated_at, token_hash = excluded.token_hash,
-                   task_id = NULL, attempts = 0, failures = 0, next_at = 0
+                   task_id = NULL, attempts = 0, failures = 0, next_at = 0,
+                   waiting = excluded.waiting
                  WHERE ?9",
                 params![trigger, detected.event_id, detected.subject, body, kept, reason, at, detected.token_hash, detected.resend],
             )?;
@@ -762,7 +791,13 @@ fn scan_files(
         memory.recheck.insert(entry.id.clone(), Instant::now() + recheck());
     }
 
-    let mut room = if stopped { 0 } else { MAX_PENDING - pending(state, entry).map_err(|_| DATABASE)? };
+    let (all, waiting) = pending(state, entry).map_err(|_| DATABASE)?;
+    // While the service has no room, what piles up is bounded by the trigger's own number.
+    let mut room = match waiting {
+        _ if stopped => 0,
+        0 => MAX_PENDING - all,
+        waiting => entry.max_waiting() as i64 - waiting,
+    };
     let mut new = 0;
     for name in names {
         if is_temporary(&name) || name.contains('\u{fffd}') {
@@ -877,7 +912,7 @@ fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String], stopped: b
     if slot <= last || stopped {
         return Ok(());
     }
-    let detected = (pending(state, entry)? == 0).then(|| {
+    let detected = (pending(state, entry)?.0 == 0).then(|| {
         // Named by the trigger too: triggers that share a token share the service's keys.
         let event_id = format!("interval-{}-{interval}-{slot}", entry.id);
         let (title, instructions) =
@@ -896,16 +931,18 @@ fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String], stopped: b
 enum Answer {
     Registered(String),
     Refused(String),
+    /// Turned down for want of room: the same request is taken later.
+    Full(String, Option<u64>),
     /// Nothing reached the service.
     NotSent,
     Unusable(String),
 }
 
-fn answer(result: Result<(u16, Option<Value>), Failure>) -> Answer {
-    let (status, body) = match result {
+fn answer(result: Result<Answered, Failure>) -> Answer {
+    let (status, body, wait) = match result {
         Err(Failure::NotSent) => return Answer::NotSent,
         Err(Failure::Unknown) => return Answer::Unusable("no_answer".to_owned()),
-        Ok((status, body)) => (status, body.unwrap_or(Value::Null)),
+        Ok((status, body, wait)) => (status, body.unwrap_or(Value::Null), wait),
     };
     if status == 200 {
         return match body["taskId"].as_str().filter(|id| !id.is_empty() && id.len() <= 200) {
@@ -916,9 +953,12 @@ fn answer(result: Result<(u16, Option<Value>), Failure>) -> Answer {
     // Only a code of the service's own shape is kept: a message could repeat what was sent.
     let code = body["error"]["code"]
         .as_str()
+        .or_else(|| body["error"].as_str())
         .filter(|code| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
     let reason = code.map_or_else(|| format!("http_{status}"), |code| format!("http_{status}:{code}"));
     match status {
+        // A service that does not say is one from before it did, and its 429 was for want of room too.
+        429 if body["retryable"] != json!(false) => Answer::Full(reason, wait.max(body["retryAfterSeconds"].as_u64())),
         400 | 401 | 403 | 409 | 413 | 415 | 422 | 429 => Answer::Refused(reason),
         _ => Answer::Unusable(reason),
     }
@@ -974,9 +1014,14 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
-                    "SELECT trigger_id, event_id, body, attempts, failures, subject, maybe_sent FROM trigger_events
+                    // Of a trigger the service had no room for, one event is tried, the first of those that wait.
+                    "SELECT trigger_id, event_id, body, attempts, failures, subject, maybe_sent, waiting, token_hash
+                       FROM trigger_events e
                       WHERE state = 'detected' AND next_at <= ?1
                         AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE j.key = trigger_id AND j.value = token_hash)
+                        AND NOT EXISTS (SELECT 1 FROM trigger_events w WHERE w.state = 'detected' AND w.waiting > 0
+                              AND w.trigger_id = e.trigger_id AND w.token_hash = e.token_hash
+                              AND (e.waiting = 0 OR w.rowid < e.rowid))
                       ORDER BY next_at, rowid LIMIT 1",
                     params![now(), tokens],
                     |r| {
@@ -988,6 +1033,8 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                             r.get::<_, i64>(4)?,
                             r.get::<_, String>(5)?,
                             r.get::<_, bool>(6)?,
+                            r.get::<_, i64>(7)?,
+                            r.get::<_, String>(8)?,
                         ))
                     },
                 )
@@ -995,7 +1042,9 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             *sending() = found.as_ref().map(|due| (due.0.clone(), due.1.clone()));
             Ok::<_, rusqlite::Error>((found, Vec::new()))
         })?;
-        let Some((trigger, event_id, body, attempts, failures, subject, maybe_sent)) = due else { break };
+        let Some((trigger, event_id, body, attempts, failures, subject, maybe_sent, waiting, token_hash)) = due else {
+            break;
+        };
         let Some(entry) = config.entries.iter().find(|entry| entry.id == trigger) else { break };
         // Looked through again: what is a credential may have changed since the request was stored.
         if carries(&body, &secrets) {
@@ -1020,31 +1069,63 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             )?;
             Ok::<_, rusqlite::Error>(((), Vec::new()))
         })?;
-        let result = task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT);
+        let result = task_service::exchange_with_wait(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT);
         let silent = result.is_err();
         let delay = (1i64 << attempts.min(20)).min(MAX_BACKOFF_SECONDS);
-        let next_at = now() + delay * 1000;
+        let mut next_at = now() + delay * 1000;
         let answer = answer(result);
         // Nothing sent, or turned down, says nothing about an earlier try. A conflict is of a Task there is.
         let maybe_sent = match &answer {
             Answer::NotSent => maybe_sent,
             Answer::Refused(reason) => maybe_sent || reason.starts_with("http_409"),
+            Answer::Full(..) => maybe_sent,
             Answer::Registered(_) | Answer::Unusable(_) => true,
         };
+        // How often the service has had no room for this one: kept while it cannot be asked.
+        let mut still_waiting = 0;
+        // Anything but "no room" from the service lets the others of the trigger be tried again.
+        let release = !matches!(answer, Answer::NotSent | Answer::Full(..));
         let (kept, reason, task, failures) = match answer {
+            Answer::Full(reason, said) => {
+                let said = said.map(|seconds| seconds.min(86_400) as i64);
+                let base = said.unwrap_or(DEFAULT_RETRY_AFTER as i64).max(1);
+                let longest = entry.max_retry_seconds() as i64;
+                let wait = (base << waiting.min(20)).min(longest).max(said.unwrap_or(0));
+                next_at = now() + wait * 1000;
+                still_waiting = waiting + 1;
+                ("detected", Some(reason), None, failures)
+            }
             Answer::Registered(task) => ("registered", None, Some(task), failures),
             Answer::Refused(reason) => ("rejected", Some(reason), None, failures),
-            Answer::NotSent => ("detected", Some("unreachable".to_owned()), None, failures),
+            Answer::NotSent => {
+                still_waiting = waiting;
+                ("detected", Some("unreachable".to_owned()), None, failures)
+            }
             Answer::Unusable(reason) if failures + 1 >= MAX_FAILURES => ("failed", Some(reason), None, failures + 1),
             Answer::Unusable(reason) => ("detected", Some(reason), None, failures + 1),
         };
         state.runs.with_transaction(|tx| {
             tx.execute(
                 "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
-                   next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END, maybe_sent = ?10
+                   next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END, maybe_sent = ?10,
+                   waiting = ?11
                  WHERE trigger_id = ?1 AND event_id = ?2 AND (state = 'detected' OR ?3 = 'registered')",
-                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now(), maybe_sent],
+                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now(), maybe_sent, still_waiting],
             )?;
+            if still_waiting > waiting {
+                // The rest of the trigger would be told the same: they wait for this one to get through.
+                tx.execute(
+                    "UPDATE trigger_events SET waiting = MAX(waiting, 1), next_at = ?4, reason = 'capacity'
+                      WHERE state = 'detected' AND trigger_id = ?1 AND token_hash = ?2 AND event_id <> ?3",
+                    params![trigger, token_hash, event_id, next_at],
+                )?;
+            } else if release {
+                tx.execute(
+                    "UPDATE trigger_events SET waiting = 0, next_at = 0, reason = NULL
+                      WHERE state = 'detected' AND trigger_id = ?1 AND token_hash = ?2 AND event_id <> ?3 AND waiting > 0",
+                    params![trigger, token_hash, event_id],
+                )?;
+            }
             if matches!(kept, "rejected" | "failed") {
                 refused(tx, &trigger, &event_id)?;
             } else if kept == "registered" {
@@ -1151,6 +1232,13 @@ fn pass(state: &AppState, memory: &mut Memory) {
             };
             if stopped {
                 problems.push((entry.id.clone(), TOO_HELD));
+            }
+            let Ok((_, waiting)) = pending(state, entry) else {
+                problems.push((entry.id.clone(), "the database could not be used"));
+                continue;
+            };
+            if waiting >= entry.max_waiting() as i64 {
+                problems.push((entry.id.clone(), TOO_WAITING));
             }
             if memory.next_scan.get(&entry.id).is_some_and(|at| Instant::now() < *at) {
                 continue;
@@ -1310,6 +1398,9 @@ struct Discard {
     /// Also those the service may have made a Task of.
     #[serde(default)]
     accept_unknown_result: bool,
+    /// Also those that wait for room at the service, which are not held.
+    #[serde(default)]
+    waiting_capacity: bool,
 }
 
 /// A person gives up the held events of one trigger. They stay listed, as `rejected` (`discarded`), with
@@ -1336,9 +1427,9 @@ async fn discard(
             let mut events: Vec<(String, bool)> = tx
                 .prepare(
                     "SELECT event_id, maybe_sent FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1
-                      AND (?2 IS NULL OR token_hash <> ?2) ORDER BY rowid",
+                      AND (?2 IS NULL OR token_hash <> ?2 OR (?3 AND waiting > 0)) ORDER BY rowid",
                 )?
-                .query_map(params![body.trigger_id, current], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![body.trigger_id, current, body.waiting_capacity], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let held = events.len();
             if let Some((trigger, event_id)) = sending().as_ref()
@@ -1400,7 +1491,7 @@ fn by_shown_id(counts: BTreeMap<String, i64>, secrets: &[String]) -> BTreeMap<St
 }
 
 /// The triggers as they stand, each with what is wrong with it.
-fn set_up(config: &Config, held: &Held) -> Vec<Value> {
+fn set_up(config: &Config, held: &Held, waiting: &Waiting) -> Vec<Value> {
     config
         .entries
         .iter()
@@ -1415,11 +1506,47 @@ fn set_up(config: &Config, held: &Held) -> Vec<Value> {
                 .flatten()
                 .or_else(|| {
                     (held.of_token.get(&entry.id).copied().unwrap_or(0) >= entry.max_held() as i64).then_some(TOO_HELD)
+                })
+                .or_else(|| {
+                    (waiting.by_trigger.get(&entry.id).copied().unwrap_or(0) >= entry.max_waiting() as i64)
+                        .then_some(TOO_WAITING)
                 });
             json!({ "id": entry.id, "kind": entry.kind.name(), "problem": problem })
         })
         .chain(config.problems.iter().map(|(id, problem)| json!({ "id": id, "problem": problem })))
         .collect()
+}
+
+/// What waits for room at the service: of the triggers set up, under the token they have.
+#[derive(Default)]
+struct Waiting {
+    total: i64,
+    by_trigger: BTreeMap<String, i64>,
+    oldest: Option<i64>,
+    next_retry: Option<i64>,
+}
+
+fn waiting_summary(tx: &Transaction<'_>, config: &Config) -> rusqlite::Result<Waiting> {
+    let mut waiting = Waiting::default();
+    for entry in &config.entries {
+        let of = [&entry.id, &sha256_hex(entry.token.as_bytes())];
+        // The next try is that of the first of them.
+        let found: Option<(i64, i64, i64)> = tx
+            .query_row(
+                "SELECT COUNT(*) OVER (), MIN(detected_at) OVER (), next_at FROM trigger_events
+                  WHERE state = 'detected' AND waiting > 0 AND trigger_id = ?1 AND token_hash = ?2
+                  ORDER BY rowid LIMIT 1",
+                of,
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((count, oldest, next)) = found else { continue };
+        waiting.total += count;
+        waiting.by_trigger.insert(entry.id.clone(), count);
+        waiting.oldest = Some(waiting.oldest.map_or(oldest, |at| at.min(oldest)));
+        waiting.next_retry = Some(waiting.next_retry.map_or(next, |at| at.min(next)));
+    }
+    Ok(waiting)
 }
 
 /// What is set up, and what became of what was detected. No token, no content.
@@ -1434,13 +1561,19 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
             secrets.extend([service.tool_token, service.core_token]);
         }
         secrets.push(state.token.clone());
-        let (events, mut held) = state.runs.with_transaction(|tx| {
+        let tokens: serde_json::Map<String, Value> =
+            config.entries.iter().map(|entry| (entry.id.clone(), json!(sha256_hex(entry.token.as_bytes())))).collect();
+        let tokens = Value::Object(tokens).to_string();
+        let (events, mut held, mut waiting) = state.runs.with_transaction(|tx| {
             let events = tx
                 .prepare(
-                    "SELECT trigger_id, event_id, subject, state, reason, task_id, attempts, detected_at, updated_at
+                    "SELECT trigger_id, event_id, subject,
+                       CASE WHEN state = 'detected' AND waiting > 0 AND EXISTS (SELECT 1 FROM json_each(?1) j
+                         WHERE j.key = trigger_id AND j.value = token_hash) THEN 'waiting_capacity' ELSE state END,
+                       reason, task_id, attempts, detected_at, updated_at
                        FROM trigger_events ORDER BY rowid DESC LIMIT 200",
                 )?
-                .query_map([], |r| {
+                .query_map([&tokens], |r| {
                     Ok(json!({
                         "triggerId": r.get::<_, String>(0)?,
                         "eventId": r.get::<_, String>(1)?,
@@ -1454,9 +1587,9 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<_, rusqlite::Error>(((events, held_summary(tx, &config)?), Vec::new()))
+            Ok::<_, rusqlite::Error>(((events, held_summary(tx, &config)?, waiting_summary(tx, &config)?), Vec::new()))
         })?;
-        let triggers = set_up(&config, &held);
+        let triggers = set_up(&config, &held, &waiting);
         let mut answer = json!({
             "triggers": triggers,
             "held": {
@@ -1464,6 +1597,12 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusC
                 "byReason": held.by_reason,
                 "byTrigger": by_shown_id(std::mem::take(&mut held.by_trigger), &secrets),
                 "oldestDetectedAt": held.oldest,
+            },
+            "waitingCapacity": {
+                "total": waiting.total,
+                "byTrigger": by_shown_id(std::mem::take(&mut waiting.by_trigger), &secrets),
+                "oldestDetectedAt": waiting.oldest,
+                "nextRetryAt": waiting.next_retry,
             },
             "events": events,
         });
