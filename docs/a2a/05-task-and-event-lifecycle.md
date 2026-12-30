@@ -40,8 +40,13 @@ says where to answer; answering the notice does nothing. A task in another state
 it, the person is still told, and it is held if it goes back to work with the request open. Core records
 `approval_wait`, `approval_held` and `approval_resolved` events; where the state cannot move yet the worker tries
 again. While held, the task keeps its thread. A wake delivered after the wait is over says so. Core never allows or
-retries anything itself. The one answer it gives is to repeat a refusal the person has already given (below).
-An attempt refuses requests at once and is unaffected.
+retries a task's operation itself. The one answer it gives for the person is to repeat a refusal they have already
+given (below). An attempt puts no request to a person: it refuses at once, or answers `cancelled`.
+
+One exception predates this: a call of Grimoire's own tools by an ACP provider is allowed without asking, since
+those tools reach the person through the inbox. It takes only an offered `allow_once` option under an id of its
+own; without one the request goes the ordinary way (asked, or refused or cancelled), never to an option that
+lasts. What a person allowed beforehand, such as `full_access`, is not covered by this.
 
 The wait and its release are not progress: they do not renew the stalled-task resumes of section 4.
 
@@ -242,7 +247,7 @@ identity (ADR-016). Scenario G.
 |---|---|---|---|
 | `SUBMITTED`, `WORKING`, progress message, artifact update | yes | yes | no |
 | `INPUT_REQUIRED` | yes | yes | per routing (default `requester`) |
-| `AUTH_REQUIRED` | yes | yes | policy (default `person`) |
+| `AUTH_REQUIRED` | yes | yes | policy (default `person`); local permission requests: section 2 |
 | `COMPLETED` | yes | yes | policy (default: `requester`, subject to group sync) |
 | `FAILED`, `REJECTED` | yes | yes | yes (`requester`, escalation on failure to wake) |
 | `CANCELED` | yes | yes | no if the requester cancelled; else policy |

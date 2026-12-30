@@ -334,11 +334,16 @@ pub(crate) fn handle_server_message(
                 PermissionMode::WorkspaceWrite => is_real_cli,
                 PermissionMode::Plan | PermissionMode::ReadOnly | PermissionMode::FullAccess => false,
             };
-            // Grimoire's own tools reach the person through the inbox already.
-            if is_grimoire_tool(&msg["params"]["toolCall"])
-                || (is_real_cli && request.permission_mode == PermissionMode::FullAccess)
-            {
+            if is_real_cli && request.permission_mode == PermissionMode::FullAccess {
                 allow_permission(msg, writer, sink)?;
+                return Ok(true);
+            }
+            // Grimoire's own tools reach the person through the inbox already, so one call is allowed
+            // where that is offered. Never for all time: without it the request goes the ordinary way.
+            if is_grimoire_tool(&msg["params"]["toolCall"])
+                && let Some(once) = sole_option(&msg["params"]["options"], "allow_once")
+            {
+                select_option(msg, once, writer, sink)?;
                 return Ok(true);
             }
             if ask {
@@ -418,6 +423,15 @@ fn allow_permission(
         }))
         .and_then(|option| option["optionId"].as_str())
         .unwrap_or("allow");
+    select_option(msg, option, writer, sink)
+}
+
+fn select_option(
+    msg: &Value,
+    option: &str,
+    writer: &mut impl Write,
+    sink: &dyn ProviderSink,
+) -> Result<(), AcpError> {
     send_json_line(
         writer,
         &json!({
@@ -1178,6 +1192,77 @@ mod tests {
             assert!(matches!(handled, Ok(true)));
             let reply: Value = serde_json::from_slice(&written).unwrap();
             assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+        }
+    }
+
+    /// Counts what is put to a person, who does not answer; or an attempt, which asks nobody.
+    struct Asks {
+        asked: std::sync::atomic::AtomicUsize,
+        attempt: bool,
+    }
+
+    impl ProviderSink for Asks {
+        fn on_process_started(&self, _: std::sync::Arc<crate::process_ownership::OwnedProcessControl>) {}
+        fn on_event(&self, _: ProviderEvent) {}
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+        fn unattended(&self) -> Option<Vec<String>> {
+            self.attempt.then(Vec::new)
+        }
+        fn request_decision(&self, _: Decision) -> Option<crate::provider::Answer> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+        fn answer_delivered(&self, _: &crate::provider::Answer, _: bool) {}
+    }
+
+    #[test]
+    fn grimoires_own_tools_are_never_allowed_for_all_time_or_by_an_id_not_offered_as_once() {
+        let offers: [&[(&str, &str)]; 4] = [
+            &[("b", "allow_always"), ("r", "reject_once")],
+            &[("r", "reject_once")],
+            &[("Allow always", "allow_always"), ("Deny", "reject_once")],
+            // One id for both reaches says neither.
+            &[("x", "allow_once"), ("x", "allow_always"), ("r", "reject_once")],
+        ];
+        for offered in offers {
+            let options: Vec<Value> = offered.iter().map(|(id, kind)| json!({ "optionId": id, "kind": kind })).collect();
+            let msg = json!({ "id": 8, "method": "session/request_permission", "params": { "options": options,
+                "toolCall": { "title": "MCP Tool get_task", "kind": "other",
+                    "rawInput": { "ServerName": "grimoire", "ToolName": "get_task", "Arguments": {} } } } });
+            for permission_mode in [PermissionMode::ReadOnly, PermissionMode::WorkspaceWrite,
+                PermissionMode::ApprovalRequired, PermissionMode::FullAccess]
+            {
+                for attempt in [false, true] {
+                    // FullAccess is what a person allowed beforehand, and is left as it was.
+                    if permission_mode == PermissionMode::FullAccess {
+                        continue;
+                    }
+                    let request = ProviderRunRequest { permission_mode, ..ProviderRunRequest::full_access() };
+                    let sink = Asks { asked: Default::default(), attempt };
+                    let mut written = Vec::new();
+
+                    let handled = handle_server_message(&msg, &request, true, &mut written, &sink, None);
+
+                    let asked = sink.asked.load(std::sync::atomic::Ordering::SeqCst);
+                    let asks = matches!(permission_mode, PermissionMode::ApprovalRequired | PermissionMode::WorkspaceWrite);
+                    assert_eq!(asked, usize::from(asks && !attempt), "{offered:?} {permission_mode:?} {attempt}");
+                    let reply = serde_json::from_slice::<Value>(&written).map(|reply| reply["result"]["outcome"].clone());
+                    match reply {
+                        // Nothing is answered while a person is asked.
+                        Err(_) => assert!(asked == 1 && handled.is_err(), "{offered:?} {permission_mode:?}"),
+                        Ok(outcome) => {
+                            let refusal = offered.iter().find(|(_, kind)| *kind == "reject_once").unwrap().0;
+                            let expected = match asks && attempt {
+                                true => json!({ "outcome": "selected", "optionId": refusal }),
+                                false => json!({ "outcome": "cancelled" }),
+                            };
+                            assert_eq!(outcome, expected, "{offered:?} {permission_mode:?} {attempt}");
+                        }
+                    }
+                }
+            }
         }
     }
 
