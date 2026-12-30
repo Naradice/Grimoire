@@ -1315,3 +1315,153 @@ fn nothing_is_given_up_without_the_file_or_when_the_count_is_another() {
     assert_eq!(fixture.events("detected"), 1);
     assert_eq!(ask(json!({ "expectedCount": 1 })), (200, r#"{"discarded":1,"sending":0}"#.to_owned()));
 }
+
+/// The Tasks a service would have made: it tells a request apart by its sender and event id.
+fn tasks_of(stub: &Stub) -> usize {
+    let keys: std::collections::HashSet<(String, String)> = stub
+        .requests()
+        .iter()
+        .map(|r| (r.bearer.clone(), r.body["eventId"].as_str().unwrap().to_owned()))
+        .collect();
+    keys.len()
+}
+
+fn discard(core: &Core, extra: Value) -> (u16, Value) {
+    let mut body = json!({ "triggerId": "drop" });
+    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let (status, body) = post(core, "/triggers/discard", body);
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+/// The request arrives and its answer is lost; the token is changed and the held event given up.
+fn given_up_with_no_answer(label: &str, stub: &Stub) -> (Fixture, Core) {
+    let fixture = Fixture::new(label);
+    stub.reply(&[Reply::Drop]);
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("fixed.md", "fixed");
+    wait_for("the lost answer", || events_because(&fixture, "no_answer") == 1);
+    fixture.set_up(stub.address, json!([with_token("wst_another-token")]));
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+
+    let (status, body) = discard(&core, json!({ "dryRun": true }));
+    assert_eq!((status, body["count"].as_i64(), body["resultUnknown"]["count"].as_i64()), (200, Some(1), Some(1)));
+    assert_eq!(body["resultUnknown"]["eventIds"], body["eventIds"]);
+    let (status, body) = discard(&core, json!({ "expectedCount": 1 }));
+    assert_eq!((status, body["reason"].as_str()), (409, Some("result_unknown")));
+    assert_eq!(fixture.events("detected"), 1);
+    let (status, body) = discard(&core, json!({ "acceptUnknownResult": true }));
+    assert_eq!((status, body["discarded"].as_i64()), (200, Some(1)));
+    assert_eq!(events_because(&fixture, "discarded_unknown"), 1);
+    assert_eq!(fixture.sql::<i64>("SELECT refused FROM trigger_cursors"), 0);
+    (fixture, core)
+}
+
+fn asked_again_as_the_same_event(label: &str, restart: bool) {
+    let stub = Stub::new();
+    let (fixture, mut core) = given_up_with_no_answer(label, &stub);
+    fixture.set_up(stub.address, json!([files()]));
+    if restart {
+        drop(core);
+        core = fixture.start();
+    }
+    std::thread::sleep(QUIET);
+    // Nothing by itself.
+    assert_eq!(stub.requests().len(), 1);
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the registration", || fixture.events("registered") == 1);
+    assert_eq!((stub.requests().len(), tasks_of(&stub)), (2, 1));
+    assert_eq!(stub.requests()[0].body, stub.requests()[1].body);
+    // Answered, it is an ordinary file again.
+    save_again(&fixture, "fixed.md", 9);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 2);
+    drop(core);
+}
+
+#[test]
+fn a_file_given_up_with_no_answer_sends_the_same_event_when_saved_again() {
+    asked_again_as_the_same_event("unknown", false);
+}
+
+#[test]
+fn a_file_given_up_with_no_answer_sends_the_same_event_also_after_a_restart() {
+    asked_again_as_the_same_event("unknown-restart", true);
+}
+
+#[test]
+fn an_event_given_up_with_no_answer_is_not_sent_under_another_token() {
+    let stub = Stub::new();
+    let (fixture, core) = given_up_with_no_answer("unknown-other", &stub);
+    drop(core);
+    // Also once the event itself is removed.
+    Connection::open(&fixture.db).unwrap().execute("DELETE FROM trigger_events", []).unwrap();
+    let _core = fixture.start();
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(stub.requests().len(), 1);
+    fixture.set_up(stub.address, json!([files()]));
+    wait_for("the registration", || fixture.events("registered") == 1);
+    assert_eq!((stub.requests().len(), tasks_of(&stub)), (2, 1));
+}
+
+#[test]
+fn a_file_given_up_unsent_is_a_new_request_when_saved_again() {
+    let fixture = Fixture::new("unsent");
+    fixture.set_up(nobody(), json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("fixed.md", "fixed");
+    wait_for("the event to wait", || events_because(&fixture, "unreachable") == 1);
+    let stub = Stub::new();
+    fixture.set_up(nobody(), json!([with_token("wst_another-token")]));
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+    assert_eq!(discard(&core, json!({})).1["discarded"], 1);
+    fixture.set_up(stub.address, json!([with_token("wst_another-token")]));
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the registration", || fixture.events("registered") == 1);
+    assert_eq!(fixture.sql::<i64>("SELECT COUNT(DISTINCT event_id) FROM trigger_events"), 2);
+}
+
+#[test]
+fn a_request_cut_off_by_a_stop_is_not_taken_for_unsent() {
+    let fixture = Fixture::new("cut-off");
+    let stub = Stub::new();
+    let arrived: Arc<Mutex<bool>> = Arc::default();
+    let seen = arrived.clone();
+    *stub.meanwhile.lock().unwrap() = Some(Box::new(move |_: &Value| {
+        *seen.lock().unwrap() = true;
+        std::thread::sleep(Duration::from_secs(3));
+    }));
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("fixed.md", "fixed");
+    wait_for("the request", || *arrived.lock().unwrap());
+    drop(core);
+    assert_eq!(fixture.sql::<i64>("SELECT failures FROM trigger_events"), 0);
+
+    fixture.set_up(stub.address, json!([with_token("wst_another-token")]));
+    let core = fixture.start();
+    wait_for("the hold", || events_because(&fixture, "token_changed") == 1);
+    let (status, body) = discard(&core, json!({}));
+    assert_eq!((status, body["reason"].as_str()), (409, Some("result_unknown")));
+}
+
+#[test]
+fn an_event_that_failed_is_sent_as_itself_when_saved_again() {
+    let fixture = Fixture::new("failed-again");
+    let stub = Stub::new();
+    stub.reply(&[Reply::Status(500, "internal")]);
+    fixture.set_up(stub.address, json!([files()]));
+    let core = fixture.start();
+    fixture.drop_file("fixed.md", "fixed");
+    wait_for("the unusable answer", || events_because(&fixture, "http_500:internal") == 1);
+    drop(core);
+    Connection::open(&fixture.db).unwrap().execute("UPDATE trigger_events SET failures = 99, next_at = 0", []).unwrap();
+    stub.reply(&[Reply::Status(500, "internal")]);
+    let _core = fixture.start();
+    wait_for("the failure", || fixture.events("failed") == 1);
+    save_again(&fixture, "fixed.md", 5);
+    wait_for("the registration", || fixture.events("registered") == 1);
+    assert_eq!((stub.requests().len(), tasks_of(&stub)), (3, 1));
+}

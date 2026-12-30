@@ -61,7 +61,7 @@ have to be held until they are compared with the service; that is not designed.
   database or listed either.
 - The Task's title is the file name without its extension; its instructions name the file and hold its text.
 - The event id is a hash of folder, name, content and modification time. Saving the same content again is no new event,
-  unless the last one was `rejected` or `failed` (remembered with the file, also once the event itself is removed). A file removed and put back with the same modification time is not
+  unless the last one was `rejected` or `failed` (remembered with the file, also once the event itself is removed). If it may have reached the service, that same event is sent again instead (see *Asking again*). A file removed and put back with the same modification time is not
   asked again; removed and written anew (a newer modification time), it makes a new Task. Renaming a file, also only in
   upper and lower case, makes a new Task.
 - Changing the `id` of a `drop` (`files`) trigger starts it afresh: every file there is new, also one whose event
@@ -111,21 +111,46 @@ stays `detected` and is never sent or removed by itself.
 | `sender_unknown` | Stored by an earlier build that kept no token, sent, and not answered usably: the service may have made a Task. Not sent with any token. | See below |
 | `not_set_up` (only in the counts) | Its trigger is not in `triggers.json`, is set aside, or the file cannot be read | Set the trigger up again |
 
-To ask the work of a held event again: **first check on the service that no Task was made of it**, then write the file
-anew (remove it, wait until Core has listed the folder without it, or save it with a newer modification time). The new
-file is a new event; the held one stays until it is given up. To give held events up:
+### Asking again
+
+Each held event either **cannot have reached** the service (never sent, the service not reachable, or turned down) or
+**may have** (no answer, a timeout, an answer that could not be used, a conflict, or Core stopped between sending and
+writing down the answer; this is kept in the database, also across restarts). Core cannot tell a service that will not
+register a request any more from one that still will. **For the second kind, finding no Task on the service does not
+make it safe to ask anew.**
+
+- Put the original token back: the same event is sent again, and the service answers with its Task if it has one.
+  This is the safe way. A held event left in place is sent again whenever its token comes back, also after the file was
+  asked anew under another event.
+- To make a new request while the event stays held: saving the same content again does nothing. Remove the file, wait
+  until Core has listed the folder without it, then write it anew with a newer modification time. Do this only when the
+  request cannot have reached the service, or a second Task is acceptable.
+
+To give held events up:
 
 ```
 POST /triggers/discard   {"triggerId": "drop", "dryRun": true}      (Core's operator token)
 POST /triggers/discard   {"triggerId": "drop", "expectedCount": 3}
+POST /triggers/discard   {"triggerId": "drop", "acceptUnknownResult": true}
 ```
 
 Every held event of that trigger becomes `rejected` (`discarded`), its text is removed, and it is not sent. There is no
 choosing among them and no undoing, and a Task the service already made stays. `dryRun` changes nothing and answers
-`count`, `eventIds`, `sending` and `checkedAt`. With `expectedCount`, nothing is given up (409) unless exactly that
+`count`, `eventIds`, `resultUnknown` (`count`, `eventIds`: those that may have reached the
+service), `sending` and `checkedAt`. With `expectedCount`, nothing is given up (409) unless exactly that
 many would be. The answer is `{"discarded": n, "sending": m}`: an event whose request is on its way at that moment is
 not given up, is not in `n`, and becomes what the service answers; ask again if it is still held afterwards. Events
 that only wait for the service are left.
+
+While one of them may have reached the service, nothing is given up: 409 with `reason: "result_unknown"`, unless
+`acceptUnknownResult` is true. Such an event becomes `rejected` (`discarded_unknown`) and **keeps its event id and
+token**: saving the file again with the same content sends that same event, not a new one, so the service makes no
+second Task of it. It is sent only under the token it was first sent with; under another it is held again
+(`token_changed`). So too a `failed` event, or one turned down after a try that may have arrived.
+
+Limits of this: the service tells events apart by the issuer id as well as the event id, so a Task made under another
+issuer is not seen. It holds only for the same file name and content: other content, another name, or a file forgotten
+(gone for 30 days) is a new request. An interval trigger's next slot is a new event in any case.
 
 It answers 409 for a trigger that is set aside, and while `triggers.json` is missing or cannot be read. A trigger taken
 out of a file that can be read is not set up, and all its waiting events can be given up.
@@ -138,8 +163,7 @@ Events an earlier build stored and never had answered unusably (not sent, or the
 the token in use when Core first looks at them. One limit: if that build stopped between sending a request and writing
 down the answer, the event looks never sent.
 
-To ask a `failed` event again, check first on the service whether it registered the request: `failed` means no usable
-answer, not that no Task was made.
+`failed` means no usable answer, not that no Task was made. Saving the file again sends the same event again.
 
 A rejected interval event is not repeated; the next slot makes a new one. To ask again for a rejected file (for example
 after the open-Task limit, 429), save its content again; moving it away and back does not.

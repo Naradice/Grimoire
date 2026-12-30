@@ -101,6 +101,13 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // as the event itself is removed in time. `token_hash`: of the token the event was detected under.
     add_column(tx, "trigger_cursors", "stamp", "TEXT")?;
     add_column(tx, "trigger_events", "token_hash", "TEXT")?;
+    // `maybe_sent`: the service may have made its Task, as far as Core can tell. `resend_token`: the
+    // cursor's event was turned down or given up while that was so, and saving the same content again sends
+    // that event again, under this token only.
+    if add_column(tx, "trigger_events", "maybe_sent", "INTEGER NOT NULL DEFAULT 0")? {
+        tx.execute("UPDATE trigger_events SET maybe_sent = 1 WHERE failures > 0", [])?;
+    }
+    add_column(tx, "trigger_cursors", "resend_token", "TEXT")?;
     // Stored before the token was kept, sent, and not answered usably: the service may have made a Task
     // for a token that is not known any more, so it is sent with none. Those never answered that way are
     // bound to the token in use when first looked at by `send`.
@@ -488,6 +495,8 @@ struct Detected {
     subject: String,
     request: Result<String, &'static str>,
     token_hash: String,
+    /// The event of an earlier detection, sent again.
+    resend: bool,
 }
 
 /// What must not be sent, wherever in the request it stands: every string of it is looked through.
@@ -592,6 +601,8 @@ struct Cursor {
     refused: bool,
     /// The file was not there at the last listing.
     gone: bool,
+    event_id: String,
+    resend_token: Option<String>,
 }
 
 fn cursor(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<Option<Cursor>> {
@@ -599,12 +610,14 @@ fn cursor(state: &AppState, trigger: &str, name: &str) -> rusqlite::Result<Optio
         let found = tx
             .query_row(
                 "SELECT c.size, c.modified, c.hash, c.stamp, c.refused,
-                        EXISTS (SELECT 1 FROM trigger_gone g WHERE g.trigger_id = c.trigger_id AND g.name = c.name)
+                        EXISTS (SELECT 1 FROM trigger_gone g WHERE g.trigger_id = c.trigger_id AND g.name = c.name),
+                        c.event_id, c.resend_token
                    FROM trigger_cursors c WHERE c.trigger_id = ?1 AND c.name = ?2",
                 [trigger, name],
                 |r| {
                     Ok(Cursor {
                         size: r.get(0)?, modified: r.get(1)?, hash: r.get(2)?, stamp: r.get(3)?, refused: r.get(4)?, gone: r.get(5)?,
+                        event_id: r.get(6)?, resend_token: r.get(7)?,
                     })
                 },
             )
@@ -640,17 +653,31 @@ fn record(state: &AppState, trigger: &str, name: &str, seen: Seen<'_>, detected:
                 Err(reason) => (None, "rejected", Some(*reason)),
             };
             tx.execute(
-                "INSERT OR IGNORE INTO trigger_events
-                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at, token_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
-                params![trigger, detected.event_id, detected.subject, body, kept, reason, at, detected.token_hash],
+                "INSERT INTO trigger_events
+                   (trigger_id, event_id, subject, body, state, reason, detected_at, updated_at, token_hash, maybe_sent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
+                 ON CONFLICT (trigger_id, event_id) DO UPDATE SET body = excluded.body, state = excluded.state,
+                   reason = excluded.reason, updated_at = excluded.updated_at, token_hash = excluded.token_hash,
+                   task_id = NULL, attempts = 0, failures = 0, next_at = 0
+                 WHERE ?9",
+                params![trigger, detected.event_id, detected.subject, body, kept, reason, at, detected.token_hash, detected.resend],
             )?;
-            // From the event as stored: one with this id may have been there already.
+            // From the event as stored: one with this id may have been there already. One sent again that
+            // could not be made this time is still the one to send.
             tx.execute(
-                "UPDATE trigger_cursors SET refused = EXISTS (SELECT 1 FROM trigger_events
-                   WHERE trigger_id = ?1 AND event_id = ?3 AND state IN ('rejected', 'failed'))
+                "UPDATE trigger_cursors SET
+                   resend_token = CASE WHEN ?4 THEN ?5 END,
+                   refused = NOT ?6 AND EXISTS (SELECT 1 FROM trigger_events
+                     WHERE trigger_id = ?1 AND event_id = ?3 AND state IN ('rejected', 'failed'))
                  WHERE trigger_id = ?1 AND name = ?2",
-                params![trigger, name, detected.event_id],
+                params![
+                    trigger,
+                    name,
+                    detected.event_id,
+                    detected.resend && detected.request.is_err(),
+                    detected.token_hash,
+                    detected.resend
+                ],
             )?;
         }
         Ok::<_, rusqlite::Error>(((), Vec::new()))
@@ -786,12 +813,23 @@ fn scan_files(
             }
         };
         let hash = if too_large { format!("too-large:{size}") } else { sha256_hex(&content) };
-        let event_id = sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes());
         // Saved again with the same content is no event, unless the last one was turned down: then
         // saving it again is how a person asks once more. A file that was gone is the same one only
         // with the same content and time: written anew, it is new, whatever it holds. Read again with
         // the same content and time, it was not saved.
-        let same = seen.as_ref().is_some_and(|c| c.hash == hash && (c.modified == modified || (!c.gone && !c.refused)));
+        // With the same content as an event that may have reached the service, it is that event once more.
+        let again = seen.as_ref().filter(|c| c.hash == hash).and_then(|c| Some((&c.event_id, c.resend_token.as_ref()?)));
+        let same = seen.as_ref().is_some_and(|c| {
+            c.hash == hash && (c.modified == modified || (!c.gone && !c.refused && c.resend_token.is_none()))
+        });
+        let resend = again.is_some();
+        let (event_id, token_hash) = match again {
+            Some((event_id, token_hash)) => (event_id.clone(), token_hash.clone()),
+            None => (
+                sha256_hex(format!("file\0{folder}\0{name}\0{hash}\0{modified}").as_bytes()),
+                sha256_hex(entry.token.as_bytes()),
+            ),
+        };
         if !same && full {
             continue;
         }
@@ -809,7 +847,8 @@ fn scan_files(
                 format!("{folder}/{name}")
             },
             event_id,
-            token_hash: sha256_hex(entry.token.as_bytes()),
+            token_hash,
+            resend,
         });
         let looked = Seen { size, modified, hash: &hash, stamp: Some(&stamp) };
         record(state, &entry.id, &known, looked, detected.as_ref()).map_err(|_| DATABASE)?;
@@ -847,6 +886,7 @@ fn tick_interval(state: &AppState, entry: &Entry, secrets: &[String], stopped: b
             request: clean(request(entry, &event_id, title, instructions), secrets),
             token_hash: sha256_hex(entry.token.as_bytes()),
             event_id,
+            resend: false,
             subject: format!("every {interval} s"),
         }
     });
@@ -934,7 +974,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         let due = state.runs.with_transaction(|tx| {
             let found = tx
                 .query_row(
-                    "SELECT trigger_id, event_id, body, attempts, failures, subject FROM trigger_events
+                    "SELECT trigger_id, event_id, body, attempts, failures, subject, maybe_sent FROM trigger_events
                       WHERE state = 'detected' AND next_at <= ?1
                         AND EXISTS (SELECT 1 FROM json_each(?2) j WHERE j.key = trigger_id AND j.value = token_hash)
                       ORDER BY next_at, rowid LIMIT 1",
@@ -947,6 +987,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
                             r.get::<_, i64>(3)?,
                             r.get::<_, i64>(4)?,
                             r.get::<_, String>(5)?,
+                            r.get::<_, bool>(6)?,
                         ))
                     },
                 )
@@ -954,7 +995,7 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             *sending() = found.as_ref().map(|due| (due.0.clone(), due.1.clone()));
             Ok::<_, rusqlite::Error>((found, Vec::new()))
         })?;
-        let Some((trigger, event_id, body, attempts, failures, subject)) = due else { break };
+        let Some((trigger, event_id, body, attempts, failures, subject, maybe_sent)) = due else { break };
         let Some(entry) = config.entries.iter().find(|entry| entry.id == trigger) else { break };
         // Looked through again: what is a credential may have changed since the request was stored.
         if carries(&body, &secrets) {
@@ -971,11 +1012,26 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
             continue;
         }
         let attempts = attempts + 1;
+        // Written down before it goes: stopped before the answer is, Core still knows it may have arrived.
+        state.runs.with_transaction(|tx| {
+            tx.execute(
+                "UPDATE trigger_events SET maybe_sent = 1 WHERE trigger_id = ?1 AND event_id = ?2",
+                [&trigger, &event_id],
+            )?;
+            Ok::<_, rusqlite::Error>(((), Vec::new()))
+        })?;
         let result = task_service::exchange(address, "POST", "/trigger/tasks", &entry.token, &body, CALL_TIMEOUT);
         let silent = result.is_err();
         let delay = (1i64 << attempts.min(20)).min(MAX_BACKOFF_SECONDS);
         let next_at = now() + delay * 1000;
-        let (kept, reason, task, failures) = match answer(result) {
+        let answer = answer(result);
+        // Nothing sent, or turned down, says nothing about an earlier try. A conflict is of a Task there is.
+        let maybe_sent = match &answer {
+            Answer::NotSent => maybe_sent,
+            Answer::Refused(reason) => maybe_sent || reason.starts_with("http_409"),
+            Answer::Registered(_) | Answer::Unusable(_) => true,
+        };
+        let (kept, reason, task, failures) = match answer {
             Answer::Registered(task) => ("registered", None, Some(task), failures),
             Answer::Refused(reason) => ("rejected", Some(reason), None, failures),
             Answer::NotSent => ("detected", Some("unreachable".to_owned()), None, failures),
@@ -985,15 +1041,15 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
         state.runs.with_transaction(|tx| {
             tx.execute(
                 "UPDATE trigger_events SET state = ?3, reason = ?4, task_id = ?5, attempts = ?6, failures = ?7,
-                   next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END
+                   next_at = ?8, updated_at = ?9, body = CASE ?3 WHEN 'detected' THEN body END, maybe_sent = ?10
                  WHERE trigger_id = ?1 AND event_id = ?2 AND (state = 'detected' OR ?3 = 'registered')",
-                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now()],
+                params![trigger, event_id, kept, reason, task, attempts, failures, next_at, now(), maybe_sent],
             )?;
             if matches!(kept, "rejected" | "failed") {
                 refused(tx, &trigger, &event_id)?;
             } else if kept == "registered" {
                 tx.execute(
-                    "UPDATE trigger_cursors SET refused = 0 WHERE trigger_id = ?1 AND event_id = ?2",
+                    "UPDATE trigger_cursors SET refused = 0, resend_token = NULL WHERE trigger_id = ?1 AND event_id = ?2",
                     [&trigger, &event_id],
                 )?;
             }
@@ -1006,9 +1062,17 @@ fn send(state: &AppState) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Keeps on the cursor that its last event was turned down.
+/// Keeps on the cursor that its last event was turned down or given up: saving the file again asks anew,
+/// unless the service may have the Task, and then it sends that event again.
 fn refused(tx: &Transaction<'_>, trigger: &str, event_id: &str) -> rusqlite::Result<()> {
-    tx.execute("UPDATE trigger_cursors SET refused = 1 WHERE trigger_id = ?1 AND event_id = ?2", [trigger, event_id])?;
+    tx.execute(
+        "UPDATE trigger_cursors SET (refused, resend_token) =
+           (SELECT NOT e.maybe_sent, CASE WHEN e.maybe_sent THEN COALESCE(e.token_hash, '') END
+              FROM trigger_events e WHERE e.trigger_id = ?1 AND e.event_id = ?2)
+          WHERE trigger_id = ?1 AND event_id = ?2
+            AND EXISTS (SELECT 1 FROM trigger_events e WHERE e.trigger_id = ?1 AND e.event_id = ?2)",
+        [trigger, event_id],
+    )?;
     Ok(())
 }
 
@@ -1243,12 +1307,18 @@ struct Discard {
     /// Gives up nothing unless exactly this many would be.
     #[serde(default)]
     expected_count: Option<usize>,
+    /// Also those the service may have made a Task of.
+    #[serde(default)]
+    accept_unknown_result: bool,
 }
 
 /// A person gives up the held events of one trigger. They stay listed, as `rejected` (`discarded`), with
 /// no text, and are not sent. Nothing else does this. One whose request is on its way is left: what the
 /// service answers is what became of it.
-async fn discard(State(state): State<Arc<AppState>>, Json(body): Json<Discard>) -> Result<Json<Value>, StatusCode> {
+async fn discard(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Discard>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
     let reading = state.clone();
     let config = tokio::task::spawn_blocking(move || read_config(&reading.triggers_file))
         .await
@@ -1263,44 +1333,54 @@ async fn discard(State(state): State<Arc<AppState>>, Json(body): Json<Discard>) 
     let tokens = config.tokens;
     let answer = database_call(move || {
         state.runs.with_transaction(|tx| {
-            let mut events: Vec<String> = tx
+            let mut events: Vec<(String, bool)> = tx
                 .prepare(
-                    "SELECT event_id FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1
+                    "SELECT event_id, maybe_sent FROM trigger_events WHERE state = 'detected' AND trigger_id = ?1
                       AND (?2 IS NULL OR token_hash <> ?2) ORDER BY rowid",
                 )?
-                .query_map(params![body.trigger_id, current], |r| r.get(0))?
+                .query_map(params![body.trigger_id, current], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let held = events.len();
             if let Some((trigger, event_id)) = sending().as_ref()
                 && *trigger == body.trigger_id
             {
-                events.retain(|held| held != event_id);
+                events.retain(|(held, _)| held != event_id);
             }
             let in_flight = held - events.len();
+            let unknown: Vec<&String> = events.iter().filter(|(_, unknown)| *unknown).map(|(id, _)| id).collect();
+            let unknown = json!({ "count": unknown.len(), "eventIds": unknown });
+            let ids: Vec<&String> = events.iter().map(|(id, _)| id).collect();
             if body.dry_run {
                 let answer = json!({
-                    "dryRun": true, "count": events.len(), "eventIds": events, "sending": in_flight, "checkedAt": now(),
+                    "dryRun": true, "count": ids.len(), "eventIds": ids, "resultUnknown": unknown,
+                    "sending": in_flight, "checkedAt": now(),
                 });
-                return Ok::<_, rusqlite::Error>((Some(answer), Vec::new()));
+                return Ok::<_, rusqlite::Error>(((StatusCode::OK, answer), Vec::new()));
             }
             if body.expected_count.is_some_and(|count| count != events.len()) {
-                return Ok((None, Vec::new()));
+                return Ok(((StatusCode::CONFLICT, json!({ "reason": "count_mismatch" })), Vec::new()));
             }
-            for event_id in &events {
+            // All or none: nothing is given up while one of them needs a person to say so.
+            if !body.accept_unknown_result && events.iter().any(|(_, unknown)| *unknown) {
+                let answer = json!({ "reason": "result_unknown", "resultUnknown": unknown });
+                return Ok(((StatusCode::CONFLICT, answer), Vec::new()));
+            }
+            for (event_id, unknown) in &events {
+                let reason = if *unknown { "discarded_unknown" } else { "discarded" };
                 tx.execute(
-                    "UPDATE trigger_events SET state = 'rejected', reason = 'discarded', body = NULL, updated_at = ?3
+                    "UPDATE trigger_events SET state = 'rejected', reason = ?4, body = NULL, updated_at = ?3
                       WHERE trigger_id = ?1 AND event_id = ?2",
-                    params![body.trigger_id, event_id, now()],
+                    params![body.trigger_id, event_id, now(), reason],
                 )?;
                 refused(tx, &body.trigger_id, event_id)?;
             }
-            Ok((Some(json!({ "discarded": events.len(), "sending": in_flight })), Vec::new()))
+            Ok(((StatusCode::OK, json!({ "discarded": events.len(), "sending": in_flight })), Vec::new()))
         })
     })
     .await?;
-    let mut answer = answer.ok_or(StatusCode::CONFLICT)?;
+    let (status, mut answer) = answer;
     redact(&mut answer, &tokens, false);
-    Ok(Json(answer))
+    Ok((status, Json(answer)))
 }
 
 /// The counts by trigger, with an id that holds a credential named by its place instead: none is lost.
