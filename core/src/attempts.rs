@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod history;
+
 /// A brief, in characters: what a wake gives whole.
 const MAX_BRIEF: usize = 16_000;
 const TERMINAL: &str = "('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')";
@@ -295,6 +297,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/a2a/attempts", post(create))
         .route("/a2a/attempts/{key}", get(read))
         .route("/a2a/attempts/{key}/cancel", post(cancel))
+        .route("/a2a/attempts/{key}/history", get(history::read))
         .route("/a2a/agents", get(list_agents).post(create_agent))
 }
 

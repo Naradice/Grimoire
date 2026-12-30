@@ -199,6 +199,50 @@ root, or in or below a folder whose name starts with `.`. A `read_only` attempt 
   not promise that every process the agent started outside them has ended.
 - For attempts Core resumes nothing, escalates nothing, wakes no requester and refuses delegation.
 
+#### History
+
+`GET /a2a/attempts/{key}/history?after=<cursor>&limit=<n>` reads what the attempt's runs did and said, for a person to
+follow. It reads Core's own records each time: nothing is copied or kept for it, so it reads the same after a restart.
+
+```json
+{ "key": "...", "state": "TASK_STATE_COMPLETED", "ended": true, "cancelled": false,
+  "runs": [ { "id": "...", "status": "completed", "interrupted": false } ],
+  "entries": [
+    { "run": "...", "kind": "thinking", "seq": 1, "outputAt": 0 },
+    { "run": "...", "kind": "tool_use", "seq": 2, "outputAt": 0, "tool": "Read" },
+    { "run": "...", "kind": "tool_result", "seq": 3, "outputAt": 12, "isError": false },
+    { "run": "...", "kind": "text", "offset": 0, "text": "..." } ],
+  "cursor": "...", "more": false }
+```
+
+- The runs are those of the attempt view, in the order they were made: its own turns and those its background work
+  woke. A person's turn or another attempt's on the same thread is not among them. `runs` gives the newest 200.
+- Entries come run by run: a run's events, then its text. `outputAt` and `offset` count UTF-16 units of that text, so
+  events can be placed among the words.
+- **The text of a run is given only once the run has ended** (`completed`, `failed`, `cancelled`). Until then its
+  words can still be replaced, so a page has the events so far and the cursor stays in that run.
+- `after` is the `cursor` of an earlier answer; without it, reading starts at the beginning. Every answer has a cursor,
+  also an empty one: poll with it. `more: true` says there is more to read now. Reading with each cursor in turn gives
+  every entry once, whatever `limit` each request names.
+- `limit` is the entries of a page: 100 unless given, at most 200 (a higher one is read as 200; `0` and anything that
+  is not a number are `400 invalid_request`, as is any other query parameter). A `text` entry holds at most 8,000
+  UTF-16 units and a page at most 32,000. A run keeps at most 1,000 events (see the operator API); later ones were
+  never stored.
+- Refusals: `401` for any credential but `coreToken`, before anything is looked up; `404 attempt_not_found` for a key
+  that is no attempt, and for an attempt whose conversation a person deleted (an archived one is still read);
+  `400 invalid_cursor` for a cursor that is not this attempt's.
+
+**What is left out.** Answers are built field by field. No thread or session id, error message, provider, brief or
+prompt, tool input, tool result or thinking is in one. A tool's name is given only when it is a plain name (ASCII
+letters, digits, `_-.`).
+
+**What the text is masked for.** The words of a run are the model's own, and it may quote anything. Core's token, the
+service's tokens, the attempt's thread ids and ids shaped like Core's thread ids, the folders Core serves (its root,
+work places, data directory) and what looks like an absolute path of a machine are replaced by `*`, one for each
+UTF-16 unit, so positions do not move. **This is not a guarantee.** A path with a space in it, outside the folders
+Core knows, is hidden only up to the space, and a secret Core does not know (an API key the model read in a file, say)
+is not recognised. Who may see an attempt's words is for the service to decide.
+
 #### Permission ceiling (19.12)
 
 `permissionCeiling` is an optional field of the request, beside `execution`; its only value is `"workspace_write"`.

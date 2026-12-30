@@ -1673,3 +1673,6 @@ mod worktrees;
 
 #[path = "task_service/ceiling.rs"]
 mod ceiling;
+
+#[path = "task_service/history.rs"]
+mod history;

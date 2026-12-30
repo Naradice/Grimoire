@@ -1,0 +1,546 @@
+//! The history of an attempt as the service reads it, against the real Core binary and the stand-in
+//! providers: what a page holds and leaves out, its cursor, and every way it is refused.
+
+use super::*;
+use rusqlite::params;
+
+fn history(core: &Core, key: &str, query: &str) -> (u16, Value) {
+    service(
+        core,
+        "GET",
+        &format!("/a2a/attempts/{key}/history{query}"),
+        Value::Null,
+    )
+}
+
+fn read_page(core: &Core, key: &str, after: Option<&str>, limit: usize) -> Value {
+    let after = after.map_or_else(String::new, |cursor| format!("&after={cursor}"));
+    let (status, answer) = history(core, key, &format!("?limit={limit}{after}"));
+    assert_eq!(status, 200, "{answer}");
+    assert!(
+        answer["entries"].as_array().unwrap().len() <= limit,
+        "{answer}"
+    );
+    answer
+}
+
+/// Every entry from `after` on, a page of `limit` at a time, and the cursor at the end.
+fn read_all(core: &Core, key: &str, after: Option<String>, limit: usize) -> (Vec<Value>, String) {
+    let (mut entries, mut cursor) = (Vec::new(), after);
+    for _ in 0..1_000 {
+        let page = read_page(core, key, cursor.as_deref(), limit);
+        entries.extend(page["entries"].as_array().unwrap().clone());
+        cursor = page["cursor"].as_str().map(str::to_owned);
+        if page["more"] == false {
+            return (entries, cursor.unwrap());
+        }
+    }
+    panic!("the history never ends");
+}
+
+/// The text of the entries, each checked to start where the one before it ended.
+fn text_of(entries: &[Value], run: &str) -> String {
+    let mut said = String::new();
+    for entry in entries
+        .iter()
+        .filter(|e| e["kind"] == "text" && e["run"] == run)
+    {
+        assert_eq!(
+            entry["offset"],
+            said.encode_utf16().count(),
+            "a gap or a repeat: {entry}"
+        );
+        said.push_str(entry["text"].as_str().unwrap());
+    }
+    said
+}
+
+fn seqs(entries: &[Value], run: &str) -> Vec<i64> {
+    entries
+        .iter()
+        .filter(|e| e["run"] == run && e["kind"] != "text")
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect()
+}
+
+fn keep_event(fixture: &Fixture, run: &str, seq: i64, payload: Value) {
+    fixture.sql(|db| {
+        db.execute(
+            "INSERT INTO run_events (run_id, seq, output_at, payload) VALUES (?1, ?2, 0, ?3)",
+            params![run, seq, payload.to_string()],
+        )
+    });
+}
+
+fn say(fixture: &Fixture, run: &str, text: &str) {
+    fixture.sql(|db| {
+        db.execute(
+            "UPDATE runs SET output_text = ?2 WHERE id = ?1",
+            params![run, text],
+        )
+    });
+}
+
+fn run_of(answer: &Value) -> String {
+    answer["runs"][0]["id"].as_str().unwrap().to_owned()
+}
+
+/// Everything a tool was given or answered carries this, and no answer may.
+const PRIVATE: &str = "PRIVATE-TOOL-DATA";
+
+#[test]
+fn a_history_is_the_runs_their_progress_and_their_words_and_reads_the_same_after_a_restart() {
+    let (fixture, core) = started("history-pages");
+    made(
+        &core,
+        "run:s1:1:1",
+        "dev-a",
+        "[tokens] build it",
+        read_only(),
+    );
+    let over = ended(&core, "run:s1:1:1");
+    let (run, thread) = (run_of(&over), over["threadId"].as_str().unwrap().to_owned());
+
+    let vault = fixture
+        .root
+        .join("Grimoire-next-dev")
+        .join("vault")
+        .join("My Notes.md");
+    let vault = vault.to_str().unwrap();
+    let secrets = [
+        TOKEN,
+        CORE_TOKEN_OF_SERVICE,
+        TOOL_TOKEN,
+        &thread,
+        vault,
+        r"C:\Users\someone\secret.txt",
+    ];
+    let mut words = String::new();
+    let mut shown = String::new();
+    for secret in secrets {
+        words.push_str(&format!("see {secret}\n"));
+        // A path goes on to its end, also past a space in a folder Core knows.
+        let hidden = if secret == vault {
+            &secret[..secret.len() - " Notes.md".len()]
+        } else {
+            secret
+        };
+        shown.push_str(&format!(
+            "see {}{}\n",
+            "*".repeat(hidden.len()),
+            &secret[hidden.len()..]
+        ));
+    }
+    // Longer than a page, with characters of one and two UTF-16 units.
+    let long = "ab😀あ ".repeat(12_000);
+    words.push_str(&long);
+    shown.push_str(&long);
+    say(&fixture, &run, &words);
+
+    keep_event(
+        &fixture,
+        &run,
+        1,
+        json!({ "kind": "thinking", "content": PRIVATE }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        2,
+        json!({ "kind": "tool_use", "id": PRIVATE, "name": "Read",
+        "input": { "file_path": PRIVATE } }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        3,
+        json!({ "kind": "tool_result", "id": PRIVATE, "content": PRIVATE, "isError": true }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        4,
+        json!({ "kind": "something_else", "content": PRIVATE }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        5,
+        json!({ "kind": "tool_use", "name": r"C:\Users\someone\tool", "input": PRIVATE }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        6,
+        json!({ "kind": "tool_use", "name": CORE_TOKEN_OF_SERVICE }),
+    );
+    keep_event(
+        &fixture,
+        &run,
+        7,
+        json!({ "kind": "tool_use", "truncated": true }),
+    );
+
+    let (entries, end) = read_all(&core, "run:s1:1:1", None, 200);
+    assert_eq!(text_of(&entries, &run), shown);
+    let progress: Vec<&Value> = entries.iter().filter(|e| e["kind"] != "text").collect();
+    let at = |kind: &str, seq: i64| json!({ "run": run, "kind": kind, "seq": seq, "outputAt": 0 });
+    let mut call = at("tool_use", 2);
+    call["tool"] = json!("Read");
+    let mut answered = at("tool_result", 3);
+    answered["isError"] = json!(true);
+    let expected = [
+        at("thinking", 1),
+        call,
+        answered,
+        at("tool_use", 5),
+        at("tool_use", 6),
+        at("tool_use", 7),
+    ];
+    assert_eq!(progress, expected.iter().collect::<Vec<_>>());
+
+    // Only the fields that are built, and nothing of what must not leave.
+    let page = read_page(&core, "run:s1:1:1", None, 200);
+    let fields: Vec<&str> = page
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "cancelled",
+            "cursor",
+            "ended",
+            "entries",
+            "key",
+            "more",
+            "runs",
+            "state"
+        ]
+    );
+    assert_eq!(
+        page["runs"],
+        json!([{ "id": run, "status": "completed", "interrupted": false }])
+    );
+    assert_eq!(
+        (page["more"].clone(), page["ended"].clone()),
+        (json!(true), json!(true)),
+        "a page holds no more text"
+    );
+    for entry in page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "text")
+    {
+        assert!(entry["text"].as_str().unwrap().encode_utf16().count() <= 8_000);
+    }
+    let answer = serde_json::to_string(&entries).unwrap() + &page.to_string();
+    for private in [
+        PRIVATE,
+        TOKEN,
+        CORE_TOKEN_OF_SERVICE,
+        TOOL_TOKEN,
+        &thread,
+        "someone",
+        "Grimoire-next-dev",
+    ] {
+        assert!(!answer.contains(private), "{private}");
+    }
+
+    // Any page size reads the same, without a gap or a repeat.
+    for limit in [1, 3, 7] {
+        let (again, last) = read_all(&core, "run:s1:1:1", None, limit);
+        assert_eq!(text_of(&again, &run), shown, "{limit}");
+        assert_eq!(seqs(&again, &run), [1, 2, 3, 5, 6, 7], "{limit}");
+        assert_eq!(last, end);
+    }
+    assert_eq!(
+        read_page(&core, "run:s1:1:1", Some(&end), 200)["entries"],
+        json!([])
+    );
+    // More than the most a page may hold is that most.
+    assert_eq!(history(&core, "run:s1:1:1", "?limit=100000").0, 200);
+    let middle = read_page(&core, "run:s1:1:1", None, 4);
+    let cursor = middle["cursor"].as_str().unwrap().to_owned();
+    let rest = read_page(&core, "run:s1:1:1", Some(&cursor), 200);
+
+    drop(core);
+    let core = fixture.start();
+    assert_eq!(read_page(&core, "run:s1:1:1", Some(&cursor), 200), rest);
+    let (again, last) = read_all(&core, "run:s1:1:1", None, 5);
+    assert_eq!((text_of(&again, &run), last), (shown, end));
+}
+
+#[test]
+fn a_run_still_going_shows_its_progress_and_keeps_its_words_until_they_are_final() {
+    let (fixture, core) = started("history-live");
+    made(&core, "run:s1:1:1", "dev-a", "[slow-cancel]", read_only());
+    wait_for("the turn", || {
+        attempt_of(&core, "run:s1:1:1")["runs"][0]["status"] == "running"
+    });
+    let run = run_of(&attempt_of(&core, "run:s1:1:1"));
+    // The stand-in says one thing of its own first: what is put here must not be added to.
+    wait_for("what the turn says", || {
+        fixture.count("SELECT COUNT(*) FROM runs WHERE output_text LIKE 'pids:%'") == 1
+    });
+    say(&fixture, &run, "half a wo");
+    keep_event(
+        &fixture,
+        &run,
+        1,
+        json!({ "kind": "tool_use", "name": "Bash" }),
+    );
+
+    let first = read_page(&core, "run:s1:1:1", None, 100);
+    assert_eq!(first["runs"][0]["status"], "running", "{first}");
+    assert_eq!(
+        (
+            seqs(first["entries"].as_array().unwrap(), &run),
+            first["more"].clone()
+        ),
+        (vec![1], json!(false))
+    );
+    assert_eq!(text_of(first["entries"].as_array().unwrap(), &run), "");
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    assert_eq!(
+        read_page(&core, "run:s1:1:1", Some(&cursor), 100)["entries"],
+        json!([])
+    );
+
+    keep_event(
+        &fixture,
+        &run,
+        2,
+        json!({ "kind": "tool_result", "isError": false }),
+    );
+    // Core stops in the middle of the run, and the reader goes on from where it was.
+    drop(core);
+    let core = fixture.start();
+    ended(&core, "run:s1:1:1");
+    let next = read_page(&core, "run:s1:1:1", Some(&cursor), 100);
+    assert_eq!(
+        next["runs"][0],
+        json!({ "id": run, "status": "failed", "interrupted": true }),
+        "{next}"
+    );
+    assert_eq!(seqs(next["entries"].as_array().unwrap(), &run), [2]);
+    assert_eq!(
+        text_of(next["entries"].as_array().unwrap(), &run),
+        "half a wo"
+    );
+}
+
+#[test]
+fn an_attempt_reads_its_own_runs_and_a_cursor_is_good_for_it_alone() {
+    let (fixture, core) = started("history-own");
+    made(&core, "run:s1:1:1", "dev-a", "first-words", read_only());
+    let first = ended(&core, "run:s1:1:1");
+    // A later attempt carries on in the same thread.
+    let (status, answer) = attempt(
+        &core,
+        "run:s1:2:2",
+        "dev-a",
+        "second-words",
+        read_only(),
+        json!({ "threadId": first["threadId"] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let second = ended(&core, "run:s1:2:2");
+    // And a person's turn there belongs to neither.
+    let thread = first["threadId"].as_str().unwrap();
+    assert_eq!(
+        turn(&core, thread, "person", "a-persons-own-words", json!({})).0,
+        201
+    );
+    wait_for("the turn", || runs_in(&fixture, thread, "completed") == 3);
+
+    for (key, own, run) in [
+        ("run:s1:1:1", "first-words", run_of(&first)),
+        ("run:s1:2:2", "second-words", run_of(&second)),
+    ] {
+        let (entries, _) = read_all(&core, key, None, 100);
+        assert!(
+            entries.iter().all(|e| e["run"] == run.as_str()),
+            "{entries:?}"
+        );
+        assert!(text_of(&entries, &run).contains(own));
+        assert!(
+            !serde_json::to_string(&entries)
+                .unwrap()
+                .contains("a-persons-own-words")
+        );
+    }
+
+    let cursor = read_all(&core, "run:s1:1:1", None, 100).1;
+    let refused = |query: String| error_code(&history(&core, "run:s1:2:2", &query));
+    let invalid = (400, "invalid_cursor".to_owned());
+    assert_eq!(refused(format!("?after={cursor}")), invalid);
+    // Its own mark with a run that is another's, or with a place that is not there.
+    let own = read_all(&core, "run:s1:2:2", None, 100).1;
+    let parts: Vec<&str> = own.split('.').collect();
+    let other = run_of(&first);
+    for bad in [
+        format!("{}.{other}.0.0", parts[0]),
+        format!("{}.run-unknown.0.0", parts[0]),
+        format!("{}..3.0", parts[0]),
+        format!("{}.{}.0.999999", parts[0], parts[1]),
+        format!("{}.{}.-1.0", parts[0], parts[1]),
+        format!("{own}.0"),
+        "x".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(refused(format!("?after={bad}")), invalid, "{bad}");
+    }
+    for bad in ["?limit=0", "?limit=x", "?limit=1&limit=1", "?threadId=a"] {
+        assert_eq!(
+            refused(bad.to_owned()),
+            (400, "invalid_request".to_owned()),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_history_takes_in_the_turns_background_work_woke() {
+    let (_fixture, core) = started("history-background");
+    done_created(&core, "free");
+    let execution =
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" });
+    made(&core, "run:s1:1:1", "free", "[task] [wake]", execution);
+    let over = ended(&core, "run:s1:1:1");
+    let page = read_page(&core, "run:s1:1:1", None, 100);
+    let ids = |answer: &Value| {
+        answer["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&page).len(), 2, "{page}");
+    assert_eq!(ids(&page), ids(&over));
+    let (entries, _) = read_all(&core, "run:s1:1:1", None, 1);
+    let (all, _) = read_all(&core, "run:s1:1:1", None, 200);
+    assert_eq!(entries, all);
+}
+
+#[test]
+fn a_history_is_refused_to_everyone_but_the_service_and_for_everything_but_an_attempt() {
+    let fixture = Fixture::new("history-refused");
+    let core = fixture.start();
+    world(&core);
+    let path = "/a2a/attempts/run:s1:1:1/history";
+    // No service set up: not there, whoever asks.
+    for bearer in [TOKEN, CORE_TOKEN_OF_SERVICE] {
+        assert_eq!(http(core.address, "GET", path, bearer, None).0, 404);
+    }
+    drop(core);
+    configure(&fixture, "http://127.0.0.1:9");
+    let core = fixture.start();
+
+    let (task, pm_thread, pm_key) = delegated(
+        &fixture,
+        &core,
+        "op-1",
+        "a task that is no attempt [slow-cancel]",
+    );
+    made(&core, "run:s1:1:1", "qa-a", "work", read_only());
+    let over = ended(&core, "run:s1:1:1");
+    let thread = over["threadId"].as_str().unwrap().to_owned();
+    assert_eq!(history(&core, "run:s1:1:1", "").0, 200);
+
+    // Another credential learns nothing, not even whether there is such an attempt.
+    let key = fixture.key_of(&thread);
+    for bearer in [TOKEN, TOOL_TOKEN, &key, &pm_key, "", "wrong"] {
+        for path in [path, "/a2a/attempts/unknown/history"] {
+            assert_eq!(
+                http(core.address, "GET", path, bearer, None),
+                (401, Value::Null),
+                "{bearer}"
+            );
+        }
+    }
+    let missing = (404, "attempt_not_found".to_owned());
+    for other in [
+        "unknown",
+        &thread,
+        &pm_thread,
+        &task,
+        over["taskId"].as_str().unwrap(),
+        &run_of(&over),
+    ] {
+        assert_eq!(error_code(&history(&core, other, "")), missing, "{other}");
+    }
+    assert_eq!(service(&core, "POST", path, json!({})).0, 405);
+    assert_eq!(
+        service(
+            &core,
+            "GET",
+            &format!("/runs/{}", run_of(&over)),
+            Value::Null
+        )
+        .0,
+        401
+    );
+
+    // Cancelled before it was made: an attempt, with nothing to read.
+    done(&core, "POST", "/a2a/attempts/early/cancel", json!({}));
+    let early = read_page(&core, "early", None, 10);
+    assert_eq!(
+        (
+            early["entries"].clone(),
+            early["runs"].clone(),
+            early["ended"].clone()
+        ),
+        (json!([]), json!([]), json!(true))
+    );
+
+    // An archived conversation is still read; a deleted one is not.
+    done_retired(&core, &thread, "archived");
+    assert_eq!(history(&core, "run:s1:1:1", "").0, 200);
+    fixture.sql(|db| {
+        db.execute(
+            "UPDATE retired_threads SET reason = 'deleted' WHERE thread_id = ?1",
+            [&thread],
+        )
+    });
+    assert_eq!(error_code(&history(&core, "run:s1:1:1", "")), missing);
+
+    // A lapsed credential: the file names another, read afresh with no restart.
+    let config = json!({ "url": "http://127.0.0.1:9", "toolToken": TOOL_TOKEN, "coreToken": "service-new-token" });
+    fs::write(
+        fixture.db.parent().unwrap().join("task-service.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    assert_eq!(history(&core, "early", "").0, 401);
+    assert_eq!(
+        http(
+            core.address,
+            "GET",
+            "/a2a/attempts/early/history",
+            "service-new-token",
+            None
+        )
+        .0,
+        200
+    );
+}
+
+fn done_retired(core: &Core, thread: &str, reason: &str) {
+    let path = format!("/a2a/threads/{thread}/retired");
+    assert_eq!(
+        http(
+            core.address,
+            "PUT",
+            &path,
+            TOKEN,
+            Some(json!({ "reason": reason }))
+        )
+        .0,
+        204
+    );
+}
