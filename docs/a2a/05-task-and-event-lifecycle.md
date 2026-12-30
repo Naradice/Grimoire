@@ -33,6 +33,13 @@ AUTH_REQUIRED the spec defines no resume, so Grimoire uses the same rule, deferr
 Re-work after a terminal state is a new task referencing the old one (`referenceTaskIds`); terminal tasks
 refuse messages (N, 3.1.1).
 
+**A permission request (implemented).** While a run working on a managed task waits for a person to allow an
+operation, the task is `AUTH_REQUIRED`. The requester is woken once for that run, and the person gets an inbox
+notice for each wait that says where to answer; answering the notice does nothing. A message to the task does not
+end the wait. Answering the last open request, or the end of the run, returns the task to `WORKING`. Core records
+`approval_wait` and `approval_resolved` events and never allows, denies or retries anything itself. An attempt
+refuses requests at once and is unaffected.
+
 ## 3. Thread close, task cancel (review P1-02)
 
 | Operation | Effect on thread | Effect on task |

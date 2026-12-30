@@ -3036,3 +3036,112 @@ fn a_floor_for_a_window_nobody_names_is_said_and_refusing_goes_on() {
     assert_eq!(warned["gate"]["action"], "warn", "{warned}");
     assert!(warned["gate"]["message"].as_str().unwrap().contains(r#"codex "primary" (name it 5h or weekly)"#), "{warned}");
 }
+
+/// A started thread whose run asks the person for permission, under `approval_required`.
+fn asking_thread(fixture: &Fixture, core: &Core, brief: &str) -> (String, String) {
+    world(core);
+    operator(core, "POST", "/profiles", json!({ "id": "asks", "name": "Asks", "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'asks' WHERE id = 'developer'", []));
+    let pm_thread = thread(core, "pm-a");
+    let answer = operator(core, "POST", "/a2a/spawn", json!({
+        "operationId": "ask", "parentThreadId": pm_thread, "childThreadId": "chat-ask",
+        "childRoleId": "developer", "childName": "Developer", "text": brief,
+        "execution": { "providerId": "acp-synthetic", "permissionMode": "approval_required" }
+    }));
+    let task = answer["taskId"].as_str().unwrap_or_else(|| panic!("{answer}")).to_owned();
+    wait_for("the run to ask", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind = 'approval'") == 1);
+    let question = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind = 'approval'", [], |r| r.get(0)));
+    (task, question)
+}
+
+fn decide(core: &Core, question: &str, choice: &str) {
+    operator(core, "POST", &format!("/fixtures/threads/chat-ask/inbox/{question}/answer"),
+        json!({ "operationId": format!("decide-{choice}"), "expectedRevision": 1, "answer": choice }));
+}
+
+#[test]
+fn a_run_waiting_for_permission_holds_its_task_and_tells_the_requester_and_the_person_once() {
+    let fixture = Fixture::new("approval");
+    let (address, posted) = inbox();
+    let core = fixture.start_with_inbox(Some(address));
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    std::thread::sleep(QUIET);
+    assert_eq!((fixture.runs_of("pm-a"), posted.lock().unwrap().len()), (1, 1));
+
+    let notice: Value = serde_json::from_str(&posted.lock().unwrap()[0]).unwrap();
+    assert_eq!(notice["deliverTo"]["target"]["reminderFor"], question.as_str(), "answering it does nothing");
+    assert_eq!(notice["deliverTo"]["target"]["conversationId"], "chat-ask");
+    assert!(!notice.to_string().contains("synthetic write"), "the request is not copied: {notice}");
+    let woke: String = fixture.sql(|db| db.query_row(
+        "SELECT r.output_text FROM runs r WHERE r.agent_id = 'pm-a'", [], |r| r.get(0),
+    ));
+    assert!(woke.contains("State: TASK_STATE_AUTH_REQUIRED") && woke.contains("You cannot approve it"), "{woke}");
+    // What `get_task` gives the requester.
+    let read = said_of(&core, &task);
+    assert!(read.contains("permission approval") && read.contains(&question) && !read.contains("synthetic write"), "{read}");
+
+    decide(&core, &question, "allow");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    assert!(said_of(&core, &task).contains("decision:allow"), "{}", said_of(&core, &task));
+    wait_for("the completion to be told", || fixture.runs_of("pm-a") == 2);
+    assert_eq!(posted.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_denied_request_takes_the_task_back_to_work_and_a_stop_afterwards_is_on_record() {
+    let fixture = Fixture::new("approval-deny");
+    let core = fixture.start();
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it [slow-cancel]");
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    decide(&core, &question, "deny");
+    wait_for("the task to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let run: String = fixture.sql(|db| db.query_row("SELECT run_id FROM local_inbox WHERE external_id = ?1", [&question], |r| r.get(0)));
+    operator(&core, "POST", &format!("/runs/{run}/cancel?stop=person"), json!({}));
+    wait_for("the task to be canceled", || state_of(&core, &task) == "TASK_STATE_CANCELED");
+    let said = said_of(&core, &task);
+    assert!(said.contains("Requested by: a person") && said.contains("was denied"), "{said}");
+}
+
+#[test]
+fn a_wait_for_permission_outlives_a_restart_without_being_told_again() {
+    let fixture = Fixture::new("approval-restart");
+    let (address, posted) = inbox();
+    let mut core = fixture.start_with_inbox(Some(address));
+    let (task, question) = asking_thread(&fixture, &core, "[await-decision] build it");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 1);
+    wait_for("the person to be told", || posted.lock().unwrap().len() == 1);
+    core.child.kill().unwrap();
+    core.child.wait().unwrap();
+    let core = fixture.start_with_inbox(Some(address));
+    // The run died with Core, and its request with it: nothing is left to allow.
+    wait_for("the task to stop waiting", || state_of(&core, &task) != "TASK_STATE_AUTH_REQUIRED");
+    let outcome: String = fixture.sql(|db| db.query_row(
+        "SELECT json_extract(payload_json, '$.outcome') FROM task_events WHERE kind = 'approval_resolved'", [], |r| r.get(0),
+    ));
+    assert_eq!(outcome, "run_failed", "{question}");
+    std::thread::sleep(QUIET);
+    let asked = posted.lock().unwrap().iter().filter(|p| p.contains("permission approval")).count();
+    assert_eq!(asked, 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_events WHERE kind = 'approval_wait'"), 1);
+}
+
+#[test]
+fn a_delegated_task_waiting_for_permission_says_so_too() {
+    let fixture = Fixture::new("approval-delegate");
+    let core = fixture.start();
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = NULL WHERE id = 'developer'", []));
+    operator(&core, "PUT", "/a2a/roles/developer/execution", json!({ "providerId": "acp-synthetic", "permissionMode": "approval_required" }));
+    let pm_thread = thread(&core, "pm-a");
+    turn(&core, &pm_thread, "t1", "hello", json!({}));
+    wait_for("the first turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    let (status, answer) = tool(&core, &fixture.key_of(&pm_thread), "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": "[await-decision] build it [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    let task = answer["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the task to say it waits", || state_of(&core, &task) == "TASK_STATE_AUTH_REQUIRED");
+    wait_for("the requester to be woken", || fixture.runs_of("pm-a") == 2);
+}

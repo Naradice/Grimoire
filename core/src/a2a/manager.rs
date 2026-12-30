@@ -483,6 +483,13 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
     if to == TaskState::Working && !ctx.releasing_hold && crate::task_waits::held(tx, change.task_id)? {
         return Ok(StatusOutcome::Rejected { from, to });
     }
+    // A request nobody has answered holds the task too, whatever is said to or by it.
+    if (from, to) == (TaskState::AuthRequired, TaskState::Working)
+        && change.source != super::approval::SOURCE
+        && super::approval::waiting(tx, change.task_id)?
+    {
+        return Ok(StatusOutcome::Rejected { from, to });
+    }
     if to == TaskState::Working {
         if row.hold_reason.is_some() {
             return Err(A2aError::Held);
@@ -499,6 +506,10 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             }
         }
     }
+    let message = match change.message {
+        None if to == TaskState::Canceled => super::approval::canceled_note(tx, change.task_id, change.source)?,
+        message => message,
+    };
     // Only a change of state is progress; "still working" is not (ADR-015, R2-03).
     let progressed = from != to;
     tx.execute(
@@ -512,7 +523,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
             to.as_str(),
             progressed,
             ctx.now,
-            change.message.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
+            message.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
             change.failure_reason,
         ],
     )?;
@@ -524,7 +535,7 @@ pub(crate) fn apply_status(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, change: Appl
         json!({
             "from": from.as_str(),
             "to": to.as_str(),
-            "message": change.message,
+            "message": message,
             "failureReason": change.failure_reason,
         }),
         change.source,
@@ -647,13 +658,17 @@ pub(crate) fn send_message(
             return Err(A2aError::Unsupported("this task cannot stand by; use cancel_task to stop it"));
         }
     }
+    let resumes = row.state.is_interrupted()
+        && !from_assignee
+        && !stand_by
+        && !(row.state == TaskState::AuthRequired && super::approval::waiting(tx, task_id)?);
     let event = record_event(
         tx,
         ctx,
         task_id,
         "message",
         // `resumes`: said to a task that was waiting for somebody, by somebody other than its assignee.
-        json!({ "message": message, "intent": intent, "resumes": row.state.is_interrupted() && !from_assignee && !stand_by }),
+        json!({ "message": message, "intent": intent, "resumes": resumes }),
         source,
         Some(event_id),
         remote,
@@ -667,7 +682,7 @@ pub(crate) fn send_message(
     if stand_by && row.state == TaskState::Working && outbox::drop_stall_resume(tx, task_id, STAND_BY, ctx.now)? {
         park(tx, ctx, &row)?;
     }
-    if row.state.is_interrupted() && !from_assignee && !stand_by {
+    if resumes {
         let outcome = apply_status(
             tx,
             ctx,

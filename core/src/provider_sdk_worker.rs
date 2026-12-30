@@ -280,6 +280,7 @@ pub(crate) fn answer_tool_frame(
                         .collect();
                     let answer = sink.request_decision(Decision {
                         kind: "question",
+                        subject: None,
                         question: question.to_owned(),
                         options,
                     }).ok_or(WorkerError::Cancelled)?;
@@ -299,6 +300,7 @@ pub(crate) fn answer_tool_frame(
                 let plan = frame["plan"].as_str().unwrap_or_default();
                 let answer = sink.request_decision(Decision {
                     kind: "plan",
+                    subject: None,
                     question: plan.to_owned(),
                     options: Vec::new(),
                 }).ok_or(WorkerError::Cancelled)?;
@@ -331,7 +333,7 @@ pub(crate) fn answer_tool_frame(
                     .map(|input| format!("\n{input}"))
                     .unwrap_or_default();
                 let answer = sink
-                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")))
+                    .request_decision(Decision::approval(format!("Allow {tool}?{detail}")).about("tool", Some(tool)))
                     .ok_or(WorkerError::Cancelled)?;
                 let sent = send_worker_frame(writer, &json!({
                     "type": "tool_decision", "requestId": frame["requestId"],

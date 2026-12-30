@@ -464,6 +464,7 @@ pub(crate) fn answer_codex_request(
                     .collect();
                 let answer = sink.request_decision(Decision {
                     kind: "question",
+                    subject: None,
                     question: item["question"].as_str().unwrap_or("Codex needs input.").to_owned(),
                     options,
                 }).ok_or(AppServerError::Cancelled)?;
@@ -493,7 +494,7 @@ pub(crate) fn answer_codex_request(
                 false
             } else {
                 let question = format!("Allow this MCP tool? {server}\n{}", params["message"].as_str().unwrap_or(""));
-                let decided = sink.request_decision(Decision::approval(question))
+                let decided = sink.request_decision(Decision::approval(question).about("MCP tool of server", Some(server)))
                     .ok_or(AppServerError::Cancelled)?;
                 let allowed = decided.value == "allow";
                 answer = Some(decided);
@@ -532,7 +533,12 @@ pub(crate) fn answer_codex_request(
             writer, &json!({ "id": msg["id"], "result": { "decision": "decline" } }), sink,
         );
     }
-    let answer = sink.request_decision(Decision::approval(question))
+    let decision = match method {
+        "item/commandExecution/requestApproval" => Decision::approval(question).about("command", params["command"].as_str()),
+        "item/fileChange/requestApproval" => Decision::approval(question).about("file changes", None),
+        _ => Decision::approval(question),
+    };
+    let answer = sink.request_decision(decision)
         .ok_or(AppServerError::Cancelled)?;
     let decision = if answer.value == "allow" { "accept" } else { "decline" };
     let sent = send_rpc_line(

@@ -693,7 +693,7 @@ impl ProviderSink for CoreProviderSink {
         let id = self
             .state
             .runs
-            .open_provider_question(&self.run_id, decision.kind, &text, &options)
+            .open_provider_question(&self.run_id, decision.kind, &text, &options, decision.subject.as_deref())
             .ok()??;
         loop {
             if self.is_cancelled() || *self.state.shutdown.borrow() {

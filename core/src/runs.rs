@@ -981,7 +981,7 @@ impl Runs {
             params![session_id, output, run_id],
         )?;
         agents::release_session_lease_tx(&transaction, run_id)?;
-        workflow::close_run_questions(&transaction, run_id)?;
+        let mut feed = workflow::close_run_questions(&transaction, run_id)?;
         let parent: Option<String> = transaction.query_row(
             "SELECT parent_thread_id FROM threads WHERE id = ?1",
             [&thread_id],
@@ -1004,7 +1004,8 @@ impl Runs {
                 "output": output,
             }),
         )?;
-        self.commit_with_event(transaction, event)?;
+        feed.push(event);
+        self.commit_with_events(transaction, feed)?;
         Ok(true)
     }
 
@@ -1033,7 +1034,7 @@ impl Runs {
             params![message, run_id],
         )?;
         agents::release_session_lease_tx(&transaction, run_id)?;
-        workflow::close_run_questions(&transaction, run_id)?;
+        let mut feed = workflow::close_run_questions(&transaction, run_id)?;
         let event = events::append(
             &transaction,
             "run_status_changed",
@@ -1045,7 +1046,8 @@ impl Runs {
                 "error": message,
             }),
         )?;
-        self.commit_with_event(transaction, event)?;
+        feed.push(event);
+        self.commit_with_events(transaction, feed)?;
         Ok(true)
     }
 
@@ -1145,9 +1147,9 @@ impl Runs {
             return Err(workflow::Error::Conflict);
         }
 
-        let event = mark_run_cancelled(&transaction, run_id, &state.run.thread_id)?;
+        let feed = mark_run_cancelled(&transaction, run_id, &state.run.thread_id)?;
         state.status = "cancelled".to_owned();
-        self.commit_with_event(transaction, event)?;
+        self.commit_with_events(transaction, feed)?;
         Ok(state)
     }
 
@@ -1179,7 +1181,7 @@ impl Runs {
             }
         };
         transaction.execute_batch("RELEASE also")?;
-        events.push(mark_run_cancelled(&transaction, run_id, &thread_id)?);
+        events.extend(mark_run_cancelled(&transaction, run_id, &thread_id)?);
         self.commit_with_events(transaction, events)?;
         Ok(true)
     }
@@ -1263,17 +1265,18 @@ fn mark_run_cancelled(
     transaction: &Transaction<'_>,
     run_id: &str,
     thread_id: &str,
-) -> workflow::Result<DurableEvent> {
+) -> workflow::Result<Vec<DurableEvent>> {
     transaction.execute("UPDATE runs SET status = 'cancelled' WHERE id = ?1", [run_id])?;
     agents::release_session_lease_tx(transaction, run_id)?;
-    workflow::close_run_questions(transaction, run_id)?;
-    Ok(events::append(
+    let mut feed = workflow::close_run_questions(transaction, run_id)?;
+    feed.push(events::append(
         transaction,
         "run_status_changed",
         thread_id,
         run_id,
         json!({ "status": "cancelled" }),
-    )?)
+    )?);
+    Ok(feed)
 }
 
 fn read_full_run_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunState> {

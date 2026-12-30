@@ -287,12 +287,36 @@ pub(crate) struct Decision {
     pub kind: &'static str,
     pub question: String,
     pub options: Vec<DecisionOption>,
+    /// What an approval is about, in words safe to repeat elsewhere: a kind and a program or tool name.
+    pub subject: Option<String>,
+}
+
+/// A program or tool name that may be repeated outside the request: the file name of the first word,
+/// of plain characters only. Anything else, such as `KEY=value` before a command, is not repeated.
+pub(crate) fn safe_name(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let first = match text.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => text.split_whitespace().next(),
+    }?;
+    let name = first.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        .then_some(name)
 }
 
 impl Decision {
+    pub(crate) fn about(mut self, kind: &str, name: Option<&str>) -> Self {
+        self.subject = Some(match name.and_then(safe_name) {
+            Some(name) => format!("{kind} {name}"),
+            None => kind.to_owned(),
+        });
+        self
+    }
+
     pub(crate) fn approval(question: String) -> Self {
         Self {
             kind: "approval",
+            subject: None,
             question,
             options: vec![
                 DecisionOption { id: "allow".into(), label: "Allow once".into() },

@@ -115,6 +115,33 @@ fn asked_and_unanswered(tx: &Transaction<'_>, task: &TaskRow, asker: &str, answe
     )
 }
 
+fn approval_wait(tx: &Transaction<'_>, task: &TaskRow, value: &str) -> rusqlite::Result<Vec<NewAction>> {
+    if value == "none" {
+        return Ok(Vec::new());
+    }
+    let (question, run): (String, String) = tx.query_row(
+        "SELECT json_extract(payload_json, '$.questionId'), json_extract(payload_json, '$.runId') FROM task_events
+          WHERE task_id = ?1 AND kind = 'approval_wait' ORDER BY seq DESC LIMIT 1",
+        [&task.task_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let waits: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM task_events WHERE task_id = ?1 AND kind = 'approval_wait'
+            AND json_extract(payload_json, '$.runId') = ?2 AND json_extract(payload_json, '$.entered')",
+        rusqlite::params![task.task_id, run],
+        |r| r.get(0),
+    )?;
+    let mut actions = if waits == 1 && value != "escalate" {
+        notify(task, value, ActionPurpose::RequesterInput, "auth_required")
+    } else {
+        Vec::new()
+    };
+    let mut told = escalate(task, "auth_required", json!({ "approval": question }));
+    told.effect_key = format!("escalate:{}:approval:{question}", task.task_id);
+    actions.push(told);
+    Ok(actions)
+}
+
 impl Decider for PolicyDecider {
     fn decide(&self, tx: &Transaction<'_>, task: &TaskRow, event: &EventRow) -> rusqlite::Result<Vec<NewAction>> {
         // The Task service reads an attempt itself: it is woken once and tells nobody anything.
@@ -211,6 +238,11 @@ impl Decider for PolicyDecider {
                         ActionPurpose::RequesterInput,
                         "input_required",
                     )),
+                    // A run of the assignee waits for a permission: the requester hears once for that run,
+                    // and the person, who alone can answer, at each new wait.
+                    "TASK_STATE_AUTH_REQUIRED" if event.source == super::approval::SOURCE => {
+                        approval_wait(tx, task, setting(&requester, "notification.auth_required", "notify:requester"))
+                    }
                     "TASK_STATE_AUTH_REQUIRED" => Ok(notify(
                         task,
                         setting(&requester, "notification.auth_required", "escalate"),
@@ -228,7 +260,9 @@ impl Decider for PolicyDecider {
                     )),
                     // SUBMITTED and WORKING are progress: stored, shown, not woken, unless the
                     // requester asked to be.
-                    "TASK_STATE_WORKING" if setting(&requester, "wake.progress", "no_wake") == "wake" => {
+                    "TASK_STATE_WORKING"
+                        if event.source != super::approval::SOURCE && setting(&requester, "wake.progress", "no_wake") == "wake" =>
+                    {
                         Ok(task.requester_agent.as_deref().map(|a| wake(task, ActionPurpose::RequesterInput, a)).into_iter().collect())
                     }
                     _ => Ok(Vec::new()),

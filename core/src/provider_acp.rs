@@ -448,7 +448,8 @@ fn relay_permission(
     if let Some(input) = params["toolCall"].get("rawInput").filter(|input| !input.is_null()) {
         question.push_str(&format!("\n{input}"));
     }
-    let mut decision = Decision::approval(question);
+    // Never the title: agents put the command itself there.
+    let mut decision = Decision::approval(question).about("tool call", params["toolCall"]["kind"].as_str());
     let offered: Vec<DecisionOption> = params["options"]
         .as_array()
         .into_iter()
