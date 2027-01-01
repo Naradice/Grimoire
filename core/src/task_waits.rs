@@ -867,7 +867,9 @@ pub(crate) async fn retire_thread(
                   WHERE thread_id = ?1 AND state = 'registered'",
                 params![thread, format!("thread_{reason}"), now()],
             )?;
-            Ok::<_, Refused>((StatusCode::NO_CONTENT, Vec::new()))
+            let mut ctx = crate::a2a::manager::Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
+            crate::a2a_serve::thread_retired(tx, &mut ctx, &thread)?;
+            Ok::<_, Refused>((StatusCode::NO_CONTENT, ctx.feed))
         })
     })
     .await

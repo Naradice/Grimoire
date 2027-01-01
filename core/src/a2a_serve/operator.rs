@@ -1,6 +1,6 @@
 //! What a person publishes and to whom. Behind Core's token only.
 
-use super::{NO_PROVIDER, PROJECT, client_agent, directed, thread_agent};
+use super::{NO_PROVIDER, PROJECT, THREAD_FULL_ACCESS, client_agent, directed, thread_agent};
 use crate::a2a::manager::{self, Ctx};
 use crate::events::DurableEvent;
 use crate::provider::PermissionMode;
@@ -130,7 +130,12 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
     if !(1..=16).contains(&max_open) || !(1..=10_000).contains(&per_day) || !(10..=86_400).contains(&deadline) {
         return Err(bad("budget"));
     }
-    run(state, move |tx, _| {
+    if let Some(thread) = &req.target_thread_id
+        && blocked(&state, thread.clone()).await? == Some(THREAD_FULL_ACCESS)
+    {
+        return Err(bad(THREAD_FULL_ACCESS));
+    }
+    run(state, move |tx, feed| {
         match &req.target_thread_id {
             Some(thread) => {
                 if thread_agent(tx, thread)?.is_none() {
@@ -150,6 +155,13 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
         {
             return Ok(Err(refused(StatusCode::CONFLICT, "unpublish_first")));
         }
+        // Leave given for what the name was before does not carry to a thread: a client is admitted again.
+        if let Some(thread) = &req.target_thread_id
+            && super::target_of(tx, &req.name)?.as_ref() != Some(thread)
+        {
+            cancel_open(tx, feed, "publication", &req.name)?;
+            withdraw(tx, &req.name)?;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO served_publications
                (name, description, role_id, provider_id, permission_mode, model, reasoning, working_folder,
@@ -167,7 +179,7 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
 }
 
 async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
-    run(state, |tx, _| {
+    let Json(mut listed) = run(state.clone(), |tx, _| {
         let found: Vec<Value> = tx
             .prepare(
                 "SELECT name, description, role_id, provider_id, permission_mode, max_open, max_per_day, deadline_ms,
@@ -199,7 +211,44 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
             .collect::<rusqlite::Result<_>>()?;
         Ok(Ok(Json(json!({ "publications": found }))))
     })
-    .await
+    .await?;
+    // So that the person sees a thread that has stopped taking what is sent to it.
+    for publication in listed["publications"].as_array_mut().into_iter().flatten() {
+        if let Some(thread) = publication["targetThreadId"].as_str().map(str::to_owned)
+            && let Some(why) = blocked(&state, thread).await?
+        {
+            publication["unavailable"] = json!(why);
+        }
+    }
+    Ok(Json(listed))
+}
+
+/// Takes a publication from every client that was admitted to it.
+fn withdraw(tx: &Transaction<'_>, publication: &str) -> rusqlite::Result<()> {
+    let clients: Vec<(String, String)> = tx
+        .prepare("SELECT name, publications_json FROM served_clients")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (client, allowed) in clients {
+        let mut allowed = serde_json::from_str::<Vec<String>>(&allowed).unwrap_or_default();
+        let before = allowed.len();
+        allowed.retain(|name| name != publication);
+        if allowed.len() != before {
+            tx.execute(
+                "UPDATE served_clients SET publications_json = ?2 WHERE name = ?1",
+                params![client, json!(allowed).to_string()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+async fn blocked(state: &Arc<AppState>, thread: String) -> Result<Option<&'static str>, Response> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || crate::a2a_service::outside_blocked(&state, &thread))
+        .await
+        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "failed"))?
+        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))
 }
 
 /// Cancels what is still open among the served agents the condition picks.
@@ -260,6 +309,9 @@ async fn unpublish(State(state): State<Arc<AppState>>, Path(name): Path<String>)
             return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
         }
         cancel_open(tx, feed, "publication", &name)?;
+        if super::target_of(tx, &name)?.is_some() {
+            withdraw(tx, &name)?;
+        }
         Ok(Ok(Json(json!({ "removed": name }))))
     })
     .await

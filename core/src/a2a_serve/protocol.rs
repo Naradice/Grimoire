@@ -366,6 +366,12 @@ fn view(
     if targeted {
         // When it was taken, by this Core's clock: what tells an old instruction from a new one.
         out["metadata"] = json!({ "grimoire.sentAt": rfc3339(row.created_ms) });
+        // Why it failed, where that is one of Core's codes and nobody's words.
+        if let Some(why) = row.failure_reason.as_deref()
+            && why.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            out["metadata"]["grimoire.failureReason"] = json!(why);
+        }
     }
     if !task.artifacts.is_empty() {
         out["artifacts"] = task
@@ -476,6 +482,10 @@ fn not_taking() -> Refusal {
     refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken.")
 }
 
+fn thread_blocked() -> Refusal {
+    refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "The thread cannot take messages from outside now.")
+}
+
 /// Whether `message` is not what was already taken under its `messageId` for this task. Nothing
 /// taken before under that id is no conflict.
 fn other_content(tx: &Transaction<'_>, task: &str, requester: &str, message: &Message) -> Result<bool, A2aError> {
@@ -504,7 +514,7 @@ fn conflict() -> Refusal {
 /// Starts a task, or says more to one. The same `messageId` from the same client makes one task.
 /// Without a `scheduler` nothing new is taken, and a message taken before is still answered with its task.
 fn take(
-    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool,
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool, blocked: bool,
 ) -> Result<Result<String, Refusal>, A2aError> {
     let requester = caller.requester();
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
@@ -545,6 +555,9 @@ fn take(
                 StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", "The task has taken all the messages it may.",
             )));
         }
+        if blocked && !manager::has_message(tx, &id, &message_id, &requester)? {
+            return Ok(Err(thread_blocked()));
+        }
         manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
         return Ok(Ok(id));
     }
@@ -559,6 +572,9 @@ fn take(
         return Ok(Err(not_taking()));
     }
     let Some(published) = publication(tx, &caller.publication)? else { return Ok(Err(missing())) };
+    if blocked {
+        return Ok(Err(thread_blocked()));
+    }
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
         return Ok(Err(refused));
     }
@@ -570,7 +586,7 @@ fn take(
     let assignee = match &published.target_thread {
         Some(thread) => {
             // The thread may have been closed or given to nobody since it was named.
-            let Some(agent) = thread_agent(tx, thread)? else { return Ok(Err(not_taking())) };
+            let Some(agent) = thread_agent(tx, thread)? else { return Ok(Err(thread_blocked())) };
             new.serving_thread = Some(thread.clone());
             agent
         }
@@ -623,9 +639,16 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
         if !crate::a2a_service::managed(&state.runs).map_err(|_| broken())?.enabled {
             return Err(not_taking());
         }
+        let target = with_caller(state, &caller, |tx, _| {
+            Ok(Ok(publication(tx, &caller.publication)?.and_then(|published| published.target_thread)))
+        })?;
+        let blocked = match target {
+            Some(thread) => crate::a2a_service::outside_blocked(state, &thread).map_err(|_| broken())?.is_some(),
+            None => false,
+        };
         let task_id = with_caller(state, &caller, |tx, feed| {
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-            let taken = take(tx, &mut ctx, &caller, message, state.scheduler)?;
+            let taken = take(tx, &mut ctx, &caller, message, state.scheduler, blocked)?;
             // A refusal made nothing: the budget and the context are asked before anything is written.
             feed.append(&mut ctx.feed);
             Ok(taken)

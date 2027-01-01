@@ -9,11 +9,18 @@
 //! A publication may instead name one thread (`targetThreadId`): what its clients send goes to that
 //! thread and its agent, and runs as the thread does, with no ceiling. The client still names no
 //! thread and sees only the tasks it made through that publication.
+//!
+//! Nothing filters what the thread writes with `report_task`: it is returned to the client as it is
+//! (only Core's own token is taken out). A thread that runs with `full_access`, is retired or is no
+//! longer its agent's takes nothing from outside.
 
 pub(crate) mod operator;
 pub(crate) mod protocol;
 
+use crate::a2a::decider::PolicyDecider;
 use crate::a2a::ids::stable_id;
+use crate::a2a::manager::{self, ApplyStatus, Ctx};
+use crate::a2a::model::TaskState;
 use crate::ceiling;
 use crate::project_launch::ProjectInput;
 use crate::thread_execution::Execution;
@@ -91,6 +98,10 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Why a named thread takes nothing from outside.
+pub(crate) const THREAD_FULL_ACCESS: &str = "thread_full_access";
+pub(crate) const THREAD_RETIRED: &str = "thread_retired";
+
 /// The context Core keeps for a client's name for one.
 pub(crate) fn context_of(client: &str, publication: &str, external: &str) -> String {
     stable_id("ctx", &["a2a-serve", client, publication, external])
@@ -130,14 +141,85 @@ pub(crate) fn directed(tx: &Transaction<'_>, client: &str, publication: &str) ->
         .collect())
 }
 
-/// The agent bound to a thread, unless there is none or it is archived.
+/// The agent bound to a thread, unless there is none, it is archived or the thread is retired.
 pub(crate) fn thread_agent(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
-        "SELECT a.id FROM threads t JOIN agents a ON a.id = t.agent_id AND a.status != 'archived' WHERE t.id = ?1",
+        "SELECT a.id FROM threads t JOIN agents a ON a.id = t.agent_id AND a.status != 'archived'
+          WHERE t.id = ?1 AND NOT EXISTS (SELECT 1 FROM retired_threads r WHERE r.thread_id = t.id)",
         [thread],
         |r| r.get(0),
     )
     .optional()
+}
+
+/// The agent a task was sent to, where a client sent it to a named thread.
+pub(crate) fn sent_to_thread(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<String>> {
+    let served: bool = tx.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('served_clients', 'served_agents')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !served {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT t.assignee_agent FROM tasks t
+          WHERE t.task_id = ?1 AND t.assignee_agent IS NOT NULL
+            AND EXISTS (SELECT 1 FROM served_clients c WHERE c.agent_id = t.requester_agent)
+            AND NOT EXISTS (SELECT 1 FROM served_agents s WHERE s.agent_id = t.assignee_agent)",
+        [task],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Ends such a task as failed, with a code its client and the person can read. Nothing is said for a
+/// task that has already ended.
+fn fail_sent(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, reason: &'static str) -> rusqlite::Result<()> {
+    if manager::read_task(tx, task).map_err(|_| rusqlite::Error::InvalidQuery)?.state.is_terminal() {
+        return Ok(());
+    }
+    let change = ApplyStatus {
+        task_id: task,
+        to: TaskState::Failed,
+        message: None,
+        source: "scheduler",
+        event_id: Some(stable_id("evt", &[task, "outside", reason])),
+        failure_reason: Some(reason),
+    };
+    manager::apply_status(tx, ctx, change).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(())
+}
+
+/// A wake that will not be made leaves what a client sent with nothing to take it up: it fails here,
+/// and stops counting against what the client may have open.
+pub(crate) fn wake_refused(tx: &Transaction<'_>, now: i64, task: &str, agent: &str, reason: &str) -> rusqlite::Result<()> {
+    if sent_to_thread(tx, task)?.as_deref() != Some(agent) {
+        return Ok(());
+    }
+    let code = match reason {
+        THREAD_FULL_ACCESS => THREAD_FULL_ACCESS,
+        THREAD_RETIRED => THREAD_RETIRED,
+        _ => "wake_refused",
+    };
+    fail_sent(tx, &mut Ctx::new(now, &PolicyDecider), task, code)
+}
+
+/// Fails what clients sent to a thread that takes nothing more.
+pub(crate) fn thread_retired(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, thread: &str) -> rusqlite::Result<()> {
+    let open: Vec<String> = tx
+        .prepare(
+            "SELECT task_id FROM tasks WHERE serving_thread = ?1 AND state NOT IN
+               ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+        )?
+        .query_map([thread], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for task in open {
+        if sent_to_thread(tx, &task)?.is_some() {
+            fail_sent(tx, ctx, &task, THREAD_RETIRED)?;
+        }
+    }
+    Ok(())
 }
 
 /// The name of the client that `agent` stands for.
@@ -205,6 +287,14 @@ pub(crate) fn execution(tx: &Transaction<'_>, agent: &str) -> rusqlite::Result<O
 /// folder, no delegation and no service, for it and everything below it.
 pub(crate) fn hold(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<()> {
     ceiling::bind(tx, thread, &[])
+}
+
+/// The thread a name was published for, whether or not it still is.
+pub(crate) fn target_of(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Option<String>> {
+    let found: Option<Option<String>> = tx
+        .query_row("SELECT target_thread_id FROM served_publications WHERE name = ?1", [name], |r| r.get(0))
+        .optional()?;
+    Ok(found.flatten())
 }
 
 pub(crate) struct Publication {

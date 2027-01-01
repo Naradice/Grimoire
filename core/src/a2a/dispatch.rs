@@ -399,6 +399,7 @@ fn fail(tx: &Transaction<'_>, now: i64, dispatch: &DispatchRow, reason: &str, es
     )? > 0;
     if applied {
         outbox::escalate_unknown(tx, now, &dispatch.task_id, &dispatch.dispatch_id, escalation)?;
+        crate::a2a_serve::wake_refused(tx, now, &dispatch.task_id, &dispatch.agent_id, reason)?;
     }
     Ok(applied)
 }

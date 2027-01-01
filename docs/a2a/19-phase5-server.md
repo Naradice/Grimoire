@@ -76,20 +76,39 @@ The thread must be bound to an agent (`PUT /a2a/threads/{id}/agent`). `roleId`, 
 `permissionMode`, `model`, `reasoning` and `workingFolder` are refused with it: the thread runs as it
 does anyway. A publication changes from one kind to the other only after it is removed.
 
+**Admission does not follow a name.** Publishing a name for a thread it did not name before (a new
+publication, or another thread) and removing a publication that names a thread take that name from every
+client's admission; a client is admitted again with `POST /a2a/clients`. Naming another thread also cancels
+the open tasks sent to the one before.
+
+**A thread that takes nothing.** A thread that would run with `full_access` (whatever `allowFullAccess`
+says), is retired (deleted or archived) or whose agent is archived:
+
+- cannot be published (`thread_full_access`, `unknown_thread`);
+- refuses new tasks and messages (503), while a repeat of one already taken is still answered;
+- fails what waits on it, at the wake or when the thread is retired. The client reads
+  `metadata.grimoire.failureReason` (`thread_full_access`, `thread_retired`, `wake_refused`); the person
+  sees the same reason on the task, and `GET /a2a/publications` shows `unavailable`.
+
+The mode is judged from what Core keeps for the thread and its agent's profile. A thread changed to
+`full_access` while a turn for a client is already running keeps that turn.
+
 **This gives the client more than §3 says. Admit one only as a decision of that weight.** There is no
 permission ceiling: text from outside is read by a thread with the permissions it already has. What limits it:
 
 | Limit | How |
 |---|---|
 | Where | The one thread. The client names no thread, agent or folder |
-| What the thread is told | The message is from an external client, grants no authority, its sender and when it was sent (Core's clock) |
-| What the client sees | Only the tasks it made through this publication; what the agent said with `report_task` on them |
+| What the thread is told | The message is from an external client, grants no authority, its sender and when it was sent (Core's clock). Each line of the client's words starts with `> `, so none passes for Core's. This marks them; it does not make a model obey |
+| What the client sees | Only the tasks it made through this publication; what the agent said with `report_task` on them. **That free text is not filtered**: paths or anything else the agent writes reach the client. Only Core's own token is removed |
 | Repeats | The same `messageId` is the same task; with other content it is refused (409) |
 | Budget | `maxOpenTasks`, `maxTasksPerDay` (this client's tasks here), `deadlineSeconds` (86400 unless given) |
-| Stopping | The client cannot cancel. Removing the client or the publication cancels its open tasks, which stops a turn running for one |
+| Stopping | The client cannot cancel. Removing the client or the publication cancels its open tasks, which stops a turn running for one. Work the agent delegated in such a turn is not canceled: it goes on, and the person stops it if it should not |
 
 The state of a task says what Core did, not what the agent understood: `SUBMITTED` no turn yet (a busy
-thread is waited for), `WORKING` a turn was given it, then what the agent reported. An agent that ends
+thread is waited for), `WORKING` a turn was given it, then what the agent reported. A client answers
+`INPUT_REQUIRED` by sending a message with that `taskId`; a new message without it is another task and
+counts against `maxOpenTasks`. An agent that ends
 its turn without reporting is resumed like any other, and in the end the task fails as stalled.
 
 Delegations made in a turn woken for such a task belong under it. The thread's other turns are not
