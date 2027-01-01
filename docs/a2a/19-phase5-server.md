@@ -173,9 +173,10 @@ Limits:
 - Not recorded: reads (`tasks`, `tasks/{id}`, `:subscribe`), requests whose token names no client (a revoked
   client's among them), a body over the size limit, publish/admit/remove by the person.
 - Append only by database triggers. Whoever can open the file can drop them; this is not tamper proof.
-- Of the rows that are not `accepted`, at most 1,000 are added per client in any 24 hours; beyond that the
-  request is answered as before and no row is written. Acceptances are always written; `maxTasksPerDay`
-  bounds them. The figure is a proposal.
+- Of refusals (`refused_*`, `failed`), at most 1,000 rows are added per client and publication in any 24
+  hours; then one row `refused_more_not_recorded` says that more were left out, and the requests are refused
+  as before. `accepted`, `follow_up` and `repeated` are always written; `repeated` has no bound. The figure is
+  a proposal.
 - **Nothing is pruned.** The table grows with every client and day.
 
 **Proposal for retention and limits (none of it is built, each figure is the person's to decide):**
@@ -250,8 +251,9 @@ provider, and the migration only copies old ones.
 - A thread's wake that cannot start because background work of the thread runs with other settings waits
   with the reason `waiting_for_background_work`, shown on the wake, on the task it is about
   (`metadata.grimoire.waiting`) and in `GET /a2a/publications` (`waiting`). After **one hour** from the first
-  such refusal it ends `failed` with `background_work_timeout`, and so does a client's open task it was to
-  resume. A task's dispatch kept back the same way shows the same, and after its tries (minutes, not the
+  such refusal it ends `failed` with `background_work_timeout`; the time starts again once no background
+  work is running. A client's open task it was to resume fails with it only where nothing else would carry
+  the task on: it is working, with no hold, open question or approval, other wake or open delegated work. A task's dispatch kept back the same way shows the same, and after its tries (minutes, not the
   hour) the client's task fails with `background_work_timeout`. The background work is not stopped. Nobody is
   notified beyond these places.
 - Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are
@@ -301,7 +303,8 @@ use, and it changes no condition of testing or of review of the current head.
 - **A. Do not keep limiting work the person authorized independently,** while an external task is open or
   after it has ended. **Partly met.** What the person delegates from a turn of their own (`POST
   /threads/{id}/runs`) is not held, also while a client's task is open, and the held work is listed in
-  `GET /a2a/publications` (`heldWork`). Not met: a task delegated from a turn that was held only because a
+  `GET /a2a/publications` (`heldWork`; it is listed under an active publication only, so removing one hides
+  the work that stays held). Not met: a task delegated from a turn that was held only because a
   client's task was open **stays held for good**, whatever it is about; the person can cancel it and delegate
   it again from their own turn. Core cannot tell by itself whether such a turn carried on the client's
   request, so lifting the limit on it would widen what an external request may do. A release by the person

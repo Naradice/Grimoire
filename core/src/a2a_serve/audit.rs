@@ -12,9 +12,10 @@ use crate::a2a::model::rfc3339;
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
-/// Rows that are not an acceptance, kept for one client in a day. The request is answered the same
-/// beyond it; only the row is left out. A proposed value.
+/// Refusals kept for one client and publication in a day. The request is refused the same beyond it;
+/// one row says that more were not recorded. What was taken is always recorded. A proposed value.
 const REFUSALS_A_DAY: i64 = 1_000;
+const NOT_RECORDED: &str = "refused_more_not_recorded";
 
 /// Entries answered at once.
 const PAGE: i64 = 200;
@@ -54,15 +55,26 @@ pub(crate) fn record(
     tx: &Transaction<'_>, now: i64, publication: &str, client: &str, task: Option<&str>, outcome: &'static str,
 ) -> rusqlite::Result<()> {
     let Some(thread) = target_of(tx, publication)? else { return Ok(()) };
-    if outcome != "accepted" {
+    let mut outcome = outcome;
+    if outcome.starts_with("refused") || outcome == "failed" {
         let kept: i64 = tx.query_row(
             "SELECT COUNT(*) FROM (SELECT 1 FROM served_audit
-               WHERE client = ?1 AND at_ms > ?2 AND outcome <> 'accepted' LIMIT ?3)",
-            params![client, now - 86_400_000, REFUSALS_A_DAY],
+               WHERE client = ?1 AND at_ms > ?2 AND publication = ?3
+                 AND (outcome LIKE 'refused%' OR outcome = 'failed') AND outcome <> ?4 LIMIT ?5)",
+            params![client, now - 86_400_000, publication, NOT_RECORDED, REFUSALS_A_DAY],
             |r| r.get(0),
         )?;
         if kept >= REFUSALS_A_DAY {
-            return Ok(());
+            let said: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM served_audit
+                   WHERE client = ?1 AND at_ms > ?2 AND publication = ?3 AND outcome = ?4)",
+                params![client, now - 86_400_000, publication, NOT_RECORDED],
+                |r| r.get(0),
+            )?;
+            if said {
+                return Ok(());
+            }
+            outcome = NOT_RECORDED;
         }
     }
     tx.execute(

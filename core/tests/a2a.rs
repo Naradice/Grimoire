@@ -4758,12 +4758,23 @@ fn refusals_in_the_audit_stop_being_added_past_a_days_worth() {
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
          INSERT INTO served_audit (at_ms, publication, client, thread_id, outcome)
          SELECT CAST(unixepoch('now') AS INTEGER) * 1000, 'pm', 'acme', 't', 'refused_invalid' FROM n", []));
-    let (status, _) = external(at, "POST", "pm/message:send", &token, Some(json!({})));
-    assert_eq!(status, 400);
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit"), 1000);
-    let (status, answer) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "one [slow-cancel]")));
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit"), 1001, "an acceptance is always recorded");
+    let rows = |outcome: &str| fixture.count(&format!("SELECT COUNT(*) FROM served_audit WHERE outcome = '{outcome}'"));
+    for _ in 0..2 {
+        let (status, _) = external(at, "POST", "pm/message:send", &token, Some(json!({})));
+        assert_eq!(status, 400);
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit"), 1001);
+    assert_eq!(rows("refused_more_not_recorded"), 1);
+    // What is taken is recorded all the same.
+    let (status, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "one [slow-cancel]")));
+    assert_eq!(status, 200, "{sent}");
+    let mut more = send_now("m2", "and this");
+    more["message"]["taskId"] = sent["task"]["id"].clone();
+    for _ in 0..2 {
+        let (status, answer) = external(at, "POST", "pm/message:send", &token, Some(more.clone()));
+        assert_eq!(status, 200, "{answer}");
+    }
+    assert_eq!((rows("accepted"), rows("follow_up"), rows("repeated")), (1, 1, 1));
     drop(core);
 }
 
@@ -4800,5 +4811,68 @@ fn a_clients_task_fails_when_the_wake_that_was_to_resume_it_times_out() {
     wait_for("the task to fail", || state_of(&core, &task) == "TASK_STATE_FAILED");
     let failed = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
     assert_eq!(failed["task"]["metadata"]["grimoire.failureReason"], "background_work_timeout", "{failed}");
+    drop(core);
+}
+
+#[test]
+fn a_clients_task_that_another_hold_still_keeps_is_not_failed_by_a_timed_out_wake() {
+    let fixture = Fixture::new("followup-two-holds");
+    task_service_config(&fixture);
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'pm'", []));
+    let own = thread(&core, "pm-a");
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "workspace_write" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "go [task][run echo x]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the approval", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind='approval'") == 1);
+    for wait in ["w1", "w2"] {
+        let (status, held) = http(core.address, "PUT", &format!("/a2a/threads/{own}/holds/{wait}"), HOLDS, Some(json!({})));
+        assert_eq!((status, held["a2aTaskId"].as_str()), (200, Some(task.as_str())), "{held}");
+    }
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind='approval'", [], |r| r.get(0)));
+    let (status, answer) = http(core.address, "POST", &format!("/fixtures/threads/{own}/inbox/{question}/answer"), TOKEN,
+        Some(json!({ "operationId": "dec", "expectedRevision": 1, "answer": "allow" })));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "approval_required" }));
+    let release = json!({ "action": "resume", "wakes": [{ "threadId": own, "idempotencyKey": "k1", "text": "go on" }] });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/holds/w1/release"), HOLDS, Some(release));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the wake to be kept back", || fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE reason = 'waiting_for_background_work'") == 1);
+    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM thread_wakes WHERE resumes_task = '{task}'")), 1);
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0, next_attempt_ms = 0", []));
+    wait_for("the wake to fail", || fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE state = 'failed'") == 1);
+    std::thread::sleep(QUIET);
+    assert_ne!(state_of(&core, &task), "TASK_STATE_FAILED");
+    drop(core);
+}
+
+#[test]
+fn a_wait_on_background_work_is_timed_from_when_that_work_was_running() {
+    let (fixture, core, own, token, at) = with_background_work("followup-retimed");
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it")));
+    assert!(sent["task"]["id"].is_string(), "{sent}");
+    let wake = json!({ "idempotencyKey": "k1", "text": "look at this" });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/wakes"), HOLDS, Some(wake));
+    assert_eq!(status, 200, "{answer}");
+    let read = || http(core.address, "GET", &format!("/a2a/threads/{own}/wakes/k1"), HOLDS, None).1;
+    wait_for("the reason to be shown", || read()["reason"] == "waiting_for_background_work");
+    // The work ends while the wake is not being tried.
+    let later = i64::MAX / 2;
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET next_attempt_ms = ?1", [later]));
+    fixture.sql(|db| db.execute("UPDATE background_tasks SET status = 'completed'", []));
+    std::thread::sleep(QUIET);
+    // Long after, other work is running.
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0 WHERE blocked_ms IS NOT NULL", []));
+    fixture.sql(|db| db.execute(
+        "INSERT INTO background_tasks (session_id, task_id, run_id, status, started_at_ms)
+         SELECT session_id, 'another', run_id, 'running', started_at_ms FROM background_tasks LIMIT 1", []));
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET next_attempt_ms = 0", []));
+    std::thread::sleep(QUIET);
+    assert_eq!(read()["state"], "registered", "{}", read());
+    assert_eq!(read()["reason"], "waiting_for_background_work");
     drop(core);
 }

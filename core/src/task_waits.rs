@@ -986,6 +986,17 @@ pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
         return Ok(());
     }
     sessions_http::reap_exited(state);
+    // A wait on background work is over when none is running: the next one is timed from its start.
+    state.runs.with_transaction(|tx| {
+        tx.execute(
+            "UPDATE thread_wakes SET reason = NULL, blocked_ms = NULL
+              WHERE state = 'registered' AND blocked_ms IS NOT NULL AND NOT EXISTS
+                (SELECT 1 FROM background_tasks b JOIN provider_sessions p ON p.id = b.session_id
+                  WHERE p.thread_id = thread_wakes.thread_id AND b.status = 'running')",
+            [],
+        )?;
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })?;
     let due: Vec<Due> = state.runs.with_transaction(|tx| {
         follow_runs(tx, false)?;
         let due = tx
@@ -1297,14 +1308,45 @@ fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
             params![wake.thread, wake.key, BACKGROUND_TIMEOUT, now],
         )?;
         // A client's task that only this wake was to carry on would otherwise wait on with nobody.
+        // One that something else will carry on is left as it is.
         let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
         if let Some(task) = &wake.resumes_task
             && crate::a2a_serve::limit::sent_and_open(tx, task)?
+            && waits_only_for(tx, task, wake)?
         {
             crate::a2a_serve::fail_sent(tx, &mut ctx, task, BACKGROUND_TIMEOUT)?;
         }
         Ok(((), ctx.feed))
     })
+}
+
+/// Whether nothing but this wake stands to carry the task on: it is working, with no hold, no
+/// question or approval open, no other wake for it and no open work under it.
+fn waits_only_for(tx: &Transaction<'_>, task: &str, wake: &Due) -> rusqlite::Result<bool> {
+    let working: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')",
+        [task],
+        |r| r.get(0),
+    )?;
+    if !working
+        || held(tx, task)?
+        || crate::a2a::human::has_open(tx, task)?
+        || crate::a2a::approval::held(tx, task)?
+    {
+        return Ok(false);
+    }
+    let other: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_wakes w WHERE w.resumes_task = ?1
+                          AND NOT (w.thread_id = ?2 AND w.key = ?3)
+                          AND (w.state = 'registered' OR (w.state IN ('starting', 'running') AND EXISTS (
+                              SELECT 1 FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
+                               WHERE o.operation_id = w.operation_id AND r.status IN ('queued', 'running')))))
+             OR EXISTS (SELECT 1 FROM tasks WHERE parent_task_id = ?1 AND state NOT IN
+                          ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        params![task, wake.thread, wake.key],
+        |r| r.get(0),
+    )?;
+    Ok(!other)
 }
 
 /// A woken turn of a thread doing a task is a turn of that task: it ends as one.
