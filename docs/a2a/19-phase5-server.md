@@ -187,7 +187,7 @@ already use. Core adds no permission and no approval with it; it only takes away
 A turn starts in two places, and both ask the same code (`a2a_serve::limit`): where a run is created because
 Core or a caller asked for one (`admit_run`), and where a provider process begins a turn by itself
 (`inherit`). A run created there is held unless it was asked for through `POST /threads/{id}/runs`. The
-other rows Core writes into `runs` (the fixture run and a queued child of `/runs/{id}/children`) start no
+other rows Core writes into `runs` (the fixture run and a queued child of `/fixtures/threads/{thread}/children`) start no
 provider, and the migration only copies old ones.
 
 **Held**
