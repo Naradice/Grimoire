@@ -62,3 +62,37 @@ task in an existing `contextId` is grouped with it but does not continue the ear
 `cargo test --test a2a`: two scenarios over raw HTTP (authentication, separation, budget, cancel, publication rules)
 and one with the official Python SDK client (`core/tests/interop/a2a_client.py`, `GRIMOIRE_A2A_INTEROP_PYTHON`).
 The provider in them is the synthetic fixture: **no run with a real CLI provider has been made.**
+
+## 6. A publication that names a thread
+
+For a client that should reach one running conversation (for example a project manager's thread) and not
+a new isolated agent:
+
+```
+POST /a2a/publications { "name": "pm", "description": "The project manager", "targetThreadId": "<thread>" }
+```
+
+The thread must be bound to an agent (`PUT /a2a/threads/{id}/agent`). `roleId`, `providerId`,
+`permissionMode`, `model`, `reasoning` and `workingFolder` are refused with it: the thread runs as it
+does anyway. A publication changes from one kind to the other only after it is removed.
+
+**This gives the client more than §3 says. Admit one only as a decision of that weight.** There is no
+permission ceiling: text from outside is read by a thread with the permissions it already has. What limits it:
+
+| Limit | How |
+|---|---|
+| Where | The one thread. The client names no thread, agent or folder |
+| What the thread is told | The message is from an external client, grants no authority, its sender and when it was sent (Core's clock) |
+| What the client sees | Only the tasks it made through this publication; what the agent said with `report_task` on them |
+| Repeats | The same `messageId` is the same task; with other content it is refused (409) |
+| Budget | `maxOpenTasks`, `maxTasksPerDay` (this client's tasks here), `deadlineSeconds` (86400 unless given) |
+| Stopping | The client cannot cancel. Removing the client or the publication cancels its open tasks, which stops a turn running for one |
+
+The state of a task says what Core did, not what the agent understood: `SUBMITTED` no turn yet (a busy
+thread is waited for), `WORKING` a turn was given it, then what the agent reported. An agent that ends
+its turn without reporting is resumed like any other, and in the end the task fails as stalled.
+
+Delegations made in a turn woken for such a task belong under it. The thread's other turns are not
+affected by its open tasks.
+
+A Core from before this runs nothing for such a publication: it is kept with a provider that does not exist.

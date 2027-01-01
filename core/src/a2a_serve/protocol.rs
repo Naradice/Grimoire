@@ -3,7 +3,7 @@
 //! task's metadata, of the person's messages or of another client's work is in it.
 
 use super::operator::token_hash;
-use super::{Publication, agent_for, client_agent, publication, served_agent};
+use super::{Publication, agent_for, client_agent, context_of, directed, publication, served_agent, thread_agent};
 use crate::AppState;
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, Ctx, Mechanism, NewTask, Remote, TaskFilter};
@@ -134,7 +134,7 @@ impl Caller {
     /// The context Core keeps for this client's name for one. Each client and publication has names
     /// of its own, so that no answer depends on what another of them uses.
     fn context(&self, external: &str) -> String {
-        stable_id("ctx", &["a2a-serve", &self.client, &self.publication, external])
+        context_of(&self.client, &self.publication, external)
     }
 }
 
@@ -326,12 +326,26 @@ fn view(
         Err(A2aError::NotFound) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let (requester, assignee) = (caller.requester(), caller.assignee());
-    if row.requester_agent.as_deref() != Some(&requester) || row.assignee_agent.as_deref() != Some(&assignee) {
+    let requester = caller.requester();
+    if row.requester_agent.as_deref() != Some(&requester) {
         return Ok(None);
     }
-    let task = manager::get_task(tx, id, Some(0), artifacts)?;
     let context = external_context(tx, &row.context_id)?;
+    let targeted = is_targeted(tx, caller)?;
+    // A named thread's agent is not the client's own: its tasks are told apart by the context instead.
+    let assignee = if targeted {
+        match row.assignee_agent.clone().filter(|_| caller.context(&context) == row.context_id) {
+            Some(agent) => agent,
+            None => return Ok(None),
+        }
+    } else {
+        let served = caller.assignee();
+        if row.assignee_agent.as_deref() != Some(&served) {
+            return Ok(None);
+        }
+        served
+    };
+    let task = manager::get_task(tx, id, Some(0), artifacts)?;
     let mut status = json!({ "state": row.state.as_str(), "timestamp": rfc3339(row.state_changed_ms) });
     // Only what the agent itself said with its latest report. Core's and the person's notes stay here.
     let said: Option<(String, Option<String>)> = tx
@@ -349,6 +363,10 @@ fn view(
         status["message"] = message_view(&message, id, &context, false);
     }
     let mut out = json!({ "id": id, "contextId": context, "status": status });
+    if targeted {
+        // When it was taken, by this Core's clock: what tells an old instruction from a new one.
+        out["metadata"] = json!({ "grimoire.sentAt": rfc3339(row.created_ms) });
+    }
     if !task.artifacts.is_empty() {
         out["artifacts"] = task
             .artifacts
@@ -396,6 +414,11 @@ async fn shown(state: &Arc<AppState>, caller: &Caller, id: String, history: Opti
         Ok(scrubbed(found, &state.token))
     })
     .await
+}
+
+/// Whether the publication the caller asks names a thread.
+fn is_targeted(tx: &Transaction<'_>, caller: &Caller) -> rusqlite::Result<bool> {
+    Ok(publication(tx, &caller.publication)?.is_some_and(|published| published.target_thread.is_some()))
 }
 
 // ---- Taking a message -----------------------------------------------------------------------
@@ -453,6 +476,31 @@ fn not_taking() -> Refusal {
     refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken.")
 }
 
+/// Whether `message` is not what was already taken under its `messageId` for this task. Nothing
+/// taken before under that id is no conflict.
+fn other_content(tx: &Transaction<'_>, task: &str, requester: &str, message: &Message) -> Result<bool, A2aError> {
+    let taken: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(payload_json, '$.message') FROM task_events
+              WHERE task_id = ?1 AND kind = 'message' AND source = ?2
+                AND json_extract(payload_json, '$.message.messageId') = ?3",
+            params![task, requester, message.message_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(taken) = taken else { return Ok(false) };
+    let taken: Message = serde_json::from_str(&taken).map_err(|_| A2aError::Invalid("message"))?;
+    if json!(taken.parts) != json!(message.parts) {
+        return Ok(true);
+    }
+    let context = manager::read_task(tx, task)?.context_id;
+    Ok(message.context_id.as_deref().is_some_and(|said| said != context))
+}
+
+fn conflict() -> Refusal {
+    refusal(StatusCode::CONFLICT, "INVALID_PARAMS", "This messageId was used for another message.")
+}
+
 /// Starts a task, or says more to one. The same `messageId` from the same client makes one task.
 /// Without a `scheduler` nothing new is taken, and a message taken before is still answered with its task.
 fn take(
@@ -467,9 +515,13 @@ fn take(
         said["contextId"] = json!(caller.context(external));
     }
     let message: Message = serde_json::from_value(said.clone()).map_err(|_| A2aError::Invalid("message"))?;
+    let targeted = is_targeted(tx, caller)?;
     if let Some(id) = existing {
         if view(tx, caller, &id, Some(0), false)?.is_none() {
             return Ok(Err(missing()));
+        }
+        if targeted && other_content(tx, &id, &requester, &message)? {
+            return Ok(Err(conflict()));
         }
         if !scheduler {
             if !manager::has_message(tx, &id, &message_id, &requester)? {
@@ -498,6 +550,9 @@ fn take(
     }
     let id = stable_id("task", &["a2a-serve", &caller.client, &caller.publication, &message_id]);
     if view(tx, caller, &id, Some(0), false)?.is_some() {
+        if targeted && other_content(tx, &id, &requester, &message)? {
+            return Ok(Err(conflict()));
+        }
         return Ok(Ok(id));
     }
     if !scheduler {
@@ -511,8 +566,16 @@ fn take(
     let external = external.unwrap_or_else(|| stable_id("ctx", &["a2a-serve-new", &id]));
     let context = caller.context(&external);
     tx.execute("INSERT OR IGNORE INTO served_contexts (context_id, external) VALUES (?1, ?2)", [&context, &external])?;
-    let assignee = agent_for(tx, &caller.client, &published, ctx.now)?;
     let mut new = NewTask::new(Mechanism::Managed);
+    let assignee = match &published.target_thread {
+        Some(thread) => {
+            // The thread may have been closed or given to nobody since it was named.
+            let Some(agent) = thread_agent(tx, thread)? else { return Ok(Err(not_taking())) };
+            new.serving_thread = Some(thread.clone());
+            agent
+        }
+        None => agent_for(tx, &caller.client, &published, ctx.now)?,
+    };
     new.task_id = Some(id.clone());
     new.context_id = Some(context);
     new.requester_agent = Some(requester);
@@ -524,14 +587,20 @@ fn take(
 }
 
 fn over_budget(tx: &Transaction<'_>, caller: &Caller, published: &Publication, now: i64) -> rusqlite::Result<Option<Refusal>> {
-    let (open, today): (i64, i64) = tx.query_row(
+    let (open, today): (i64, i64) = if published.target_thread.is_some() {
+        // The thread's agent does other work too: only what this client sent here is counted.
+        let own = directed(tx, &caller.client, &caller.publication)?;
+        let open = own.iter().filter(|task| !task.ended).count();
+        let today = own.iter().filter(|task| task.created_ms > now - 86_400_000).count();
+        (i64::try_from(open).unwrap_or(i64::MAX), i64::try_from(today).unwrap_or(i64::MAX))
+    } else { tx.query_row(
         "SELECT COALESCE(SUM(state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED',
                                             'TASK_STATE_REJECTED')), 0),
                 COALESCE(SUM(created_ms > ?2), 0)
            FROM tasks WHERE assignee_agent = ?1",
         params![caller.assignee(), now - 86_400_000],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    )? };
     let message = if open >= published.max_open {
         "Too many tasks are open. Wait for one to end."
     } else if today >= published.max_per_day {
@@ -751,6 +820,12 @@ async fn act(
             if view(tx, &cancelling, &task_id, Some(0), false)?.is_none() {
                 return Ok(Err(missing()));
             }
+            // It would stop a turn of the person's own thread: theirs to do.
+            if is_targeted(tx, &cancelling)? {
+                return Ok(Err(refusal(
+                    StatusCode::BAD_REQUEST, "TASK_NOT_CANCELABLE", "Tasks sent to a thread are not canceled from outside.",
+                )));
+            }
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
             manager::cancel_task(tx, &mut ctx, &task_id, &cancelling.requester())?;
             feed.append(&mut ctx.feed);
@@ -778,6 +853,9 @@ async fn list(
     let artifacts = query_value(&query, "includeArtifacts") == Some("true");
     let answer = blocking(&state, move |state| {
         let answer = with_caller(state, &caller, |tx, _| {
+            if is_targeted(tx, &caller)? {
+                return Ok(Ok(list_directed(tx, &caller, &filter, history, artifacts)?));
+            }
             let page = manager::list_tasks(tx, &filter, false)?;
             let mut tasks = Vec::new();
             for task in &page.tasks {
@@ -800,6 +878,38 @@ async fn list(
     })
     .await?;
     Ok(a2a_json(&answer))
+}
+
+/// `list` for a publication that names a thread: the newest sent first.
+fn list_directed(
+    tx: &Transaction<'_>, caller: &Caller, filter: &TaskFilter, history: i64, artifacts: bool,
+) -> Result<Value, A2aError> {
+    let size = usize::try_from(filter.page_size.unwrap_or(50).clamp(1, 100)).unwrap_or(50);
+    let own: Vec<_> = directed(tx, &caller.client, &caller.publication)?
+        .into_iter()
+        .filter(|task| filter.context_id.as_ref().is_none_or(|context| *context == task.context_id))
+        .collect();
+    let total = own.len();
+    let after = match filter.page_token.as_deref() {
+        None | Some("") => None,
+        Some(token) => {
+            let (ms, id) = token.split_once(':').ok_or(A2aError::Invalid("pageToken"))?;
+            Some((ms.parse::<i64>().map_err(|_| A2aError::Invalid("pageToken"))?, id.to_owned()))
+        }
+    };
+    let rest: Vec<_> = own
+        .into_iter()
+        .filter(|task| after.as_ref().is_none_or(|(ms, id)| (task.created_ms, &task.task_id) < (*ms, id)))
+        .collect();
+    let next = match rest.get(size.saturating_sub(1)) {
+        Some(last) if rest.len() > size => format!("{}:{}", last.created_ms, last.task_id),
+        _ => String::new(),
+    };
+    let mut tasks = Vec::new();
+    for task in rest.iter().take(size) {
+        tasks.extend(view(tx, caller, &task.task_id, Some(history), artifacts)?);
+    }
+    Ok(json!({ "tasks": tasks, "nextPageToken": next, "pageSize": size, "totalSize": total }))
 }
 
 // ---- The card -------------------------------------------------------------------------------

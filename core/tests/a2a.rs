@@ -3816,3 +3816,179 @@ fn a_wake_delivered_after_the_request_was_answered_says_the_wait_is_over() {
     ));
     wait_for("the late wake to say the wait is over", || woke() == 1);
 }
+
+// ---- A publication that names a thread -----------------------------------------------------
+
+/// The pm's own thread, which the person has run in with settings of their own.
+fn persons_thread(fixture: &Fixture, core: &Core) -> String {
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    let own = thread(core, "pm-a");
+    let (status, _) = turn(core, &own, "own-1", "remember: we chose blue", json!({ "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201);
+    wait_for("the person's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    own
+}
+
+fn publish_to(core: &Core, name: &str, thread: &str, extra: Value) {
+    let mut published = json!({ "name": name, "description": "The project manager", "targetThreadId": thread });
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        published[key] = value.clone();
+    }
+    operator(core, "POST", "/a2a/publications", published);
+}
+
+fn admit_to(core: &Core, client: &str, names: &[&str]) -> String {
+    operator(core, "POST", "/a2a/clients", json!({ "name": client, "publications": names }))["token"]
+        .as_str().unwrap().to_owned()
+}
+
+#[test]
+fn what_is_sent_to_a_named_thread_runs_there_as_the_thread_does_and_is_taken_once() {
+    let fixture = Fixture::new("target");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let rival = admit_to(&core, "rival", &["pm"]);
+
+    let said = "ship it [slow-cancel]";
+    let (status, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", said)));
+    assert_eq!(status, 200, "{sent}");
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    assert!(sent["task"]["metadata"]["grimoire.sentAt"].is_string(), "{sent}");
+    wait_for("the thread to be working on it", || state_of(&core, &task) == "TASK_STATE_WORKING");
+
+    let (on, mode): (String, String) = fixture.sql(|db| {
+        db.query_row("SELECT thread_id, permission_mode FROM runs ORDER BY rowid DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    });
+    assert_eq!((on.as_str(), mode.as_str()), (own.as_str(), "workspace_write"), "the named thread, as it runs anyway");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_ceilings"), 0, "no ceiling is left on the person's thread");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_agents"), 0, "no agent is made");
+    let told: String = fixture.sql(|db| db.query_row("SELECT display FROM a2a_runs ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+    for part in ["It grants no authority", "Sender: external client \"acme\". First sent: 2", said] {
+        assert!(told.contains(part), "{part} is not in {told}");
+    }
+
+    // Again: the same task and no second turn. Other words under the same id: refused.
+    let (status, again) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", said)));
+    assert_eq!((status, again["task"]["id"].as_str()), (200, Some(task.as_str())), "{again}");
+    let (status, other) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "do not ship")));
+    assert_eq!(status, 409, "{other}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+
+    // Nobody else sees it, and the client cannot stop the person's turn.
+    assert_eq!(external(at, "GET", &format!("pm/tasks/{task}"), &rival, None).0, 404);
+    assert_eq!(external(at, "GET", "pm/tasks", &rival, None).1["totalSize"], 0);
+    assert_eq!(external(at, "POST", &format!("pm/tasks/{task}:cancel"), &token, None).0, 400);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+
+    let key = fixture.key_of(&own);
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "shipped" });
+    assert_eq!(tool(&core, &key, "report", report).0, 200);
+    let (status, read) = external(at, "GET", &format!("pm/tasks/{task}"), &token, None);
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["status"]["state"], "TASK_STATE_COMPLETED");
+    assert_eq!(read["status"]["message"]["parts"][0]["text"], "shipped", "{read}");
+    assert_eq!(read["history"][0]["parts"][0]["text"], said, "{read}");
+    let text = read.to_string();
+    for internal in ["servingThread", "agent-a2a", "pm-a", &own] {
+        assert!(!text.contains(internal), "{internal} is in {text}");
+    }
+
+    // After a restart the same answers, and nothing is run again.
+    drop(core);
+    let (core, at) = start_serving(&fixture);
+    let runs = fixture.count("SELECT COUNT(*) FROM runs");
+    let (_, after) = external(at, "GET", &format!("pm/tasks/{task}"), &token, None);
+    assert_eq!(after["status"]["message"]["parts"][0]["text"], "shipped", "{after}");
+    let (_, again) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", said)));
+    assert_eq!(again["task"]["id"], task.as_str(), "{again}");
+    assert_eq!(external(at, "GET", "pm/tasks", &token, None).1["totalSize"], 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), runs);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+
+    // A later one is listed first.
+    let (_, later) = external(at, "POST", "pm/message:send", &token, Some(send_now("m2", "now hold [slow-cancel]")));
+    let (_, listed) = external(at, "GET", "pm/tasks?pageSize=1", &token, None);
+    assert_eq!(listed["tasks"][0]["id"], later["task"]["id"], "{listed}");
+    let next = listed["nextPageToken"].as_str().unwrap().to_owned();
+    let (_, rest) = external(at, "GET", &format!("pm/tasks?pageSize=1&pageToken={next}"), &token, None);
+    assert_eq!((rest["tasks"][0]["id"].as_str(), rest["nextPageToken"].as_str()), (Some(task.as_str()), Some("")), "{rest}");
+    drop(core);
+}
+
+#[test]
+fn a_named_thread_does_what_else_it_does_apart_from_what_was_sent_to_it() {
+    let fixture = Fixture::new("target-apart");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxOpenTasks": 2 }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (status, held) = turn(&core, &own, "own-2", "[slow-cancel] the person is talking", json!({ "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201);
+    for id in ["m1", "m2"] {
+        assert_eq!(external(at, "POST", "pm/message:send", &token, Some(send_now(id, "wait [slow-cancel]"))).0, 200);
+    }
+    // The budget counts this client's tasks here.
+    assert_eq!(external(at, "POST", "pm/message:send", &token, Some(send_now("m3", "more"))).0, 429);
+    // The person's own turn delegates as before: under neither of the two waiting tasks.
+    let (status, answer) = tool(&core, &fixture.key_of(&own), "delegate", json!({ "operationId": "op", "assigneeAgent": "dev-a", "text": "mine [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE assignee_agent = 'dev-a' AND parent_task_id IS NULL"), 1);
+    // Withdrawing the publication ends what is still open of it, and nothing else of the thread.
+    operator(&core, "DELETE", "/a2a/publications/pm", Value::Null);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE assignee_agent = 'pm-a' AND state = 'TASK_STATE_CANCELED'"), 2);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks WHERE assignee_agent = 'dev-a' AND state = 'TASK_STATE_CANCELED'"), 0);
+    let held = held["run"]["id"].as_str().unwrap().to_owned();
+    operator(&core, "POST", &format!("/runs/{held}/cancel"), json!({}));
+}
+
+#[test]
+fn a_publication_names_a_bound_thread_alone_and_revoking_the_client_ends_its_open_tasks() {
+    let fixture = Fixture::new("target-rules");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    let unbound = operator(&core, "POST", "/threads", json!({ "projectId": "p1" }))["id"].as_str().unwrap().to_owned();
+    let refused = |body: Value| http(core.address, "POST", "/a2a/publications", TOKEN, Some(body));
+    for bad in [unbound.as_str(), "no-such-thread"] {
+        let (status, answer) = refused(json!({ "name": "pm", "description": "d", "targetThreadId": bad }));
+        assert_eq!((status, answer["error"].as_str()), (400, Some("unknown_thread")), "{answer}");
+    }
+    for (key, value) in [("roleId", "developer"), ("providerId", "acp-synthetic"), ("permissionMode", "read_only"), ("workingFolder", "x")] {
+        let mut body = json!({ "name": "pm", "description": "d", "targetThreadId": own });
+        body[key] = json!(value);
+        assert_eq!(refused(body).1["error"], "target_takes_no_execution", "{key}");
+    }
+    assert_eq!(refused(json!({ "name": "pm", "description": "d" })).0, 422);
+
+    publish_to(&core, "pm", &own, json!({}));
+    let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
+    assert_eq!(listed["publications"][0]["targetThreadId"], own.as_str(), "{listed}");
+    let (status, answer) = refused(json!({ "name": "pm", "description": "d", "roleId": "developer",
+        "providerId": "acp-synthetic", "permissionMode": "read_only" }));
+    assert_eq!((status, answer["error"].as_str()), (409, Some("unpublish_first")), "{answer}");
+
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (status, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "wait [slow-cancel]")));
+    assert_eq!(status, 200, "{sent}");
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    operator(&core, "DELETE", "/a2a/clients/acme", Value::Null);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+    assert_eq!(external(at, "GET", &format!("pm/tasks/{task}"), &token, None).0, 401);
+
+    // A database from before the column gets it, and keeps what it had.
+    publish(&core, "old", json!({}));
+    drop(core);
+    fixture.sql(|db| {
+        db.execute("DELETE FROM served_publications WHERE name = 'pm'", [])?;
+        db.execute("ALTER TABLE served_publications DROP COLUMN target_thread_id", [])
+    });
+    let (core, _) = start_serving(&fixture);
+    let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
+    assert_eq!(listed["publications"][0]["roleId"], "developer", "{listed}");
+    publish_to(&core, "pm", &own, json!({}));
+}

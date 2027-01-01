@@ -258,7 +258,25 @@ pub(crate) fn wake_context(
         && let Some(requester) = task.requester_agent.as_deref()
         && crate::a2a_serve::is_client(tx, requester)?
     {
-        out.push_str(crate::a2a_serve::FROM_OUTSIDE);
+        if crate::a2a_serve::is_served(tx, &request.agent_id)? {
+            out.push_str(crate::a2a_serve::FROM_OUTSIDE);
+        } else {
+            // Sent to a named thread: who sent it and when, so that an old word is not taken for a new one.
+            let client = crate::a2a_serve::client_name(tx, requester)?.unwrap_or_default();
+            let (sent, latest): (i64, Option<i64>) = tx.query_row(
+                "SELECT t.created_ms, (SELECT MAX(e.created_ms) FROM task_events e
+                                        WHERE e.task_id = t.task_id AND e.kind = 'message' AND e.source = ?2)
+                   FROM tasks t WHERE t.task_id = ?1",
+                [request.task_id.as_str(), requester],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            out.push_str(crate::a2a_serve::FROM_OUTSIDE_TO_THREAD);
+            out.push_str(&format!(
+                "\nSender: external client \"{client}\". First sent: {}. Latest message from it: {}.",
+                crate::a2a::model::rfc3339(sent),
+                crate::a2a::model::rfc3339(latest.unwrap_or(sent)),
+            ));
+        }
         out.push('\n');
     }
     // Whether anything the requester might want is not in this message.
