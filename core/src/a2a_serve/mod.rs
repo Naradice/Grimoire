@@ -177,6 +177,32 @@ pub(crate) fn sent_to_thread(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
     .optional()
 }
 
+/// Whether a message sent to a named thread has to wait before it is given its first turn there: the
+/// thread is at work on another task, so this one could not become `WORKING`, a report on it would be
+/// refused, and nothing would wake the thread for it again. The other task is one that is at work, or
+/// one whose first turn has begun and is about to be counted as such. Other wakes are as they were.
+pub(crate) fn behind_another(tx: &Transaction<'_>, task: &str, agent: &str, thread: &str) -> rusqlite::Result<bool> {
+    if sent_to_thread(tx, task)?.as_deref() != Some(agent) {
+        return Ok(false);
+    }
+    tx.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_SUBMITTED')
+                AND EXISTS (SELECT 1 FROM tasks t WHERE t.serving_thread = ?2 AND t.task_id != ?1 AND (
+                      {}
+                   OR (t.state = 'TASK_STATE_SUBMITTED' AND EXISTS (
+                         SELECT 1 FROM wake_dispatches d
+                           JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
+                           JOIN runs r ON r.id = o.subject_id
+                          WHERE d.task_id = t.task_id AND d.settled_ms IS NULL AND r.thread_id = ?2
+                            AND (r.started = 1 OR r.status = 'running')))))",
+            crate::a2a::approval::BUSY
+        ),
+        [task, thread],
+        |r| r.get(0),
+    )
+}
+
 /// Ends such a task as failed, with a code its client and the person can read. Nothing is said for a
 /// task that has already ended.
 pub(crate) fn fail_sent(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, reason: &'static str) -> rusqlite::Result<()> {

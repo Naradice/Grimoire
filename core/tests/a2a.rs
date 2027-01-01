@@ -5087,3 +5087,65 @@ fn asking_the_same_again_holds_waits_and_fails_once() {
     assert_eq!(fixture.count("SELECT COUNT(*) FROM served_limits"), 1);
     drop(core);
 }
+
+fn send_to(at: SocketAddr, token: &str, message: &str, text: &str) -> String {
+    let (status, sent) = external(at, "POST", "pm/message:send", token, Some(send_now(message, text)));
+    assert_eq!(status, 200, "{sent}");
+    sent["task"]["id"].as_str().unwrap().to_owned()
+}
+
+fn turns_for(fixture: &Fixture, task: &str) -> i64 {
+    fixture.count(&format!("SELECT COUNT(*) FROM wake_dispatches WHERE task_id = '{task}' AND status IN ('started', 'completed')"))
+}
+
+#[test]
+fn a_message_waits_while_the_named_thread_still_works_on_an_earlier_one_and_is_then_replied_to() {
+    let fixture = Fixture::new("target-behind");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+
+    // The first turn reports nothing: its task stays at work with no turn running.
+    let first = send_to(at, &token, "m1", "say nothing");
+    wait_for("the first turn to be over", || fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE settled_ms IS NOT NULL") == 1);
+    assert_eq!(state_of(&core, &first), "TASK_STATE_WORKING");
+
+    // A turn now could not report on the second message, so none is begun: it waits, and says so.
+    let second = send_to(at, &token, "m2", "answer me [slow-cancel]");
+    std::thread::sleep(QUIET);
+    assert_eq!(turns_for(&fixture, &second), 0);
+    assert_eq!(state_of(&core, &second), "TASK_STATE_SUBMITTED");
+
+    let key = fixture.key_of(&own);
+    let report = |task: &str, operation: &str| {
+        tool(&core, &key, "report", json!({ "operationId": operation, "taskId": task, "state": "TASK_STATE_COMPLETED", "text": operation }))
+    };
+    assert_eq!(report(&first, "one").0, 200);
+    wait_for("the second message to be given a turn", || state_of(&core, &second) == "TASK_STATE_WORKING");
+    let (status, answer) = report(&second, "two");
+    assert_eq!(status, 200, "{answer}");
+    let (_, read) = external(at, "GET", &format!("pm/tasks/{second}"), &token, None);
+    assert_eq!(read["status"]["message"]["parts"][0]["text"], "two", "{read}");
+    drop(core);
+}
+
+#[test]
+fn a_message_behind_one_that_stalls_is_given_its_turn_once_that_one_has_failed() {
+    let fixture = Fixture::new("target-stalled");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+
+    let first = send_to(at, &token, "m1", "say nothing");
+    wait_for("the first turn to be over", || fixture.count("SELECT COUNT(*) FROM wake_dispatches WHERE settled_ms IS NOT NULL") == 1);
+    // No resume is left after the one already to come.
+    fixture.sql(|db| db.execute("UPDATE tasks SET stall_consecutive = 99 WHERE task_id = ?1", [&first]));
+    let second = send_to(at, &token, "m2", "and this one");
+    wait_long("the first message to fail as stalled", || state_of(&core, &first) == "TASK_STATE_FAILED");
+    wait_long("the second message to be given a turn", || state_of(&core, &second) == "TASK_STATE_WORKING");
+    drop(core);
+}

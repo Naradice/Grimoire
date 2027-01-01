@@ -478,6 +478,8 @@ pub(crate) fn admission(tx: &Transaction<'_>, dispatch_id: &str, thread: &str) -
         [thread],
         |r| r.get(0),
     )?;
+    // Waited for like a turn, for as long as the task's deadline allows.
+    let busy = busy || crate::a2a_serve::behind_another(tx, &dispatch.task_id, &dispatch.agent_id, thread)?;
     Ok(busy.then_some("thread_busy"))
 }
 
