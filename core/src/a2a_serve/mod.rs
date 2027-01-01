@@ -179,7 +179,7 @@ pub(crate) fn sent_to_thread(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
 
 /// Ends such a task as failed, with a code its client and the person can read. Nothing is said for a
 /// task that has already ended.
-fn fail_sent(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, reason: &'static str) -> rusqlite::Result<()> {
+pub(crate) fn fail_sent(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, task: &str, reason: &'static str) -> rusqlite::Result<()> {
     if manager::read_task(tx, task).map_err(|_| rusqlite::Error::InvalidQuery)?.state.is_terminal() {
         return Ok(());
     }
@@ -206,6 +206,8 @@ pub(crate) fn wake_refused(tx: &Transaction<'_>, now: i64, task: &str, agent: &s
         THREAD_RETIRED => THREAD_RETIRED,
         limit::UNSET => limit::UNSET,
         limit::NOT_ENFORCED => limit::NOT_ENFORCED,
+        // Background work of the thread, run with other settings, did not end in the dispatch's tries.
+        reason if reason.starts_with("session_settings_changed") => crate::task_waits::BACKGROUND_TIMEOUT,
         _ => "wake_refused",
     };
     fail_sent(tx, &mut Ctx::new(now, &PolicyDecider), task, code)

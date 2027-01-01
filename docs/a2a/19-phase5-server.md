@@ -173,9 +173,22 @@ Limits:
 - Not recorded: reads (`tasks`, `tasks/{id}`, `:subscribe`), requests whose token names no client (a revoked
   client's among them), a body over the size limit, publish/admit/remove by the person.
 - Append only by database triggers. Whoever can open the file can drop them; this is not tamper proof.
-- **Not bounded and never pruned.** An admitted client that keeps asking adds a row each time, refused ones
-  too. How much to keep, for how long, and whether to limit the rate is the person's decision and is not
-  implemented.
+- Of refusals (`refused_*`, `failed`), at most 1,000 rows are added per client and publication in any 24
+  hours; then one row `refused_more_not_recorded` says that more were left out, and the requests are refused
+  as before. `accepted` and `follow_up` are always written. `repeated` is one row per task in 24 hours; the
+  further ones are counted on it (`count`, `lastAt`), kept in `served_repeats` so that no row is changed. A
+  repeat names a task of the client's, so these rows are bounded by the tasks it may make. The figure is a
+  proposal.
+- **Nothing is pruned.** The table grows with every client and day.
+
+**Proposal for retention and limits (none of it is built, each figure is the person's to decide):**
+
+| What | Proposal |
+|---|---|
+| How long rows are kept | 90 days. Removing them means replacing the delete trigger with one that allows only old rows |
+| How many rows | 100,000 in all; at that point refuse new requests rather than take one that cannot be recorded |
+| Repeated refusals | One row per client and outcome per minute, with a count, in place of one per request |
+| Request rate | 60 requests a minute per client at the listener, answered 429 beyond |
 
 ### 6.4 The permission limit
 
@@ -237,8 +250,24 @@ provider, and the migration only copies old ones.
   limit, wherever it stands in the tree.
 - A turn held because a task is open on the thread may be about something else of the person's. It is held
   all the same, and its delegations with it.
+- The following is for a client's work only: a wake that resumes a client's task or work under it, is
+  released from a hold on one, or is joined to one. **Every other wake that cannot start for this reason
+  waits as long as the work runs, with no reason, as it did before**, also on a thread a publication names
+  and also when a client's task was open as it was registered (its turn is still held to the limit). Core
+  cannot tell whether such a wake is about the client's request: one registered by itself to carry that
+  request on waits the same way, and the client's task is then bounded only by its deadline.
 - A thread's wake that cannot start because background work of the thread runs with other settings waits
-  until that work ends.
+  with the reason `waiting_for_background_work`, shown on the wake, on the task it is about
+  (`metadata.grimoire.waiting`) and in `GET /a2a/publications` (`waiting`). After **one hour** from the first
+  such refusal it ends `failed` with `background_work_timeout`; the time starts again once no background
+  work is running. A client's open task the wake was about fails with it only where nothing else would carry
+  the task on: it is working, with no hold, open question or approval, other wake, dispatch, turn or open
+  delegated work. Where something else did, and that is gone too (a completion notice that used up its
+  tries, say), the task fails with the same reason after ten minutes of having nothing, also while the
+  background work goes on. Once that work has ended, Core's own stall handling may schedule a turn for the
+  task, which then counts as something carrying it. A task's dispatch kept back the same way shows the same, and after its tries (minutes, not the
+  hour) the client's task fails with `background_work_timeout`. The background work is not stopped. Nobody is
+  notified beyond these places.
 - Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are
   refused (`permission_limit_not_enforced`), also for delegated work; a wake of a thread that cannot be
   held ends as failed.
@@ -251,7 +280,15 @@ provider, and the migration only copies old ones.
 
 **Values.** Core suggests none and has no default. As a proposal for a project manager's thread: start with
 `read_only` (it reads and answers; it changes nothing itself and neither does what it delegates), and raise
-it only for a client that is meant to have work done.
+it only for a client that is meant to have work done:
+
+| Client | Proposed limit | Why |
+|---|---|---|
+| Asks and reads answers | `read_only` | Nothing is changed |
+| Has work planned with the person answering each step | `approval_required` | Every change is asked |
+| Has work done unattended in the project's folder | `workspace_write`, only after the two above were used | Changes without asking, inside the folder |
+
+With `maxOpenTasks` 2, `maxTasksPerDay` 20 (the default is 50) and `deadlineSeconds` 86400.
 
 A Core from before this runs nothing for such a publication: it is kept with a provider that does not exist.
 
@@ -273,17 +310,21 @@ The integration PM's agreement is **not the person's agreement**. Whether the pe
 merge is for the owner's review to say. This record does not say that the permission boundary holds in real
 use, and it changes no condition of testing or of review of the current head.
 
-**Before it is turned on. None of these is done.**
+**Before it is turned on.**
 
 - **A. Do not keep limiting work the person authorized independently,** while an external task is open or
-  after it has ended. Today: while one is open (also one waiting its turn or for an answer), every turn Core
-  starts on the thread is held, and a task delegated from such a turn **stays held for good**, also after the
-  client's task ended, the publication was removed or published again with a higher limit. There is no way to
-  release it.
-- **B. Show why a wake is waiting, and do not leave it.** Today: a wake that cannot start because background
-  work of the thread runs with other settings stays `registered` with **no reason (`null`), for as long as that
-  work runs**, also after the client's task failed at its deadline. Nobody is told. A real connection must not
-  count such a wait, or a message not received, as a success.
+  after it has ended. **Partly met.** What the person delegates from a turn of their own (`POST
+  /threads/{id}/runs`) is not held, also while a client's task is open, and the held work is listed in
+  `GET /a2a/publications` (`heldWork`; it is listed under an active publication only, so removing one hides
+  the work that stays held). Not met: a task delegated from a turn that was held only because a
+  client's task was open **stays held for good**, whatever it is about; the person can cancel it and delegate
+  it again from their own turn. Core cannot tell by itself whether such a turn carried on the client's
+  request, so lifting the limit on it would widen what an external request may do. A release by the person
+  (with Core's token) is possible to build; **it changes the permission boundary and is not decided**.
+- **B. Show why a wake is waiting, and do not leave it.** **Partly met:** for the wait on background work
+  of wakes that Core can tie to a client's task (6.4). Not for other wakes, also ones registered while a
+  client's task is open, and not for other waits (a busy thread, settings or a folder not available). A real
+  connection must not count a wait, or a message not received, as a success.
 - How long the audit is kept, and limits on the resources it and the requests take (6.3).
 - The actual limit for each publication (none is decided; see "Values" in 6.4 for a proposal).
 - The state of the real project manager's thread: it was not looked at. One that runs with `full_access`
