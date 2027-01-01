@@ -1289,6 +1289,17 @@ const BACKGROUND_WAIT_MS: i64 = 60 * 60 * 1000;
 fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
     state.runs.with_transaction(|tx| {
         let now = now();
+        // The reason and the limit are for the work of publications that name a thread. Any other wake
+        // waits as it did before them: however long, with nothing said.
+        if !crate::a2a_serve::limit::of_a_publication(tx, &wake.thread, &wake.key)? {
+            tx.execute(
+                "UPDATE thread_wakes SET reason = CASE WHEN reason = ?3 THEN NULL ELSE reason END,
+                        blocked_ms = NULL, next_attempt_ms = ?4
+                  WHERE thread_id = ?1 AND key = ?2 AND state = 'registered'",
+                params![wake.thread, wake.key, WAITING_FOR_BACKGROUND, now + BUSY_RETRY_MS],
+            )?;
+            return Ok::<_, rusqlite::Error>(((), Vec::new()));
+        }
         let since: Option<i64> = tx
             .query_row(
                 "SELECT COALESCE(blocked_ms, ?3) FROM thread_wakes

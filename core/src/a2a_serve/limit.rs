@@ -295,6 +295,45 @@ pub(crate) fn admit_run(
     Ok(Ok(Some(held)))
 }
 
+/// Whether a publication that names a thread names this one.
+fn named(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM served_publications WHERE status = 'active' AND target_thread_id = ?1)",
+        [thread],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the wake `key` of `thread` is work of a publication that names a thread: the thread is named
+/// by one, or a task the wake is about is a client's or stands under one. A wake that says no task is
+/// about those the thread is doing.
+pub(crate) fn of_a_publication(tx: &Transaction<'_>, thread: &str, key: &str) -> rusqlite::Result<bool> {
+    if named(tx, thread)? {
+        return Ok(true);
+    }
+    let about: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT resumes_task, limited_by FROM thread_wakes WHERE thread_id = ?1 AND key = ?2",
+            [thread, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let mut tasks: Vec<String> = about.into_iter().flat_map(|(resumes, limited)| [resumes, limited]).flatten().collect();
+    if tasks.is_empty() {
+        let agent: Option<String> =
+            tx.query_row("SELECT agent_id FROM threads WHERE id = ?1", [thread], |r| r.get(0)).optional()?.flatten();
+        if let Some(agent) = agent {
+            tasks = lineage::open_tasks(tx, Some(thread), &agent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        }
+    }
+    for task in tasks {
+        if of_task(tx, &task)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Why the task is not going on, where background work is what keeps it back.
 pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<&'static str>> {
     let kept: bool = tx.query_row(
@@ -305,12 +344,16 @@ pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
     if !kept {
         return Ok(None);
     }
+    // A task's dispatch is kept back so whatever the task is; it is said only of a publication's work.
+    let served: Option<String> =
+        tx.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0)).optional()?.flatten();
+    let shown = of_task(tx, task)?.is_some() || served.map(|thread| named(tx, &thread)).transpose()?.unwrap_or(false);
     let waits: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM thread_wakes WHERE state = 'registered' AND reason = ?2
                           AND (resumes_task = ?1 OR limited_by = ?1))
-             OR EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id = ?1 AND status = 'created'
-                          AND last_error LIKE 'session_settings_changed%')",
-        [task, crate::task_waits::WAITING_FOR_BACKGROUND],
+             OR (?3 AND EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id = ?1 AND status = 'created'
+                          AND last_error LIKE 'session_settings_changed%'))",
+        params![task, crate::task_waits::WAITING_FOR_BACKGROUND, shown],
         |r| r.get(0),
     )?;
     Ok(waits.then_some(crate::task_waits::WAITING_FOR_BACKGROUND))

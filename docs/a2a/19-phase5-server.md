@@ -250,6 +250,9 @@ provider, and the migration only copies old ones.
   limit, wherever it stands in the tree.
 - A turn held because a task is open on the thread may be about something else of the person's. It is held
   all the same, and its delegations with it.
+- The following is for the work of publications that name a thread only: a wake of a thread such a
+  publication names, or one about a client's task or work under it. Every other wake that cannot start for
+  this reason waits as long as the work runs, with no reason, as it did before.
 - A thread's wake that cannot start because background work of the thread runs with other settings waits
   with the reason `waiting_for_background_work`, shown on the wake, on the task it is about
   (`metadata.grimoire.waiting`) and in `GET /a2a/publications` (`waiting`). After **one hour** from the first

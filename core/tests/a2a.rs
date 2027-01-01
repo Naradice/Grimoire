@@ -4943,3 +4943,84 @@ fn a_clients_task_left_to_a_notice_that_is_lost_does_not_wait_for_its_deadline()
     assert_eq!(failed["task"]["metadata"]["grimoire.failureReason"], "background_work_timeout", "{failed}");
     drop(core);
 }
+
+#[test]
+fn a_wake_with_no_publication_waits_for_background_work_as_it_did_before() {
+    let fixture = Fixture::new("followup-unpublished");
+    task_service_config(&fixture);
+    let (core, _) = start_serving(&fixture);
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'pm'", []));
+    let own = thread(&core, "pm-a");
+    let (status, answer) = turn(&core, &own, "own-1", "go [task]",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201, "{answer}");
+    wait_for("the person's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    // The work left behind runs with other settings than a wake would have.
+    fixture.sql(|db| db.execute("UPDATE provider_sessions SET settings = 'other'", []));
+    let wake = json!({ "idempotencyKey": "k1", "text": "look at this" });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/wakes"), HOLDS, Some(wake));
+    assert_eq!(status, 200, "{answer}");
+    let read = || http(core.address, "GET", &format!("/a2a/threads/{own}/wakes/k1"), HOLDS, None).1;
+    std::thread::sleep(QUIET);
+    // However long it has waited.
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0 WHERE blocked_ms IS NOT NULL", []));
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET next_attempt_ms = 0", []));
+    std::thread::sleep(QUIET);
+    let seen = read();
+    assert_eq!((seen["state"].as_str(), seen["reason"].as_str()), (Some("registered"), None), "{seen}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE blocked_ms IS NOT NULL"), 0);
+    drop(core);
+}
+
+#[test]
+fn a_task_of_no_publication_is_not_said_to_wait_on_background_work() {
+    let fixture = Fixture::new("followup-unpublished-task");
+    let core = fixture.start();
+    world(&core);
+    let (task, _, _) = delegated(&fixture, &core, "op", "do it [slow-cancel]");
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    fixture.sql(|db| db.execute(
+        "UPDATE wake_dispatches SET status = 'created', next_attempt_at_ms = 9000000000000,
+                last_error = 'session_settings_changed: x'", []));
+    let shown = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
+    assert!(shown["task"]["metadata"].get("grimoire.waiting").is_none(), "{shown}");
+    drop(core);
+}
+
+#[test]
+fn asking_the_same_again_holds_waits_and_fails_once() {
+    let (fixture, core, own, token, at) = with_background_work("followup-again");
+    let send = || external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it"))).1;
+    let task = send()["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(send()["task"]["id"], task.as_str());
+    let wake = || {
+        let body = json!({ "idempotencyKey": "k1", "text": "look at this" });
+        let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/wakes"), HOLDS, Some(body));
+        assert_eq!(status, 200, "{answer}");
+    };
+    wake();
+    wait_for("the wake to be kept back", || fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE reason IS NOT NULL") == 1);
+    let since = || fixture.count("SELECT blocked_ms FROM thread_wakes");
+    let first = since();
+    wake();
+    assert_eq!(since(), first, "asking again does not start the wait again");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_limits"), 1);
+
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0, next_attempt_ms = 0", []));
+    wait_for("the wake to fail", || fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE state = 'failed'") == 1);
+    fixture.sql(|db| db.execute("UPDATE wake_dispatches SET max_attempts = attempts, next_attempt_at_ms = 0", []));
+    wait_for("the message to fail", || state_of(&core, &task) == "TASK_STATE_FAILED");
+    let shown = || operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
+    let failed = shown();
+    wake();
+    assert_eq!(send()["task"]["id"], task.as_str(), "the same message is still the same task");
+    std::thread::sleep(QUIET);
+    assert_eq!(shown(), failed, "nothing is failed or said a second time");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE state = 'failed'"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_limits"), 1);
+    drop(core);
+}
