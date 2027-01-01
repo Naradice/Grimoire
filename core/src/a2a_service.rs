@@ -911,7 +911,9 @@ impl AgentRuntime for CoreRuntime {
             }
             Ok(None)
         };
-        match state.runs.create_provider_run_admitted(&state.providers, &request.dispatch_id, &input, &settings, &admit) {
+        match state.runs.create_provider_run_admitted(
+            &state.providers, &request.dispatch_id, &input, &settings, crate::a2a_serve::limit::Origin::Core, &admit,
+        ) {
             Ok((false, existing, _)) => StartOutcome::Started { runtime_ref: existing.run.id },
             Ok((true, created, Some(resolved))) => {
                 let run_id = created.run.id.clone();

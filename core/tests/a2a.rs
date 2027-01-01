@@ -4596,3 +4596,71 @@ fn a_lowered_limit_stays_lowered_when_the_publication_is_removed() {
     assert_eq!(told.1, "read_only");
     drop(core);
 }
+
+/// A client's task is open on the thread, its turn has ended and a piece of it is delegated: the state
+/// between two turns.
+fn between_turns(name: &str) -> (Fixture, Core, String, String) {
+    let fixture = Fixture::new(name);
+    task_service_config(&fixture);
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "read_only" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let key = fixture.key_of(&own);
+    fixture.sql(|db| db.execute("UPDATE grimoire_tool_threads SET context = json_set(context, '$.origin.projectId', 'p1') WHERE thread_id = ?1", [&own]));
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let delegate = json!({ "operationId": "first", "assigneeAgent": "dev-a", "text": "build [slow-cancel]" });
+    let (status, answer) = tool(&core, &key, "delegate", delegate);
+    assert_eq!(status, 200, "{answer}");
+    cancel_turns(&fixture, &core, &own);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_WORKING");
+    (fixture, core, own, task)
+}
+
+/// The turn now running on the client's thread is held: its mode, no service, and what it delegates.
+fn assert_held(fixture: &Fixture, core: &Core, thread: &str, task: &str, before: usize) {
+    wait_for("the woken turn", || {
+        turns(fixture).iter().skip(before).any(|turn| turn.0 == "pm-a" && turn.3 == "running")
+    });
+    let turn = turns(fixture).into_iter().skip(before).find(|turn| turn.0 == "pm-a").unwrap();
+    assert_eq!(turn.1, "read_only");
+    let key = fixture.key_of(thread);
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let (status, answer) = http(core.address, "POST", "/tools/services/start", &key, Some(json!({ "name": "s",
+        "executable": format!(r"{system}\System32\cmd.exe"), "args": ["/c", "exit 0"], "cwd": std::env::temp_dir() })));
+    assert_eq!((status, answer["status"].as_str()), (200, Some("refused")), "{answer}");
+    let delegate = json!({ "operationId": "second", "assigneeAgent": "dev-a", "text": "check [slow-cancel]" });
+    let (status, answer) = tool(core, &key, "delegate", delegate);
+    assert_eq!(status, 200, "{answer}");
+    let child = answer["task"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM tasks WHERE task_id = '{child}' AND parent_task_id = '{task}'")), 1);
+    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM served_limits WHERE task_id = '{child}' AND max_mode = 'read_only'")), 1);
+}
+
+#[test]
+fn a_hold_placed_between_turns_wakes_within_the_limit_of_the_open_client_task() {
+    let (fixture, core, own, task) = between_turns("target-limit-hold-between");
+    let (status, held) = http(core.address, "PUT", &format!("/a2a/threads/{own}/holds/w1"), HOLDS, Some(json!({})));
+    assert_eq!(status, 200, "{held}");
+    let before = turns(&fixture).len();
+    let release = json!({ "action": "resume",
+        "wakes": [{ "threadId": own, "idempotencyKey": "k1", "text": "the wait is over [slow-cancel]" }] });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/holds/w1/release"), HOLDS, Some(release));
+    assert_eq!(status, 200, "{answer}");
+    assert_held(&fixture, &core, &own, &task, before);
+    drop(core);
+}
+
+#[test]
+fn a_registered_wake_runs_within_the_limit_of_the_open_client_task() {
+    let (fixture, core, own, task) = between_turns("target-limit-wake-between");
+    let before = turns(&fixture).len();
+    let wake = json!({ "idempotencyKey": "k1", "text": "look at this [slow-cancel]" });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/wakes"), HOLDS, Some(wake));
+    assert_eq!(status, 200, "{answer}");
+    assert_held(&fixture, &core, &own, &task, before);
+    drop(core);
+}

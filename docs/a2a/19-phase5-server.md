@@ -182,21 +182,51 @@ Limits:
 A permission mode the person sets per publication, in the words publications and the permission ceiling
 already use. Core adds no permission and no approval with it; it only takes away.
 
-**Which turns are held to it**
+**Where it is decided**
 
-| Held to the limit | Not held |
-|---|---|
-| A turn Core wakes for a task a client sent | The person's own turns on the same thread, also one that answers a question of such a task |
-| A turn Core wakes for work delegated under such a task, at any depth, and one that tells of that work | Work that already existed, including what a limited turn says to it (`message_task`) |
-| A turn Core wakes after a hold is released, where the hold was placed during a limited turn or on such a task | A hold placed while no turn runs on a thread that is then doing no such task, and a wake registered for a thread that is about none |
-| A turn the provider process begins by itself after a limited turn, or while or after background work a limited turn of the same session started, whether or not the task has ended | What the process reports of that work inside a turn the person started |
+A turn starts in two places, and both ask the same code (`a2a_serve::limit`): where a run is created because
+Core or a caller asked for one (`admit_run`), and where a provider process begins a turn by itself
+(`inherit`). A run created there is held unless it was asked for through `POST /threads/{id}/runs`. The
+other rows Core writes into `runs` (the fixture run and a queued child of `/runs/{id}/children`) start no
+provider, and the migration only copies old ones.
+
+**Held**
+
+- Every turn Core starts on a thread while a client's task sent to that thread is open, also one still
+  waiting for its turn, and whatever the wake is about: a hold released, a registered wake, a task.
+- A wake registered, or a hold placed, on the thread while such a task was open, also if the task has ended
+  since.
+- A turn about a task sent by a client, or delegated under one, or made from a held turn: its dispatch, a
+  released hold of it, a wake of a thread that is doing it.
+- A turn the provider process begins by itself after a held turn, or while or after background work that a
+  held turn of the same session started.
+
+**Not held**
+
+- A run asked for through `POST /threads/{id}/runs`. Core takes it as the person's own, whoever holds the
+  token and asks, also one that answers a question of a client's task, and also while a client's task is open.
+- A turn the process begins by itself after a person's turn with no held work of that session running or just
+  ended, and what it reports of held background work inside a person's turn. This holds also while a client's
+  task is open: the process keeps the mode it was started with.
+- A hold or wake that arrives when no client's task is open on the thread and that is about no held task. This
+  includes a thread's wake about work delegated under a client's task that has since been reported, failed,
+  cancelled or withdrawn, when it is not a release of a hold on that work.
+- A turn dispatched for another task on a thread that is also doing delegated work under a client's task.
+  (A task sent to the thread itself holds it: the first list.)
+- Work that already existed, including what a held turn says to it (`message_task`), and a task made while no
+  held turn runs on the maker's thread and that stands under no held task.
+
+**How it holds**
 
 - The mode of a run is the lesser of what it would have had and the limit (`read_only` <
   `approval_required` < `workspace_write`). A limit above the thread's mode gives it nothing.
 - A turn held to a limit starts no managed service, as under the ceiling: a service is any command, run with
-  nobody asked. Delegation is allowed. What is delegated from it by the task's requester or assignee is
-  under the task and so under the limit, also after the task was reported. An agent that is neither, woken
-  by such a release, runs within the limit, but what it delegates is not under the task.
+  nobody asked. Delegation is allowed, and every task made while such a turn runs is held to the same
+  limit, wherever it stands in the tree.
+- A turn held because a task is open on the thread may be about something else of the person's. It is held
+  all the same, and its delegations with it.
+- A thread's wake that cannot start because background work of the thread runs with other settings waits
+  until that work ends.
 - Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are
   refused (`permission_limit_not_enforced`), also for delegated work; a wake of a thread that cannot be
   held ends as failed.

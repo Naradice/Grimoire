@@ -387,6 +387,9 @@ pub(crate) fn create_task(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, new: NewTask)
             new.parent_task_id,
         ],
     )?;
+    crate::a2a_serve::limit::hold_new_task(
+        tx, new.requester_thread.as_deref(), new.routed_from_task_id.as_deref(), &task_id,
+    )?;
     for party in [&new.requester_agent, &new.assignee_agent, &new.workflow_owner].into_iter().flatten() {
         super::resolver::bind_task_policy(tx, &task_id, party, ctx.now)?;
     }
