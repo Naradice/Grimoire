@@ -677,6 +677,10 @@ impl Runs {
         if let Some(reason) = crate::ceiling::admit_run(&transaction, input.thread_id, operation_id, &mut resolved)? {
             return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
         }
+        // And what the limit on work a client began allows.
+        if let Some(reason) = crate::a2a_serve::limit::admit_run(&transaction, operation_id, &mut resolved)? {
+            return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+        }
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
         let resolved_agent_id = resolved.agent.as_ref().map(|a| a.id.as_str());

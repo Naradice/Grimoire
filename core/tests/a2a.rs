@@ -3830,7 +3830,8 @@ fn persons_thread(fixture: &Fixture, core: &Core) -> String {
 }
 
 fn publish_to(core: &Core, name: &str, thread: &str, extra: Value) {
-    let mut published = json!({ "name": name, "description": "The project manager", "targetThreadId": thread });
+    let mut published = json!({ "name": name, "description": "The project manager", "targetThreadId": thread,
+        "maxPermissionMode": "workspace_write" });
     for (key, value) in extra.as_object().into_iter().flatten() {
         published[key] = value.clone();
     }
@@ -3955,7 +3956,8 @@ fn a_publication_names_a_bound_thread_alone_and_revoking_the_client_ends_its_ope
     let unbound = operator(&core, "POST", "/threads", json!({ "projectId": "p1" }))["id"].as_str().unwrap().to_owned();
     let refused = |body: Value| http(core.address, "POST", "/a2a/publications", TOKEN, Some(body));
     for bad in [unbound.as_str(), "no-such-thread"] {
-        let (status, answer) = refused(json!({ "name": "pm", "description": "d", "targetThreadId": bad }));
+        let (status, answer) = refused(json!({ "name": "pm", "description": "d", "targetThreadId": bad,
+            "maxPermissionMode": "read_only" }));
         assert_eq!((status, answer["error"].as_str()), (400, Some("unknown_thread")), "{answer}");
     }
     for (key, value) in [("roleId", "developer"), ("providerId", "acp-synthetic"), ("permissionMode", "read_only"), ("workingFolder", "x")] {
@@ -4100,7 +4102,7 @@ fn a_thread_that_runs_with_full_access_takes_nothing_from_outside() {
     let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
     assert_eq!(listed["publications"][0]["unavailable"], "thread_full_access", "{listed}");
     let (status, answer) = http(core.address, "POST", "/a2a/publications", TOKEN,
-        Some(json!({ "name": "full", "description": "d", "targetThreadId": own })));
+        Some(json!({ "name": "full", "description": "d", "targetThreadId": own, "maxPermissionMode": "workspace_write" })));
     assert_eq!((status, answer["error"].as_str()), (400, Some("thread_full_access")), "{answer}");
     // The same message sent again is still answered with its task.
     let (status, again) = external(at, "POST", "pm/message:send", &token, Some(send_now("m2", "do it")));
@@ -4129,7 +4131,7 @@ fn a_retired_thread_takes_nothing_and_what_waited_on_it_fails() {
     let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
     assert_eq!(listed["publications"][0]["unavailable"], "thread_retired", "{listed}");
     let (status, answer) = http(core.address, "POST", "/a2a/publications", TOKEN,
-        Some(json!({ "name": "late", "description": "d", "targetThreadId": own })));
+        Some(json!({ "name": "late", "description": "d", "targetThreadId": own, "maxPermissionMode": "read_only" })));
     assert_eq!((status, answer["error"].as_str()), (400, Some("unknown_thread")), "{answer}");
     let held = held["run"]["id"].as_str().unwrap().to_owned();
     operator(&core, "POST", &format!("/runs/{held}/cancel"), json!({}));
@@ -4256,5 +4258,175 @@ fn removing_a_publication_leaves_delegated_work_going_and_tells_the_client_nothi
     assert_eq!(state_of(&core, &child), "TASK_STATE_COMPLETED");
     assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
     assert_eq!(external(at, "GET", &format!("pm/tasks/{task}"), &token, None).0, 404);
+    drop(core);
+}
+
+#[test]
+fn a_publication_that_names_a_thread_takes_nothing_without_a_limit() {
+    let fixture = Fixture::new("target-limit-unset");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    let publish_as = |extra: Value| {
+        let mut body = json!({ "name": "pm", "description": "d", "targetThreadId": own });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let (status, answer) = http(core.address, "POST", "/a2a/publications", TOKEN, Some(body));
+        (status, answer["error"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(publish_as(json!({})), (400, "missing_permission_limit".to_owned()));
+    for mode in ["full_access", "everything"] {
+        assert_eq!(publish_as(json!({ "maxPermissionMode": mode })), (400, "permission_limit".to_owned()), "{mode}");
+    }
+    let isolated = json!({ "name": "iso", "description": "d", "roleId": "developer", "providerId": "acp-synthetic",
+        "permissionMode": "read_only", "maxPermissionMode": "read_only" });
+    assert_eq!(http(core.address, "POST", "/a2a/publications", TOKEN, Some(isolated)).1["error"], "limit_needs_target");
+
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "read_only" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    // As one kept without a limit would be.
+    fixture.sql(|db| db.execute("UPDATE served_publications SET permission_limit = NULL", []));
+    let (status, answer) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "do it")));
+    assert_eq!(status, 503, "{answer}");
+    assert_eq!(answer["error"]["details"][0]["metadata"]["grimoire.reason"], "permission_limit_unset", "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+    let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
+    assert_eq!(listed["publications"][0]["unavailable"], "permission_limit_unset", "{listed}");
+    let audit = operator(&core, "GET", "/a2a/publications/pm/audit", Value::Null);
+    assert_eq!(audit["entries"][0]["outcome"], "refused_limit", "{audit}");
+    drop(core);
+}
+
+#[test]
+fn a_turn_for_a_client_and_what_it_delegates_have_no_more_than_the_limit() {
+    let fixture = Fixture::new("target-limit");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "read_only" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let key = fixture.key_of(&own);
+    // The thread's tools know the project it is in, which a service belongs to.
+    fixture.sql(|db| db.execute("UPDATE grimoire_tool_threads SET context = json_set(context, '$.origin.projectId', 'p1') WHERE thread_id = ?1", [&own]));
+    let start_service = || {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        http(core.address, "POST", "/tools/services/start", &key, Some(json!({ "name": "s",
+            "executable": format!(r"{system}\System32\cmd.exe"), "args": ["/c", "exit 0"], "cwd": std::env::temp_dir() }))).1
+    };
+    let mode_of = |task: &str, agent: &str| -> Vec<String> {
+        fixture.sql(|db| {
+            db.prepare(
+                "SELECT r.permission_mode FROM runs r JOIN workflow_operations o ON o.subject_id = r.id AND o.action = 'start_run'
+                   JOIN wake_dispatches d ON d.dispatch_id = o.operation_id WHERE d.task_id = ?1 AND d.agent_id = ?2 ORDER BY r.rowid",
+            )?
+            .query_map([task, agent], |r| r.get(0))?
+            .collect()
+        })
+    };
+
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working on it", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    assert_eq!(mode_of(&task, "pm-a"), ["read_only"], "the thread itself has workspace_write");
+    let refused = start_service();
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("ceiling"), "{refused}");
+
+    let (status, answer) = tool(&core, &fixture.key_of(&own), "delegate", json!({ "operationId": "op", "assigneeAgent": "dev-a", "text": "build [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    let child: String = fixture.sql(|db| {
+        db.query_row("SELECT task_id FROM tasks WHERE assignee_agent = 'dev-a' AND parent_task_id = ?1", [&task], |r| r.get(0))
+    });
+    wait_for("the delegated work", || state_of(&core, &child) == "TASK_STATE_WORKING");
+    assert_eq!(mode_of(&child, "dev-a"), ["read_only"], "what is delegated has no more");
+    let audit = operator(&core, "GET", "/a2a/publications/pm/audit", Value::Null);
+    assert_eq!(audit["entries"][0]["maxPermissionMode"], "read_only", "{audit}");
+
+    // The client and the publication go; what was delegated stays under the limit it was made under.
+    operator(&core, "DELETE", "/a2a/publications/pm", Value::Null);
+    let thread: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'dev-a' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+    let report = json!({ "operationId": "child-done", "taskId": child, "state": "TASK_STATE_COMPLETED", "text": "built" });
+    assert_eq!(tool(&core, &fixture.key_of(&thread), "report", report).0, 200);
+    let runs: Vec<String> = fixture.sql(|db| {
+        db.prepare("SELECT id FROM runs WHERE status NOT IN ('completed','cancelled','failed')")?.query_map([], |r| r.get(0))?.collect()
+    });
+    for run in runs {
+        operator(&core, "POST", &format!("/runs/{run}/cancel"), json!({}));
+    }
+    wait_for("the thread to hear of it", || !mode_of(&child, "pm-a").is_empty());
+    assert_eq!(mode_of(&child, "pm-a")[0], "read_only");
+
+    // The person's own turns are as they were, and start services as before.
+    let idle = || fixture.count("SELECT COUNT(*) FROM runs WHERE status IN ('queued','running')") == 0;
+    wait_for("the thread to be free", || {
+        let running: Vec<String> = fixture.sql(|db| {
+            db.prepare("SELECT id FROM runs WHERE status IN ('queued','running')")?.query_map([], |r| r.get(0))?.collect()
+        });
+        for run in &running {
+            http(core.address, "POST", &format!("/runs/{run}/cancel"), TOKEN, Some(json!({})));
+        }
+        running.is_empty()
+    });
+    let (status, mine) = turn(&core, &own, "own-2", "my own work", json!({ "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201, "{mine}");
+    assert_eq!(mine["run"]["permissionMode"], "workspace_write", "{mine}");
+    wait_for("the person's turn", idle);
+    let started = start_service();
+    assert_ne!(started["status"], "refused", "{started}");
+    drop(core);
+}
+
+#[test]
+fn a_limit_only_lowers_and_a_lower_one_reaches_what_still_waits() {
+    let fixture = Fixture::new("target-limit-lower");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'read_only'", []));
+    let own = thread(&core, "pm-a");
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "workspace_write", "maxOpenTasks": 3 }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let modes = || -> Vec<String> {
+        fixture.sql(|db| db.prepare("SELECT permission_mode FROM runs ORDER BY rowid")?.query_map([], |r| r.get(0))?.collect())
+    };
+    let (_, first) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "hold [slow-cancel]")));
+    let first = first["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working", || state_of(&core, &first) == "TASK_STATE_WORKING");
+    assert_eq!(modes(), ["read_only"], "a limit above the thread's mode gives it nothing");
+
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    let (_, second) = external(at, "POST", "pm/message:send", &token, Some(send_now("m2", "then [slow-cancel]")));
+    let second = second["task"]["id"].as_str().unwrap().to_owned();
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "approval_required", "maxOpenTasks": 3 }));
+    let report = json!({ "operationId": "done", "taskId": first, "state": "TASK_STATE_COMPLETED", "text": "ok" });
+    assert_eq!(tool(&core, &fixture.key_of(&own), "report", report).0, 200);
+    let runs: Vec<String> = fixture.sql(|db| {
+        db.prepare("SELECT id FROM runs WHERE status NOT IN ('completed','cancelled','failed')")?.query_map([], |r| r.get(0))?.collect()
+    });
+    for run in runs {
+        operator(&core, "POST", &format!("/runs/{run}/cancel"), json!({}));
+    }
+    wait_for("the waiting message to be taken up", || state_of(&core, &second) == "TASK_STATE_WORKING");
+    assert_eq!(modes()[1], "approval_required");
+    drop(core);
+}
+
+#[test]
+fn a_thread_on_a_provider_that_cannot_be_held_to_a_limit_takes_nothing() {
+    let fixture = Fixture::new("target-limit-unheld");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    fixture.sql(|db| db.execute("UPDATE profiles SET permission_mode = 'workspace_write'", []));
+    let own = thread(&core, "pm-a");
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+    fixture.sql(|db| db.execute("UPDATE profiles SET provider_id = 'codex'", []));
+    let (status, answer) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "do it")));
+    assert_eq!(status, 503, "{answer}");
+    assert_eq!(answer["error"]["details"][0]["metadata"]["grimoire.reason"], "permission_limit_not_enforced", "{answer}");
+    let (status, answer) = http(core.address, "POST", "/a2a/publications", TOKEN,
+        Some(json!({ "name": "pm", "description": "d", "targetThreadId": own, "maxPermissionMode": "read_only" })));
+    assert_eq!((status, answer["error"].as_str()), (400, Some("permission_limit_not_enforced")), "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
     drop(core);
 }

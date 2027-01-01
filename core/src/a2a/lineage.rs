@@ -38,7 +38,7 @@ fn task_of_run(tx: &Transaction<'_>, thread: &str, agent: &str) -> Result<Option
     }
 }
 
-fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Option<TaskRow>, A2aError> {
+pub(crate) fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Option<TaskRow>, A2aError> {
     let kept = |name: &str| -> rusqlite::Result<bool> {
         tx.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |r| r.get(0))
     };

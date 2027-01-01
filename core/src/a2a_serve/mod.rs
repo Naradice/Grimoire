@@ -7,14 +7,15 @@
 //! client's work and none of the person's.
 //!
 //! A publication may instead name one thread (`targetThreadId`): what its clients send goes to that
-//! thread and its agent, and runs as the thread does, with no ceiling. The client still names no
-//! thread and sees only the tasks it made through that publication.
+//! thread and its agent, and runs as the thread does, held to the limit the person set for the
+//! publication (`limit`). The client still names no thread and sees only the tasks it made through it.
 //!
 //! Nothing filters what the thread writes with `report_task`: it is returned to the client as it is
 //! (only Core's own token is taken out). A thread that runs with `full_access`, is retired or is no
 //! longer its agent's takes nothing from outside.
 
 pub(crate) mod audit;
+pub(crate) mod limit;
 pub(crate) mod operator;
 pub(crate) mod protocol;
 
@@ -96,6 +97,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !targeted {
         tx.execute("ALTER TABLE served_publications ADD COLUMN target_thread_id TEXT", [])?;
     }
+    limit::initialize(tx)?;
     audit::initialize(tx)?;
     Ok(())
 }
@@ -202,6 +204,8 @@ pub(crate) fn wake_refused(tx: &Transaction<'_>, now: i64, task: &str, agent: &s
     let code = match reason {
         THREAD_FULL_ACCESS => THREAD_FULL_ACCESS,
         THREAD_RETIRED => THREAD_RETIRED,
+        limit::UNSET => limit::UNSET,
+        limit::NOT_ENFORCED => limit::NOT_ENFORCED,
         _ => "wake_refused",
     };
     fail_sent(tx, &mut Ctx::new(now, &PolicyDecider), task, code)
@@ -308,11 +312,13 @@ pub(crate) struct Publication {
     pub deadline_ms: i64,
     /// The one thread that what is sent goes to; `None` for an agent Core makes.
     pub target_thread: Option<String>,
+    /// The most a turn for such a publication's messages may have. Without it nothing is taken.
+    pub limit: Option<String>,
 }
 
 pub(crate) fn publication(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<Option<Publication>> {
     tx.query_row(
-        "SELECT name, description, role_id, max_open, max_per_day, deadline_ms, target_thread_id
+        "SELECT name, description, role_id, max_open, max_per_day, deadline_ms, target_thread_id, permission_limit
            FROM served_publications WHERE name = ?1 AND status = 'active'",
         [name],
         |r| {
@@ -324,6 +330,7 @@ pub(crate) fn publication(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<
                 max_per_day: r.get(4)?,
                 deadline_ms: r.get(5)?,
                 target_thread: r.get(6)?,
+                limit: r.get(7)?,
             })
         },
     )

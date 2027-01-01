@@ -3,7 +3,7 @@
 //! task's metadata, of the person's messages or of another client's work is in it.
 
 use super::operator::token_hash;
-use super::{Publication, agent_for, audit, client_agent, context_of, directed, publication, served_agent, thread_agent};
+use super::{Publication, agent_for, audit, limit, client_agent, context_of, directed, publication, served_agent, thread_agent};
 use crate::AppState;
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, Ctx, Mechanism, NewTask, Remote, TaskFilter};
@@ -63,6 +63,8 @@ struct Refusal {
     message: String,
     /// What the audit calls it, where the status does not say enough.
     audit: Option<&'static str>,
+    /// One of Core's codes, told to the client beside the A2A reason.
+    why: Option<&'static str>,
 }
 
 impl Refusal {
@@ -84,7 +86,7 @@ impl Refusal {
 }
 
 fn refusal(status: StatusCode, reason: &'static str, message: &str) -> Refusal {
-    Refusal { status, reason, message: message.to_owned(), audit: None }
+    Refusal { status, reason, message: message.to_owned(), audit: None, why: None }
 }
 
 fn invalid(message: &str) -> Refusal {
@@ -109,7 +111,7 @@ impl IntoResponse for Refusal {
             StatusCode::INTERNAL_SERVER_ERROR => "INTERNAL",
             _ => "FAILED_PRECONDITION",
         };
-        let body = json!({ "error": {
+        let mut body = json!({ "error": {
             "code": self.status.as_u16(),
             "status": status,
             "message": self.message,
@@ -119,6 +121,9 @@ impl IntoResponse for Refusal {
                 "domain": "a2a-protocol.org",
             }],
         }});
+        if let Some(why) = self.why {
+            body["error"]["details"][0]["metadata"] = json!({ "grimoire.reason": why });
+        }
         let mut response = a2a_json(&body);
         *response.status_mut() = self.status;
         if self.status == StatusCode::UNAUTHORIZED {
@@ -502,9 +507,14 @@ fn not_taking() -> Refusal {
     refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "Tasks are not being taken.")
 }
 
-fn thread_blocked() -> Refusal {
-    refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "The thread cannot take messages from outside now.")
-        .audited("refused_thread")
+fn thread_blocked(why: &'static str) -> Refusal {
+    let limited = why == limit::UNSET || why == limit::NOT_ENFORCED;
+    let mut refused = refusal(
+        StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "The thread cannot take messages from outside now.",
+    )
+    .audited(if limited { "refused_limit" } else { "refused_thread" });
+    refused.why = Some(why);
+    refused
 }
 
 /// Whether `message` is not what was already taken under its `messageId` for this task. Nothing
@@ -535,7 +545,7 @@ fn conflict() -> Refusal {
 /// Starts a task, or says more to one. The same `messageId` from the same client makes one task.
 /// Without a `scheduler` nothing new is taken, and a message taken before is still answered with its task.
 fn take(
-    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool, blocked: bool,
+    tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool, blocked: Option<&'static str>,
 ) -> Result<Result<(String, &'static str), Refusal>, A2aError> {
     let requester = caller.requester();
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
@@ -577,8 +587,8 @@ fn take(
             ).audited("refused_message_limit")));
         }
         let repeated = manager::has_message(tx, &id, &message_id, &requester)?;
-        if blocked && !repeated {
-            return Ok(Err(thread_blocked()));
+        if let Some(why) = blocked.filter(|_| !repeated) {
+            return Ok(Err(thread_blocked(why)));
         }
         manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
         return Ok(Ok((id, if repeated { "repeated" } else { "follow_up" })));
@@ -594,8 +604,8 @@ fn take(
         return Ok(Err(not_taking()));
     }
     let Some(published) = publication(tx, &caller.publication)? else { return Ok(Err(missing())) };
-    if blocked {
-        return Ok(Err(thread_blocked()));
+    if let Some(why) = blocked {
+        return Ok(Err(thread_blocked(why)));
     }
     if let Some(refused) = over_budget(tx, caller, &published, ctx.now)? {
         return Ok(Err(refused));
@@ -608,7 +618,7 @@ fn take(
     let assignee = match &published.target_thread {
         Some(thread) => {
             // The thread may have been closed or given to nobody since it was named.
-            let Some(agent) = thread_agent(tx, thread)? else { return Ok(Err(thread_blocked())) };
+            let Some(agent) = thread_agent(tx, thread)? else { return Ok(Err(thread_blocked(super::THREAD_RETIRED))) };
             new.serving_thread = Some(thread.clone());
             agent
         }
@@ -621,6 +631,10 @@ fn take(
     new.deadline_at_ms = Some(ctx.now + published.deadline_ms);
     new.message = Some(message);
     manager::create_task(tx, ctx, new)?;
+    if published.target_thread.is_some() {
+        let Some(limit) = &published.limit else { return Err(A2aError::Invalid("limit")) };
+        limit::keep(tx, &id, &published.name, limit)?;
+    }
     Ok(Ok((id, "accepted")))
 }
 
@@ -662,11 +676,13 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
             return Err(not_taking());
         }
         let target = with_caller(state, &caller, |tx, _| {
-            Ok(Ok(publication(tx, &caller.publication)?.and_then(|published| published.target_thread)))
+            Ok(Ok(publication(tx, &caller.publication)?
+                .and_then(|published| Some((published.target_thread?, published.limit.is_some())))))
         })?;
         let blocked = match target {
-            Some(thread) => crate::a2a_service::outside_blocked(state, &thread).map_err(|_| broken())?.is_some(),
-            None => false,
+            Some((_, false)) => Some(limit::UNSET),
+            Some((thread, true)) => crate::a2a_service::outside_blocked(state, &thread).map_err(|_| broken())?,
+            None => None,
         };
         let task_id = with_caller(state, &caller, |tx, feed| {
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);

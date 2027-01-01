@@ -69,26 +69,30 @@ For a client that should reach one running conversation (for example a project m
 a new isolated agent:
 
 ```
-POST /a2a/publications { "name": "pm", "description": "The project manager", "targetThreadId": "<thread>" }
+POST /a2a/publications { "name": "pm", "description": "The project manager", "targetThreadId": "<thread>",
+                         "maxPermissionMode": "read_only" }
 ```
+
+`maxPermissionMode` is the **permission limit** (§6.4) and is required: `read_only`, `approval_required` or
+`workspace_write`. There is no default; without a limit nothing is taken.
 
 ### 6.1 Trust boundary
 
 What turning this on means. The code does not decide for the person whether this is acceptable, and no
 acceptance is recorded by Core: publishing and admitting (Core's token) are the only acts it asks for.
 
-- Text from outside starts turns of a thread the person uses, **with the permissions that thread already
-  has** (`full_access` excepted). There is no permission ceiling.
-- In such a turn the agent can do what it can do in any other: read files, run commands, use its tools,
-  delegate. Delegated work runs with the settings of delegation, not under any limit set for the client.
+- Text from outside starts turns of a thread the person uses, with its conversation, folder and tools.
+  Their mode is the lesser of the thread's own and the publication's limit; `full_access` takes nothing.
+- The limit is a permission mode, as Core's provider enforces it. It is not an operating-system boundary,
+  and it does not narrow what the thread may read, its tool servers, or its task tools.
 - **Neither the header that names the sender nor the `> ` marks authorize or prevent anything.** They tell
   the model where words came from. A model may still follow them.
 - Revoking the client or removing the publication stops the client's own tasks and a turn running for
   one. It undoes nothing already done and **does not cancel delegated work**.
 - Nothing is on until the three steps of §2 are taken; no publication names a thread by default.
 
-Before admitting a client the person should have accepted each point above for that thread and client,
-and chosen a thread whose mode, folder and tools they would let that client influence.
+Setting the limit is the person's explicit acceptance of it; Core asks for no other. Before admitting a
+client they should choose a thread whose folder, memory and tools they would let that client influence.
 
 The thread must be bound to an agent (`PUT /a2a/threads/{id}/agent`). `roleId`, `providerId`,
 `permissionMode`, `model`, `reasoning` and `workingFolder` are refused with it: the thread runs as it
@@ -99,24 +103,28 @@ publication, or another thread) and removing a publication that names a thread t
 client's admission; a client is admitted again with `POST /a2a/clients`. Naming another thread also cancels
 the open tasks sent to the one before.
 
-**A thread that takes nothing.** A thread that would run with `full_access` (whatever `allowFullAccess`
-says), is retired (deleted or archived) or whose agent is archived:
+**A publication that takes nothing.** Where the thread would run with `full_access` (whatever
+`allowFullAccess` says), is retired (deleted or archived) or its agent is archived, where its provider
+cannot be held to a limit, or where no limit is set:
 
-- cannot be published (`thread_full_access`, `unknown_thread`);
-- refuses new tasks and messages (503), while a repeat of one already taken is still answered;
-- fails what waits on it, at the wake or when the thread is retired. The client reads
-  `metadata.grimoire.failureReason` (`thread_full_access`, `thread_retired`, `wake_refused`); the person
-  sees the same reason on the task, and `GET /a2a/publications` shows `unavailable`.
+- it cannot be published (`thread_full_access`, `unknown_thread`, `permission_limit_not_enforced`,
+  `missing_permission_limit`);
+- it refuses new tasks and messages (503, with the code in the error's `metadata.grimoire.reason`:
+  `thread_full_access`, `thread_retired`, `permission_limit_unset`, `permission_limit_not_enforced`), while a
+  repeat of one already taken is still answered;
+- what waits on it fails, at the wake or when the thread is retired. The client reads
+  `metadata.grimoire.failureReason` (the codes above or `wake_refused`); the person sees the same reason on
+  the task, and `GET /a2a/publications` shows `unavailable`.
 
 The mode is judged from what Core keeps for the thread and its agent's profile. A thread changed to
 `full_access` while a turn for a client is already running keeps that turn.
 
-**This gives the client more than §3 says. Admit one only as a decision of that weight.** There is no
-permission ceiling: text from outside is read by a thread with the permissions it already has. What limits it:
+**This gives the client more than §3 says. Admit one only as a decision of that weight.** What limits it:
 
 | Limit | How |
 |---|---|
 | Where | The one thread. The client names no thread, agent or folder |
+| How much | The publication's permission limit (§6.4) |
 | What the thread is told | The message is from an external client, grants no authority, its sender and when it was sent (Core's clock). Each line of the client's words starts with `> `, so none passes for Core's. This marks them; it does not make a model obey |
 | What the client sees | Only the tasks it made through this publication; what the agent said with `report_task` on them. **That free text is not filtered**: paths or anything else the agent writes reach the client. Only Core's own token is removed |
 | Repeats | The same `messageId` is the same task; with other content it is refused (409) |
@@ -137,7 +145,7 @@ affected by its open tasks.
 | What | Then |
 |---|---|
 | The client's open tasks | `CANCELED`; a turn running for one is stopped |
-| Work the agent had delegated under one | Goes on, may finish, and reports to the agent, not to the client. The person stops it |
+| Work the agent had delegated under one | Goes on, may finish, and reports to the agent, not to the client. It stays under the limit it was made under. The person stops it |
 | The client's token | Client removed: refused (401). Publication removed: that name is refused (404) |
 | What the thread already did or wrote | Stays |
 
@@ -147,8 +155,11 @@ For publications that name a thread only, Core adds a row per request that asks 
 (send, stream, cancel), in the table `served_audit`: time, publication name, client name, thread id, task
 id (only one of that client's own) and an outcome: `accepted`, `follow_up`, `repeated`, or
 `refused_not_admitted`, `refused_invalid`, `refused_other_content`, `refused_no_task`, `refused_thread`,
+`refused_limit`,
 `refused_not_taking`, `refused_budget`, `refused_message_limit`, `refused_waiting`, `refused_cancel`,
-`failed`. No token, message text or `messageId`. An accepted request and its row are one transaction: if the
+`failed`; and `maxPermissionMode`, the publication's limit at that time. No token, message text or
+`messageId`. The rows are of what the client asked. Work the thread does otherwise, and what is delegated,
+is not in them. An accepted request and its row are one transaction: if the
 row cannot be written the request is not taken. A refusal whose row cannot be written stays refused.
 
 `GET /a2a/publications/{name}/audit?after=<seq>` (Core's token) answers 200 rows with `nextAfter`, each with
@@ -166,17 +177,32 @@ Limits:
   too. How much to keep, for how long, and whether to limit the rate is the person's decision and is not
   implemented.
 
-### 6.4 Open question: should a turn started from outside be limited?
+### 6.4 The permission limit
 
-Not decided; the behavior today is A. Sizes are estimates from reading the code; B and C are not built.
+A permission mode the person sets per publication, in the words publications and the permission ceiling
+already use. Core adds no permission and no approval with it; it only takes away.
 
-| Option | Size | Effect and limits |
-|---|---|---|
-| A. As now: the thread's own permissions | none | The agent stays as useful as ever; the whole of the thread's power is reachable by the client's words |
-| B. Lower the mode of turns woken for the client to `read_only` or `workspace_write` | small for the mode alone; larger to also stop delegation and services | Mode alone leaves delegation, so it is not a boundary. Whether a kept provider session honors a lower mode for one turn is unverified. Stopping delegation for one turn needs a per-run limit: today's ceiling is per thread, permanent and inherited, so it cannot be used |
-| C. The person sets the limit per publication | B plus a column, a field of `POST /a2a/publications` and its listing | The person chooses for each client; same limits as B |
+**What is under it**
 
-A related, smaller change that is also not built: require an explicit field at publish (for example
-`acceptNoCeiling: true`), so that the acceptance of 6.1 is an act Core records.
+| Under the limit | Not under it |
+|---|---|
+| A turn Core wakes for a task a client sent | The person's own turns on the same thread |
+| Turns for work delegated under such a task, at any depth, by any agent | Work that already existed, including what a limited turn says to it (`message_task`) |
+| Turns woken to tell of that work | A turn the person starts, also one that answers a question of such a task |
+| Background turns that continue a limited turn (they carry its mode) | A later wake the thread registers that is not about such a task |
+
+- The mode of a run is the lesser of what it would have had and the limit (`read_only` <
+  `approval_required` < `workspace_write`). A limit above the thread's mode gives it nothing.
+- A turn under a limit starts no managed service, as under the ceiling: a service is any command, run with
+  nobody asked. Delegation is allowed, and what is delegated is under the limit.
+- Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are
+  refused (`permission_limit_not_enforced`), also for delegated work.
+- A task keeps the limit it was taken under after the client or publication is removed. Publishing the
+  same thread again with a lower limit reaches its open tasks too; a higher one does not.
+- A provider process that began background work under a higher mode keeps that work as it was.
+
+**Values.** Core suggests none and has no default. As a proposal for a project manager's thread: start with
+`read_only` (it reads and answers; it changes nothing itself and neither does what it delegates), and raise
+it only for a client that is meant to have work done.
 
 A Core from before this runs nothing for such a publication: it is kept with a provider that does not exist.

@@ -1,6 +1,6 @@
 //! What a person publishes and to whom. Behind Core's token only.
 
-use super::{NO_PROVIDER, PROJECT, THREAD_FULL_ACCESS, client_agent, directed, thread_agent};
+use super::{NO_PROVIDER, PROJECT, client_agent, directed, thread_agent};
 use crate::a2a::manager::{self, Ctx};
 use crate::events::DurableEvent;
 use crate::provider::PermissionMode;
@@ -55,6 +55,8 @@ struct Publish {
     /// What is sent goes to this thread, which runs as it does anyway: none of the settings above and
     /// below go with it.
     target_thread_id: Option<String>,
+    /// With a target thread, and required then: the most a turn for its messages may have.
+    max_permission_mode: Option<String>,
     model: Option<String>,
     reasoning: Option<String>,
     working_folder: Option<String>,
@@ -101,6 +103,10 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
         if given.iter().any(|value| value.is_some()) {
             return Err(bad("target_takes_no_execution"));
         }
+        let Some(limit) = &req.max_permission_mode else { return Err(bad("missing_permission_limit")) };
+        if super::limit::parse(limit).is_none() {
+            return Err(bad("permission_limit"));
+        }
         (String::new(), NO_PROVIDER.to_owned(), "read_only".to_owned())
     } else {
         let (Some(role_id), Some(provider_id), Some(permission_mode)) =
@@ -122,6 +128,9 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
         {
             return Err(bad("working_folder"));
         }
+        if req.max_permission_mode.is_some() {
+            return Err(bad("limit_needs_target"));
+        }
         (role_id, provider_id, permission_mode)
     };
     let max_open = req.max_open_tasks.unwrap_or(2);
@@ -131,10 +140,12 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
     if !(1..=16).contains(&max_open) || !(1..=10_000).contains(&per_day) || !(10..=86_400).contains(&deadline) {
         return Err(bad("budget"));
     }
+    // A retired thread is told apart below, as one that is not there.
     if let Some(thread) = &req.target_thread_id
-        && blocked(&state, thread.clone()).await? == Some(THREAD_FULL_ACCESS)
+        && let Some(why) = blocked(&state, thread.clone()).await?
+        && why != super::THREAD_RETIRED
     {
-        return Err(bad(THREAD_FULL_ACCESS));
+        return Err(bad(why));
     }
     run(state, move |tx, feed| {
         match &req.target_thread_id {
@@ -166,12 +177,12 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
         tx.execute(
             "INSERT OR REPLACE INTO served_publications
                (name, description, role_id, provider_id, permission_mode, model, reasoning, working_folder,
-                max_open, max_per_day, deadline_ms, status, updated_ms, target_thread_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12, ?13)",
+                max_open, max_per_day, deadline_ms, status, updated_ms, target_thread_id, permission_limit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12, ?13, ?14)",
             params![
                 req.name, req.description, role_id, provider_id, permission_mode, req.model,
                 req.reasoning, req.working_folder, max_open, per_day, deadline * 1000,
-                crate::a2a::endpoint::now_ms(), req.target_thread_id,
+                crate::a2a::endpoint::now_ms(), req.target_thread_id, req.max_permission_mode,
             ],
         )?;
         Ok(Ok(Json(json!({ "name": req.name }))))
@@ -184,7 +195,7 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
         let found: Vec<Value> = tx
             .prepare(
                 "SELECT name, description, role_id, provider_id, permission_mode, max_open, max_per_day, deadline_ms,
-                        target_thread_id
+                        target_thread_id, permission_limit
                    FROM served_publications WHERE status = 'active' ORDER BY name",
             )?
             .query_map([], |r| {
@@ -193,6 +204,7 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
                         "name": r.get::<_, String>(0)?,
                         "description": r.get::<_, String>(1)?,
                         "targetThreadId": thread,
+                        "maxPermissionMode": r.get::<_, Option<String>>(9)?,
                         "maxOpenTasks": r.get::<_, i64>(5)?,
                         "maxTasksPerDay": r.get::<_, i64>(6)?,
                         "deadlineSeconds": r.get::<_, i64>(7)? / 1000,
@@ -216,7 +228,10 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
     // So that the person sees a thread that has stopped taking what is sent to it.
     for publication in listed["publications"].as_array_mut().into_iter().flatten() {
         if let Some(thread) = publication["targetThreadId"].as_str().map(str::to_owned)
-            && let Some(why) = blocked(&state, thread).await?
+            && let Some(why) = match publication["maxPermissionMode"].is_null() {
+                true => Some(super::limit::UNSET),
+                false => blocked(&state, thread).await?,
+            }
         {
             publication["unavailable"] = json!(why);
         }
