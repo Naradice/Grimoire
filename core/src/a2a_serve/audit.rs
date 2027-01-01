@@ -1,0 +1,78 @@
+//! What was asked of a publication that names a thread, and whether it was taken: who, which thread,
+//! which task and when. Never a token, a message or an id the client chose.
+//!
+//! Rows are only added: the database refuses to change or remove one. That guards against code, not
+//! against whoever can open the file. Nothing is pruned; how long to keep them is the person's choice.
+//!
+//! Not recorded: reads (`tasks`, `tasks/{id}`, subscriptions), a request whose token names no client
+//! (a revoked one among them), and a body too large to be read at all.
+
+use super::target_of;
+use crate::a2a::model::rfc3339;
+use rusqlite::{Transaction, params};
+use serde_json::{Value, json};
+
+/// Entries answered at once.
+const PAGE: i64 = 200;
+
+pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS served_audit (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            at_ms INTEGER NOT NULL,
+            publication TEXT NOT NULL,
+            client TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            task_id TEXT,
+            outcome TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS served_audit_unchanged BEFORE UPDATE ON served_audit
+        BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;
+        CREATE TRIGGER IF NOT EXISTS served_audit_kept BEFORE DELETE ON served_audit
+        BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;",
+    )
+}
+
+/// Adds an entry, if the name is or was a publication that names a thread. `task` is kept only where it
+/// is a task of this client's, so that nothing it wrote gets in.
+pub(crate) fn record(
+    tx: &Transaction<'_>, now: i64, publication: &str, client: &str, task: Option<&str>, outcome: &'static str,
+) -> rusqlite::Result<()> {
+    let Some(thread) = target_of(tx, publication)? else { return Ok(()) };
+    tx.execute(
+        "INSERT INTO served_audit (at_ms, publication, client, thread_id, task_id, outcome)
+         VALUES (?1, ?2, ?3, ?4, (SELECT task_id FROM tasks WHERE task_id = ?5 AND requester_agent = ?6), ?7)",
+        params![now, publication, client, thread, task, super::client_agent(client), outcome],
+    )?;
+    Ok(())
+}
+
+/// The entries of one publication after `after`, the oldest first, each with how its task stands now.
+pub(crate) fn entries(tx: &Transaction<'_>, publication: &str, after: i64) -> rusqlite::Result<Value> {
+    let found: Vec<(i64, Value)> = tx
+        .prepare(
+            "SELECT a.seq, a.at_ms, a.client, a.thread_id, a.task_id, a.outcome, t.state, t.failure_reason
+               FROM served_audit a LEFT JOIN tasks t ON t.task_id = a.task_id
+              WHERE a.publication = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
+        )?
+        .query_map(params![publication, after, PAGE], |r| {
+            let seq: i64 = r.get(0)?;
+            Ok((
+                seq,
+                json!({
+                    "seq": seq,
+                    "at": rfc3339(r.get(1)?),
+                    "publication": publication,
+                    "client": r.get::<_, String>(2)?,
+                    "threadId": r.get::<_, String>(3)?,
+                    "taskId": r.get::<_, Option<String>>(4)?,
+                    "outcome": r.get::<_, String>(5)?,
+                    "taskState": r.get::<_, Option<String>>(6)?,
+                    "failureReason": r.get::<_, Option<String>>(7)?,
+                }),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let next = found.last().filter(|_| found.len() as i64 == PAGE).map(|(seq, _)| *seq);
+    Ok(json!({ "entries": found.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(), "nextAfter": next }))
+}

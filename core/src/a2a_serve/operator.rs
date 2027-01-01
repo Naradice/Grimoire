@@ -5,7 +5,7 @@ use crate::a2a::manager::{self, Ctx};
 use crate::events::DurableEvent;
 use crate::provider::PermissionMode;
 use crate::{AppState, ceiling};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -19,6 +19,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/a2a/publications", get(publications).post(publish))
         .route("/a2a/publications/{name}", delete(unpublish))
+        .route("/a2a/publications/{name}/audit", get(audit_of))
         .route("/a2a/clients", get(clients).post(admit))
         .route("/a2a/clients/{name}", delete(revoke))
 }
@@ -315,6 +316,17 @@ async fn unpublish(State(state): State<Arc<AppState>>, Path(name): Path<String>)
         Ok(Ok(Json(json!({ "removed": name }))))
     })
     .await
+}
+
+/// What was asked of a publication that names a thread; a removed one keeps its entries.
+async fn audit_of(
+    State(state): State<Arc<AppState>>, Path(name): Path<String>, RawQuery(query): RawQuery,
+) -> Result<Json<Value>, Response> {
+    let after = match query.as_deref().and_then(|query| query.strip_prefix("after=")) {
+        Some(text) => text.parse().map_err(|_| bad("after"))?,
+        None => 0,
+    };
+    run(state, move |tx, _| Ok(Ok(Json(super::audit::entries(tx, &name, after)?)))).await
 }
 
 #[derive(Deserialize)]

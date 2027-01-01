@@ -4172,3 +4172,89 @@ fn a_question_to_the_client_is_answered_on_the_same_task_and_its_lines_are_marke
     assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
     drop(core);
 }
+
+#[test]
+fn what_is_asked_of_a_named_thread_is_written_down_without_its_words() {
+    let fixture = Fixture::new("target-audit");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxOpenTasks": 1 }));
+    publish(&core, "isolated", json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let stranger = admit_to(&core, "rival", &[]);
+    let said = "secret words [slow-cancel]";
+    let send = |token: &str, body: Value| external(at, "POST", "pm/message:send", token, Some(body)).0;
+    assert_eq!(send(&token, send_now("key-1", said)), 200);
+    assert_eq!(send(&token, send_now("key-1", said)), 200);
+    assert_eq!(send(&token, send_now("key-1", "other words")), 409);
+    assert_eq!(send(&token, send_now("key-2", said)), 429);
+    assert_eq!(send(&token, json!({ "message": {} })), 400);
+    assert_eq!(send(&stranger, send_now("key-3", said)), 404);
+    assert_eq!(send("not-a-token", send_now("key-4", said)), 401);
+    let (_, listed) = external(at, "GET", "pm/tasks", &token, None);
+    let task = listed["tasks"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(external(at, "POST", &format!("pm/tasks/{task}:cancel"), &token, None).0, 400);
+
+    let read = |core: &Core| operator(core, "GET", "/a2a/publications/pm/audit", Value::Null);
+    let audit = read(&core);
+    let seen: Vec<(&str, &str, bool)> = audit["entries"].as_array().unwrap().iter()
+        .map(|e| (e["client"].as_str().unwrap(), e["outcome"].as_str().unwrap(), e["taskId"] == task.as_str()))
+        .collect();
+    assert_eq!(seen, [
+        ("acme", "accepted", true), ("acme", "repeated", true), ("acme", "refused_other_content", true),
+        ("acme", "refused_budget", false), ("acme", "refused_invalid", false),
+        ("rival", "refused_not_admitted", false), ("acme", "refused_cancel", true),
+    ], "{audit}");
+    let text = audit.to_string();
+    for kept_out in ["secret words", "other words", "key-1", token.as_str()] {
+        assert!(!text.contains(kept_out), "{kept_out} is in {text}");
+    }
+    assert!(audit["entries"].as_array().unwrap().iter().all(|e| e["threadId"] == own.as_str() && e["at"].is_string()));
+
+    // Rows are only added, and outlive the publication.
+    fixture.sql(|db| {
+        assert!(db.execute("UPDATE served_audit SET outcome = 'x'", []).is_err());
+        assert!(db.execute("DELETE FROM served_audit", []).is_err());
+        Ok::<_, rusqlite::Error>(())
+    });
+    operator(&core, "DELETE", "/a2a/publications/pm", Value::Null);
+    let after = read(&core);
+    assert_eq!(after["entries"].as_array().unwrap().len(), 7, "{after}");
+    assert_eq!(after["entries"][0]["taskState"], "TASK_STATE_CANCELED", "{after}");
+    assert_eq!(send(&token, send_now("key-5", said)), 404);
+    assert_eq!(read(&core)["entries"][7]["outcome"], "refused_not_admitted");
+    // An isolated agent's publication is not part of it.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit WHERE publication != 'pm'"), 0);
+    drop(core);
+}
+
+#[test]
+fn removing_a_publication_leaves_delegated_work_going_and_tells_the_client_nothing() {
+    let fixture = Fixture::new("target-after");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working on it", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let (status, answer) = tool(&core, &fixture.key_of(&own), "delegate", json!({ "operationId": "op", "assigneeAgent": "dev-a", "text": "build [slow-cancel]" }));
+    assert_eq!(status, 200, "{answer}");
+    let child: String = fixture.sql(|db| {
+        db.query_row("SELECT task_id FROM tasks WHERE assignee_agent = 'dev-a' AND parent_task_id = ?1", [&task], |r| r.get(0))
+    });
+    wait_for("the delegated work", || state_of(&core, &child) == "TASK_STATE_WORKING");
+    operator(&core, "DELETE", "/a2a/publications/pm", Value::Null);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+    std::thread::sleep(QUIET);
+    assert_eq!(state_of(&core, &child), "TASK_STATE_WORKING");
+    let key: String = fixture.sql(|db| db.query_row("SELECT thread_id FROM runs WHERE agent_id = 'dev-a' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)));
+    let report = json!({ "operationId": "child-done", "taskId": child, "state": "TASK_STATE_COMPLETED", "text": "built" });
+    assert_eq!(tool(&core, &fixture.key_of(&key), "report", report).0, 200);
+    assert_eq!(state_of(&core, &child), "TASK_STATE_COMPLETED");
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+    assert_eq!(external(at, "GET", &format!("pm/tasks/{task}"), &token, None).0, 404);
+    drop(core);
+}

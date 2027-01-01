@@ -3,7 +3,7 @@
 //! task's metadata, of the person's messages or of another client's work is in it.
 
 use super::operator::token_hash;
-use super::{Publication, agent_for, client_agent, context_of, directed, publication, served_agent, thread_agent};
+use super::{Publication, agent_for, audit, client_agent, context_of, directed, publication, served_agent, thread_agent};
 use crate::AppState;
 use crate::a2a::ids::stable_id;
 use crate::a2a::manager::{self, A2aError, Ctx, Mechanism, NewTask, Remote, TaskFilter};
@@ -61,10 +61,30 @@ struct Refusal {
     status: StatusCode,
     reason: &'static str,
     message: String,
+    /// What the audit calls it, where the status does not say enough.
+    audit: Option<&'static str>,
+}
+
+impl Refusal {
+    fn audited(mut self, outcome: &'static str) -> Self {
+        self.audit = Some(outcome);
+        self
+    }
+
+    fn outcome(&self) -> &'static str {
+        self.audit.unwrap_or(match self.status {
+            StatusCode::BAD_REQUEST => "refused_invalid",
+            StatusCode::NOT_FOUND => "refused_not_admitted",
+            StatusCode::CONFLICT => "refused_other_content",
+            StatusCode::TOO_MANY_REQUESTS => "refused_budget",
+            StatusCode::SERVICE_UNAVAILABLE => "refused_not_taking",
+            _ => "failed",
+        })
+    }
 }
 
 fn refusal(status: StatusCode, reason: &'static str, message: &str) -> Refusal {
-    Refusal { status, reason, message: message.to_owned() }
+    Refusal { status, reason, message: message.to_owned(), audit: None }
 }
 
 fn invalid(message: &str) -> Refusal {
@@ -484,6 +504,7 @@ fn not_taking() -> Refusal {
 
 fn thread_blocked() -> Refusal {
     refusal(StatusCode::SERVICE_UNAVAILABLE, "UNSUPPORTED_OPERATION", "The thread cannot take messages from outside now.")
+        .audited("refused_thread")
 }
 
 /// Whether `message` is not what was already taken under its `messageId` for this task. Nothing
@@ -515,7 +536,7 @@ fn conflict() -> Refusal {
 /// Without a `scheduler` nothing new is taken, and a message taken before is still answered with its task.
 fn take(
     tx: &Transaction<'_>, ctx: &mut Ctx<'_>, caller: &Caller, mut said: Value, scheduler: bool, blocked: bool,
-) -> Result<Result<String, Refusal>, A2aError> {
+) -> Result<Result<(String, &'static str), Refusal>, A2aError> {
     let requester = caller.requester();
     let message_id = said["messageId"].as_str().unwrap_or_default().to_owned();
     let existing = said["taskId"].as_str().map(str::to_owned);
@@ -528,7 +549,7 @@ fn take(
     let targeted = is_targeted(tx, caller)?;
     if let Some(id) = existing {
         if view(tx, caller, &id, Some(0), false)?.is_none() {
-            return Ok(Err(missing()));
+            return Ok(Err(missing().audited("refused_no_task")));
         }
         if targeted && other_content(tx, &id, &requester, &message)? {
             return Ok(Err(conflict()));
@@ -542,7 +563,7 @@ fn take(
                 return Err(A2aError::Invalid("contextId does not match"));
             }
             // It adds nothing, so neither the limit on messages nor the task's end refuses it.
-            return Ok(Ok(id));
+            return Ok(Ok((id, "repeated")));
         }
         // Each message can cost a turn: the number a client may add to one task is part of the budget.
         let said: i64 = tx.query_row(
@@ -553,20 +574,21 @@ fn take(
         if said >= MAX_MESSAGES {
             return Ok(Err(refusal(
                 StatusCode::TOO_MANY_REQUESTS, "UNSUPPORTED_OPERATION", "The task has taken all the messages it may.",
-            )));
+            ).audited("refused_message_limit")));
         }
-        if blocked && !manager::has_message(tx, &id, &message_id, &requester)? {
+        let repeated = manager::has_message(tx, &id, &message_id, &requester)?;
+        if blocked && !repeated {
             return Ok(Err(thread_blocked()));
         }
         manager::send_message(tx, ctx, &id, message, &requester, &Remote::default())?;
-        return Ok(Ok(id));
+        return Ok(Ok((id, if repeated { "repeated" } else { "follow_up" })));
     }
     let id = stable_id("task", &["a2a-serve", &caller.client, &caller.publication, &message_id]);
     if view(tx, caller, &id, Some(0), false)?.is_some() {
         if targeted && other_content(tx, &id, &requester, &message)? {
             return Ok(Err(conflict()));
         }
-        return Ok(Ok(id));
+        return Ok(Ok((id, "repeated")));
     }
     if !scheduler {
         return Ok(Err(not_taking()));
@@ -599,7 +621,7 @@ fn take(
     new.deadline_at_ms = Some(ctx.now + published.deadline_ms);
     new.message = Some(message);
     manager::create_task(tx, ctx, new)?;
-    Ok(Ok(id))
+    Ok(Ok((id, "accepted")))
 }
 
 fn over_budget(tx: &Transaction<'_>, caller: &Caller, published: &Publication, now: i64) -> rusqlite::Result<Option<Refusal>> {
@@ -649,13 +671,72 @@ async fn accept(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<S
         let task_id = with_caller(state, &caller, |tx, feed| {
             let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
             let taken = take(tx, &mut ctx, &caller, message, state.scheduler, blocked)?;
+            // In the same transaction: nothing is taken that is not written down.
+            if let Ok((id, outcome)) = &taken {
+                audit::record(tx, ctx.now, &caller.publication, &caller.client, Some(id), outcome)?;
+            }
             // A refusal made nothing: the budget and the context are asked before anything is written.
             feed.append(&mut ctx.feed);
-            Ok(taken)
+            Ok(taken.map(|(id, _)| id))
         })?;
         Ok(Sent { task_id, wait, history })
     })
     .await
+}
+
+/// Writes down a refusal. The request stays refused if that cannot be done.
+async fn note_refused(
+    state: &Arc<AppState>, client: String, publication: String, task: Option<String>, outcome: &'static str,
+) {
+    let noted = blocking(state, move |state| {
+        with(state, |tx, _| {
+            audit::record(tx, crate::a2a::endpoint::now_ms(), &publication, &client, task.as_deref(), outcome)?;
+            Ok(Ok(()))
+        })
+    })
+    .await;
+    if noted.is_err() {
+        eprintln!("Could not record a refused request of an external client.");
+    }
+}
+
+/// The task a message is about: the one it names, or the one its `messageId` would make.
+fn task_asked(client: &str, publication: &str, body: &[u8]) -> Option<String> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let message = &request["message"];
+    match message["taskId"].as_str() {
+        Some(id) => Some(id.to_owned()),
+        None => Some(stable_id("task", &["a2a-serve", client, publication, message["messageId"].as_str()?])),
+    }
+}
+
+/// `caller` for a request that asks for something to be done: a client refused here is written down.
+async fn asking(
+    state: &Arc<AppState>, headers: &HeaderMap, name: String, task: impl FnOnce(&str) -> Option<String>,
+) -> Result<Caller, Refusal> {
+    match caller(state, headers, name.clone()).await {
+        Ok(caller) => Ok(caller),
+        Err(refused) => {
+            // A token that names no client leaves nobody to write down.
+            if let Ok((client, _)) = client_of(state, headers).await {
+                let task = task(&client);
+                note_refused(state, client, name, task, refused.outcome()).await;
+            }
+            Err(refused)
+        }
+    }
+}
+
+/// `accept`, with what it refuses written down.
+async fn admit(state: &Arc<AppState>, caller: &Caller, body: Bytes) -> Result<Sent, Refusal> {
+    let task = task_asked(&caller.client, &caller.publication, &body);
+    match accept(state, caller, body).await {
+        Ok(sent) => Ok(sent),
+        Err(refused) => {
+            note_refused(state, caller.client.clone(), caller.publication.clone(), task, refused.outcome()).await;
+            Err(refused)
+        }
+    }
 }
 
 /// A place among the requests that stay open, given back when dropped.
@@ -691,8 +772,8 @@ fn settled(task: &Value) -> bool {
 async fn send(
     State(state): State<Arc<AppState>>, Path(name): Path<String>, headers: HeaderMap, body: Bytes,
 ) -> Result<Response, Refusal> {
-    let caller = caller(&state, &headers, name).await?;
-    let sent = accept(&state, &caller, body).await?;
+    let caller = asking(&state, &headers, name.clone(), |client| task_asked(client, &name, &body)).await?;
+    let sent = admit(&state, &caller, body).await?;
     let mut task = shown(&state, &caller, sent.task_id.clone(), sent.history).await?;
     if sent.wait {
         let _place = Waiting::take()?;
@@ -787,9 +868,15 @@ fn following(state: Arc<AppState>, caller: Caller, task: Value, place: Waiting) 
 async fn stream(
     State(state): State<Arc<AppState>>, Path(name): Path<String>, headers: HeaderMap, body: Bytes,
 ) -> Result<Response, Refusal> {
-    let caller = caller(&state, &headers, name).await?;
-    let place = Waiting::take()?;
-    let sent = accept(&state, &caller, body).await?;
+    let caller = asking(&state, &headers, name.clone(), |client| task_asked(client, &name, &body)).await?;
+    let place = match Waiting::take() {
+        Ok(place) => place,
+        Err(refused) => {
+            note_refused(&state, caller.client.clone(), caller.publication.clone(), None, "refused_waiting").await;
+            return Err(refused);
+        }
+    };
+    let sent = admit(&state, &caller, body).await?;
     let task = shown(&state, &caller, sent.task_id, sent.history).await?;
     Ok(following(state, caller, task, place))
 }
@@ -838,7 +925,7 @@ async fn act(
     };
     let cancelling = caller.clone();
     let task_id = id.clone();
-    blocking(&state, move |state| {
+    let stopped = blocking(&state, move |state| {
         with_caller(state, &cancelling, |tx, feed| {
             if view(tx, &cancelling, &task_id, Some(0), false)?.is_none() {
                 return Ok(Err(missing()));
@@ -855,7 +942,11 @@ async fn act(
             Ok(Ok(()))
         })
     })
-    .await?;
+    .await;
+    if let Err(refused) = stopped {
+        note_refused(&state, caller.client.clone(), caller.publication.clone(), Some(id), "refused_cancel").await;
+        return Err(refused);
+    }
     Ok(a2a_json(&shown(&state, &caller, id, Some(0)).await?))
 }
 

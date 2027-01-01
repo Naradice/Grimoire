@@ -14,6 +14,7 @@
 //! (only Core's own token is taken out). A thread that runs with `full_access`, is retired or is no
 //! longer its agent's takes nothing from outside.
 
+pub(crate) mod audit;
 pub(crate) mod operator;
 pub(crate) mod protocol;
 
@@ -95,6 +96,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !targeted {
         tx.execute("ALTER TABLE served_publications ADD COLUMN target_thread_id TEXT", [])?;
     }
+    audit::initialize(tx)?;
     Ok(())
 }
 
