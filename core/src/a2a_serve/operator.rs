@@ -1,11 +1,11 @@
 //! What a person publishes and to whom. Behind Core's token only.
 
-use super::{client_agent, PROJECT};
+use super::{NO_PROVIDER, PROJECT, client_agent, directed, thread_agent};
 use crate::a2a::manager::{self, Ctx};
 use crate::events::DurableEvent;
 use crate::provider::PermissionMode;
 use crate::{AppState, ceiling};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -19,6 +19,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/a2a/publications", get(publications).post(publish))
         .route("/a2a/publications/{name}", delete(unpublish))
+        .route("/a2a/publications/{name}/audit", get(audit_of))
         .route("/a2a/clients", get(clients).post(admit))
         .route("/a2a/clients/{name}", delete(revoke))
 }
@@ -48,9 +49,14 @@ pub(crate) fn token_hash(token: &str) -> String {
 struct Publish {
     name: String,
     description: String,
-    role_id: String,
-    provider_id: String,
-    permission_mode: String,
+    role_id: Option<String>,
+    provider_id: Option<String>,
+    permission_mode: Option<String>,
+    /// What is sent goes to this thread, which runs as it does anyway: none of the settings above and
+    /// below go with it.
+    target_thread_id: Option<String>,
+    /// With a target thread, and required then: the most a turn for its messages may have.
+    max_permission_mode: Option<String>,
     model: Option<String>,
     reasoning: Option<String>,
     working_folder: Option<String>,
@@ -92,55 +98,121 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
     if req.description.trim().is_empty() || req.description.len() > 1024 || req.description.contains(&state.token) {
         return Err(bad("description"));
     }
-    let mode = mode_of(&req.permission_mode).ok_or_else(|| bad("permission_mode"))?;
-    let Some(adapter) = state.providers.get_adapter(&req.provider_id) else { return Err(bad("unknown_provider")) };
-    let capabilities = adapter.capabilities();
-    // Work from outside runs only where the ceiling is enforced, not merely asked for.
-    if !ceiling::holds(&req.provider_id, capabilities.protocol)
-        || !capabilities.allowed_permission_modes.contains(&ceiling::lower(mode))
-    {
-        return Err(bad("provider_cannot_be_held"));
-    }
-    if let Some(folder) = &req.working_folder
-        && (crate::work_places::is_place_folder(folder) || folder.is_empty())
-    {
-        return Err(bad("working_folder"));
-    }
+    let (role_id, provider_id, permission_mode) = if req.target_thread_id.is_some() {
+        let given = [&req.role_id, &req.provider_id, &req.permission_mode, &req.model, &req.reasoning, &req.working_folder];
+        if given.iter().any(|value| value.is_some()) {
+            return Err(bad("target_takes_no_execution"));
+        }
+        let Some(limit) = &req.max_permission_mode else { return Err(bad("missing_permission_limit")) };
+        if super::limit::parse(limit).is_none() {
+            return Err(bad("permission_limit"));
+        }
+        (String::new(), NO_PROVIDER.to_owned(), "read_only".to_owned())
+    } else {
+        let (Some(role_id), Some(provider_id), Some(permission_mode)) =
+            (req.role_id.clone(), req.provider_id.clone(), req.permission_mode.clone())
+        else {
+            return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, "missing_execution"));
+        };
+        let mode = mode_of(&permission_mode).ok_or_else(|| bad("permission_mode"))?;
+        let Some(adapter) = state.providers.get_adapter(&provider_id) else { return Err(bad("unknown_provider")) };
+        let capabilities = adapter.capabilities();
+        // Work from outside runs only where the ceiling is enforced, not merely asked for.
+        if !ceiling::holds(&provider_id, capabilities.protocol)
+            || !capabilities.allowed_permission_modes.contains(&ceiling::lower(mode))
+        {
+            return Err(bad("provider_cannot_be_held"));
+        }
+        if let Some(folder) = &req.working_folder
+            && (crate::work_places::is_place_folder(folder) || folder.is_empty())
+        {
+            return Err(bad("working_folder"));
+        }
+        if req.max_permission_mode.is_some() {
+            return Err(bad("limit_needs_target"));
+        }
+        (role_id, provider_id, permission_mode)
+    };
     let max_open = req.max_open_tasks.unwrap_or(2);
     let per_day = req.max_tasks_per_day.unwrap_or(50);
-    let deadline = req.deadline_seconds.unwrap_or(30 * 60);
+    // A thread that is busy is waited for: half an hour is too little for one a person also works in.
+    let deadline = req.deadline_seconds.unwrap_or(if req.target_thread_id.is_some() { 86_400 } else { 30 * 60 });
     if !(1..=16).contains(&max_open) || !(1..=10_000).contains(&per_day) || !(10..=86_400).contains(&deadline) {
         return Err(bad("budget"));
     }
-    run(state, move |tx, _| {
-        let role: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM roles WHERE id = ?1)", [&req.role_id], |r| r.get(0))?;
-        if !role {
-            return Ok(Err(bad("unknown_role")));
+    // A retired thread is told apart below, as one that is not there.
+    if let Some(thread) = &req.target_thread_id
+        && let Some(why) = blocked(&state, thread.clone()).await?
+        && why != super::THREAD_RETIRED
+    {
+        return Err(bad(why));
+    }
+    run(state, move |tx, feed| {
+        match &req.target_thread_id {
+            Some(thread) => {
+                if thread_agent(tx, thread)?.is_none() {
+                    return Ok(Err(bad("unknown_thread")));
+                }
+            }
+            None => {
+                let role: bool =
+                    tx.query_row("SELECT EXISTS (SELECT 1 FROM roles WHERE id = ?1)", [&role_id], |r| r.get(0))?;
+                if !role {
+                    return Ok(Err(bad("unknown_role")));
+                }
+            }
+        }
+        // Open tasks of the one kind could not be run or shown as the other.
+        if super::publication(tx, &req.name)?.is_some_and(|old| old.target_thread.is_some() != req.target_thread_id.is_some())
+        {
+            return Ok(Err(refused(StatusCode::CONFLICT, "unpublish_first")));
+        }
+        // Leave given for what the name was before does not carry to a thread: a client is admitted again.
+        if let Some(thread) = &req.target_thread_id
+            && super::target_of(tx, &req.name)?.as_ref() != Some(thread)
+        {
+            cancel_open(tx, feed, "publication", &req.name)?;
+            withdraw(tx, &req.name)?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO served_publications
                (name, description, role_id, provider_id, permission_mode, model, reasoning, working_folder,
-                max_open, max_per_day, deadline_ms, status, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12)",
+                max_open, max_per_day, deadline_ms, status, updated_ms, target_thread_id, permission_limit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12, ?13, ?14)",
             params![
-                req.name, req.description, req.role_id, req.provider_id, req.permission_mode, req.model,
+                req.name, req.description, role_id, provider_id, permission_mode, req.model,
                 req.reasoning, req.working_folder, max_open, per_day, deadline * 1000,
-                crate::a2a::endpoint::now_ms(),
+                crate::a2a::endpoint::now_ms(), req.target_thread_id, req.max_permission_mode,
             ],
         )?;
+        if let Some(limit) = &req.max_permission_mode {
+            super::limit::lower(tx, &req.name, limit)?;
+        }
         Ok(Ok(Json(json!({ "name": req.name }))))
     })
     .await
 }
 
 async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
-    run(state, |tx, _| {
+    let Json(mut listed) = run(state.clone(), |tx, _| {
         let found: Vec<Value> = tx
             .prepare(
-                "SELECT name, description, role_id, provider_id, permission_mode, max_open, max_per_day, deadline_ms
+                "SELECT name, description, role_id, provider_id, permission_mode, max_open, max_per_day, deadline_ms,
+                        target_thread_id, permission_limit
                    FROM served_publications WHERE status = 'active' ORDER BY name",
             )?
             .query_map([], |r| {
+                if let Some(thread) = r.get::<_, Option<String>>(8)? {
+                    return Ok(json!({
+                        "name": r.get::<_, String>(0)?,
+                        "description": r.get::<_, String>(1)?,
+                        "targetThreadId": thread,
+                        "maxPermissionMode": r.get::<_, Option<String>>(9)?,
+                        "maxOpenTasks": r.get::<_, i64>(5)?,
+                        "maxTasksPerDay": r.get::<_, i64>(6)?,
+                        "deadlineSeconds": r.get::<_, i64>(7)? / 1000,
+                    }));
+                }
                 Ok(json!({
                     "name": r.get::<_, String>(0)?,
                     "description": r.get::<_, String>(1)?,
@@ -155,7 +227,47 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
             .collect::<rusqlite::Result<_>>()?;
         Ok(Ok(Json(json!({ "publications": found }))))
     })
-    .await
+    .await?;
+    // So that the person sees a thread that has stopped taking what is sent to it.
+    for publication in listed["publications"].as_array_mut().into_iter().flatten() {
+        if let Some(thread) = publication["targetThreadId"].as_str().map(str::to_owned)
+            && let Some(why) = match publication["maxPermissionMode"].is_null() {
+                true => Some(super::limit::UNSET),
+                false => blocked(&state, thread).await?,
+            }
+        {
+            publication["unavailable"] = json!(why);
+        }
+    }
+    Ok(Json(listed))
+}
+
+/// Takes a publication from every client that was admitted to it.
+fn withdraw(tx: &Transaction<'_>, publication: &str) -> rusqlite::Result<()> {
+    let clients: Vec<(String, String)> = tx
+        .prepare("SELECT name, publications_json FROM served_clients")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (client, allowed) in clients {
+        let mut allowed = serde_json::from_str::<Vec<String>>(&allowed).unwrap_or_default();
+        let before = allowed.len();
+        allowed.retain(|name| name != publication);
+        if allowed.len() != before {
+            tx.execute(
+                "UPDATE served_clients SET publications_json = ?2 WHERE name = ?1",
+                params![client, json!(allowed).to_string()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+async fn blocked(state: &Arc<AppState>, thread: String) -> Result<Option<&'static str>, Response> {
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || crate::a2a_service::outside_blocked(&state, &thread))
+        .await
+        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "failed"))?
+        .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "database"))
 }
 
 /// Cancels what is still open among the served agents the condition picks.
@@ -178,6 +290,30 @@ fn cancel_open(tx: &Transaction<'_>, feed: &mut Vec<DurableEvent>, column: &str,
             manager::cancel_task(tx, &mut ctx, &task, "human").map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
     }
+    // What went to a named thread has no agent of its own: it is found by who asked.
+    let asked: Vec<(String, String)> = tx
+        .prepare("SELECT name, publications_json FROM served_clients WHERE ?1 = 'publication' OR name = ?2")?
+        .query_map([column, value], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (client, allowed) in asked {
+        let names = match column {
+            "publication" => vec![value.to_owned()],
+            _ => serde_json::from_str::<Vec<String>>(&allowed).unwrap_or_default(),
+        };
+        for name in names {
+            let targeted: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM served_publications WHERE name = ?1 AND target_thread_id IS NOT NULL)",
+                [&name],
+                |r| r.get(0),
+            )?;
+            if !targeted {
+                continue;
+            }
+            for task in directed(tx, &client, &name)?.into_iter().filter(|task| !task.ended) {
+                manager::cancel_task(tx, &mut ctx, &task.task_id, "human").map_err(|_| rusqlite::Error::InvalidQuery)?;
+            }
+        }
+    }
     feed.append(&mut ctx.feed);
     Ok(())
 }
@@ -192,9 +328,23 @@ async fn unpublish(State(state): State<Arc<AppState>>, Path(name): Path<String>)
             return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
         }
         cancel_open(tx, feed, "publication", &name)?;
+        if super::target_of(tx, &name)?.is_some() {
+            withdraw(tx, &name)?;
+        }
         Ok(Ok(Json(json!({ "removed": name }))))
     })
     .await
+}
+
+/// What was asked of a publication that names a thread; a removed one keeps its entries.
+async fn audit_of(
+    State(state): State<Arc<AppState>>, Path(name): Path<String>, RawQuery(query): RawQuery,
+) -> Result<Json<Value>, Response> {
+    let after = match query.as_deref().and_then(|query| query.strip_prefix("after=")) {
+        Some(text) => text.parse().map_err(|_| bad("after"))?,
+        None => 0,
+    };
+    run(state, move |tx, _| Ok(Ok(Json(super::audit::entries(tx, &name, after)?)))).await
 }
 
 #[derive(Deserialize)]

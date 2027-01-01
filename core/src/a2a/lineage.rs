@@ -38,7 +38,7 @@ fn task_of_run(tx: &Transaction<'_>, thread: &str, agent: &str) -> Result<Option
     }
 }
 
-fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Option<TaskRow>, A2aError> {
+pub(crate) fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Option<TaskRow>, A2aError> {
     let kept = |name: &str| -> rusqlite::Result<bool> {
         tx.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |r| r.get(0))
     };
@@ -67,6 +67,10 @@ fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) -> Result<Opt
             )
             .optional()?;
     }
+    // A turn held to a client's limit stays a turn of that task, also after the task has ended.
+    if task.is_none() && kept("served_turns")? {
+        task = crate::a2a_serve::limit::task_of_turn(tx, run)?;
+    }
     task.map(|id| manager::read_task(tx, &id)).transpose()
 }
 
@@ -86,10 +90,24 @@ pub(crate) fn open_tasks(tx: &Transaction<'_>, thread: Option<&str>, agent: &str
     } else {
         ""
     };
+    // What an external client sent to a person's own thread is that thread's work only in the turns
+    // that were woken for it (`task_named_by_run`): what the thread does otherwise does not fall under
+    // it, or two such tasks would leave the thread unable to delegate at all.
+    let served: bool = tx.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('served_clients', 'served_agents')",
+        [],
+        |r| r.get(0),
+    )?;
+    let own = if served {
+        "AND NOT (EXISTS (SELECT 1 FROM served_clients c WHERE c.agent_id = t.requester_agent)
+                  AND NOT EXISTS (SELECT 1 FROM served_agents s WHERE s.agent_id = t.assignee_agent))"
+    } else {
+        ""
+    };
     let mut statement = tx.prepare(&format!(
         "SELECT t.task_id FROM tasks t WHERE t.assignee_agent = ?1 AND t.mechanism = 'managed'
             AND t.state NOT IN ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')
-            AND (?2 IS NULL OR t.serving_thread = ?2 {dispatched})"
+            AND (?2 IS NULL OR t.serving_thread = ?2 {dispatched}) {own}"
     ))?;
     let found = statement.query_map(rusqlite::params![agent, thread], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(found)

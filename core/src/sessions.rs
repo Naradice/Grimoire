@@ -516,6 +516,7 @@ impl Runs {
              FROM run_snapshots WHERE run_id = ?3",
             params![run_id, now_ms(), last_run],
         )?;
+        crate::a2a_serve::limit::inherit(&tx, session_id, &last_run, &run_id)?;
         tx.execute(
             "UPDATE session_leases SET run_id = ?1 WHERE session_ref = ?2",
             params![run_id, session_id],

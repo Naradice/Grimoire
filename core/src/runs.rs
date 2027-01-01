@@ -610,7 +610,8 @@ impl Runs {
         input: &ResolveRunInput<'_>,
         settings: &str,
     ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
-        self.create_provider_run_admitted(providers, operation_id, input, settings, &|_| Ok(None))
+        let origin = crate::a2a_serve::limit::Origin::Core;
+        self.create_provider_run_admitted(providers, operation_id, input, settings, origin, &|_| Ok(None))
     }
 
     /// As `create_resolved_provider_run`, but `admit` decides inside the same transaction whether a
@@ -621,6 +622,7 @@ impl Runs {
         operation_id: &str,
         input: &ResolveRunInput<'_>,
         settings: &str,
+        origin: crate::a2a_serve::limit::Origin,
         admit: &dyn Fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<Option<&'static str>>,
     ) -> profiles::Result<(bool, ThreadRun, Option<ResolvedExecution>)> {
         let mut connection = self.connection.lock().unwrap();
@@ -677,6 +679,15 @@ impl Runs {
         if let Some(reason) = crate::ceiling::admit_run(&transaction, input.thread_id, operation_id, &mut resolved)? {
             return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
         }
+        // And what the limit on work a client began allows.
+        let limited = match crate::a2a_serve::limit::admit_run(
+            &transaction, input.thread_id, operation_id, origin, &mut resolved,
+        )? {
+            Ok(held) => held,
+            Err(reason) => {
+                return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+            }
+        };
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
         let resolved_agent_id = resolved.agent.as_ref().map(|a| a.id.as_str());
@@ -693,6 +704,9 @@ impl Runs {
             ],
             |row| row.get(0),
         )?;
+        if let Some(held) = &limited {
+            crate::a2a_serve::limit::note_turn(&transaction, &run_id, held)?;
+        }
         // Before the lease: a live session of this thread already holds its own.
         sessions::attach_tx(&transaction, &sessions::Attach {
             thread_id: input.thread_id,
