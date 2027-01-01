@@ -185,6 +185,9 @@ async fn publish(State(state): State<Arc<AppState>>, Json(req): Json<Publish>) -
                 crate::a2a::endpoint::now_ms(), req.target_thread_id, req.max_permission_mode,
             ],
         )?;
+        if let Some(limit) = &req.max_permission_mode {
+            super::limit::lower(tx, &req.name, limit)?;
+        }
         Ok(Ok(Json(json!({ "name": req.name }))))
     })
     .await

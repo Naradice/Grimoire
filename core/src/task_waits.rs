@@ -74,7 +74,19 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             reason TEXT NOT NULL,
             retired_ms INTEGER NOT NULL
          );",
-    )
+    )?;
+    // The task whose client's limit the hold was placed under, and which the wakes it releases keep.
+    for table in ["a2a_holds", "thread_wakes"] {
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'limited_by')",
+            [table],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN limited_by TEXT"), [])?;
+        }
+    }
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -405,6 +417,13 @@ pub(crate) fn hold(state: &AppState, thread: &str, wait: &str) -> Result<Value, 
             tx.execute("UPDATE a2a_holds SET moved = ?2 WHERE wait_id = ?1", params![wait, moved])?;
             drop_stall_resumes(tx, task_id, ctx.now)?;
         }
+        tx.execute(
+            "UPDATE a2a_holds SET limited_by =
+                (SELECT s.task_id FROM served_turns s JOIN runs r ON r.id = s.run_id
+                  WHERE r.thread_id = ?2 AND r.status IN ('queued', 'running') ORDER BY r.rowid DESC LIMIT 1)
+              WHERE wait_id = ?1",
+            params![wait, thread],
+        )?;
         Ok((answer(task), ctx.feed))
     })
 }
@@ -544,6 +563,13 @@ pub(crate) fn release(state: &AppState, thread: &str, wait: &str, body: Release)
         for wake in &body.wakes {
             // A release is never refused for a thread that is gone: the service has to finish it.
             store_wake(tx, &wake.thread_id, &wake.idempotency_key, &wake.text, ctx.now)?;
+            // Every turn the release wakes keeps the limit of what was held.
+            tx.execute(
+                "UPDATE thread_wakes SET limited_by =
+                    (SELECT COALESCE(limited_by, task_id) FROM a2a_holds WHERE wait_id = ?3)
+                  WHERE thread_id = ?1 AND key = ?2 AND state = 'registered' AND limited_by IS NULL",
+                params![wake.thread_id, wake.idempotency_key, wait],
+            )?;
         }
         if let Some(task_id) = &task {
             let state_now = manager::read_task(tx, task_id)?.state;
@@ -749,8 +775,8 @@ pub(crate) fn invalidate(runs: &Runs, thread: &str, key: &str, follow: &FollowUp
         if let Some(next) = if never_ran { &follow.if_invalidated } else { &follow.if_started } {
             store_wake(tx, thread, &next.idempotency_key, &next.text, now())?;
             tx.execute(
-                "UPDATE thread_wakes SET resumes_task =
-                    (SELECT resumes_task FROM thread_wakes WHERE thread_id = ?1 AND key = ?2)
+                "UPDATE thread_wakes SET (resumes_task, limited_by) =
+                    (SELECT resumes_task, limited_by FROM thread_wakes WHERE thread_id = ?1 AND key = ?2)
                   WHERE thread_id = ?1 AND key = ?3 AND state = 'registered'",
                 params![thread, key, next.idempotency_key],
             )?;
@@ -1201,8 +1227,14 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         {
             end(&state.runs, wake, "failed", &reason)
         }
+        // A turn held to a client's limit that these settings cannot be held to is not run.
+        Err(ProfileError::Conflict("dispatch_not_admitted", reason))
+            if reason == crate::a2a_serve::limit::UNSET || reason == crate::a2a_serve::limit::NOT_ENFORCED =>
+        {
+            end(&state.runs, wake, "failed", &reason)
+        }
         // Invalidated or retired meanwhile: the next pass sees which.
-        Err(ProfileError::Conflict(code, _)) if code == "dispatch_not_admitted" => Ok(()),
+        Err(ProfileError::Conflict("dispatch_not_admitted", _)) => Ok(()),
         Err(ProfileError::Conflict(code, _)) => failed_attempt(&state.runs, wake, code),
         Err(ProfileError::Database) => failed_attempt(&state.runs, wake, "database"),
         Err(_) => failed_attempt(&state.runs, wake, "cannot_run_with_these_settings"),

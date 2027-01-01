@@ -67,6 +67,10 @@ pub(crate) fn task_named_by_run(tx: &Transaction<'_>, run: &str, agent: &str) ->
             )
             .optional()?;
     }
+    // A turn held to a client's limit stays a turn of that task, also after the task has ended.
+    if task.is_none() && kept("served_turns")? {
+        task = crate::a2a_serve::limit::task_of_turn(tx, run)?;
+    }
     task.map(|id| manager::read_task(tx, &id)).transpose()
 }
 

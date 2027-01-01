@@ -678,9 +678,12 @@ impl Runs {
             return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
         }
         // And what the limit on work a client began allows.
-        if let Some(reason) = crate::a2a_serve::limit::admit_run(&transaction, operation_id, &mut resolved)? {
-            return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
-        }
+        let limited = match crate::a2a_serve::limit::admit_run(&transaction, operation_id, &mut resolved)? {
+            Ok(task) => task,
+            Err(reason) => {
+                return Err(profiles::ProfileError::Conflict("dispatch_not_admitted", reason.to_owned()));
+            }
+        };
         let mode_str = resolved.permission_mode.as_str();
         let resolved_project_id = resolved.project.as_ref().map(|p| p.id.as_str());
         let resolved_agent_id = resolved.agent.as_ref().map(|a| a.id.as_str());
@@ -697,6 +700,9 @@ impl Runs {
             ],
             |row| row.get(0),
         )?;
+        if let Some(task) = &limited {
+            crate::a2a_serve::limit::note_turn(&transaction, &run_id, task)?;
+        }
         // Before the lease: a live session of this thread already holds its own.
         sessions::attach_tx(&transaction, &sessions::Attach {
             thread_id: input.thread_id,

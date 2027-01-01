@@ -145,7 +145,7 @@ affected by its open tasks.
 | What | Then |
 |---|---|
 | The client's open tasks | `CANCELED`; a turn running for one is stopped |
-| Work the agent had delegated under one | Goes on, may finish, and reports to the agent, not to the client. It stays under the limit it was made under. The person stops it |
+| Work the agent had delegated under one | Goes on, may finish, and reports to the agent, not to the client. The turns Core starts for it keep the limit (6.4 says which, and which not). The person stops it |
 | The client's token | Client removed: refused (401). Publication removed: that name is refused (404) |
 | What the thread already did or wrote | Stays |
 
@@ -182,24 +182,30 @@ Limits:
 A permission mode the person sets per publication, in the words publications and the permission ceiling
 already use. Core adds no permission and no approval with it; it only takes away.
 
-**What is under it**
+**Which turns are held to it**
 
-| Under the limit | Not under it |
+| Held to the limit | Not held |
 |---|---|
-| A turn Core wakes for a task a client sent | The person's own turns on the same thread |
-| Turns for work delegated under such a task, at any depth, by any agent | Work that already existed, including what a limited turn says to it (`message_task`) |
-| Turns woken to tell of that work | A turn the person starts, also one that answers a question of such a task |
-| Background turns that continue a limited turn (they carry its mode) | A later wake the thread registers that is not about such a task |
+| A turn Core wakes for a task a client sent | The person's own turns on the same thread, also one that answers a question of such a task |
+| A turn Core wakes for work delegated under such a task, at any depth, and one that tells of that work | Work that already existed, including what a limited turn says to it (`message_task`) |
+| A turn Core wakes after a hold is released, where the hold was placed during a limited turn or on such a task | A hold placed while no turn runs on a thread that is then doing no such task, and a wake registered for a thread that is about none |
+| A turn the provider process begins by itself after a limited turn, or while or after background work a limited turn of the same session started, whether or not the task has ended | What the process reports of that work inside a turn the person started |
 
 - The mode of a run is the lesser of what it would have had and the limit (`read_only` <
   `approval_required` < `workspace_write`). A limit above the thread's mode gives it nothing.
-- A turn under a limit starts no managed service, as under the ceiling: a service is any command, run with
-  nobody asked. Delegation is allowed, and what is delegated is under the limit.
+- A turn held to a limit starts no managed service, as under the ceiling: a service is any command, run with
+  nobody asked. Delegation is allowed. What is delegated from it by the task's requester or assignee is
+  under the task and so under the limit, also after the task was reported. An agent that is neither, woken
+  by such a release, runs within the limit, but what it delegates is not under the task.
 - Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are
-  refused (`permission_limit_not_enforced`), also for delegated work.
+  refused (`permission_limit_not_enforced`), also for delegated work; a wake of a thread that cannot be
+  held ends as failed.
 - A task keeps the limit it was taken under after the client or publication is removed. Publishing the
-  same thread again with a lower limit reaches its open tasks too; a higher one does not.
-- A provider process that began background work under a higher mode keeps that work as it was.
+  same name again with a lower limit lowers it for the tasks already taken, and it stays lowered; a higher
+  one changes nothing for them.
+- **Lowering does not change a turn that is running**, and the turns a provider process begins by itself
+  have the mode of that process. Cancel the run or the task to stop it.
+- What was checked is the synthetic providers of the tests. No real provider process was run against it.
 
 **Values.** Core suggests none and has no default. As a proposal for a project manager's thread: start with
 `read_only` (it reads and answers; it changes nothing itself and neither does what it delegates), and raise
