@@ -1151,7 +1151,8 @@ fn to_task(tx: &Transaction<'_>, row: &TaskRow, history_length: Option<i64>, inc
     let chain = super::chains::outcome(tx, &row.task_id)?
         .filter(|found| found.tail != row.task_id || found.reason.as_deref().is_some_and(|why| why.starts_with("routing:")))
         .map(|found| json!({ "state": found.state.as_str(), "lastTaskId": found.tail, "reason": found.reason }));
-    Ok(Task {
+    let waiting = crate::a2a_serve::limit::waiting_reason(tx, &row.task_id)?;
+    let mut task = Task {
         id: row.task_id.clone(),
         context_id: row.context_id.clone(),
         status: TaskStatus {
@@ -1176,7 +1177,13 @@ fn to_task(tx: &Transaction<'_>, row: &TaskRow, history_length: Option<i64>, inc
             "grimoire.held": row.hold_reason,
             "grimoire.chain": chain,
         }),
-    })
+    };
+    if let Some(reason) = waiting
+        && let Some(metadata) = task.metadata.as_object_mut()
+    {
+        metadata.insert("grimoire.waiting".to_owned(), json!(reason));
+    }
+    Ok(task)
 }
 
 #[derive(Default)]

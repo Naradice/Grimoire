@@ -239,7 +239,78 @@ async fn publications(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
             publication["unavailable"] = json!(why);
         }
     }
+    // What is held up or held down because of each, for the person to act on.
+    let names: Vec<(String, String)> = listed["publications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["name"].as_str()?.to_owned(), p["targetThreadId"].as_str()?.to_owned())))
+        .collect();
+    let Json(found) = run(state, move |tx, _| {
+        let mut found = Vec::new();
+        for (name, thread) in &names {
+            found.push(json!({ "name": name, "waiting": waiting(tx, thread)?, "heldWork": held_work(tx, name)? }));
+        }
+        Ok(Ok(Json(Value::Array(found))))
+    })
+    .await?;
+    for publication in listed["publications"].as_array_mut().into_iter().flatten() {
+        for entry in found.as_array().into_iter().flatten() {
+            for field in ["waiting", "heldWork"] {
+                if entry["name"] == publication["name"] && entry[field].as_array().is_some_and(|list| !list.is_empty()) {
+                    publication[field] = entry[field].clone();
+                }
+            }
+        }
+    }
     Ok(Json(listed))
+}
+
+/// The wakes and task dispatches of a named thread that background work keeps back.
+fn waiting(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Vec<Value>> {
+    let mut found: Vec<Value> = tx
+        .prepare(
+            "SELECT key, reason, strftime('%Y-%m-%dT%H:%M:%fZ', blocked_ms / 1000.0, 'unixepoch') FROM thread_wakes
+              WHERE thread_id = ?1 AND state = 'registered' AND reason = ?2 ORDER BY rowid",
+        )?
+        .query_map([thread, crate::task_waits::WAITING_FOR_BACKGROUND], |r| {
+            Ok(json!({ "wakeKey": r.get::<_, String>(0)?, "reason": r.get::<_, String>(1)?,
+                "since": r.get::<_, Option<String>>(2)? }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let dispatches: Vec<Value> = tx
+        .prepare(
+            "SELECT d.task_id FROM wake_dispatches d JOIN tasks t ON t.task_id = d.task_id
+              WHERE t.serving_thread = ?1 AND d.status = 'created' AND d.last_error LIKE 'session_settings_changed%'",
+        )?
+        .query_map([thread], |r| {
+            Ok(json!({ "taskId": r.get::<_, String>(0)?, "reason": crate::task_waits::WAITING_FOR_BACKGROUND }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    found.extend(dispatches);
+    Ok(found)
+}
+
+/// The open work delegated from turns held to the publication's limit, which keeps that limit.
+fn held_work(tx: &Transaction<'_>, publication: &str) -> rusqlite::Result<Vec<Value>> {
+    let open: Vec<(String, String, Option<String>, String)> = tx
+        .prepare(
+            "SELECT t.task_id, t.state, t.assignee_agent, l.max_mode FROM served_limits l
+               JOIN tasks t ON t.task_id = l.task_id
+              WHERE l.publication = ?1 AND t.state NOT IN
+                ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')
+              ORDER BY t.created_ms, t.rowid",
+        )?
+        .query_map([publication], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut found = Vec::new();
+    for (task, state, assignee, mode) in open {
+        // The client's own request is not delegated work.
+        if super::sent_to_thread(tx, &task)?.is_none() {
+            found.push(json!({ "taskId": task, "state": state, "assigneeAgent": assignee, "maxPermissionMode": mode }));
+        }
+    }
+    Ok(found)
 }
 
 /// Takes a publication from every client that was admitted to it.

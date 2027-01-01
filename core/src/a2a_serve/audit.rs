@@ -12,6 +12,10 @@ use crate::a2a::model::rfc3339;
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
+/// Rows that are not an acceptance, kept for one client in a day. The request is answered the same
+/// beyond it; only the row is left out. A proposed value.
+const REFUSALS_A_DAY: i64 = 1_000;
+
 /// Entries answered at once.
 const PAGE: i64 = 200;
 
@@ -30,7 +34,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         CREATE TRIGGER IF NOT EXISTS served_audit_unchanged BEFORE UPDATE ON served_audit
         BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;
         CREATE TRIGGER IF NOT EXISTS served_audit_kept BEFORE DELETE ON served_audit
-        BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;",
+        BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;
+        CREATE INDEX IF NOT EXISTS served_audit_by_client ON served_audit (client, at_ms);",
     )?;
     let limited: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('served_audit') WHERE name = 'max_mode')",
@@ -49,6 +54,17 @@ pub(crate) fn record(
     tx: &Transaction<'_>, now: i64, publication: &str, client: &str, task: Option<&str>, outcome: &'static str,
 ) -> rusqlite::Result<()> {
     let Some(thread) = target_of(tx, publication)? else { return Ok(()) };
+    if outcome != "accepted" {
+        let kept: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM served_audit
+               WHERE client = ?1 AND at_ms > ?2 AND outcome <> 'accepted' LIMIT ?3)",
+            params![client, now - 86_400_000, REFUSALS_A_DAY],
+            |r| r.get(0),
+        )?;
+        if kept >= REFUSALS_A_DAY {
+            return Ok(());
+        }
+    }
     tx.execute(
         "INSERT INTO served_audit (at_ms, publication, client, thread_id, task_id, outcome, max_mode)
          VALUES (?1, ?2, ?3, ?4, (SELECT task_id FROM tasks WHERE task_id = ?5 AND requester_agent = ?6), ?7,

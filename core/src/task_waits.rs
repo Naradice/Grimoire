@@ -76,6 +76,14 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          );",
     )?;
     // The task whose client's limit the hold was placed under, and which the wakes it releases keep.
+    let timed: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('thread_wakes') WHERE name = 'blocked_ms')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !timed {
+        tx.execute("ALTER TABLE thread_wakes ADD COLUMN blocked_ms INTEGER", [])?;
+    }
     for table in ["a2a_holds", "thread_wakes"] {
         let kept: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'limited_by')",
@@ -1229,10 +1237,12 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
             Ok(())
         }
         Ok(_) => Ok(()),
-        // Busy is waited out, however long, and is no attempt. So is background work that runs with
-        // more than the limit this turn would have.
+        // Background work of the thread runs with other settings than this turn would have, a lower
+        // limit among them. Waited for, with the reason shown, but not for ever.
+        Err(ProfileError::Conflict("session_settings_changed", _)) => wait_for_background(state, wake),
+        // Busy is waited out, however long, and is no attempt.
         Err(ProfileError::Conflict(code, _))
-            if code == "session_busy" || code == "session_lease_conflict" || code == "session_settings_changed" =>
+            if code == "session_busy" || code == "session_lease_conflict" =>
         {
             put_off(&state.runs, wake, None, BUSY_RETRY_MS)
         }
@@ -1253,6 +1263,48 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         Err(ProfileError::Database) => failed_attempt(&state.runs, wake, "database"),
         Err(_) => failed_attempt(&state.runs, wake, "cannot_run_with_these_settings"),
     }
+}
+
+/// Why a wake is waiting while the thread's background work runs.
+pub(crate) const WAITING_FOR_BACKGROUND: &str = "waiting_for_background_work";
+/// Why it, and a client's task it was to resume, failed after that wait.
+pub(crate) const BACKGROUND_TIMEOUT: &str = "background_work_timeout";
+/// How long a wake waits for background work, from the first time it was kept back.
+const BACKGROUND_WAIT_MS: i64 = 60 * 60 * 1000;
+
+fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        let now = now();
+        let since: Option<i64> = tx
+            .query_row(
+                "SELECT COALESCE(blocked_ms, ?3) FROM thread_wakes
+                  WHERE thread_id = ?1 AND key = ?2 AND state = 'registered'",
+                params![wake.thread, wake.key, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(since) = since else { return Ok::<_, rusqlite::Error>(((), Vec::new())) };
+        if now - since < BACKGROUND_WAIT_MS {
+            tx.execute(
+                "UPDATE thread_wakes SET reason = ?3, blocked_ms = ?4, next_attempt_ms = ?5
+                  WHERE thread_id = ?1 AND key = ?2",
+                params![wake.thread, wake.key, WAITING_FOR_BACKGROUND, since, now + BUSY_RETRY_MS],
+            )?;
+            return Ok(((), Vec::new()));
+        }
+        tx.execute(
+            "UPDATE thread_wakes SET state = 'failed', reason = ?3, ended_ms = ?4 WHERE thread_id = ?1 AND key = ?2",
+            params![wake.thread, wake.key, BACKGROUND_TIMEOUT, now],
+        )?;
+        // A client's task that only this wake was to carry on would otherwise wait on with nobody.
+        let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
+        if let Some(task) = &wake.resumes_task
+            && crate::a2a_serve::limit::sent_and_open(tx, task)?
+        {
+            crate::a2a_serve::fail_sent(tx, &mut ctx, task, BACKGROUND_TIMEOUT)?;
+        }
+        Ok(((), ctx.feed))
+    })
 }
 
 /// A woken turn of a thread doing a task is a turn of that task: it ends as one.

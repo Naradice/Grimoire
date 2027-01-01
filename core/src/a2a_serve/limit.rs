@@ -109,6 +109,17 @@ pub(crate) fn hold_new_task(
     Ok(())
 }
 
+/// Whether `task` is one a client sent to a thread and it has not ended.
+pub(crate) fn sent_and_open(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<bool> {
+    let open: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state NOT IN
+           ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
+        [task],
+        |r| r.get(0),
+    )?;
+    Ok(open && super::sent_to_thread(tx, task)?.is_some())
+}
+
 /// The open tasks clients sent to `thread`, the oldest first.
 pub(crate) fn open_sent(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Vec<String>> {
     let open: Vec<String> = tx
@@ -282,6 +293,27 @@ pub(crate) fn admit_run(
     }
     resolved.permission_mode = mode;
     Ok(Ok(Some(held)))
+}
+
+/// Why the task is not going on, where background work is what keeps it back.
+pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<&'static str>> {
+    let kept: bool = tx.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('thread_wakes', 'wake_dispatches')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !kept {
+        return Ok(None);
+    }
+    let waits: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_wakes WHERE state = 'registered' AND reason = ?2
+                          AND (resumes_task = ?1 OR limited_by = ?1))
+             OR EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id = ?1 AND status = 'created'
+                          AND last_error LIKE 'session_settings_changed%')",
+        [task, crate::task_waits::WAITING_FOR_BACKGROUND],
+        |r| r.get(0),
+    )?;
+    Ok(waits.then_some(crate::task_waits::WAITING_FOR_BACKGROUND))
 }
 
 /// Whether a turn running on the thread is under a limit. Such a turn starts no service: one is any

@@ -4664,3 +4664,141 @@ fn a_registered_wake_runs_within_the_limit_of_the_open_client_task() {
     assert_held(&fixture, &core, &own, &task, before);
     drop(core);
 }
+
+/// A thread whose own turn, at `workspace_write`, left background work running: a turn held to a lower
+/// limit cannot start beside it.
+fn with_background_work(name: &str) -> (Fixture, Core, String, String, SocketAddr) {
+    let fixture = Fixture::new(name);
+    task_service_config(&fixture);
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'pm'", []));
+    let own = thread(&core, "pm-a");
+    let (status, answer) = turn(&core, &own, "own-1", "go [task]",
+        json!({ "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201, "{answer}");
+    wait_for("the person's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM background_tasks WHERE status = 'running'"), 1);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "approval_required" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    (fixture, core, own, token, at)
+}
+
+#[test]
+fn a_wake_kept_back_by_background_work_says_why_and_fails_after_a_limit() {
+    let (fixture, core, own, token, at) = with_background_work("followup-wait");
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    let wake = json!({ "idempotencyKey": "k1", "text": "look at this" });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/wakes"), HOLDS, Some(wake));
+    assert_eq!(status, 200, "{answer}");
+    let read = || http(core.address, "GET", &format!("/a2a/threads/{own}/wakes/k1"), HOLDS, None).1;
+    wait_for("the reason to be shown", || read()["reason"] == "waiting_for_background_work");
+    let shown = || operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["metadata"]["grimoire.waiting"].clone();
+    wait_for("the task to say why", || shown() == "waiting_for_background_work");
+    let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
+    let waiting = listed["publications"][0]["waiting"].as_array().cloned().unwrap_or_default();
+    assert!(waiting.iter().any(|entry| entry["wakeKey"] == "k1" && entry["since"].is_string()), "{listed}");
+    assert!(waiting.iter().any(|entry| entry["taskId"] == task.as_str()), "{listed}");
+
+    // The wake's limit has passed, and the dispatch has had its tries.
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0, next_attempt_ms = 0", []));
+    wait_for("the wake to fail", || read()["state"] == "failed");
+    assert_eq!(read()["reason"], "background_work_timeout");
+    fixture.sql(|db| db.execute("UPDATE wake_dispatches SET max_attempts = attempts, next_attempt_at_ms = 0", []));
+    wait_for("the message to fail", || state_of(&core, &task) == "TASK_STATE_FAILED");
+    let failed = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
+    assert_eq!(failed["task"]["metadata"]["grimoire.failureReason"], "background_work_timeout", "{failed}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 1, "no turn ran with more than the limit");
+    drop(core);
+}
+
+#[test]
+fn a_task_held_by_a_limit_is_listed_and_the_persons_own_delegation_is_not_held() {
+    let fixture = Fixture::new("followup-held-work");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "read_only" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "build it [slow-cancel]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let key = fixture.key_of(&own);
+    let delegate = |operation: &str| {
+        let body = json!({ "operationId": operation, "assigneeAgent": "dev-a", "text": "build [slow-cancel]" });
+        let (status, answer) = tool(&core, &key, "delegate", body);
+        assert_eq!(status, 200, "{answer}");
+        answer["task"]["id"].as_str().unwrap().to_owned()
+    };
+    let held = delegate("held");
+    cancel_turns(&fixture, &core, &own);
+    // The client's task is still open: the person's own turn and what it delegates are not held.
+    let (status, answer) = turn(&core, &own, "own-2", "mine [slow-cancel]", json!({ "permissionMode": "workspace_write" }));
+    assert_eq!(status, 201, "{answer}");
+    let mine = delegate("mine");
+    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM served_limits WHERE task_id = '{mine}'")), 0);
+    let listed = operator(&core, "GET", "/a2a/publications", Value::Null);
+    let work: Vec<&str> = listed["publications"][0]["heldWork"].as_array().into_iter().flatten()
+        .filter_map(|entry| entry["taskId"].as_str()).collect();
+    assert_eq!(work, [held.as_str()], "{listed}");
+    drop(core);
+}
+
+#[test]
+fn refusals_in_the_audit_stop_being_added_past_a_days_worth() {
+    let fixture = Fixture::new("followup-audit-cap");
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({}));
+    let token = admit_to(&core, "acme", &["pm"]);
+    fixture.sql(|db| db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+         INSERT INTO served_audit (at_ms, publication, client, thread_id, outcome)
+         SELECT CAST(unixepoch('now') AS INTEGER) * 1000, 'pm', 'acme', 't', 'refused_invalid' FROM n", []));
+    let (status, _) = external(at, "POST", "pm/message:send", &token, Some(json!({})));
+    assert_eq!(status, 400);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit"), 1000);
+    let (status, answer) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "one [slow-cancel]")));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM served_audit"), 1001, "an acceptance is always recorded");
+    drop(core);
+}
+
+#[test]
+fn a_clients_task_fails_when_the_wake_that_was_to_resume_it_times_out() {
+    let fixture = Fixture::new("followup-resume-timeout");
+    task_service_config(&fixture);
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    operator(&core, "POST", "/profiles", json!({ "id": "sess", "name": "Session", "providerId": "session-synthetic", "permissionMode": "workspace_write" }));
+    fixture.sql(|db| db.execute("UPDATE roles SET default_profile_id = 'sess' WHERE id = 'pm'", []));
+    let own = thread(&core, "pm-a");
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "workspace_write" }));
+    let token = admit_to(&core, "acme", &["pm"]);
+    let (_, sent) = external(at, "POST", "pm/message:send", &token, Some(send_now("m1", "go [task][run echo x]")));
+    let task = sent["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("the approval", || fixture.count("SELECT COUNT(*) FROM local_inbox WHERE kind='approval'") == 1);
+    let (status, held) = http(core.address, "PUT", &format!("/a2a/threads/{own}/holds/w1"), HOLDS, Some(json!({})));
+    assert_eq!((status, held["a2aTaskId"].as_str()), (200, Some(task.as_str())), "{held}");
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox WHERE kind='approval'", [], |r| r.get(0)));
+    let (status, answer) = http(core.address, "POST", &format!("/fixtures/threads/{own}/inbox/{question}/answer"), TOKEN,
+        Some(json!({ "operationId": "dec", "expectedRevision": 1, "answer": "allow" })));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the turn to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "approval_required" }));
+    let release = json!({ "action": "resume", "wakes": [{ "threadId": own, "idempotencyKey": "k1", "text": "go on" }] });
+    let (status, answer) = http(core.address, "POST", &format!("/a2a/threads/{own}/holds/w1/release"), HOLDS, Some(release));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("the wake to be kept back", || fixture.count("SELECT COUNT(*) FROM thread_wakes WHERE reason = 'waiting_for_background_work'") == 1);
+    // The hold was placed while the task waited for an answer, so the release names it only as the limit's.
+    // One that resumes it says so.
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET resumes_task = ?1", [&task]));
+    fixture.sql(|db| db.execute("UPDATE thread_wakes SET blocked_ms = 0, next_attempt_ms = 0", []));
+    wait_for("the task to fail", || state_of(&core, &task) == "TASK_STATE_FAILED");
+    let failed = operator(&core, "GET", &format!("/a2a/tasks/{task}"), Value::Null);
+    assert_eq!(failed["task"]["metadata"]["grimoire.failureReason"], "background_work_timeout", "{failed}");
+    drop(core);
+}
