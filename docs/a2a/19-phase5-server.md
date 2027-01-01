@@ -132,7 +132,8 @@ The mode is judged from what Core keeps for the thread and its agent's profile. 
 | Stopping | The client cannot cancel. Removing the client or the publication cancels its open tasks, which stops a turn running for one. Work the agent delegated in such a turn is not canceled: it goes on, and the person stops it if it should not |
 
 The state of a task says what Core did, not what the agent understood: `SUBMITTED` no turn yet (a busy
-thread is waited for), `WORKING` a turn was given it, then what the agent reported. A client answers
+thread is waited for, and so is a thread still at work on another task, which could not be reported on
+until then), `WORKING` a turn was given it, then what the agent reported. A client answers
 `INPUT_REQUIRED` by sending a message with that `taskId`; a new message without it is another task and
 counts against `maxOpenTasks`. An agent that ends
 its turn without reporting is resumed like any other, and in the end the task fails as stalled.
