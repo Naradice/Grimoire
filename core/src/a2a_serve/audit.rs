@@ -9,7 +9,7 @@
 
 use super::target_of;
 use crate::a2a::model::rfc3339;
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 /// Refusals kept for one client and publication in a day. The request is refused the same beyond it;
@@ -36,7 +36,15 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;
         CREATE TRIGGER IF NOT EXISTS served_audit_kept BEFORE DELETE ON served_audit
         BEGIN SELECT RAISE(ABORT, 'served_audit is append only'); END;
-        CREATE INDEX IF NOT EXISTS served_audit_by_client ON served_audit (client, at_ms);",
+        CREATE INDEX IF NOT EXISTS served_audit_by_client ON served_audit (client, at_ms);
+        CREATE INDEX IF NOT EXISTS served_audit_by_task ON served_audit (task_id, outcome, at_ms);
+        -- The same message sent again, counted on the row of the first time in a day. The row stays as
+        -- it was written.
+        CREATE TABLE IF NOT EXISTS served_repeats (
+            seq INTEGER PRIMARY KEY NOT NULL,
+            more INTEGER NOT NULL,
+            last_ms INTEGER NOT NULL
+        );",
     )?;
     let limited: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('served_audit') WHERE name = 'max_mode')",
@@ -55,6 +63,25 @@ pub(crate) fn record(
     tx: &Transaction<'_>, now: i64, publication: &str, client: &str, task: Option<&str>, outcome: &'static str,
 ) -> rusqlite::Result<()> {
     let Some(thread) = target_of(tx, publication)? else { return Ok(()) };
+    if outcome == "repeated" {
+        let first: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM served_audit
+                  WHERE task_id = ?1 AND outcome = 'repeated' AND at_ms > ?2 AND client = ?3 AND publication = ?4
+                  ORDER BY seq DESC LIMIT 1",
+                params![task, now - 86_400_000, client, publication],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(first) = first {
+            tx.execute(
+                "INSERT INTO served_repeats (seq, more, last_ms) VALUES (?1, 1, ?2)
+                 ON CONFLICT(seq) DO UPDATE SET more = more + 1, last_ms = ?2",
+                params![first, now],
+            )?;
+            return Ok(());
+        }
+    }
     let mut outcome = outcome;
     if outcome.starts_with("refused") || outcome == "failed" {
         let kept: i64 = tx.query_row(
@@ -90,8 +117,10 @@ pub(crate) fn record(
 pub(crate) fn entries(tx: &Transaction<'_>, publication: &str, after: i64) -> rusqlite::Result<Value> {
     let found: Vec<(i64, Value)> = tx
         .prepare(
-            "SELECT a.seq, a.at_ms, a.client, a.thread_id, a.task_id, a.outcome, t.state, t.failure_reason, a.max_mode
+            "SELECT a.seq, a.at_ms, a.client, a.thread_id, a.task_id, a.outcome, t.state, t.failure_reason, a.max_mode,
+                    r.more, r.last_ms
                FROM served_audit a LEFT JOIN tasks t ON t.task_id = a.task_id
+               LEFT JOIN served_repeats r ON r.seq = a.seq
               WHERE a.publication = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
         )?
         .query_map(params![publication, after, PAGE], |r| {
@@ -109,6 +138,9 @@ pub(crate) fn entries(tx: &Transaction<'_>, publication: &str, after: i64) -> ru
                     "taskState": r.get::<_, Option<String>>(6)?,
                     "failureReason": r.get::<_, Option<String>>(7)?,
                     "maxPermissionMode": r.get::<_, Option<String>>(8)?,
+                    // How many times in all this row stands for, and when the last was.
+                    "count": 1 + r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                    "lastAt": rfc3339(r.get::<_, Option<i64>>(10)?.unwrap_or(r.get(1)?)),
                 }),
             ))
         })?

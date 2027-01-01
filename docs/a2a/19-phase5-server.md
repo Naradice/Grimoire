@@ -175,8 +175,10 @@ Limits:
 - Append only by database triggers. Whoever can open the file can drop them; this is not tamper proof.
 - Of refusals (`refused_*`, `failed`), at most 1,000 rows are added per client and publication in any 24
   hours; then one row `refused_more_not_recorded` says that more were left out, and the requests are refused
-  as before. `accepted`, `follow_up` and `repeated` are always written; `repeated` has no bound. The figure is
-  a proposal.
+  as before. `accepted` and `follow_up` are always written. `repeated` is one row per task in 24 hours; the
+  further ones are counted on it (`count`, `lastAt`), kept in `served_repeats` so that no row is changed. A
+  repeat names a task of the client's, so these rows are bounded by the tasks it may make. The figure is a
+  proposal.
 - **Nothing is pruned.** The table grows with every client and day.
 
 **Proposal for retention and limits (none of it is built, each figure is the person's to decide):**
@@ -252,8 +254,12 @@ provider, and the migration only copies old ones.
   with the reason `waiting_for_background_work`, shown on the wake, on the task it is about
   (`metadata.grimoire.waiting`) and in `GET /a2a/publications` (`waiting`). After **one hour** from the first
   such refusal it ends `failed` with `background_work_timeout`; the time starts again once no background
-  work is running. A client's open task it was to resume fails with it only where nothing else would carry
-  the task on: it is working, with no hold, open question or approval, other wake or open delegated work. A task's dispatch kept back the same way shows the same, and after its tries (minutes, not the
+  work is running. A client's open task the wake was about fails with it only where nothing else would carry
+  the task on: it is working, with no hold, open question or approval, other wake, dispatch, turn or open
+  delegated work. Where something else did, and that is gone too (a completion notice that used up its
+  tries, say), the task fails with the same reason after ten minutes of having nothing, also while the
+  background work goes on. Once that work has ended, Core's own stall handling may schedule a turn for the
+  task, which then counts as something carrying it. A task's dispatch kept back the same way shows the same, and after its tries (minutes, not the
   hour) the client's task fails with `background_work_timeout`. The background work is not stopped. Nobody is
   notified beyond these places.
 - Only providers Core can hold to the ceiling are taken (Claude, and the synthetic fixture). Others are

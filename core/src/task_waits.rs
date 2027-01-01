@@ -76,13 +76,15 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          );",
     )?;
     // The task whose client's limit the hold was placed under, and which the wakes it releases keep.
-    let timed: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('thread_wakes') WHERE name = 'blocked_ms')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !timed {
-        tx.execute("ALTER TABLE thread_wakes ADD COLUMN blocked_ms INTEGER", [])?;
+    for column in ["blocked_ms", "orphan_ms"] {
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('thread_wakes') WHERE name = ?1)",
+            [column],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            tx.execute(&format!("ALTER TABLE thread_wakes ADD COLUMN {column} INTEGER"), [])?;
+        }
     }
     for table in ["a2a_holds", "thread_wakes"] {
         let kept: bool = tx.query_row(
@@ -974,6 +976,7 @@ struct Due {
 
 /// One pass: follow the started wakes, then start the oldest due wake of each idle thread.
 pub(crate) fn pass(state: &Arc<AppState>) -> rusqlite::Result<()> {
+    fail_orphans(state)?;
     let waiting: bool = state.runs.with_transaction(|tx| {
         let found: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM thread_wakes WHERE state IN ('registered', 'starting', 'running'))",
@@ -1312,7 +1315,7 @@ fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
         let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
         if let Some(task) = &wake.resumes_task
             && crate::a2a_serve::limit::sent_and_open(tx, task)?
-            && waits_only_for(tx, task, wake)?
+            && carried_by_nothing(tx, task)?
         {
             crate::a2a_serve::fail_sent(tx, &mut ctx, task, BACKGROUND_TIMEOUT)?;
         }
@@ -1320,9 +1323,11 @@ fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
     })
 }
 
-/// Whether nothing but this wake stands to carry the task on: it is working, with no hold, no
-/// question or approval open, no other wake for it and no open work under it.
-fn waits_only_for(tx: &Transaction<'_>, task: &str, wake: &Due) -> rusqlite::Result<bool> {
+/// Whether nothing stands to carry the task on: it is working, and there is no hold, question,
+/// approval, wake, dispatch or decided wake, open work under it or turn on its thread. Background work
+/// left behind does not count: it is what kept the wake back, and may never end.
+/// A task that waits for an answer, or for permission, is waiting for someone, and is not this.
+fn carried_by_nothing(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<bool> {
     let working: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE task_id = ?1 AND state = 'TASK_STATE_WORKING')",
         [task],
@@ -1335,18 +1340,58 @@ fn waits_only_for(tx: &Transaction<'_>, task: &str, wake: &Due) -> rusqlite::Res
     {
         return Ok(false);
     }
-    let other: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM thread_wakes w WHERE w.resumes_task = ?1
-                          AND NOT (w.thread_id = ?2 AND w.key = ?3)
+    let carried: bool = tx.query_row(
+        "WITH mine(id) AS (SELECT ?1 UNION SELECT task_id FROM tasks WHERE parent_task_id = ?1)
+         SELECT EXISTS (SELECT 1 FROM thread_wakes w WHERE (w.resumes_task = ?1 OR w.limited_by = ?1)
                           AND (w.state = 'registered' OR (w.state IN ('starting', 'running') AND EXISTS (
                               SELECT 1 FROM workflow_operations o JOIN runs r ON r.id = o.subject_id
                                WHERE o.operation_id = w.operation_id AND r.status IN ('queued', 'running')))))
              OR EXISTS (SELECT 1 FROM tasks WHERE parent_task_id = ?1 AND state NOT IN
-                          ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))",
-        params![task, wake.thread, wake.key],
+                          ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED'))
+             OR EXISTS (SELECT 1 FROM wake_dispatches WHERE task_id IN mine
+                          AND status IN ('created', 'attempted', 'started', 'unknown'))
+             OR EXISTS (SELECT 1 FROM scheduler_actions WHERE task_id IN mine AND kind = 'Wake'
+                          AND status IN ('pending', 'executing', 'unknown'))
+             OR EXISTS (SELECT 1 FROM runs r JOIN tasks t ON t.serving_thread = r.thread_id
+                         WHERE t.task_id = ?1 AND r.status IN ('queued', 'running'))",
+        [task],
         |r| r.get(0),
     )?;
-    Ok(!other)
+    Ok(!carried)
+}
+
+/// How long a task is found with nothing to carry it on before it is failed.
+const ORPHAN_GRACE_MS: i64 = 10 * 60 * 1000;
+
+/// A client's task whose wake timed out was left to what else would carry it on. Where that has gone
+/// too, it fails with the same reason instead of waiting for its deadline.
+fn fail_orphans(state: &AppState) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
+        let found: Vec<(i64, String, Option<i64>)> = tx
+            .prepare(
+                "SELECT w.rowid, t.task_id, w.orphan_ms FROM thread_wakes w
+                   JOIN tasks t ON t.task_id = COALESCE(w.resumes_task, w.limited_by)
+                  WHERE w.state = 'failed' AND w.reason = ?1 AND t.state NOT IN
+                    ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
+            )?
+            .query_map([BACKGROUND_TIMEOUT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let now = now();
+        let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
+        for (wake, task, since) in found {
+            let since = if !crate::a2a_serve::limit::sent_and_open(tx, &task)? || !carried_by_nothing(tx, &task)? {
+                None
+            } else {
+                Some(since.unwrap_or(now))
+            };
+            if since.is_some_and(|since| now - since >= ORPHAN_GRACE_MS) {
+                crate::a2a_serve::fail_sent(tx, &mut ctx, &task, BACKGROUND_TIMEOUT)?;
+            } else {
+                tx.execute("UPDATE thread_wakes SET orphan_ms = ?2 WHERE rowid = ?1", params![wake, since])?;
+            }
+        }
+        Ok::<_, rusqlite::Error>(((), ctx.feed))
+    })
 }
 
 /// A woken turn of a thread doing a task is a turn of that task: it ends as one.
