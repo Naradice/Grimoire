@@ -137,8 +137,8 @@ thread is waited for), `WORKING` a turn was given it, then what the agent report
 counts against `maxOpenTasks`. An agent that ends
 its turn without reporting is resumed like any other, and in the end the task fails as stalled.
 
-Delegations made in a turn woken for such a task belong under it. The thread's other turns are not
-affected by its open tasks.
+Delegations made in a turn woken for such a task belong under it. While such a task is open, every turn
+Core starts on the thread is held to the limit, also one about something else (§6.4).
 
 ### 6.2 After a client or publication is removed
 
@@ -216,6 +216,18 @@ provider, and the migration only copies old ones.
 - Work that already existed, including what a held turn says to it (`message_task`), and a task made while no
   held turn runs on the maker's thread and that stands under no held task.
 
+**What the exceptions are not for**
+
+- The turns under "Not held" are exceptions of how the limit is applied, not a way to give an external request
+  more. Neither a client, an agent acting for one nor an integration may use them to carry on that request
+  with more than its limit: **what continues an external request is to be held to the limit**.
+- A turn or a piece of work that the person has authorized by itself, independently of any external request,
+  is not that request and is not meant to be limited by it. Core does not yet tell the two apart everywhere
+  (6.5, A).
+- Not measured, inferred from the code: work that a held turn starts through the Task service's own tools (a
+  plan, an attempt) may not be held, since such a task names no requesting thread. With `read_only` the tools
+  that change something are refused.
+
 **How it holds**
 
 - The mode of a run is the lesser of what it would have had and the limit (`read_only` <
@@ -242,3 +254,37 @@ provider, and the migration only copies old ones.
 it only for a client that is meant to have work done.
 
 A Core from before this runs nothing for such a publication: it is kept with a provider that does not exist.
+
+### 6.5 Record of the design agreement, and conditions before use
+
+**Agreed, as a design:** a required limit on each such publication; the least permission that does the work;
+off unless turned on; an audit of metadata only; revocation told apart from work already delegated; and the
+limit's scope being only what 6.4 lists, with its exceptions written out.
+
+| | |
+|---|---|
+| By whom | The integration PM |
+| When | 2027-01-01 23:12 JST |
+| Recorded in | Request `REQ-B-20270101-minimal-connection-next`, of the PM's records (not in this repository) |
+| **Scope** | **Merging the code while it stays off. Nothing else** |
+| Not covered, each the person's own decision, none given | Turning it on, granting real permissions, issuing a client, deployment, listening, real models |
+
+The integration PM's agreement is **not the person's agreement**. Whether the person's is also needed for the
+merge is for the owner's review to say. This record does not say that the permission boundary holds in real
+use, and it changes no condition of testing or of review of the current head.
+
+**Before it is turned on. None of these is done.**
+
+- **A. Do not keep limiting work the person authorized independently,** while an external task is open or
+  after it has ended. Today: while one is open (also one waiting its turn or for an answer), every turn Core
+  starts on the thread is held, and a task delegated from such a turn **stays held for good**, also after the
+  client's task ended, the publication was removed or published again with a higher limit. There is no way to
+  release it.
+- **B. Show why a wake is waiting, and do not leave it.** Today: a wake that cannot start because background
+  work of the thread runs with other settings stays `registered` with **no reason (`null`), for as long as that
+  work runs**, also after the client's task failed at its deadline. Nobody is told. A real connection must not
+  count such a wait, or a message not received, as a success.
+- How long the audit is kept, and limits on the resources it and the requests take (6.3).
+- The actual limit for each publication (none is decided; see "Values" in 6.4 for a proposal).
+- The state of the real project manager's thread: it was not looked at. One that runs with `full_access`
+  takes nothing.
