@@ -278,16 +278,19 @@ fn waiting(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Vec<Value>> {
                 "since": r.get::<_, Option<String>>(2)? }))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let dispatches: Vec<Value> = tx
+    let kept: Vec<String> = tx
         .prepare(
             "SELECT d.task_id FROM wake_dispatches d JOIN tasks t ON t.task_id = d.task_id
               WHERE t.serving_thread = ?1 AND d.status = 'created' AND d.last_error LIKE 'session_settings_changed%'",
         )?
-        .query_map([thread], |r| {
-            Ok(json!({ "taskId": r.get::<_, String>(0)?, "reason": crate::task_waits::WAITING_FOR_BACKGROUND }))
-        })?
+        .query_map([thread], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    found.extend(dispatches);
+    for task in kept {
+        // Of a client's work only, as on the task itself.
+        if super::limit::waiting_reason(tx, &task)?.is_some() {
+            found.push(json!({ "taskId": task, "reason": crate::task_waits::WAITING_FOR_BACKGROUND }));
+        }
+    }
     Ok(found)
 }
 

@@ -295,35 +295,28 @@ pub(crate) fn admit_run(
     Ok(Ok(Some(held)))
 }
 
-/// Whether a publication that names a thread names this one.
-fn named(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
-    tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM served_publications WHERE status = 'active' AND target_thread_id = ?1)",
-        [thread],
-        |r| r.get(0),
-    )
-}
-
-/// Whether the wake `key` of `thread` is work of a publication that names a thread: the thread is named
-/// by one, or a task the wake is about is a client's or stands under one. A wake that says no task is
-/// about those the thread is doing.
-pub(crate) fn of_a_publication(tx: &Transaction<'_>, thread: &str, key: &str) -> rusqlite::Result<bool> {
-    if named(tx, thread)? {
-        return Ok(true);
-    }
+/// Whether the wake `key` of `thread` is about a client's task or work under one: the task it resumes,
+/// the task of the hold it was released from, or else the one the thread is doing. That a client's task
+/// was merely open when it was registered, which is enough to hold its turn to the limit, is not this:
+/// such a wake may be anyone's.
+pub(crate) fn of_client_work(tx: &Transaction<'_>, thread: &str, key: &str) -> rusqlite::Result<bool> {
     let about: Option<(Option<String>, Option<String>)> = tx
         .query_row(
-            "SELECT resumes_task, limited_by FROM thread_wakes WHERE thread_id = ?1 AND key = ?2",
+            "SELECT resumes_task, held_task FROM thread_wakes WHERE thread_id = ?1 AND key = ?2",
             [thread, key],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let mut tasks: Vec<String> = about.into_iter().flat_map(|(resumes, limited)| [resumes, limited]).flatten().collect();
+    let mut tasks: Vec<String> = about.into_iter().flat_map(|(resumes, held)| [resumes, held]).flatten().collect();
     if tasks.is_empty() {
         let agent: Option<String> =
             tx.query_row("SELECT agent_id FROM threads WHERE id = ?1", [thread], |r| r.get(0)).optional()?.flatten();
         if let Some(agent) = agent {
-            tasks = lineage::open_tasks(tx, Some(thread), &agent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let open = lineage::open_tasks(tx, Some(thread), &agent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            // The one it will be joined to; with more than one it is joined to none.
+            if let [task] = open.as_slice() {
+                tasks.push(task.clone());
+            }
         }
     }
     for task in tasks {
@@ -344,10 +337,8 @@ pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
     if !kept {
         return Ok(None);
     }
-    // A task's dispatch is kept back so whatever the task is; it is said only of a publication's work.
-    let served: Option<String> =
-        tx.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0)).optional()?.flatten();
-    let shown = of_task(tx, task)?.is_some() || served.map(|thread| named(tx, &thread)).transpose()?.unwrap_or(false);
+    // A task's dispatch is kept back so whatever the task is; it is said only of a client's work.
+    let shown = of_task(tx, task)?.is_some();
     let waits: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM thread_wakes WHERE state = 'registered' AND reason = ?2
                           AND (resumes_task = ?1 OR limited_by = ?1))

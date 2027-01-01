@@ -250,9 +250,12 @@ provider, and the migration only copies old ones.
   limit, wherever it stands in the tree.
 - A turn held because a task is open on the thread may be about something else of the person's. It is held
   all the same, and its delegations with it.
-- The following is for the work of publications that name a thread only: a wake of a thread such a
-  publication names, or one about a client's task or work under it. Every other wake that cannot start for
-  this reason waits as long as the work runs, with no reason, as it did before.
+- The following is for a client's work only: a wake that resumes a client's task or work under it, is
+  released from a hold on one, or is joined to one. **Every other wake that cannot start for this reason
+  waits as long as the work runs, with no reason, as it did before**, also on a thread a publication names
+  and also when a client's task was open as it was registered (its turn is still held to the limit). Core
+  cannot tell whether such a wake is about the client's request: one registered by itself to carry that
+  request on waits the same way, and the client's task is then bounded only by its deadline.
 - A thread's wake that cannot start because background work of the thread runs with other settings waits
   with the reason `waiting_for_background_work`, shown on the wake, on the task it is about
   (`metadata.grimoire.waiting`) and in `GET /a2a/publications` (`waiting`). After **one hour** from the first
@@ -318,8 +321,9 @@ use, and it changes no condition of testing or of review of the current head.
   it again from their own turn. Core cannot tell by itself whether such a turn carried on the client's
   request, so lifting the limit on it would widen what an external request may do. A release by the person
   (with Core's token) is possible to build; **it changes the permission boundary and is not decided**.
-- **B. Show why a wake is waiting, and do not leave it.** Met for the wait on background work (6.4). Other
-  waits (a busy thread, settings or a folder not available) have no limit of their own, as before. A real
+- **B. Show why a wake is waiting, and do not leave it.** **Partly met:** for the wait on background work
+  of wakes that Core can tie to a client's task (6.4). Not for other wakes, also ones registered while a
+  client's task is open, and not for other waits (a busy thread, settings or a folder not available). A real
   connection must not count a wait, or a message not received, as a success.
 - How long the audit is kept, and limits on the resources it and the requests take (6.3).
 - The actual limit for each publication (none is decided; see "Values" in 6.4 for a proposal).

@@ -86,6 +86,14 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             tx.execute(&format!("ALTER TABLE thread_wakes ADD COLUMN {column} INTEGER"), [])?;
         }
     }
+    let noted: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('thread_wakes') WHERE name = 'held_task')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !noted {
+        tx.execute("ALTER TABLE thread_wakes ADD COLUMN held_task TEXT", [])?;
+    }
     for table in ["a2a_holds", "thread_wakes"] {
         let kept: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'limited_by')",
@@ -574,6 +582,12 @@ pub(crate) fn release(state: &AppState, thread: &str, wait: &str, body: Release)
         for wake in &body.wakes {
             // A release is never refused for a thread that is gone: the service has to finish it.
             store_wake(tx, &wake.thread_id, &wake.idempotency_key, &wake.text, ctx.now)?;
+            // The task the hold was on, where it was on one.
+            tx.execute(
+                "UPDATE thread_wakes SET held_task = (SELECT task_id FROM a2a_holds WHERE wait_id = ?3)
+                  WHERE thread_id = ?1 AND key = ?2 AND state = 'registered' AND held_task IS NULL",
+                params![wake.thread_id, wake.idempotency_key, wait],
+            )?;
             // Every turn the release wakes keeps the limit of what was held.
             tx.execute(
                 "UPDATE thread_wakes SET limited_by = COALESCE(
@@ -796,6 +810,7 @@ pub(crate) fn invalidate(runs: &Runs, thread: &str, key: &str, follow: &FollowUp
             tx.execute(
                 "UPDATE thread_wakes SET
                     resumes_task = (SELECT resumes_task FROM thread_wakes WHERE thread_id = ?1 AND key = ?2),
+                    held_task = (SELECT held_task FROM thread_wakes WHERE thread_id = ?1 AND key = ?2),
                     limited_by = COALESCE(
                         (SELECT limited_by FROM thread_wakes WHERE thread_id = ?1 AND key = ?2), limited_by)
                   WHERE thread_id = ?1 AND key = ?3 AND state = 'registered'",
@@ -1289,9 +1304,9 @@ const BACKGROUND_WAIT_MS: i64 = 60 * 60 * 1000;
 fn wait_for_background(state: &AppState, wake: &Due) -> rusqlite::Result<()> {
     state.runs.with_transaction(|tx| {
         let now = now();
-        // The reason and the limit are for the work of publications that name a thread. Any other wake
-        // waits as it did before them: however long, with nothing said.
-        if !crate::a2a_serve::limit::of_a_publication(tx, &wake.thread, &wake.key)? {
+        // The reason and the limit are for wakes about a client's work. Any other waits as it did before
+        // them: however long, with nothing said.
+        if !crate::a2a_serve::limit::of_client_work(tx, &wake.thread, &wake.key)? {
             tx.execute(
                 "UPDATE thread_wakes SET reason = CASE WHEN reason = ?3 THEN NULL ELSE reason END,
                         blocked_ms = NULL, next_attempt_ms = ?4
@@ -1381,7 +1396,7 @@ fn fail_orphans(state: &AppState) -> rusqlite::Result<()> {
         let found: Vec<(i64, String, Option<i64>)> = tx
             .prepare(
                 "SELECT w.rowid, t.task_id, w.orphan_ms FROM thread_wakes w
-                   JOIN tasks t ON t.task_id = COALESCE(w.resumes_task, w.limited_by)
+                   JOIN tasks t ON t.task_id = COALESCE(w.resumes_task, w.held_task)
                   WHERE w.state = 'failed' AND w.reason = ?1 AND t.state NOT IN
                     ('TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED')",
             )?
