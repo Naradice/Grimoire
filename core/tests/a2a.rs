@@ -5791,8 +5791,8 @@ fn an_expiry_whose_cleanup_fails_is_refused_stopped_shown_and_retried_until_it_w
     let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null);
     let failed: Vec<&Value> = audit["entries"].as_array().unwrap().iter()
         .filter(|e| e["action"] == "cleanup" && e["outcome"] == "failed").collect();
-    assert_eq!(failed.len(), 1, "one entry for a streak: {audit}");
-    assert!(failed[0]["target"].as_str().unwrap().contains("injected failure"));
+    assert_eq!(failed.len(), 2, "one entry for each thing that fails, however often: {audit}");
+    assert!(failed.iter().all(|e| e["target"].as_str().unwrap().contains("injected failure")), "{audit}");
     wait_for("the person to be told", || posted.lock().unwrap().iter().any(|body| body.contains("Secretary cleanup is failing")));
     // Nothing is started again for what is left.
     let runs = fixture.count("SELECT COUNT(*) FROM runs");
@@ -5863,8 +5863,9 @@ fn a_turn_a_process_begins_by_itself_after_the_grant_is_lowered_is_stopped() {
     wait_for("its own turn to be stopped", || {
         turns(&fixture).iter().any(|turn| turn.2 == "background_task" && turn.3 == "cancelled")
     });
-    let audit = fixture.count("SELECT COUNT(*) FROM secretary_audit WHERE outcome = 'own_turn_above_grant'");
-    assert_eq!(audit, 1);
+    let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null);
+    let noted = audit["entries"].as_array().unwrap().iter().filter(|e| e["outcome"] == "own_turn_above_grant").count();
+    assert_eq!(noted, 1, "{audit}");
 }
 
 const FIRST_BUILD_TABLES: &str = "CREATE TABLE IF NOT EXISTS secretary_grants (
@@ -5937,4 +5938,125 @@ fn a_database_of_the_first_build_of_the_grant_is_brought_up() {
     grant["developer"] = Value::Null;
     authorize(&core, "dot", grant);
     wait_for("a pass", || cleanup_of(&core)["lastSuccessAt"].is_string());
+}
+
+fn task_thread(fixture: &Fixture, task: &str) -> String {
+    fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [task], |r| r.get(0)))
+}
+
+#[test]
+fn a_run_that_cannot_be_stopped_holds_back_no_cancellation_and_no_notice() {
+    let fixture = Fixture::new("secretary-stuck");
+    working_folder_exists(&fixture);
+    let (inbox_at, posted) = inbox();
+    let (core, at) = serving_with_inbox(&fixture, inbox_at);
+    let pm = full_access_world(&fixture, &core);
+    let dot = authorize(&core, "dot", terms(&pm));
+    let eve = authorize(&core, "eve", terms(&pm));
+    let start = |token: &str| -> String {
+        let (_, started) = secretary(at, "POST", "/developers", token, Some(developer("build [slow]", "d1")));
+        let task = started["taskId"].as_str().unwrap().to_owned();
+        wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        task
+    };
+    let (stuck, other) = (start(&dot), start(&eve));
+    let run = running_on(&fixture, &task_thread(&fixture, &stuck));
+    fixture.sql(|db| db.execute_batch(&format!(
+        "CREATE TRIGGER injected BEFORE UPDATE ON runs WHEN OLD.id = '{run}' BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+    )));
+
+    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    wait_for("the run to be failing", || cleanup_of(&core)["consecutiveFailures"].as_i64().unwrap() >= 2);
+    fixture.sql(|db| db.execute("UPDATE secretary_grants SET expires_ms = 1, warned = 1 WHERE client = 'eve'", []));
+    authorize(&core, "fay", terms(&pm));
+    let told = |title: &str, name: &str| posted.lock().unwrap().iter().any(|body| body.contains(title) && body.contains(name));
+    wait_long("the notices and the cancellation", || {
+        told("Secretary authorization removed", "dot") && told("Secretary authorized", "fay")
+            && told("Secretary cleanup is failing", "stop:")
+            && state_of(&core, &other) == "TASK_STATE_CANCELED" && state_of(&core, &stuck) == "TASK_STATE_CANCELED"
+    });
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM secretary_notices"), 0);
+    let shown = cleanup_of(&core);
+    let failing = shown["failing"].as_array().unwrap();
+    assert_eq!(failing.len(), 1, "{shown}");
+    assert_eq!(failing[0]["item"], format!("stop:{run}"), "{shown}");
+    // Tried again at its own pace, not on every pass.
+    let tried = failing[0]["failures"].as_i64().unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(cleanup_of(&core)["consecutiveFailures"].as_i64().unwrap() <= tried + 2, "{}", cleanup_of(&core));
+
+    fixture.sql(|db| db.execute_batch("DROP TRIGGER injected"));
+    wait_long("the run to be stopped", || live_runs(&fixture) == 0 && cleanup_of(&core)["consecutiveFailures"] == 0);
+}
+
+#[test]
+fn a_task_that_cannot_be_canceled_does_not_keep_the_others() {
+    let fixture = Fixture::new("secretary-one-task");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let start = |key: &str| -> String {
+        let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", key)));
+        let task = started["taskId"].as_str().unwrap().to_owned();
+        wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        task
+    };
+    let (stuck, other) = (start("d1"), start("d2"));
+    fixture.sql(|db| db.execute_batch(&format!(
+        "CREATE TRIGGER injected BEFORE UPDATE ON tasks WHEN OLD.task_id = '{stuck}' AND NEW.state = 'TASK_STATE_CANCELED'
+         BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+    )));
+    let removed = operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    assert_eq!(removed["cleanup"], "pending", "{removed}");
+    assert_eq!(state_of(&core, &other), "TASK_STATE_CANCELED");
+    assert_ne!(state_of(&core, &stuck), "TASK_STATE_CANCELED");
+}
+
+#[test]
+fn a_developers_thread_starts_no_service_once_its_grant_is_gone() {
+    let fixture = Fixture::new("secretary-left");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, true);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let task = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let thread = task_thread(&fixture, &task);
+    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    wait_for("its run to stop", || live_runs(&fixture) == 0);
+    let answer = service_from(&fixture, &core, &thread, "left");
+    assert_eq!(answer["status"], "refused", "{answer}");
+    // The person's own thread, and their own turn on the developer's, are theirs.
+    assert_ne!(service_from(&fixture, &core, &pm, "mine")["status"], "refused");
+    let (status, answer) = turn(&core, &thread, "mine-1", "look at it [slow]", json!({ "permissionMode": "full_access", "providerId": "session-synthetic" }));
+    assert_eq!(status, 201, "{answer}");
+    let answer = service_from(&fixture, &core, &thread, "by-me");
+    assert_ne!(answer["status"], "refused", "{answer}");
+}
+
+#[test]
+fn what_a_thread_does_after_answering_a_message_goes_on_when_the_grant_is_removed() {
+    let fixture = Fixture::new("secretary-answered");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, true);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("go [task][question][wake-slow]", "m1")));
+    let task = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("the question", || fixture.count("SELECT COUNT(*) FROM local_inbox") == 1);
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "ok" });
+    assert_eq!(tool(&core, &fixture.key_of(&pm), "report", report).0, 200);
+    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox", [], |r| r.get(0)));
+    let (status, answer) = http(core.address, "POST", &format!("/fixtures/threads/{pm}/inbox/{question}/answer"), TOKEN,
+        Some(json!({ "operationId": "dec", "expectedRevision": 1, "answer": "a" })));
+    assert_eq!(status, 200, "{answer}");
+    let background = || turns(&fixture).into_iter().filter(|turn| turn.2 == "background_task").map(|turn| turn.3).collect::<Vec<_>>();
+    wait_for("the thread's own turn", || !background().is_empty());
+    std::thread::sleep(QUIET);
+    assert_eq!(background(), ["running"]);
 }

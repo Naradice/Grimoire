@@ -311,6 +311,14 @@ impl Services {
             return refuse(CEILED);
         }
 
+        // What a developer left running after its grant stopped covering it starts nothing either.
+        const LEFT: &str = "The secretary's authorization no longer covers this thread's work, so it starts no service.";
+        if runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((crate::a2a_serve::secretary::cleanup::left_behind(tx, thread)?, Vec::new()))
+        })? {
+            return refuse(LEFT);
+        }
+
         let _changing = self.lock();
         self.refresh(runs, project)?;
         if let Some(old) = self.live(runs, project, &request.name)? {

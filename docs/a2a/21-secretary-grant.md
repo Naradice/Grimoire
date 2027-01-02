@@ -13,23 +13,27 @@ grant の変更と取消は、後始末が失敗しても確定する。応答�
 
 | 操作 | すぐ拒否される | すでに動いているもの |
 |---|---|---|
-| 取消、期限切れ | 秘書のすべての要求（401）。秘書の仕事の run の作成と起床 | 秘書の仕事の回は止める。Developer の Task は委任先を含めて取り消す。PM へのメッセージは、未完なら Task を取り消し、扱っている回を回ごと止める。PM が返答した後の回と、PM が自分で委任した子は、PM 自身の仕事として続く |
+| 取消、期限切れ | 秘書のすべての要求（401）。秘書の仕事の run の作成と起床 | 秘書の仕事の回は止める。Developer の Task は委任先を含めて取り消す。PM へのメッセージは、未完なら Task を取り消し、扱っている回を回ごと止める。PM が返答した後の回（PM の process が自分で始める turn を含む）と、PM が自分で委任した子は、PM 自身の仕事として続く。Developer の thread は、新しいサービスを起動できない（下の行） |
 | PM 一覧、Project、role、provider、model、reasoning から外す | 外した対象への要求（403）。外れた仕事の run の作成と起床 | 外れた仕事に、上の行と同じ扱い |
 | `permissionMode` を下げる | Developer の木のサービス起動（実行中の回からでも） | **実行中の回の mode は、回が終わるまで変わらない。** 次の回からは下げた mode。process が自分で始める turn は、上限より高い mode なら止める（下の限界）。下げた Task は、あとで上げても下げたまま |
 | 件数と 1 日の上限、未完の上限を下げる | 超える新しい要求（429） | 続く |
 | `deadlineSeconds` を変える | — | 既存の Task の期限は変わらない |
 
 - 本人が自分で始めた回は、どの場合も止めない。
+- 取消、期限切れ、範囲から外した後は、その Developer の木の thread からのサービス起動を拒否する（残った tool key で呼んでも拒否）。判定は、その thread の実行中の回と最新の回が、外れた仕事のものかどうか。本人が後からその thread で自分の回を始めれば、本人の仕事として起動できる。PM の thread には、この拒否はかからない。
 - 回を止めるのは scheduler の次の pass（起きた出来事で起き、少なくとも 2 秒ごと）。
 
 ## 後始末が失敗した場合
 
-- 回の停止は、Task の取消とは別に、毎回の pass で行う。Task を取り消せなくても回は止まる。
-- Task の取消は、間隔を 1 秒から 60 秒まで倍にしながら繰り返す。1 件の失敗は、他の件を止めない。
+後始末は、項目ごとに別々の再試行状態（失敗回数、最後の試行、次の試行）を持つ。項目は、回の停止（`stop:<run>`）、Task の取消（`cancel:<task>`）、通知（`notice:<id>`）、失敗の知らせ（`tell`）と、それぞれの対象を探す処理（`find:<種類>`）、期限の警告（`warn`）。
+
+- 失敗した項目だけを、間隔を 1 秒から 60 秒まで倍にしながら繰り返す。ある項目の失敗は、他の項目の実行を止めず、次の試行も遅らせない。
+- 回の停止が失敗し続けても、Task の取消と通知は進む。Task を取り消せなくても、回の停止は行う。
+- grant の変更と取消の直後は、間隔を待たずに全項目を試す。
 - 失敗は次で見える。
-  - 管理 token の `GET /a2a/secretaries` の `cleanup`：`lastSuccessAt`、`consecutiveFailures`、`lastFailureAt`、`lastError`、`nextTryAt`、`unprocessed`（秘書名、理由、未完の Task 数）、`runsToStop`。
-  - 監査の `cleanup` の `failed`（連続の始まりと、理由が変わったとき）と `recovered`。
-  - 本人の Inbox への通知（連続 1 回につき 1 件。Inbox が無ければ、設定されるまで繰り返す）。
+  - 管理 token の `GET /a2a/secretaries` の `cleanup`：`failing`（項目ごとの `item`、`failures`、`lastTryAt`、`nextTryAt`、`error`）、`unprocessed`（秘書名、理由、未完の Task 数）、`runsToStop`。`lastSuccessAt`、`consecutiveFailures`（項目の最大）、`lastFailureAt`、`lastError`、`nextTryAt`（最も早いもの）は全体の集計で、再試行の判断には使わない。
+  - 監査の `cleanup` の `failed`（項目ごとに、失敗し始めたときと理由が変わったとき）と `recovered`（全項目が直ったとき）。
+  - 本人の Inbox への通知（失敗が続く 1 回の期間につき 1 件。Inbox が無ければ、設定されるまで繰り返す）。
 - DB そのものに書けない場合は、標準エラーにだけ出る。このとき run の作成も書けないので、新しい回は始まらない。
 
 ## 限界

@@ -571,9 +571,9 @@ pub(crate) fn revoke(tx: &Transaction<'_>, client: &str) -> rusqlite::Result<boo
     Ok(true)
 }
 
-/// Warns of a grant about to end, and puts the kept notices into the inbox.
-fn notices(state: &AppState) -> rusqlite::Result<()> {
-    let waiting: Vec<(String, String, String, String)> = state.runs.with_transaction(|tx| {
+/// Warns of a grant about to end.
+fn warn(state: &AppState) -> rusqlite::Result<()> {
+    state.runs.with_transaction(|tx| {
         let now = now_ms();
         let ending: Vec<(String, String, i64)> = tx
             .prepare("SELECT grant_id, client, expires_ms FROM secretary_grants WHERE status = 'active' AND warned = 0 AND expires_ms <= ?1")?
@@ -592,38 +592,8 @@ fn notices(state: &AppState) -> rusqlite::Result<()> {
                 ),
             )?;
         }
-        let waiting = tx
-            .prepare("SELECT notice_id, title, body, detail FROM secretary_notices ORDER BY rowid LIMIT 10")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok::<_, rusqlite::Error>((waiting, Vec::new()))
-    })?;
-    for (id, title, body, detail) in waiting {
-        let thread = format!("{NOTICE_THREAD}{id}");
-        let key = format!("grimoire:secretary:{}:{id}", state.runs.core_id()?);
-        let mut request = json!({
-            "source": { "system": "grimoire", "key": key, "displayName": "Grimoire secretary", "ref": {} },
-            "deliverTo": { "mode": "none", "idempotencyGuarantee": "guaranteed" },
-            "dangerLevel": "normal",
-            "type": "task",
-            "title": title,
-            "question": body,
-        });
-        if !detail.is_empty() {
-            request["detail"] = json!(detail);
-        }
-        // Without an inbox it stays kept, and the audit has it.
-        if matches!(
-            inbox_tools::register_notice(state, &thread, None, &id, &key, &request)?,
-            inbox_tools::Noticed::Kept
-        ) {
-            state.runs.with_transaction(|tx| {
-                tx.execute("DELETE FROM secretary_notices WHERE notice_id = ?1", [&id])?;
-                Ok::<_, rusqlite::Error>(((), Vec::new()))
-            })?;
-        }
-    }
-    Ok(())
+        Ok::<_, rusqlite::Error>(((), Vec::new()))
+    })
 }
 
 // ---- Making and changing grants -------------------------------------------------------------
