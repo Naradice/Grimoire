@@ -6013,28 +6013,143 @@ fn a_task_that_cannot_be_canceled_does_not_keep_the_others() {
     assert_ne!(state_of(&core, &stuck), "TASK_STATE_CANCELED");
 }
 
+/// Every route that takes a thread's tool key, called once, and how each answered.
+fn every_tool(fixture: &Fixture, core: &Core, thread: &str, round: &str) -> Vec<(&'static str, u16, Value)> {
+    let key = fixture.key_of(thread);
+    fixture.sql(|db| db.execute("UPDATE grimoire_tool_threads SET context = json_set(context, '$.origin.projectId', 'p1') WHERE thread_id = ?1", [thread]));
+    let op = |name: &str| format!("{round}-{name}");
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let calls: Vec<(&'static str, &str, String, Option<Value>)> = vec![
+        ("delegate", "POST", "/tools/tasks/delegate".into(), Some(json!({ "operationId": op("d"), "assigneeAgent": "qa-a", "text": "check" }))),
+        ("delegate-many", "POST", "/tools/tasks/delegate-many".into(), Some(json!({ "operationId": op("m"), "groupId": op("g"), "tasks": [{ "assigneeAgent": "qa-a", "text": "check" }] }))),
+        ("seal-group", "POST", "/tools/tasks/seal-group".into(), Some(json!({ "groupId": op("g") }))),
+        ("report", "POST", "/tools/tasks/report".into(), Some(json!({ "operationId": op("r"), "taskId": "task-none", "state": "TASK_STATE_WORKING", "text": "on it" }))),
+        ("get", "POST", "/tools/tasks/get".into(), Some(json!({ "taskId": "task-none" }))),
+        ("list", "POST", "/tools/tasks/list".into(), Some(json!({}))),
+        ("message", "POST", "/tools/tasks/message".into(), Some(json!({ "operationId": op("t"), "taskId": "task-none", "text": "hello" }))),
+        ("cancel", "POST", "/tools/tasks/cancel".into(), Some(json!({ "taskId": "task-none" }))),
+        ("start_service", "POST", "/tools/services/start".into(), Some(json!({ "name": op("svc"),
+            "executable": format!(r"{system}\System32\cmd.exe"), "args": ["/c", "exit 0"], "cwd": std::env::temp_dir() }))),
+        ("stop_service", "POST", "/tools/services/stop".into(), Some(json!({ "name": "none" }))),
+        ("service_status", "POST", "/tools/services/status".into(), Some(json!({}))),
+        ("service_logs", "POST", "/tools/services/logs".into(), Some(json!({ "name": "none" }))),
+        ("service_tools", "GET", "/tools/service/tools".into(), None),
+        ("service_call", "POST", "/tools/service/call/none".into(), Some(json!({ "arguments": {} }))),
+        ("inbox_context", "GET", "/tools/inbox/context".into(), None),
+        ("ask_human", "POST", "/tools/inbox/items".into(), Some(json!({ "operationId": op("a"), "request": { "type": "task", "title": "t", "question": "q" } }))),
+        ("withdraw", "POST", "/tools/inbox/items/none/withdraw".into(), Some(json!({}))),
+    ];
+    calls
+        .into_iter()
+        .map(|(name, method, path, body)| {
+            let (status, answer) = http(core.address, method, &path, &key, body);
+            (name, status, answer)
+        })
+        .collect()
+}
+
+fn all_refused(fixture: &Fixture, core: &Core, thread: &str, round: &str) {
+    let tasks = fixture.count("SELECT COUNT(*) FROM tasks");
+    let services = fixture.count("SELECT COUNT(*) FROM managed_services");
+    for (name, status, answer) in every_tool(fixture, core, thread, round) {
+        assert_eq!(status, 401, "{round}: {name}: {answer}");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), tasks, "{round}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM managed_services"), services, "{round}");
+}
+
+fn all_taken(fixture: &Fixture, core: &Core, thread: &str, round: &str) {
+    for (name, status, answer) in every_tool(fixture, core, thread, round) {
+        assert_ne!(status, 401, "{round}: {name}: {answer}");
+        if matches!(name, "delegate" | "delegate-many" | "list" | "start_service") {
+            assert_eq!(status, 200, "{round}: {name}: {answer}");
+            assert_ne!(answer["status"], "refused", "{round}: {name}: {answer}");
+        }
+    }
+}
+
 #[test]
-fn a_developers_thread_starts_no_service_once_its_grant_is_gone() {
-    let fixture = Fixture::new("secretary-left");
-    working_folder_exists(&fixture);
-    let (core, at) = start_serving_sessions(&fixture);
-    let pm = full_access_world(&fixture, &core);
-    allow_full_access(&core, true);
-    let token = authorize(&core, "dot", terms(&pm));
-    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
-    let task = started["taskId"].as_str().unwrap().to_owned();
-    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
-    let thread = task_thread(&fixture, &task);
-    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
-    wait_for("its run to stop", || live_runs(&fixture) == 0);
-    let answer = service_from(&fixture, &core, &thread, "left");
-    assert_eq!(answer["status"], "refused", "{answer}");
-    // The person's own thread, and their own turn on the developer's, are theirs.
-    assert_ne!(service_from(&fixture, &core, &pm, "mine")["status"], "refused");
-    let (status, answer) = turn(&core, &thread, "mine-1", "look at it [slow]", json!({ "permissionMode": "full_access", "providerId": "session-synthetic" }));
-    assert_eq!(status, 201, "{answer}");
-    let answer = service_from(&fixture, &core, &thread, "by-me");
-    assert_ne!(answer["status"], "refused", "{answer}");
+fn a_tool_key_is_no_good_once_the_grant_no_longer_covers_its_thread() {
+    for ending in ["revoked", "expired", "narrowed"] {
+        let fixture = Fixture::new("secretary-keys");
+        working_folder_exists(&fixture);
+        let (core, at) = start_serving_sessions(&fixture);
+        let pm = full_access_world(&fixture, &core);
+        allow_full_access(&core, true);
+        operator(&core, "PUT", "/a2a/roles/developer/policy",
+            json!({ "document": { "delegation": { "allowed_roles": ["qa"] } }, "sourceHash": "dev-1" }));
+        let token = authorize(&core, "dot", terms(&pm));
+        let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+        let task = started["taskId"].as_str().unwrap().to_owned();
+        wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        let thread = task_thread(&fixture, &task);
+        let (status, answer) = tool(&core, &fixture.key_of(&thread), "delegate",
+            json!({ "operationId": "qa", "assigneeAgent": "qa-a", "text": "check [slow]" }));
+        assert_eq!(status, 200, "{answer}");
+        let child = id_of(&answer);
+        wait_for("the child to be working", || state_of(&core, &child) == "TASK_STATE_WORKING");
+        let below = fixture.serving("qa-a");
+
+        // While the grant covers the work, every tool does what it did.
+        all_taken(&fixture, &core, &thread, "covered");
+
+        match ending {
+            "revoked" => {
+                operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+            }
+            "expired" => {
+                fixture.sql(|db| db.execute("UPDATE secretary_grants SET expires_ms = 1, warned = 1", []));
+            }
+            _ => {
+                let mut narrowed = terms(&pm);
+                narrowed["developer"]["roles"] = json!(["qa"]);
+                operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": narrowed }));
+            }
+        }
+        // At once, with its runs still going, and after they have stopped.
+        all_refused(&fixture, &core, &thread, &format!("{ending}-at-once"));
+        wait_for("the runs to stop", || live_runs(&fixture) == 0);
+        all_refused(&fixture, &core, &thread, &format!("{ending}-stopped"));
+        all_refused(&fixture, &core, &below, &format!("{ending}-below"));
+        // The person's PM thread is held by nothing of it.
+        assert_eq!(tool(&core, &fixture.key_of(&pm), "list", json!({})).0, 200, "{ending}");
+
+        // The person's own turn on the developer's thread is theirs, and only while it lasts.
+        let (status, answer) = turn(&core, &thread, "mine-1", "look at it [slow]", json!({ "permissionMode": "full_access", "providerId": "session-synthetic" }));
+        assert_eq!(status, 201, "{answer}");
+        assert_eq!(tool(&core, &fixture.key_of(&thread), "list", json!({})).0, 200, "{ending}");
+        assert_ne!(service_from(&fixture, &core, &thread, "by-me")["status"], "refused", "{ending}");
+        fixture.sql(|db| db.execute("UPDATE runs SET status = 'completed' WHERE thread_id = ?1", [&thread]));
+        all_refused(&fixture, &core, &thread, &format!("{ending}-after-mine"));
+        drop(core);
+    }
+}
+
+#[test]
+fn a_developer_held_below_full_access_starts_no_service_between_its_turns_either() {
+    for lowered_later in [false, true] {
+        let fixture = Fixture::new("secretary-between");
+        working_folder_exists(&fixture);
+        let (core, at) = start_serving_sessions(&fixture);
+        let pm = full_access_world(&fixture, &core);
+        allow_full_access(&core, true);
+        let mut low = terms(&pm);
+        low["developer"]["permissionMode"] = json!("approval_required");
+        let token = authorize(&core, "dot", if lowered_later { terms(&pm) } else { low.clone() });
+        let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build", "d1")));
+        let task = started["taskId"].as_str().unwrap().to_owned();
+        wait_for("its turn to end", || live_runs(&fixture) == 0 && fixture.count("SELECT COUNT(*) FROM runs") > 1);
+        let thread = task_thread(&fixture, &task);
+        if lowered_later {
+            assert_ne!(service_from(&fixture, &core, &thread, "before")["status"], "refused");
+            operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": low }));
+        }
+        let answer = service_from(&fixture, &core, &thread, "after");
+        assert_eq!(answer["status"], "refused", "lowered_later={lowered_later}: {answer}");
+        // Only services: the rest of its tools are as they were.
+        assert_eq!(tool(&core, &fixture.key_of(&thread), "list", json!({})).0, 200);
+        drop(core);
+    }
 }
 
 #[test]

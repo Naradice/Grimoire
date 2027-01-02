@@ -186,7 +186,7 @@ fn lesser(a: PermissionMode, b: PermissionMode) -> PermissionMode {
 
 /// The limit over a task: the least of those kept for it and for the tasks above it, and of what their
 /// publications say now, where that is less.
-fn of_task(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<(PermissionMode, String)>> {
+pub(crate) fn of_task(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<(PermissionMode, String)>> {
     let kept: Vec<(String, Option<String>, String)> = tx
         .prepare(
             "WITH RECURSIVE up(id) AS (

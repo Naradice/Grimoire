@@ -112,31 +112,51 @@ fn no_longer_covered(tx: &Transaction<'_>, row: &Row, task: &str) -> rusqlite::R
     Ok(!answered)
 }
 
-/// Whether `thread` has been left by a developer the grant no longer covers: its live runs, or with
-/// none the last one, are that developer's work. What is left of its processes starts nothing new.
-pub(crate) fn left_behind(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
+/// What the grant lets a thread's tools still do. It is asked wherever a tool key is taken, so that
+/// what is left of a secretary's developer can do nothing once the grant covers its work no longer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Nothing of a grant's is in the way.
+    Own,
+    /// A developer held below full access: it starts no service.
+    Lowered,
+    /// A developer the grant no longer covers: its key is not taken.
+    Gone,
+}
+
+/// A live turn speaks for the thread. With none, what is calling was left by an earlier one: by the
+/// last, or by what the thread was made for, whatever a person has done on it since.
+pub(crate) fn standing(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Standing> {
     if !super::kept_tables(tx)? {
-        return Ok(false);
+        return Ok(Standing::Own);
     }
     let runs: Vec<(String, Option<String>)> = tx
         .prepare(
-            "SELECT r.id, t.agent_id FROM runs r JOIN threads t ON t.id = r.thread_id
-              WHERE r.thread_id = ?1 AND (r.status IN ('queued', 'running')
-                    OR r.rowid = (SELECT MAX(rowid) FROM runs WHERE thread_id = ?1))",
+            "WITH live AS (SELECT id FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running'))
+             SELECT r.id, t.agent_id FROM runs r JOIN threads t ON t.id = r.thread_id
+              WHERE r.thread_id = ?1 AND (r.id IN (SELECT id FROM live)
+                    OR (NOT EXISTS (SELECT 1 FROM live)
+                        AND (r.rowid = (SELECT MIN(rowid) FROM runs WHERE thread_id = ?1)
+                             OR r.rowid = (SELECT MAX(rowid) FROM runs WHERE thread_id = ?1))))",
         )?
         .query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut standing = Standing::Own;
     for (run, agent) in runs {
         let Some(agent) = agent else { continue };
         let Some(task) = task_of_run(tx, &run, &agent)? else { continue };
-        if let Some(row) = over(tx, &task)?
-            && row.kind == "developer"
-            && covers(tx, &row)?.is_err()
-        {
-            return Ok(true);
+        let Some(row) = over(tx, &task)? else { continue };
+        if row.kind != "developer" {
+            continue;
+        }
+        if covers(tx, &row)?.is_err() {
+            return Ok(Standing::Gone);
+        }
+        if crate::a2a_serve::limit::of_task(tx, &task)?.is_some() {
+            standing = Standing::Lowered;
         }
     }
-    Ok(false)
+    Ok(standing)
 }
 
 // ---- Tasks --------------------------------------------------------------------------------
