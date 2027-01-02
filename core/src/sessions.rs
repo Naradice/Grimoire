@@ -88,7 +88,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             started_at_ms INTEGER NOT NULL,
             ended_at_ms INTEGER,
             PRIMARY KEY (session_id, task_id)
-        );",
+        );
+        CREATE INDEX IF NOT EXISTS background_tasks_by_run ON background_tasks (run_id);",
     )?;
     for (table, column) in [("runs", "provider_session"), ("session_leases", "session_ref")] {
         let exists: bool = tx.query_row(
@@ -100,6 +101,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])?;
         }
     }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS runs_by_provider_session ON runs (provider_session);")?;
     Ok(())
 }
 

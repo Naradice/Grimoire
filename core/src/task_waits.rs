@@ -104,6 +104,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             tx.execute(&format!("ALTER TABLE {table} ADD COLUMN limited_by TEXT"), [])?;
         }
     }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS thread_wakes_by_task ON thread_wakes (resumes_task);")?;
     Ok(())
 }
 

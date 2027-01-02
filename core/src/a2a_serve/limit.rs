@@ -44,7 +44,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             task_id TEXT NOT NULL,
             publication TEXT NOT NULL,
             max_mode TEXT NOT NULL
-        );",
+        );
+        CREATE INDEX IF NOT EXISTS served_turns_by_task ON served_turns (task_id);",
     )
 }
 

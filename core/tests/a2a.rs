@@ -6029,3 +6029,186 @@ fn with_no_secretary_registered_nothing_is_opened_and_ordinary_work_is_as_before
         assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
     }
 }
+
+fn metrics_of(core: &Core, task: &str) -> Value {
+    operator(core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["metadata"]["grimoire.metrics"].clone()
+}
+
+#[test]
+fn a_task_says_what_its_turns_cost_and_what_was_not_reported_stays_unknown() {
+    let fixture = Fixture::new("metrics");
+    let core = fixture.start();
+    world(&core);
+    let (task, _, pm_key) = delegated(&fixture, &core, "op-1", "[slow-cancel] build it");
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let running = metrics_of(&core, &task);
+    assert_eq!(running["runs"], json!({ "total": 1, "running": 1, "unknownTime": 0 }), "{running}");
+    // Nothing was reported yet: not zero tokens.
+    assert_eq!(running["tokens"]["input"], Value::Null, "{running}");
+    assert_eq!(running["tokens"]["pendingRuns"], 1, "{running}");
+    assert_eq!(running["waiting"], json!([]), "{running}");
+    assert_eq!(running["backgroundRunning"], false);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(metrics_of(&core, &task)["runMs"].as_i64().unwrap() >= 1000);
+
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
+    wait_for("the run to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'cancelled'") == 1);
+    let ended = metrics_of(&core, &task);
+    assert_eq!(ended["tokens"]["unknownRuns"], 1, "{ended}");
+    assert_eq!(ended["tokens"]["output"], Value::Null, "{ended}");
+    assert_eq!(ended["runs"]["running"], 0);
+    assert!(ended["runMs"].as_i64().unwrap() >= 1000 && ended["finishedMs"].is_i64(), "{ended}");
+
+    // A child task with its own run, and the same run seen from both: counted once, unknown stays apart.
+    let dev_thread = fixture.serving("dev-a");
+    fixture.sql(|db| {
+        db.execute("UPDATE runs SET usage = '{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":5}' WHERE agent_id = 'dev-a'", [])?;
+        db.execute(
+            "INSERT INTO tasks (task_id, context_id, root_task_id, parent_task_id, requester_agent, assignee_agent, serving_thread,
+                 state, state_changed_ms, mechanism, created_ms, updated_ms)
+             VALUES ('child', 'ctx', ?1, ?1, 'dev-a', 'qa-a', ?2, 'TASK_STATE_COMPLETED', 1, 'managed', 1, 1)",
+            [&task, &dev_thread],
+        )?;
+        db.execute(
+            "INSERT INTO served_turns (run_id, task_id, publication, max_mode)
+             SELECT id, 'child', 'p', 'read_only' FROM runs WHERE agent_id = 'dev-a'",
+            [],
+        )
+    });
+    let whole = metrics_of(&core, &task);
+    assert_eq!(whole["tasks"], 2, "{whole}");
+    assert_eq!(whole["tokens"]["input"], 10, "{whole}");
+    assert_eq!(whole["tokens"]["output"], 2, "{whole}");
+    assert_eq!(whole["tokens"]["unknownRuns"], 0, "{whole}");
+
+    // The same from an agent's tool, and a short form in a listing.
+    let (status, answer) = tool(&core, &pm_key, "get", json!({ "taskId": task }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["task"]["metadata"]["grimoire.metrics"]["tokens"]["input"], 10);
+    let (_, listed) = tool(&core, &pm_key, "list", json!({}));
+    let mine = listed["tasks"].as_array().unwrap().iter().find(|one| one["id"] == task.as_str()).unwrap();
+    assert_eq!(mine["metadata"]["grimoire.metrics"]["tokens"]["input"], 10, "{mine}");
+    assert!(mine["metadata"]["grimoire.metrics"].get("runs").is_none(), "a listing stays short: {mine}");
+}
+
+#[test]
+fn a_task_says_that_work_runs_on_behind_a_turn_that_ended() {
+    let fixture = Fixture::new("metrics-bg");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task]");
+    wait_for("the turn to be settled", || fixture.count("SELECT COUNT(*) FROM a2a_background") == 1);
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["backgroundRunning"], true, "{metrics}");
+    assert_eq!(metrics["runs"]["running"], 0, "{metrics}");
+    assert_eq!(metrics["waiting"][0]["reason"], "background_work", "{metrics}");
+    assert!(metrics["waiting"][0]["sinceMs"].is_i64(), "{metrics}");
+}
+
+#[test]
+fn a_turn_the_background_work_wakes_counts_to_the_task_that_left_it() {
+    let fixture = Fixture::new("metrics-wake");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][wake]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["runs"]["total"], 2, "{metrics}");
+    assert_eq!(metrics["backgroundRunning"], false, "{metrics}");
+    assert_eq!(metrics["waiting"], json!([]), "{metrics}");
+}
+
+/// Copies a run and its snapshot under a new id, as a turn of the session `s` made at `at`.
+fn turn_like(db: &Connection, run: &str, id: &str, source: &str, at: i64, usage: Option<&str>) -> rusqlite::Result<()> {
+    db.execute_batch(&format!(
+        "CREATE TEMP TABLE r AS SELECT * FROM runs WHERE id = '{run}';
+         UPDATE r SET id = '{id}', provider_session = 's', usage = NULL, started_at_ms = {at}, ended_at_ms = {at} + 100;
+         INSERT INTO runs SELECT * FROM r;
+         CREATE TEMP TABLE n AS SELECT * FROM run_snapshots WHERE run_id = '{run}';
+         UPDATE n SET run_id = '{id}', spawn_source = '{source}', created_at_ms = {at};
+         INSERT INTO run_snapshots SELECT * FROM n;
+         DROP TABLE r; DROP TABLE n;"
+    ))?;
+    db.execute("UPDATE runs SET usage = ?1 WHERE id = ?2", rusqlite::params![usage, id])?;
+    Ok(())
+}
+
+#[test]
+fn a_task_does_not_guess_which_background_work_woke_a_turn_and_keeps_partial_reports_apart() {
+    let fixture = Fixture::new("metrics-cause");
+    let core = fixture.start();
+    world(&core);
+    let (task, _, _) = delegated(&fixture, &core, "op-1", "[slow-cancel] build it");
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
+    wait_for("the run to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'cancelled'") == 1);
+    let run: String = fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE agent_id = 'dev-a'", [], |r| r.get(0)));
+
+    // The task's turn leaves work running, another turn of the session goes by, then the work wakes a turn.
+    fixture.sql(|db| {
+        db.execute(
+            "INSERT INTO provider_sessions (id, thread_id, provider_id, settings, state, last_run_id, opened_at_ms)
+             SELECT 's', thread_id, provider_id, '{}', 'closed', id, 1 FROM runs WHERE id = ?1",
+            [&run],
+        )?;
+        db.execute(
+            "UPDATE runs SET provider_session = 's', started_at_ms = 100, ended_at_ms = 1000,
+                usage = '{\"inputTokens\":0,\"outputTokens\":3}' WHERE id = ?1",
+            [&run],
+        )?;
+        turn_like(db, &run, "other", "a2a", 2000, None)?;
+        turn_like(db, &run, "late", "background_task", 5000, Some("{\"outputTokens\":7}"))?;
+        db.execute(
+            "INSERT INTO background_tasks (session_id, task_id, run_id, status, started_at_ms, ended_at_ms)
+             VALUES ('s', 'one', ?1, 'completed', 500, 4000)",
+            [&run],
+        )
+    });
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["runs"]["total"], 2, "the turn in between is not the task's: {metrics}");
+    assert_eq!(metrics["unattributedRuns"], 0, "{metrics}");
+    // A field a report left out is not a zero: the sum says how many it misses.
+    assert_eq!(metrics["tokens"]["input"], 0, "{metrics}");
+    assert_eq!(metrics["tokens"]["output"], 10, "{metrics}");
+    assert_eq!(metrics["tokens"]["cacheRead"], Value::Null, "{metrics}");
+    assert_eq!(metrics["tokens"]["missingRuns"], json!({ "input": 1 }), "{metrics}");
+
+    // Other work of the session could have woken it too: it is not known whose it is.
+    fixture.sql(|db| {
+        db.execute(
+            "INSERT INTO background_tasks (session_id, task_id, run_id, status, started_at_ms)
+             VALUES ('s', 'two', 'other', 'running', 2050)",
+            [],
+        )
+    });
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["runs"]["total"], 1, "{metrics}");
+    assert_eq!(metrics["unattributedRuns"], 1, "{metrics}");
+    assert_eq!(metrics["tokens"]["output"], 3, "{metrics}");
+    assert_eq!(metrics["backgroundRunning"], false, "another turn's work is not the task's: {metrics}");
+
+    // A large tree is counted whole. Work running under the task hides neither the task's own wait nor its question.
+    fixture.sql(|db| {
+        db.execute("UPDATE tasks SET state = 'TASK_STATE_INPUT_REQUIRED' WHERE task_id = ?1", [&task])?;
+        db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250)
+             INSERT INTO tasks (task_id, context_id, root_task_id, parent_task_id, requester_agent, assignee_agent, serving_thread,
+                 state, state_changed_ms, mechanism, created_ms, updated_ms)
+             SELECT 'child-' || i, 'ctx', ?1, ?1, 'dev-a', 'qa-a', NULL, 'TASK_STATE_COMPLETED', 1, 'managed', 1, 1 FROM n",
+            [&task],
+        )?;
+        turn_like(db, &run, "below", "a2a", 6000, None)?;
+        db.execute("INSERT INTO served_turns (run_id, task_id, publication, max_mode) VALUES ('below', 'child-250', 'p', 'read_only')", [])?;
+        db.execute("UPDATE runs SET status = 'running', ended_at_ms = NULL WHERE id = 'below'", [])
+    });
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["tasks"], 251, "{metrics}");
+    assert_eq!(metrics["runs"]["running"], 1, "{metrics}");
+    assert_eq!(metrics["waiting"].as_array().unwrap().len(), 1, "{metrics}");
+    assert_eq!(metrics["waiting"][0]["reason"], "input_required", "{metrics}");
+    fixture.sql(|db| {
+        db.execute("UPDATE background_tasks SET run_id = ?1 WHERE task_id = 'two'", [&run])
+    });
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["backgroundRunning"], true, "{metrics}");
+    let reasons: Vec<&str> = metrics["waiting"].as_array().unwrap().iter().filter_map(|w| w["reason"].as_str()).collect();
+    assert_eq!(reasons, ["background_work", "input_required"], "{metrics}");
+}

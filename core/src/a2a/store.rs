@@ -199,6 +199,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !has_parent {
         tx.execute("ALTER TABLE tasks ADD COLUMN parent_task_id TEXT", [])?;
     }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_by_parent ON tasks (parent_task_id);")?;
     super::human::initialize(tx)?;
     super::groups::initialize(tx)?;
     // What an agent was refused for a limit: the refusal is otherwise gone with its transaction.
