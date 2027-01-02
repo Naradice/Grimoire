@@ -5,7 +5,7 @@
 - Core：`core/src/a2a_serve/secretary.rs`、`secretary/http.rs`、`secretary/look.rs`
 - stdio MCP：`scripts/secretary-mcp.cjs`
 - 本人の登録用：`scripts/secretary.cjs`
-- 対象外：remote MCP、OAuth、tunnel、一時的な外部 Task 依頼
+- 対象外：remote MCP、OAuth、一時的な外部 Task 依頼。tunnel は、OpenAI の `tunnel-client` を外側で使う手順だけを書く
 
 ## 分けた 3 つのこと
 
@@ -104,68 +104,167 @@ Core は起動時に、有効な grant を「解除済み」にし、監査と�
 | 9 | 明示の取消 | `a_secretary_cancels_…`、`removing_a_secretary_…`（本人の取消）、e2e |
 | 10 | 未登録と範囲外を拒否 | `what_the_person_did_not_give_…`、e2e |
 | 11 | Core の既存機能に退行なし | Core の全試験を変更前と比較 |
-| 12 | 実際の AI client から指示、実行、結果取得 | **未確認**。下の手順を本人の PC で行う |
+| 12 | 実際の AI client から指示、実行、結果取得 | 本人から「うごいた」との報告（2027-01-02 21:28 JST） |
 
-## 本人の PC での確認（条件 12）
+## 置き場所
 
-PowerShell で行う。実際の AI を使うので、契約中のプランの使用量を消費する。動いている Agent は Core の入替えで止まるので、仕事のない時に行う。
+- script は、普段使う `next` の checkout から直接動かす。秘書のための worktree や別の clone は要らない。
+- `scripts/secretary-mcp.cjs` は Node の標準機能だけで動き、ほかの file も `npm ci` も要らない。`scripts/secretary.cjs` は、隣の `secretary-mcp.cjs` だけを使う。
+- token の入る `secretary.json` は checkout の外に置く。checkout を替えても消えない。
+- Core は `%LOCALAPPDATA%\Grimoire-ops\bin` へ写した実行ファイルで動く。build の folder は写した後に消せる。
+- checkout を、この script の無い branch に切り替えた場合：動作中の MCP server は読込み済みなので、そのまま続く。次に起動し直すと、script が見つからず失敗する。`next` に戻せば直る。Core と受付済みの Task には影響しない。
+- `next` を更新したら、client（tunnel なら `tunnel-client run`）を起動し直すと、新しい script になる。
 
-1. 新しい Core を作る。
+## 用意（すべての client に共通）
+
+PowerShell で行う。動いている Agent は Core の入替えで止まるので、仕事のない時に行う。すでに入れ替えて登録も済んでいれば、次の節へ進む。
+
+1. 普段の checkout で `next` を最新にし、Core を build する。`$repo` は自分の checkout に直す。
 
    ```powershell
-   $src = "$env:USERPROFILE\grimoire-secretary"
-   git clone --branch feat/standing-secretary https://github.com/Naradice/Grimoire.git $src
-   Set-Location "$src\core"
+   $repo = "C:\path\to\grimoire"
+   git -C $repo switch next
+   git -C $repo pull --ff-only
+   Push-Location "$repo\core"
    cargo build --release --locked
+   Pop-Location
    ```
 
-2. Obsidian を終了し、Core を止め、DB と実行ファイルを控えてから入れ替える。
+   Core を起動する script は、`core-launch.json` の `worktree` の folder から動く。それが同じ checkout なら、更新の前に Obsidian と Core を止める。
+
+2. Obsidian を終了し、Core を止め、控えを取ってから実行ファイルを入れ替える。
 
    ```powershell
    $ops = "$env:LOCALAPPDATA\Grimoire-ops"
+   $keep = "$ops\backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
    Get-Process grimoire-core -ErrorAction SilentlyContinue | Where-Object Path -eq "$ops\bin\grimoire-core.exe" | Stop-Process
    Start-Sleep 2
-   Copy-Item $ops\db "$ops\db-before-secretary" -Recurse
-   Copy-Item "$ops\bin\grimoire-core.exe" "$ops\bin\grimoire-core.before-secretary.exe"
-   Copy-Item "$src\core\target\release\grimoire-core.exe" "$ops\bin\grimoire-core.exe" -Force
+   New-Item -ItemType Directory $keep | Out-Null
+   Copy-Item "$ops\db" $keep -Recurse
+   Copy-Item "$ops\bin\grimoire-core.exe" $keep
+   Copy-Item "$repo\core\target\release\grimoire-core.exe" "$ops\bin\grimoire-core.exe" -Force
    ```
 
-3. Obsidian を開き、Core の起動を待つ。設定の「委譲」で、実行方式を「タスク管理」にし、Full Access の PM を使うなら「承認なしの委譲を許可する」を有効にする。
+3. Obsidian を開き、Core の起動を待つ。設定の「委譲」で、実行方式を「タスク管理」にする。Full Access の Agent も使うなら「承認なしの委譲を許可する」を有効にする。
 
 4. 秘書を登録する。token は `secretary.json` にだけ書かれる。
 
    ```powershell
-   $ops = "$env:LOCALAPPDATA\Grimoire-ops"
-   $src = "$env:USERPROFILE\grimoire-secretary"
    $vault = (Get-Content "$ops\ops.json" -Raw -Encoding UTF8 | ConvertFrom-Json).vault
    $conn = "$vault\.obsidian\plugins\grimoire\core-connection.json"
    $client = "$env:USERPROFILE\.grimoire-secretary\secretary.json"
    New-Item -ItemType Directory -Force (Split-Path $client) | Out-Null
-   node "$src\scripts\secretary.cjs" register secretary --connection $conn --client $client
+   node "$repo\scripts\secretary.cjs" register secretary --connection $conn --client $client
    ```
 
-5. 秘書にする AI client に stdio MCP を足す。Claude Code の例：
+   範囲を絞るなら、`register` に `--projects` と `--operations` を足す。後からは `change` で変える。`change` で省いた項目は無制限になる。
 
    ```powershell
-   claude mcp add --scope user grimoire node "$src\scripts\secretary-mcp.cjs" $client
+   node "$repo\scripts\secretary.cjs" change secretary --connection $conn --projects p1,p2 --operations read,history,message,waiting
    ```
 
-   ほかの client では、command に `node`、引数に `secretary-mcp.cjs` と `secretary.json` の絶対パスを順に指定する。
+   client ごとに別の名前と file で登録すると、監査で区別でき、1 つだけ解除できる。
 
-6. 新しい会話で頼み、結果を見る。
-
-   - 「Grimoire の Project と Agent を一覧にして」
-   - 「PM に現状を尋ねて、返事を教えて」
-   - 「Developer を起動して、README を読んで 3 行で要約させて。結果を待って」
-   - 実行中に client を終了して開き直し、「さっきの Task はどうなった？」
-
-7. 解除を確かめる。長めの仕事を頼んだ直後に実行し、仕事が続くことと、秘書の次の要求が断られることを見る。
+5. 片付ける。Core は写した実行ファイルで動くので、build の folder は消してよい。次の build は最初からになる。
 
    ```powershell
-   node "$src\scripts\secretary.cjs" remove secretary --connection $conn
+   cargo clean --manifest-path "$repo\core\Cargo.toml"
    ```
 
-戻すときは、Obsidian と Core を止め、`db-before-secretary` と `grimoire-core.before-secretary.exe` を元の名前に戻す。その間の記録は失われる。
+   前の手順で別の clone や worktree を作っていたら、client の設定と `core-launch.json` がその path を指していないことを確かめてから消す。worktree は `git -C $repo worktree remove <path>`、clone は folder ごと消す。
+
+戻すときは、Obsidian と Core を止め、控えの `db` と `grimoire-core.exe` を両方戻す。控えの後の記録は失われる。
+
+## client ごとのつなぎ方
+
+| client | 方法 | 状態 |
+|---|---|---|
+| ChatGPT、ChatGPT の Dots | OpenAI の `tunnel-client` 経由 | 下の注意のとおり、Dots は個別には未確認 |
+| ローカル LLM | stdio MCP に対応したアプリ | 未確認 |
+| Claude Code | stdio MCP を直接 | 未確認 |
+| Claude Duet | なし。Phase 2 が要る | 使えない |
+
+本人は 2027-01-02 21:28 JST に「うごいた」と報告した。どの client かは聞いていないので、表には反映していない。
+
+どの client でも、`node` に `secretary-mcp.cjs` と `secretary.json` の絶対 path を順に渡す。path は `/` 区切りで書く。Windows の Node はそのまま読め、`\` を escape と読む設定 file や command の解釈に左右されない。`$repo` は自分の checkout に直す。
+
+```powershell
+$repo = "C:\path\to\grimoire"
+$mcp = "$repo\scripts\secretary-mcp.cjs".Replace('\', '/')
+$client = "$env:USERPROFILE\.grimoire-secretary\secretary.json".Replace('\', '/')
+```
+
+### ChatGPT と Dots
+
+Dots は ChatGPT のアカウントに入れた plugin を使う。OpenAI の `tunnel-client` が PC から外へ接続し、stdio の server を ChatGPT につなぐので、port を開ける必要はない。
+
+1. OpenAI の Platform で、Grimoire 用の tunnel を作り、使う ChatGPT の workspace に結び付ける。ほかの MCP server の tunnel とは分ける。
+2. 実行用の API key（Tunnels の Read と Use）を設定し、profile を作って動かす。`run` は使う間ずっと開いておく。`<tunnel_…>` は、`<` と `>` ごと自分の tunnel ID に置き換える。
+
+   ```powershell
+   $env:CONTROL_PLANE_API_KEY = Read-Host "API key"
+   tunnel-client init --sample sample_mcp_stdio_local --profile grimoire --tunnel-id <tunnel_…> --mcp-command "node '$mcp' '$client'"
+   tunnel-client doctor --profile grimoire --explain
+   tunnel-client run --profile grimoire "--health.listen-addr=127.0.0.1:0"
+   ```
+
+   2 回目からは key の設定と `run` だけでよい。script の場所が変わったら、profile の中の path を直して `run` をやり直す。
+3. ChatGPT の Plugins で「Add custom MCP server」を選ぶ。Connection は Tunnel、認証は「なし」にし、plugin として作ってから自分のアカウントに入れる。
+4. 普通のチャットで「Grimoire の Project を一覧にして」と頼む。通ったら、Dot にも同じことを頼む。
+
+注意：
+
+- OpenAI の Dots の説明は「アカウントに入れて有効にした plugin」を使えるとし、自作の MCP には触れていない。他社の案内には使えたという報告がある。Grimoire との組合せは、本人が Dots で試したと言うまで未確認とする。使える plan や管理者の設定にも左右される。
+- 1 回の要求は、tunnel の待ち時間を含めて 120 秒まで。`get_task` の待ちは最長 50 秒で、最後の問合せが応答しなくても、あと 30 秒で失敗として返る。長い Task は、`get_task` を繰り返して待つ。
+- 同じ tunnel ID で `tunnel-client` を 2 つ動かさない。stdio では対応していない。
+- ChatGPT は、読むだけの tool 以外は既定で実行前に確認する。読むだけの tool には印（`readOnlyHint`）を付けてある。
+- **届く人：** 認証は「なし」なので、tunnel を選べる人と、この plugin を使える人は、全員がこの秘書として扱われる。Core からは区別できない。tunnel は自分の workspace だけに結び付け、plugin を共有しない。共有の workspace では、登録を必要な Project と操作に絞る。
+- 会話に出た Agent の言葉と Task の内容は、OpenAI に送られる。
+
+### ローカル LLM
+
+model を動かすアプリが stdio MCP に対応していれば使える。Grimoire は model を見ない。多くのアプリは次の形の設定を読む。LM Studio では Program の「Install > Edit mcp.json」（`%USERPROFILE%\.lmstudio\mcp.json`）。
+
+```json
+{
+  "mcpServers": {
+    "grimoire": {
+      "command": "node",
+      "args": [
+        "C:/path/to/grimoire/scripts/secretary-mcp.cjs",
+        "C:/Users/<name>/.grimoire-secretary/secretary.json"
+      ]
+    }
+  }
+}
+```
+
+tool を呼べる model が要る。2 つの path は自分のものに置き換える。client が `node` を見つけられないときは、`command` に `node.exe` の絶対 path を書く。
+
+### Claude Code
+
+```powershell
+claude mcp add --scope user grimoire node $mcp $client
+```
+
+### Claude Duet
+
+今は使えない。Duet が追加できる MCP は、Anthropic の cloud から届く HTTPS の server で、PC の中の stdio には届かない。足りないのは Phase 2 の部分、つまり HTTP の MCP、その認証（OAuth）、外から届く経路。秘書の操作の契約は同じものを使える。
+
+## 動作の確認
+
+実際の AI を使うので、契約中の plan の使用量を消費する。
+
+- 「Grimoire の Project と Agent を一覧にして」
+- 「PM に現状を尋ねて、返事を教えて」
+- 「Developer を起動して、README を読んで 3 行で要約させて。結果を待って」
+- 実行中に client を終了して開き直し、「さっきの Task はどうなった？」
+
+解除は、長めの仕事を頼んだ直後に次を実行し、仕事が続くことと、秘書の次の要求が断られることを見る。
+
+```powershell
+node "$repo\scripts\secretary.cjs" remove secretary --connection $conn
+```
 
 ## 限界
 
@@ -178,5 +277,8 @@ PowerShell で行う。実際の AI を使うので、契約中のプランの�
 
 - 2027-01-02 12:41 JST：#114 の無効状態でのコード統合に本人が合意。
 - 2027-01-02 17:48 JST：本人がこの設計への変更を指示。「レビューして、問題なければ実装に移ってください」。
-- **まだ承認されていないこと**：配備、秘書の登録、`allowFullAccess` の有効化、稼働中の Core の入替え。上の手順を行うかは本人が決める。
-- #114 の owner review（M1）と Issue #115 は、有効化の前に「credential 保護の方針と、独立した防御検証」を求めた。この変更では対応していない。求め続けるか、上の限界として了承するかは本人が決める。
+- 2027-01-02 20:24 JST：本人が、資格情報の限界を了承して実際の AI で試すと回答。
+- 2027-01-02 21:28 JST：本人の「うごいたのでマージして」により、#116 を `next` へマージ。
+- 2027-01-02 21:31 JST：本人の指摘により、worktree や別の clone に依存しない手順に変更。
+- Core の入替え、登録、`allowFullAccess` の有効化は、本人が自分で行う操作。
+- #114 の owner review（M1）と Issue #115 が求めた「credential 保護の方針と、独立した防御検証」には、対応していない。Issue #115 は開いたまま。

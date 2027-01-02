@@ -12,6 +12,7 @@ const http = require('node:http');
 
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const REQUEST_TIMEOUT_MS = 30_000;
+// The longest wait and one unanswered request after it stay under the 120 seconds a tunnel gives a call.
 const LONGEST_WAIT_S = 50;
 const POLL_MS = 1_000;
 const LONGEST_LINE = 4 * 1024 * 1024;
@@ -411,7 +412,7 @@ function serve({ file, input, output, version }) {
   output.on('error', () => input.destroy());
 }
 
-module.exports = { request, serve, TOOLS, REFUSALS };
+module.exports = { request, serve, TOOLS, REFUSALS, LONGEST_WAIT_S, REQUEST_TIMEOUT_MS };
 
 if (require.main === module) {
   const [file, ...rest] = process.argv.slice(2);
