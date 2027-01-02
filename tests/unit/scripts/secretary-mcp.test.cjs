@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -7,6 +7,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { test } = require('node:test');
 const { main } = require('../../../scripts/secretary.cjs');
+const { LONGEST_WAIT_S, REQUEST_TIMEOUT_MS } = require('../../../scripts/secretary-mcp.cjs');
 
 const SCRIPT = path.join(__dirname, '../../../scripts/secretary-mcp.cjs');
 const TOKEN = 'a'.repeat(64);
@@ -149,6 +150,32 @@ test('a wait ends when the task changes, is given up by the client, and holds up
   child.stdin.end();
   assert.equal(await ended, 0);
   assert.ok(asked.every(({ method }) => method === 'GET'), 'nothing is asked of Core when a client goes');
+});
+
+test('it serves a relay that keeps one process for every session and gives a call 120 seconds', async (t) => {
+  assert.ok(LONGEST_WAIT_S * 1000 + REQUEST_TIMEOUT_MS < 100_000);
+  const { send, next, call } = await fixture(t, () => [200, { projects: [] }]);
+  // A call before any handshake, and one handshake after another on the same pipes.
+  assert.deepEqual((await call('list_projects', {})).projects, []);
+  for (let session = 0; session < 3; session += 1) {
+    send({ id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    assert.equal((await next()).result.protocolVersion, '2025-06-18');
+    assert.deepEqual((await call('list_projects', {})).projects, []);
+  }
+});
+
+test('both scripts need nothing but Node and each other', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-alone-'));
+  try {
+    for (const name of ['secretary-mcp.cjs', 'secretary.cjs']) {
+      fs.copyFileSync(path.join(__dirname, '../../../scripts', name), path.join(dir, name));
+      const { status, stderr } = spawnSync(process.execPath, [path.join(dir, name)], { encoding: 'utf8' });
+      assert.equal(status, 1);
+      assert.match(stderr, /^Usage: secretary/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
 });
 
 test('the person\'s tool keeps a token in the client file only, and writes over no other file', async (t) => {
