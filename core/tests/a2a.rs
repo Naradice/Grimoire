@@ -6036,7 +6036,7 @@ fn every_tool(fixture: &Fixture, core: &Core, thread: &str, round: &str) -> Vec<
         ("service_tools", "GET", "/tools/service/tools".into(), None),
         ("service_call", "POST", "/tools/service/call/none".into(), Some(json!({ "arguments": {} }))),
         ("inbox_context", "GET", "/tools/inbox/context".into(), None),
-        ("ask_human", "POST", "/tools/inbox/items".into(), Some(json!({ "operationId": op("a"), "request": { "type": "task", "title": "t", "question": "q" } }))),
+        ("ask_human", "POST", "/tools/inbox/items".into(), Some(json!({ "operationId": op("a"), "request": { "type": "task", "title": "t", "question": "q", "source": { "key": format!("grimoire:{thread}:{round}") } } }))),
         ("withdraw", "POST", "/tools/inbox/items/none/withdraw".into(), Some(json!({}))),
     ];
     calls
@@ -6174,4 +6174,114 @@ fn what_a_thread_does_after_answering_a_message_goes_on_when_the_grant_is_remove
     wait_for("the thread's own turn", || !background().is_empty());
     std::thread::sleep(QUIET);
     assert_eq!(background(), ["running"]);
+}
+
+#[test]
+fn with_no_grant_the_secretarys_entrances_open_nothing_and_ordinary_work_is_as_before() {
+    let fixture = Fixture::new("secretary-off");
+    let (inbox_at, posted) = inbox();
+    let (core, at) = serving_with_inbox(&fixture, inbox_at);
+    world(&core);
+    operator(&core, "PUT", "/a2a/roles/developer/policy",
+        json!({ "document": { "delegation": { "allowed_roles": ["qa"] } }, "sourceHash": "dev-1" }));
+    let client = publish(&core, "acme", json!({}));
+    let pm = thread(&core, "pm-a");
+
+    // The person's own list is empty, and there is no grant to change, remove or read.
+    let listed = operator(&core, "GET", "/a2a/secretaries", Value::Null);
+    assert_eq!(listed["secretaries"], json!([]), "{listed}");
+    let (status, answer) = http(core.address, "DELETE", "/a2a/secretaries/dot", TOKEN, None);
+    assert_eq!(status, 404, "{answer}");
+    let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null);
+    assert_eq!(audit["entries"], json!([]), "{audit}");
+    // Only the person's token makes one.
+    for (who, token) in [("nobody", "nonsense"), ("a client", client.as_str()), ("a thread", fixture.key_of(&pm).as_str())] {
+        let (status, answer) = http(core.address, "POST", "/a2a/secretaries", token, Some(json!({ "name": "dot", "grant": terms(&pm) })));
+        assert_eq!(status, 401, "{who}: {answer}");
+    }
+    // No token opens the secretary's side, not even the person's own.
+    let key = fixture.key_of(&pm);
+    for (who, token) in [("nobody", "nonsense"), ("a client", client.as_str()), ("a thread", key.as_str()), ("the person", TOKEN)] {
+        let calls = [
+            ("GET", "", None),
+            ("POST", "/messages", Some(to_pm("go", "m1"))),
+            ("POST", "/developers", Some(developer("build", "d1"))),
+            ("GET", "/tasks", None),
+            ("GET", "/tasks/task-none", None),
+            ("POST", "/tasks/task-none/messages", Some(json!({ "idempotencyKey": "k", "text": "more" }))),
+            ("POST", "/tasks/task-none/cancel", Some(json!({}))),
+        ];
+        for (method, path, body) in calls {
+            let (status, answer) = secretary(at, method, path, token, body);
+            assert!(matches!(status, 401 | 403), "{who}: {method} /secretary{path}: {status} {answer}");
+        }
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), 0);
+
+    // An ordinary client is served.
+    let (status, sent) = external(at, "POST", "helper/message:send", &client, Some(send_now("m1", "build it [slow-cancel]")));
+    assert_eq!(status, 200, "{sent}");
+    // The person starts a thread, and the project manager's thread delegates to a developer.
+    let spawned = spawn(&core, &pm, "s1", "child-1", "look [slow-cancel]");
+    assert!(spawned["task"]["id"].is_string() || spawned["taskId"].is_string(), "{spawned}");
+    let (status, answer) = tool(&core, &key, "delegate",
+        json!({ "operationId": "op-1", "assigneeAgent": "dev-a", "text": format!("build {} [slow-cancel]", "carefully ".repeat(20)) }));
+    assert_eq!(status, 200, "{answer}");
+    let task = id_of(&answer);
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    // Every tool of the developer's thread answers: delegation, services and the Inbox among them.
+    let developers = fixture.serving("dev-a");
+    all_taken(&fixture, &core, &developers, "no-grant");
+    for (name, status, answer) in every_tool(&fixture, &core, &developers, "again") {
+        if matches!(name, "service_status" | "inbox_context" | "ask_human") {
+            assert_eq!(status, 200, "{name}: {answer}");
+        }
+    }
+    wait_for("the question in the inbox", || posted.lock().unwrap().iter().any(|body| body.contains("\"q\"")));
+
+    for table in ["secretary_grants", "secretary_tasks", "secretary_notices", "secretary_jobs", "secretary_stop"] {
+        assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
+    }
+    // The audit holds what the client was refused above, and nothing else.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM secretary_audit"), 7);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM secretary_audit WHERE client = 'acme' AND outcome LIKE 'refused%' AND task_id IS NULL"), 7);
+}
+
+#[test]
+fn a_grant_changes_no_answer_to_the_key_of_a_thread_outside_its_tree() {
+    let fixture = Fixture::new("secretary-outside");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, true);
+    operator(&core, "PUT", "/a2a/roles/developer/policy",
+        json!({ "document": { "delegation": { "allowed_roles": ["qa"] } }, "sourceHash": "dev-1" }));
+    // A developer of the person's own.
+    let (status, answer) = tool(&core, &fixture.key_of(&pm), "delegate",
+        json!({ "operationId": "own", "assigneeAgent": "dev-a", "text": "build [slow]" }));
+    assert_eq!(status, 200, "{answer}");
+    let own = id_of(&answer);
+    wait_for("the person's developer to be working", || state_of(&core, &own) == "TASK_STATE_WORKING");
+    let developers = fixture.serving("dev-a");
+
+    let answers = |thread: &str, round: &str| -> Vec<(&'static str, u16, Value)> {
+        every_tool(&fixture, &core, thread, round).into_iter().map(|(name, status, answer)| (name, status, answer["status"].clone())).collect()
+    };
+    let before = (answers(&developers, "d-before"), answers(&pm, "p-before"));
+    assert!(before.0.iter().chain(&before.1).all(|(_, status, _)| *status != 401), "{before:?}");
+
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let theirs = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the secretary's developer to be working", || state_of(&core, &theirs) == "TASK_STATE_WORKING");
+    let granted = (answers(&developers, "d-granted"), answers(&pm, "p-granted"));
+    assert_eq!(granted, before);
+
+    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    wait_for("the secretary's developer to be stopped", || state_of(&core, &theirs) == "TASK_STATE_CANCELED");
+    let after = (answers(&developers, "d-after"), answers(&pm, "p-after"));
+    assert_eq!(after, before);
+    // The tree's own key is what is refused.
+    all_refused(&fixture, &core, &task_thread(&fixture, &theirs), "theirs");
 }
