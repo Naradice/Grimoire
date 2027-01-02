@@ -143,6 +143,9 @@ impl Runs {
             ("usage", "ALTER TABLE runs ADD COLUMN usage TEXT"),
             // Whether its provider was ever live: a run can fail or be cancelled straight from the queue.
             ("started", "ALTER TABLE runs ADD COLUMN started INTEGER NOT NULL DEFAULT 0"),
+            // When it ran and ended. Recorded by triggers, so that every way a run changes is covered.
+            ("started_at_ms", "ALTER TABLE runs ADD COLUMN started_at_ms INTEGER"),
+            ("ended_at_ms", "ALTER TABLE runs ADD COLUMN ended_at_ms INTEGER"),
         ] {
             let exists = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = ?1)",
@@ -161,7 +164,20 @@ impl Runs {
                 payload TEXT NOT NULL,
                 PRIMARY KEY (run_id, seq)
             );
-            CREATE INDEX IF NOT EXISTS runs_by_thread ON runs (thread_id);",
+            CREATE INDEX IF NOT EXISTS runs_by_thread ON runs (thread_id);
+            CREATE TRIGGER IF NOT EXISTS runs_started_at AFTER UPDATE OF status ON runs
+            WHEN NEW.status = 'running' AND NEW.started_at_ms IS NULL
+            BEGIN
+                UPDATE runs SET started_at_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS runs_ended_at AFTER UPDATE OF status ON runs
+            WHEN NEW.status IN ('completed', 'cancelled', 'failed')
+              AND OLD.status NOT IN ('completed', 'cancelled', 'failed') AND NEW.ended_at_ms IS NULL
+            BEGIN
+                UPDATE runs SET ended_at_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+                 WHERE id = NEW.id;
+            END;",
         )?;
         workflow::initialize(&transaction)?;
         profiles::initialize(&transaction)?;

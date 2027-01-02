@@ -21,6 +21,7 @@ pub(crate) mod human;
 pub(crate) mod ids;
 pub(crate) mod lineage;
 pub(crate) mod manager;
+pub(crate) mod metrics;
 pub(crate) mod model;
 pub(crate) mod outbox;
 pub(crate) mod policy;

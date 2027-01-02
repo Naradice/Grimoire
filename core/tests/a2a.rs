@@ -6029,3 +6029,89 @@ fn with_no_secretary_registered_nothing_is_opened_and_ordinary_work_is_as_before
         assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
     }
 }
+
+fn metrics_of(core: &Core, task: &str) -> Value {
+    operator(core, "GET", &format!("/a2a/tasks/{task}"), Value::Null)["task"]["metadata"]["grimoire.metrics"].clone()
+}
+
+#[test]
+fn a_task_says_what_its_turns_cost_and_what_was_not_reported_stays_unknown() {
+    let fixture = Fixture::new("metrics");
+    let core = fixture.start();
+    world(&core);
+    let (task, _, pm_key) = delegated(&fixture, &core, "op-1", "[slow-cancel] build it");
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let running = metrics_of(&core, &task);
+    assert_eq!(running["runs"], json!({ "total": 1, "running": 1, "unknownTime": 0 }), "{running}");
+    // Nothing was reported yet: not zero tokens.
+    assert_eq!(running["tokens"]["input"], Value::Null, "{running}");
+    assert_eq!(running["tokens"]["pendingRuns"], 1, "{running}");
+    assert_eq!(running["waiting"], json!([]), "{running}");
+    assert_eq!(running["backgroundRunning"], false);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(metrics_of(&core, &task)["runMs"].as_i64().unwrap() >= 1000);
+
+    operator(&core, "POST", &format!("/a2a/tasks/{task}/cancel"), json!({}));
+    wait_for("the run to end", || fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id = 'dev-a' AND status = 'cancelled'") == 1);
+    let ended = metrics_of(&core, &task);
+    assert_eq!(ended["tokens"]["unknownRuns"], 1, "{ended}");
+    assert_eq!(ended["tokens"]["output"], Value::Null, "{ended}");
+    assert_eq!(ended["runs"]["running"], 0);
+    assert!(ended["runMs"].as_i64().unwrap() >= 1000 && ended["finishedMs"].is_i64(), "{ended}");
+
+    // A child task with its own run, and the same run seen from both: counted once, unknown stays apart.
+    let dev_thread = fixture.serving("dev-a");
+    fixture.sql(|db| {
+        db.execute("UPDATE runs SET usage = '{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":5}' WHERE agent_id = 'dev-a'", [])?;
+        db.execute(
+            "INSERT INTO tasks (task_id, context_id, root_task_id, parent_task_id, requester_agent, assignee_agent, serving_thread,
+                 state, state_changed_ms, mechanism, created_ms, updated_ms)
+             VALUES ('child', 'ctx', ?1, ?1, 'dev-a', 'qa-a', ?2, 'TASK_STATE_COMPLETED', 1, 'managed', 1, 1)",
+            [&task, &dev_thread],
+        )?;
+        db.execute(
+            "INSERT INTO served_turns (run_id, task_id, publication, max_mode)
+             SELECT id, 'child', 'p', 'read_only' FROM runs WHERE agent_id = 'dev-a'",
+            [],
+        )
+    });
+    let whole = metrics_of(&core, &task);
+    assert_eq!(whole["tasks"], 2, "{whole}");
+    assert_eq!(whole["tokens"]["input"], 10, "{whole}");
+    assert_eq!(whole["tokens"]["output"], 2, "{whole}");
+    assert_eq!(whole["tokens"]["unknownRuns"], 0, "{whole}");
+
+    // The same from an agent's tool, and a short form in a listing.
+    let (status, answer) = tool(&core, &pm_key, "get", json!({ "taskId": task }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["task"]["metadata"]["grimoire.metrics"]["tokens"]["input"], 10);
+    let (_, listed) = tool(&core, &pm_key, "list", json!({}));
+    let mine = listed["tasks"].as_array().unwrap().iter().find(|one| one["id"] == task.as_str()).unwrap();
+    assert_eq!(mine["metadata"]["grimoire.metrics"]["tokens"]["input"], 10, "{mine}");
+    assert!(mine["metadata"]["grimoire.metrics"].get("runs").is_none(), "a listing stays short: {mine}");
+}
+
+#[test]
+fn a_task_says_that_work_runs_on_behind_a_turn_that_ended() {
+    let fixture = Fixture::new("metrics-bg");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task]");
+    wait_for("the turn to be settled", || fixture.count("SELECT COUNT(*) FROM a2a_background") == 1);
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["backgroundRunning"], true, "{metrics}");
+    assert_eq!(metrics["runs"]["running"], 0, "{metrics}");
+    assert_eq!(metrics["waiting"][0]["reason"], "background_work", "{metrics}");
+    assert!(metrics["waiting"][0]["sinceMs"].is_i64(), "{metrics}");
+}
+
+#[test]
+fn a_turn_the_background_work_wakes_counts_to_the_task_that_left_it() {
+    let fixture = Fixture::new("metrics-wake");
+    let core = fixture.start();
+    let task = started_in_a_session(&fixture, &core, "build [task][wake]");
+    wait_for("the task to complete", || state_of(&core, &task) == "TASK_STATE_COMPLETED");
+    let metrics = metrics_of(&core, &task);
+    assert_eq!(metrics["runs"]["total"], 2, "{metrics}");
+    assert_eq!(metrics["backgroundRunning"], false, "{metrics}");
+    assert_eq!(metrics["waiting"], json!([]), "{metrics}");
+}

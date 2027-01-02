@@ -178,7 +178,9 @@ impl AgentEndpoint for LocalEndpoint<'_> {
         self.runs.with_transaction(|tx| {
             let task = manager::read_task(tx, task_id)?;
             authz::authorize_task(tx, caller, &task, Op::Read)?;
-            Ok((manager::get_task(tx, task_id, history_length, true)?, Vec::new()))
+            let mut task = manager::get_task(tx, task_id, history_length, true)?;
+            super::metrics::attach(tx, &mut task, (self.clock)(), false)?;
+            Ok((task, Vec::new()))
         })
     }
 
@@ -186,7 +188,12 @@ impl AgentEndpoint for LocalEndpoint<'_> {
         self.runs.with_transaction(|tx| {
             // A caller cannot widen its own scope: the filter's `visible_to` is set here, not by it.
             filter.visible_to = authz::list_scope(tx, caller)?;
-            Ok((manager::list_tasks(tx, &filter, false)?, Vec::new()))
+            let mut page = manager::list_tasks(tx, &filter, false)?;
+            let now = (self.clock)();
+            for task in &mut page.tasks {
+                super::metrics::attach(tx, task, now, true)?;
+            }
+            Ok((page, Vec::new()))
         })
     }
 

@@ -119,7 +119,9 @@ export const TASK_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'get_task',
     description: 'Read a task you are part of: its state, recent messages and artifacts. '
-      + 'A wake already carries the report, so read the task only for what it says was left out.',
+      + 'A wake already carries the report, so read the task only for what it says was left out. '
+      + 'metadata["grimoire.metrics"] holds what Core recorded of time, waits, background work and tokens: '
+      + 'quote it in a report instead of measuring, and say "unknown" where it is null.',
     inputSchema: { type: 'object', properties: { taskId: TASK_ID }, required: ['taskId'] },
   },
   {
