@@ -7,8 +7,13 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// A delegation tree is shallow; this only keeps a broken parent chain from looping.
-const MAX_TREE: usize = 200;
+/// The reported fields: the name shown and the name in a run's usage.
+const TOKENS: [(&str, &str); 4] = [
+    ("input", "inputTokens"),
+    ("output", "outputTokens"),
+    ("cacheRead", "cacheReadTokens"),
+    ("cacheWrite", "cacheWriteTokens"),
+];
 
 struct Run {
     status: String,
@@ -16,6 +21,12 @@ struct Run {
     usage: Option<Value>,
     started_ms: Option<i64>,
     ended_ms: Option<i64>,
+}
+
+impl Run {
+    fn going(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "queued")
+    }
 }
 
 /// Adds `grimoire.metrics` to `task`. `brief` leaves out what a listing does not need.
@@ -43,37 +54,40 @@ fn measure(tx: &Transaction<'_>, task_id: &str, now: i64, brief: bool) -> rusqli
     let tree = tree(tx, &row)?;
     // A run is counted once, however many tasks of the tree it belongs to.
     let mut ids = BTreeSet::new();
+    let mut unattributed = BTreeSet::new();
+    let mut own = BTreeSet::new();
     for task in &tree {
-        ids.extend(runs_of(tx, task)?);
+        let found = runs_of(tx, task)?;
+        if task.task_id == row.task_id {
+            own.clone_from(&found.runs);
+        }
+        ids.extend(found.runs);
+        unattributed.extend(found.unattributed);
     }
+    // One task's doubt is no doubt when another task of the tree owns the run.
+    unattributed.retain(|run| !ids.contains(run));
     let runs = read_runs(tx, &ids)?;
 
     let mut background = false;
     for task in &tree {
-        background |= tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM a2a_background WHERE task_id = ?1)",
-            [&task.task_id],
-            |r| r.get::<_, bool>(0),
-        )?;
+        background |= handed_on(tx, &task.task_id)?;
     }
-    let listed = Value::from(ids.iter().cloned().collect::<Vec<_>>()).to_string();
-    let background_since: Option<i64> = tx.query_row(
-        "SELECT MIN(started_at_ms) FROM background_tasks
-          WHERE run_id IN (SELECT value FROM json_each(?1)) AND status = 'running'",
-        [&listed],
-        |r| r.get(0),
-    )?;
-    background |= background_since.is_some();
+    background |= background_since(tx, &ids)?.is_some();
 
-    let running = runs.iter().filter(|run| run.status == "running" || run.status == "queued").count();
-    let waiting = waiting(tx, &row, background, background_since, running)?;
+    // The wait is the task's own: what runs on under it neither hides it nor stands in for it.
+    let own_since = background_since(tx, &own)?;
+    let own_background = own_since.is_some() || handed_on(tx, &row.task_id)?;
+    let own_running = read_runs(tx, &own)?.iter().any(Run::going);
+    let waiting = waiting(tx, &row, own_background && !own_running, own_since)?;
+    let running = runs.iter().filter(|run| run.going()).count();
 
     let mut run_ms = 0;
     let mut spans = Vec::new();
     let mut unknown_time = 0;
-    let (mut input, mut output, mut cache_write, mut cache_read) = (0u64, 0u64, 0u64, 0u64);
+    let mut sums: [Option<u64>; 4] = [None; 4];
+    let mut missing = [0u64; 4];
     let mut cost: Option<f64> = None;
-    let (mut reported, mut unknown_usage, mut main_loop_only, mut pending) = (0, 0, 0, 0);
+    let (mut unknown_usage, mut main_loop_only, mut pending) = (0, 0, 0);
     for run in &runs {
         let ended = matches!(run.status.as_str(), "completed" | "failed" | "cancelled");
         match (run.started_ms, run.ended_ms) {
@@ -90,13 +104,14 @@ fn measure(tx: &Transaction<'_>, task_id: &str, now: i64, brief: bool) -> rusqli
             _ => unknown_time += 1,
         }
         let usage = run.usage.as_ref();
-        let counted = usage.filter(|usage| usage["inputTokens"].is_u64() || usage["outputTokens"].is_u64());
-        if let Some(usage) = counted {
-            reported += 1;
-            input += usage["inputTokens"].as_u64().unwrap_or(0);
-            output += usage["outputTokens"].as_u64().unwrap_or(0);
-            cache_write += usage["cacheWriteTokens"].as_u64().unwrap_or(0);
-            cache_read += usage["cacheReadTokens"].as_u64().unwrap_or(0);
+        let fields = TOKENS.map(|(_, field)| usage.and_then(|usage| usage[field].as_u64()));
+        if fields.iter().any(Option::is_some) {
+            for (index, field) in fields.into_iter().enumerate() {
+                match field {
+                    Some(amount) => sums[index] = Some(sums[index].unwrap_or(0) + amount),
+                    None => missing[index] += 1,
+                }
+            }
         } else if !ended {
             pending += 1;
         } else if run.started {
@@ -112,39 +127,57 @@ fn measure(tx: &Transaction<'_>, task_id: &str, now: i64, brief: bool) -> rusqli
         }
     }
 
-    let held = intervals(tx, &tree, now)?;
-    let finished = row.state.is_terminal().then_some(row.state_changed_ms);
-    let created: i64 = tx.query_row("SELECT created_ms FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))?;
-    let known = |sum: u64| (reported > 0).then_some(sum);
-    let mut tokens = json!({
-        "input": known(input),
-        "output": known(output),
-        "cacheRead": known(cache_read),
-        "cacheWrite": known(cache_write),
-        "unknownRuns": unknown_usage,
-    });
+    let mut tokens = json!({ "unknownRuns": unknown_usage });
+    let mut partial = serde_json::Map::new();
+    for (index, (name, _)) in TOKENS.into_iter().enumerate() {
+        tokens[name] = json!(sums[index]);
+        // A sum that leaves out a report which did not say this field.
+        if sums[index].is_some() && missing[index] > 0 {
+            partial.insert(name.to_owned(), json!(missing[index]));
+        }
+    }
+    tokens["missingRuns"] = Value::Object(partial);
     let mut metrics = json!({
         "backgroundRunning": background,
         "waiting": waiting,
         "runMs": run_ms,
-        "tokens": Value::Null,
+        "unattributedRuns": unattributed.len(),
     });
+    // The intervals are read only where they are shown.
     if !brief {
         tokens["costUsd"] = json!(cost);
         tokens["pendingRuns"] = json!(pending);
         tokens["mainLoopOnlyRuns"] = json!(main_loop_only);
+        let finished = row.state.is_terminal().then_some(row.state_changed_ms);
+        let created: i64 = tx.query_row("SELECT created_ms FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))?;
         let object = metrics.as_object_mut().expect("an object");
         object.insert("tasks".to_owned(), json!(tree.len()));
         object.insert("runs".to_owned(), json!({ "total": runs.len(), "running": running, "unknownTime": unknown_time }));
         // `runMs` adds up runs side by side; `busyMs` is the time on the clock with at least one of them.
         object.insert("busyMs".to_owned(), json!(union(spans)));
-        object.insert("waitedMs".to_owned(), json!(union(held)));
+        object.insert("waitedMs".to_owned(), json!(union(intervals(tx, &tree, now)?)));
         object.insert("elapsedMs".to_owned(), json!((finished.unwrap_or(now) - created).max(0)));
         object.insert("startedMs".to_owned(), json!(created));
         object.insert("finishedMs".to_owned(), json!(finished));
     }
     metrics["tokens"] = tokens;
     Ok(Some(metrics))
+}
+
+/// Whether the task was handed on past a turn that ended with work still running.
+fn handed_on(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT EXISTS (SELECT 1 FROM a2a_background WHERE task_id = ?1)", [task_id], |r| r.get(0))
+}
+
+/// Since when background work that `runs` started has been running.
+fn background_since(tx: &Transaction<'_>, runs: &BTreeSet<String>) -> rusqlite::Result<Option<i64>> {
+    let listed = Value::from(runs.iter().cloned().collect::<Vec<_>>()).to_string();
+    tx.query_row(
+        "SELECT MIN(started_at_ms) FROM background_tasks
+          WHERE run_id IN (SELECT value FROM json_each(?1)) AND status = 'running'",
+        [&listed],
+        |r| r.get(0),
+    )
 }
 
 /// The task and what was delegated under it.
@@ -155,9 +188,6 @@ fn tree(tx: &Transaction<'_>, root: &TaskRow) -> rusqlite::Result<Vec<TaskRow>> 
     while let Some(id) = next.pop() {
         let Ok(task) = manager::read_task(tx, &id) else { continue };
         found.push(task);
-        if found.len() >= MAX_TREE {
-            break;
-        }
         let children: Vec<String> = tx
             .prepare("SELECT task_id FROM tasks WHERE parent_task_id = ?1")?
             .query_map([&id], |r| r.get(0))?
@@ -167,11 +197,20 @@ fn tree(tx: &Transaction<'_>, root: &TaskRow) -> rusqlite::Result<Vec<TaskRow>> 
     Ok(found)
 }
 
+struct Owned {
+    runs: BTreeSet<String>,
+    /// Turns background work began that may or may not be the task's: counted apart, never added.
+    unattributed: BTreeSet<String>,
+}
+
 /// The runs that were work on `task`: the turns its assignee was dispatched, woken or answered for (not the
-/// notices that woke whoever asked for it), and the turns the
-/// background work of those began by itself.
-fn runs_of(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<BTreeSet<String>> {
-    let mut direct: BTreeSet<String> = tx
+/// notices that woke whoever asked for it), and the turns background work of those began by itself.
+///
+/// Core does not record which background work began such a turn. It is the task's only when every piece of
+/// background work that could have (of the same session, running then or ended since the turn before) was
+/// started by a run of the task.
+fn runs_of(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<Owned> {
+    let mut runs: BTreeSet<String> = tx
         .prepare(
             "SELECT o.subject_id FROM wake_dispatches d
                JOIN workflow_operations o ON o.operation_id = d.dispatch_id AND o.action = 'start_run'
@@ -180,38 +219,59 @@ fn runs_of(tx: &Transaction<'_>, task: &TaskRow) -> rusqlite::Result<BTreeSet<St
                JOIN workflow_operations o ON o.operation_id = w.operation_id AND o.action = 'start_run'
               WHERE w.resumes_task = ?1
              UNION SELECT run_id FROM a2a_resumed WHERE task_id = ?1
-             UNION SELECT run_id FROM served_turns WHERE task_id = ?1
+             UNION SELECT run_id FROM served_turns v WHERE task_id = ?1 AND NOT EXISTS
+               (SELECT 1 FROM run_snapshots s WHERE s.run_id = v.run_id AND s.spawn_source = 'background_task')
              UNION SELECT substr(event_id, length('answered:' || ?1 || ':') + 1) FROM task_events
               WHERE task_id = ?1 AND event_id LIKE 'answered:%'",
         )?
         .query_map(params![task.task_id, task.assignee_agent], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut threads = BTreeSet::new();
-    for run in &direct {
-        let thread: Option<String> =
-            tx.query_row("SELECT thread_id FROM runs WHERE id = ?1", [run], |r| r.get(0)).optional()?;
-        threads.extend(thread);
+    let mut sessions = BTreeSet::new();
+    let mut left = tx.prepare(
+        "SELECT session_id FROM background_tasks WHERE run_id = ?1",
+    )?;
+    for run in &runs {
+        for session in left.query_map([run], |r| r.get::<_, String>(0))? {
+            sessions.insert(session?);
+        }
     }
-    for thread in threads {
-        let turns: Vec<(String, Option<String>)> = tx
-            .prepare(
-                "SELECT r.id, s.spawn_source FROM runs r LEFT JOIN run_snapshots s ON s.run_id = r.id
-                  WHERE r.thread_id = ?1 ORDER BY r.rowid",
-            )?
-            .query_map([&thread], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let mut unattributed = BTreeSet::new();
+    let mut woken = tx.prepare(
+        "SELECT r.id, r.rowid, s.created_at_ms FROM runs r JOIN run_snapshots s ON s.run_id = r.id
+          WHERE r.provider_session = ?1 AND s.spawn_source = 'background_task' ORDER BY r.rowid",
+    )?;
+    let mut before = tx.prepare(
+        "SELECT r.id, COALESCE(r.ended_at_ms, s.created_at_ms, 0) FROM runs r
+           LEFT JOIN run_snapshots s ON s.run_id = r.id
+          WHERE r.provider_session = ?1 AND r.rowid < ?2 ORDER BY r.rowid DESC LIMIT 1",
+    )?;
+    let mut causes = tx.prepare(
+        "SELECT run_id FROM background_tasks
+          WHERE session_id = ?1 AND started_at_ms <= ?2 AND (ended_at_ms IS NULL OR ended_at_ms >= ?3)",
+    )?;
+    for session in sessions {
+        let turns: Vec<(String, i64, i64)> = woken
+            .query_map([&session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut ours = false;
-        for (run, source) in turns {
-            if direct.contains(&run) {
-                ours = true;
-            } else if ours && source.as_deref() == Some("background_task") {
-                direct.insert(run);
-            } else {
-                ours = false;
+        for (run, order, created) in turns {
+            if runs.contains(&run) {
+                continue;
+            }
+            let previous: Option<(String, i64)> =
+                before.query_row(params![session, order], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let since = previous.as_ref().map_or(0, |(_, ended)| *ended);
+            let found: Vec<String> = causes
+                .query_map(params![session, created, since], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let ours = found.iter().filter(|cause| runs.contains(*cause)).count();
+            if ours > 0 && ours == found.len() {
+                runs.insert(run);
+            } else if ours > 0 || (found.is_empty() && previous.is_some_and(|(id, _)| runs.contains(&id))) {
+                unattributed.insert(run);
             }
         }
     }
-    Ok(direct)
+    Ok(Owned { runs, unattributed })
 }
 
 fn read_runs(tx: &Transaction<'_>, ids: &BTreeSet<String>) -> rusqlite::Result<Vec<Run>> {
@@ -240,12 +300,11 @@ fn read_runs(tx: &Transaction<'_>, ids: &BTreeSet<String>) -> rusqlite::Result<V
 fn waiting(
     tx: &Transaction<'_>,
     task: &TaskRow,
-    background: bool,
+    background_only: bool,
     background_since: Option<i64>,
-    running_runs: usize,
 ) -> rusqlite::Result<Vec<Value>> {
     let mut waiting = Vec::new();
-    if background && running_runs == 0 {
+    if background_only {
         waiting.push(json!({ "reason": "background_work", "sinceMs": background_since }));
     }
     if task.state.is_terminal() {
@@ -277,7 +336,7 @@ fn waiting(
     };
     // A hold or a wait already says why such a task stands.
     if let Some(reason) = asked
-        && waiting.is_empty()
+        && waiting.iter().all(|wait| wait["reason"] == "background_work")
     {
         waiting.push(json!({ "reason": reason, "sinceMs": task.state_changed_ms }));
     }
