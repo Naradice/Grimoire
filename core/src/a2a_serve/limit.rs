@@ -148,6 +148,7 @@ pub(crate) fn task_of_turn(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<
 /// that started work of the session which is still running or has ended since, whatever has become
 /// of the task.
 pub(crate) fn inherit(tx: &Transaction<'_>, session: &str, last_run: &str, run: &str) -> rusqlite::Result<()> {
+    super::secretary::cleanup::note_own_turn(tx, last_run, run)?;
     tx.execute(
         "INSERT OR IGNORE INTO served_turns (run_id, task_id, publication, max_mode)
          SELECT ?1, t.task_id, t.publication, t.max_mode FROM served_turns t

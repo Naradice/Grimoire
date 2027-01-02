@@ -5728,3 +5728,213 @@ fn what_is_said_counts_in_the_day_and_reasoning_is_the_grants() {
     let (status, answer) = secretary(at, "POST", "/messages", &token, Some(to_pm("another", "m2")));
     assert_eq!((status, answer["error"].as_str()), (429, Some("budget")), "{answer}");
 }
+
+/// Makes ending a task fail, as a fault in the store would.
+const NO_CANCEL: &str = "CREATE TRIGGER injected BEFORE UPDATE ON tasks WHEN NEW.state = 'TASK_STATE_CANCELED'
+    BEGIN SELECT RAISE(ABORT, 'injected failure'); END;";
+
+fn serving_with_inbox(fixture: &Fixture, inbox: SocketAddr) -> (Core, SocketAddr) {
+    let token = fixture.root.join("inbox-token");
+    fs::write(&token, "inbox-test-token").unwrap();
+    for _ in 0..5 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut command = fixture.listening(free);
+        command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root)
+            .env("GRIMOIRE_CORE_WORDSTATION_URL", format!("http://{inbox}"))
+            .env("GRIMOIRE_CORE_WORDSTATION_TOKEN_FILE", &token);
+        if let Some(core) = Fixture::try_spawned(command) {
+            return (core, free);
+        }
+    }
+    panic!("no port could be listened on");
+}
+
+fn cleanup_of(core: &Core) -> Value {
+    operator(core, "GET", "/a2a/secretaries", Value::Null)["cleanup"].clone()
+}
+
+fn live_runs(fixture: &Fixture) -> i64 {
+    fixture.count("SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running')")
+}
+
+#[test]
+fn an_expiry_whose_cleanup_fails_is_refused_stopped_shown_and_retried_until_it_works() {
+    let fixture = Fixture::new("secretary-cleanup");
+    working_folder_exists(&fixture);
+    let (inbox_at, posted) = inbox();
+    let (core, at) = serving_with_inbox(&fixture, inbox_at);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let dev = started["taskId"].as_str().unwrap().to_owned();
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship [slow]", "m1")));
+    let message = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("both to be working", || {
+        state_of(&core, &dev) == "TASK_STATE_WORKING" && state_of(&core, &message) == "TASK_STATE_WORKING"
+    });
+    wait_for("a pass", || cleanup_of(&core)["lastSuccessAt"].is_string());
+
+    fixture.sql(|db| db.execute_batch(NO_CANCEL));
+    fixture.sql(|db| db.execute("UPDATE secretary_grants SET expires_ms = 1, warned = 1", []));
+    // Refused at once, whatever the cleanup does.
+    let (status, answer) = secretary(at, "POST", "/messages", &token, Some(to_pm("x", "m2")));
+    assert_eq!((status, answer["error"].as_str()), (401, Some("secretary_expired")), "{answer}");
+    assert_eq!(secretary(at, "POST", "/developers", &token, Some(developer("x", "d2"))).0, 401);
+    // The runs under way are stopped although their tasks cannot be ended.
+    wait_for("the runs to stop", || live_runs(&fixture) == 0);
+    wait_for("two failed tries", || cleanup_of(&core)["consecutiveFailures"].as_i64().unwrap() >= 2);
+    let shown = cleanup_of(&core);
+    assert!(shown["lastError"].as_str().unwrap().contains("injected failure"), "{shown}");
+    assert!(shown["lastSuccessAt"].is_string() && shown["nextTryAt"].is_string(), "{shown}");
+    let left = shown["unprocessed"].as_array().unwrap();
+    assert!(left.iter().any(|l| l["name"] == "dot" && l["reason"] == "secretary_expired" && l["openTasks"] == 2), "{shown}");
+    let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null);
+    let failed: Vec<&Value> = audit["entries"].as_array().unwrap().iter()
+        .filter(|e| e["action"] == "cleanup" && e["outcome"] == "failed").collect();
+    assert_eq!(failed.len(), 1, "one entry for a streak: {audit}");
+    assert!(failed[0]["target"].as_str().unwrap().contains("injected failure"));
+    wait_for("the person to be told", || posted.lock().unwrap().iter().any(|body| body.contains("Secretary cleanup is failing")));
+    // Nothing is started again for what is left.
+    let runs = fixture.count("SELECT COUNT(*) FROM runs");
+    std::thread::sleep(QUIET);
+    assert_eq!((fixture.count("SELECT COUNT(*) FROM runs"), live_runs(&fixture)), (runs, 0));
+
+    fixture.sql(|db| db.execute_batch("DROP TRIGGER injected"));
+    wait_long("the cleanup to recover", || cleanup_of(&core)["consecutiveFailures"] == 0);
+    for task in [&dev, &message] {
+        assert!(["TASK_STATE_CANCELED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"].contains(&state_of(&core, task).as_str()));
+    }
+    assert_eq!(cleanup_of(&core)["unprocessed"], json!([]));
+    let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null).to_string();
+    assert!(audit.contains("recovered"), "{audit}");
+}
+
+#[test]
+fn a_grant_is_removed_and_narrowed_even_where_the_cleanup_fails() {
+    let fixture = Fixture::new("secretary-pending");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let dev = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &dev) == "TASK_STATE_WORKING");
+    fixture.sql(|db| db.execute_batch(NO_CANCEL));
+
+    let mut narrowed = terms(&pm);
+    narrowed["pmThreads"] = json!([]);
+    narrowed["projects"] = json!([]);
+    narrowed["developer"] = Value::Null;
+    let changed = operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": narrowed }));
+    assert_eq!(changed["cleanup"], "pending", "{changed}");
+    assert_eq!(secretary(at, "POST", "/messages", &token, Some(to_pm("x", "m1"))).0, 403);
+    assert_eq!(secretary(at, "POST", "/developers", &token, Some(developer("x", "d2"))).0, 403);
+    wait_for("the run to stop", || live_runs(&fixture) == 0);
+
+    let removed = operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    assert_eq!(removed["cleanup"], "pending", "{removed}");
+    assert_eq!(secretary(at, "GET", "/tasks", &token, None).0, 401);
+    fixture.sql(|db| db.execute_batch("DROP TRIGGER injected"));
+    wait_long("the task to be ended", || state_of(&core, &dev) != "TASK_STATE_WORKING" && cleanup_of(&core)["unprocessed"] == json!([]));
+}
+
+#[test]
+fn a_turn_a_process_begins_by_itself_after_the_grant_is_lowered_is_stopped() {
+    let fixture = Fixture::new("secretary-own-turn");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, true);
+    let token = authorize(&core, "dot", terms(&pm));
+    // Held on a question while the grant is lowered, then leaves work that wakes it.
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("go [task][question][wake-slow]", "d1")));
+    let task = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the question", || fixture.count("SELECT COUNT(*) FROM local_inbox") == 1);
+    let thread: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [&task], |r| r.get(0)));
+    let mut lowered = terms(&pm);
+    lowered["developer"]["permissionMode"] = json!("approval_required");
+    operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": lowered }));
+    // The turn that was running keeps its mode and goes on.
+    assert_eq!(live_runs(&fixture), 1);
+    let question: String = fixture.sql(|db| db.query_row("SELECT external_id FROM local_inbox", [], |r| r.get(0)));
+    let (status, answer) = http(core.address, "POST", &format!("/fixtures/threads/{thread}/inbox/{question}/answer"), TOKEN,
+        Some(json!({ "operationId": "dec", "expectedRevision": 1, "answer": "a" })));
+    assert_eq!(status, 200, "{answer}");
+    wait_for("its own turn to be stopped", || {
+        turns(&fixture).iter().any(|turn| turn.2 == "background_task" && turn.3 == "cancelled")
+    });
+    let audit = fixture.count("SELECT COUNT(*) FROM secretary_audit WHERE outcome = 'own_turn_above_grant'");
+    assert_eq!(audit, 1);
+}
+
+const FIRST_BUILD_TABLES: &str = "CREATE TABLE IF NOT EXISTS secretary_grants (
+            grant_id TEXT PRIMARY KEY NOT NULL,
+            client TEXT NOT NULL,
+            token_hash TEXT NOT NULL,
+            spec_json TEXT NOT NULL,
+            expires_ms INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'removed')),
+            updated_ms INTEGER NOT NULL,
+            warned INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS secretary_grants_active ON secretary_grants (client) WHERE status = 'active';
+        CREATE TABLE IF NOT EXISTS secretary_tasks (
+            task_id TEXT PRIMARY KEY NOT NULL,
+            grant_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('message', 'developer')),
+            request_key TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            role_id TEXT,
+            provider_id TEXT,
+            model TEXT,
+            created_ms INTEGER NOT NULL,
+            UNIQUE (grant_id, request_key)
+        );
+        CREATE INDEX IF NOT EXISTS secretary_tasks_thread ON secretary_tasks (thread_id);
+        CREATE TABLE IF NOT EXISTS secretary_audit (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            at_ms INTEGER NOT NULL,
+            client TEXT NOT NULL,
+            grant_id TEXT,
+            action TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            target TEXT,
+            task_id TEXT
+        );
+        CREATE TRIGGER IF NOT EXISTS secretary_audit_unchanged BEFORE UPDATE ON secretary_audit
+        BEGIN SELECT RAISE(ABORT, 'secretary_audit is append only'); END;
+        CREATE TRIGGER IF NOT EXISTS secretary_audit_kept BEFORE DELETE ON secretary_audit
+        BEGIN SELECT RAISE(ABORT, 'secretary_audit is append only'); END;
+        CREATE INDEX IF NOT EXISTS secretary_audit_by_client ON secretary_audit (client, at_ms);
+        -- What the person is still to be told about a grant.
+        CREATE TABLE IF NOT EXISTS secretary_notices (
+            notice_id TEXT PRIMARY KEY NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL
+        );";
+
+#[test]
+fn a_database_of_the_first_build_of_the_grant_is_brought_up() {
+    let fixture = Fixture::new("secretary-migrate");
+    working_folder_exists(&fixture);
+    {
+        let (core, _) = start_serving_sessions(&fixture);
+        world(&core);
+    }
+    // The tables as 09e5a0d5 made them.
+    fixture.sql(|db| {
+        db.execute_batch(
+            "DROP TABLE secretary_grants; DROP TABLE secretary_tasks; DROP TABLE secretary_audit; DROP TABLE secretary_notices;
+             DROP TABLE IF EXISTS secretary_health; DROP TABLE IF EXISTS secretary_turns; DROP TABLE IF EXISTS secretary_stop;",
+        )?;
+        db.execute_batch(FIRST_BUILD_TABLES)
+    });
+    let (core, _) = start_serving_sessions(&fixture);
+    let pm = thread(&core, "pm-a");
+    let mut grant = terms(&pm);
+    grant["developer"] = Value::Null;
+    authorize(&core, "dot", grant);
+    wait_for("a pass", || cleanup_of(&core)["lastSuccessAt"].is_string());
+}

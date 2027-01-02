@@ -23,6 +23,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(crate) mod cleanup;
 pub(crate) mod http;
 
 /// The grant was removed, or its client's token is no longer the one it was made for.
@@ -180,7 +181,23 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             body TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT ''
         );",
-    )
+    )?;
+    // A database the first build of these tables made lacks what was added since.
+    for (table, column, kind) in [
+        ("secretary_tasks", "reasoning", "TEXT"),
+        ("secretary_audit", "detail", "TEXT"),
+        ("secretary_notices", "detail", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, column],
+            |r| r.get(0),
+        )?;
+        if !kept {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
+        }
+    }
+    cleanup::initialize(tx)
 }
 
 fn now_ms() -> i64 {
@@ -532,53 +549,16 @@ pub(crate) fn heading(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Opti
 
 // ---- Stopping -----------------------------------------------------------------------------
 
-/// Cancels what the grant no longer covers: a message, or a developer with everything under it.
-pub(crate) fn stop_uncovered(tx: &Transaction<'_>, ctx: &mut Ctx<'_>) -> rusqlite::Result<()> {
-    let open: Vec<Row> = tx
-        .prepare(&format!(
-            "SELECT {ROW} FROM secretary_tasks s WHERE EXISTS
-               (SELECT 1 FROM tasks t WHERE t.root_task_id = s.task_id AND t.{OPEN})"
-        ))?
-        .query_map([], row_of)?
-        .collect::<rusqlite::Result<_>>()?;
-    for row in open {
-        let Err(why) = covers(tx, &row)? else { continue };
-        let tasks: Vec<String> = if row.kind == "developer" {
-            tx.prepare(&format!(
-                "WITH RECURSIVE down(id) AS (
-                    SELECT ?1 UNION SELECT t.task_id FROM tasks t JOIN down ON t.parent_task_id = down.id)
-                 SELECT t.task_id FROM tasks t JOIN down ON down.id = t.task_id WHERE t.{OPEN}"
-            ))?
-            .query_map([&row.task_id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-        } else {
-            tx.prepare(&format!("SELECT task_id FROM tasks WHERE task_id = ?1 AND {OPEN}"))?
-                .query_map([&row.task_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        let client: String =
-            tx.query_row("SELECT client FROM secretary_grants WHERE grant_id = ?1", [&row.grant_id], |r| r.get(0))?;
-        for task in tasks {
-            match manager::cancel_task(tx, ctx, &task, "human") {
-                Ok(_) => record(tx, &client, Some(&row.grant_id), "stop", why, Some(&row.target), Some(&task))?,
-                Err(A2aError::NotCancelable) => {}
-                Err(A2aError::Database(error)) => return Err(error),
-                Err(_) => return Err(rusqlite::Error::InvalidQuery),
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Removes the grant of `client`, if it has one, and stops what it was doing.
-pub(crate) fn revoke(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, client: &str) -> rusqlite::Result<bool> {
+/// Removes the grant of `client`, if it has one. What it was doing is stopped afterwards, by
+/// `cleanup::now`: the removal does not depend on that.
+pub(crate) fn revoke(tx: &Transaction<'_>, client: &str) -> rusqlite::Result<bool> {
     let grant: Option<String> = tx
         .query_row("SELECT grant_id FROM secretary_grants WHERE client = ?1 AND status = 'active'", [client], |r| r.get(0))
         .optional()?;
     let Some(grant) = grant else { return Ok(false) };
     tx.execute(
         "UPDATE secretary_grants SET status = 'removed', updated_ms = ?2 WHERE grant_id = ?1",
-        params![grant, ctx.now],
+        params![grant, now_ms()],
     )?;
     tx.execute("UPDATE served_clients SET status = 'removed', token_hash = '' WHERE name = ?1", [client])?;
     record(tx, client, Some(&grant), "revoke", "done", None, None)?;
@@ -586,14 +566,13 @@ pub(crate) fn revoke(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, client: &str) -> r
         tx,
         &format!("revoked-{grant}"),
         "Secretary authorization removed",
-        &format!("The authorization of secretary \"{client}\" was removed and its open work stopped."),
+        &format!("The authorization of secretary \"{client}\" was removed. Core stops its open work."),
     )?;
-    stop_uncovered(tx, ctx)?;
     Ok(true)
 }
 
-/// Stops what an expired grant left, warns of one about to end, and puts the notices into the inbox.
-pub(crate) fn sweep(state: &AppState) -> rusqlite::Result<()> {
+/// Warns of a grant about to end, and puts the kept notices into the inbox.
+fn notices(state: &AppState) -> rusqlite::Result<()> {
     let waiting: Vec<(String, String, String, String)> = state.runs.with_transaction(|tx| {
         let now = now_ms();
         let ending: Vec<(String, String, i64)> = tx
@@ -613,13 +592,11 @@ pub(crate) fn sweep(state: &AppState) -> rusqlite::Result<()> {
                 ),
             )?;
         }
-        let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
-        stop_uncovered(tx, &mut ctx)?;
         let waiting = tx
             .prepare("SELECT notice_id, title, body, detail FROM secretary_notices ORDER BY rowid LIMIT 10")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok::<_, rusqlite::Error>((waiting, ctx.feed))
+        Ok::<_, rusqlite::Error>((waiting, Vec::new()))
     })?;
     for (id, title, body, detail) in waiting {
         let thread = format!("{NOTICE_THREAD}{id}");

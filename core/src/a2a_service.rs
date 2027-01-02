@@ -1635,10 +1635,8 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
         }
         let done = tokio::task::spawn_blocking(move || {
             // Whatever goes wrong with the grants, other work goes on: a run the grant no longer covers is
-            // refused where it is created.
-            if let Err(error) = crate::a2a_serve::secretary::sweep(&worker_state) {
-                eprintln!("Could not go over the secretary's grants: {error}");
-            }
+            // refused where it is created. What fails is kept and shown, and tried again.
+            crate::a2a_serve::secretary::cleanup::sweep(&worker_state);
             if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
                 a2a_inbox::pull(&worker_state);
             }

@@ -498,9 +498,7 @@ async fn revoke(State(state): State<Arc<AppState>>, Path(name): Path<String>) ->
         if found.is_none() {
             return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
         }
-        let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-        super::secretary::revoke(tx, &mut ctx, &name)?;
-        feed.append(&mut ctx.feed);
+        super::secretary::revoke(tx, &name)?;
         tx.execute("UPDATE served_clients SET status = 'removed', token_hash = '' WHERE name = ?1", [&name])?;
         cancel_open(tx, feed, "client", &name)?;
         Ok(Ok(Json(json!({ "removed": name }))))

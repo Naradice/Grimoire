@@ -3,7 +3,6 @@
 //! client's own token, asks for what a grant covers and can change no grant.
 
 use super::{Grant, Refusal, Spec, Start};
-use crate::a2a::manager::Ctx;
 use crate::a2a_serve::operator::token_hash;
 use crate::events::DurableEvent;
 use crate::{AppState, inbox_tools};
@@ -103,31 +102,27 @@ async fn change(
     State(state): State<Arc<AppState>>, Path(name): Path<String>, Json(req): Json<Change>,
 ) -> Result<Json<Value>, Response> {
     blocking(state, move |state| {
-        with(state, |tx, feed| {
+        let (grant, expires) = with(state, |tx, _| {
             if let Some(why) = super::check(state, tx, &req.grant)? {
                 return Ok(Err((400, why)));
             }
-            let Some((grant, expires)) = super::keep(tx, &name, None, &req.grant)? else {
-                return Ok(Err((404, "not_found")));
-            };
-            // What the new terms no longer cover stops with the change.
-            let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-            super::stop_uncovered(tx, &mut ctx)?;
-            feed.append(&mut ctx.feed);
-            Ok(Ok(Json(json!({ "name": name, "grantId": grant, "expiresAt": crate::a2a::model::rfc3339(expires) }))))
-        })
+            Ok(super::keep(tx, &name, None, &req.grant)?.ok_or((404, "not_found")))
+        })?;
+        // The new terms hold from here. What they no longer cover is stopped next.
+        let cleaned = super::cleanup::now(state);
+        Ok(Json(json!({
+            "name": name, "grantId": grant, "expiresAt": crate::a2a::model::rfc3339(expires),
+            "cleanup": if cleaned { "done" } else { "pending" },
+        })))
     })
     .await
 }
 
 async fn remove(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, Response> {
     blocking(state, move |state| {
-        with(state, |tx, feed| {
-            let mut ctx = Ctx::new(crate::a2a::endpoint::now_ms(), &crate::a2a::decider::PolicyDecider);
-            if !super::revoke(tx, &mut ctx, &name)? {
-                return Ok(Err((404, "not_found")));
-            }
-            feed.append(&mut ctx.feed);
+        with(state, |tx, _| Ok(if super::revoke(tx, &name)? { Ok(()) } else { Err((404, "not_found")) }))?;
+        let cleaned = super::cleanup::now(state);
+        with(state, |tx, _| {
             // What a thread started itself while it served a message goes on: the person is shown it.
             let left: Vec<String> = tx
                 .prepare(
@@ -138,15 +133,21 @@ async fn remove(State(state): State<Arc<AppState>>, Path(name): Path<String>) ->
                 )?
                 .query_map([&name], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            Ok(Ok(Json(json!({ "removed": name, "stillRunning": left }))))
+            Ok(Ok(Json(json!({
+                "removed": name, "stillRunning": left, "cleanup": if cleaned { "done" } else { "pending" },
+            }))))
         })
     })
     .await
 }
 
 async fn listed(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Response> {
-    blocking(state, |state| with(state, |tx, _| Ok(Ok(Json(json!({ "secretaries": super::listed(tx)? }))))))
-        .await
+    blocking(state, |state| {
+        with(state, |tx, _| {
+            Ok(Ok(Json(json!({ "secretaries": super::listed(tx)?, "cleanup": super::cleanup::status(tx)? }))))
+        })
+    })
+    .await
 }
 
 async fn audit(
