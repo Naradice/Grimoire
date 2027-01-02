@@ -234,9 +234,8 @@ pub(crate) fn wake_refused(tx: &Transaction<'_>, now: i64, task: &str, agent: &s
         THREAD_RETIRED => THREAD_RETIRED,
         limit::UNSET => limit::UNSET,
         limit::NOT_ENFORCED => limit::NOT_ENFORCED,
-        secretary::REVOKED => secretary::REVOKED,
-        secretary::EXPIRED => secretary::EXPIRED,
-        secretary::NOT_ALLOWED => secretary::NOT_ALLOWED,
+        // The person no longer lets a thread with full access be run.
+        reason if reason.starts_with("full_access") => THREAD_FULL_ACCESS,
         // Background work of the thread, run with other settings, did not end in the dispatch's tries.
         reason if reason.starts_with("session_settings_changed") => crate::task_waits::BACKGROUND_TIMEOUT,
         _ => "wake_refused",

@@ -443,13 +443,9 @@ async fn admit(State(state): State<Arc<AppState>>, Json(req): Json<Admit>) -> Re
             }
         }
         let now = crate::a2a::endpoint::now_ms();
-        // A secretary's name is not reissued as an ordinary client: its grant is removed first.
-        let secretary: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM secretary_grants WHERE client = ?1 AND status = 'active')",
-            [&req.name],
-            |r| r.get(0),
-        )?;
-        if secretary {
+        // A secretary's name is not given to an ordinary client, also once it was removed: what it had
+        // asked for goes on, and is nobody else's.
+        if super::secretary::was_registered(tx, &req.name)? {
             return Ok(Err(refused(StatusCode::CONFLICT, "name_is_a_secretary")));
         }
         let agent = client_agent(&req.name);
@@ -498,7 +494,7 @@ async fn revoke(State(state): State<Arc<AppState>>, Path(name): Path<String>) ->
         if found.is_none() {
             return Ok(Err(refused(StatusCode::NOT_FOUND, "not_found")));
         }
-        super::secretary::revoke(tx, &name)?;
+        super::secretary::remove(tx, &name)?;
         tx.execute("UPDATE served_clients SET status = 'removed', token_hash = '' WHERE name = ?1", [&name])?;
         cancel_open(tx, feed, "client", &name)?;
         Ok(Ok(Json(json!({ "removed": name }))))

@@ -92,14 +92,16 @@ pub(crate) fn open_tasks(tx: &Transaction<'_>, thread: Option<&str>, agent: &str
     };
     // What an external client sent to a person's own thread is that thread's work only in the turns
     // that were woken for it (`task_named_by_run`): what the thread does otherwise does not fall under
-    // it, or two such tasks would leave the thread unable to delegate at all.
+    // it, or two such tasks would leave the thread unable to delegate at all. One with a thread Core made
+    // for it, as the person's secretary asks for, is that thread's only work, as any delegated task is.
     let served: bool = tx.query_row(
         "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('served_clients', 'served_agents')",
         [],
         |r| r.get(0),
     )?;
     let own = if served {
-        "AND NOT (EXISTS (SELECT 1 FROM served_clients c WHERE c.agent_id = t.requester_agent)
+        "AND NOT (t.serving_thread IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM served_clients c WHERE c.agent_id = t.requester_agent)
                   AND NOT EXISTS (SELECT 1 FROM served_agents s WHERE s.agent_id = t.assignee_agent))"
     } else {
         ""

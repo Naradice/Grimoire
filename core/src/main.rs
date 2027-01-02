@@ -304,6 +304,8 @@ async fn serve() -> Result<(), &'static str> {
         .merge(services_http::tool_routes())
         .merge(a2a_http::tool_routes())
         .merge(task_service::tool_routes())
+        // A registered secretary's own token opens these.
+        .merge(a2a_serve::secretary::http::routes())
         // The Task service's own credential opens these, and nothing else.
         .merge(task_waits::routes(state.clone()))
         // Outermost, so that every route is timed.
