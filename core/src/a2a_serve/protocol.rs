@@ -52,6 +52,8 @@ pub(crate) fn router(state: Arc<AppState>, base: String) -> Router {
         .route("/agents/{name}/tasks", get(list))
         .route("/agents/{name}/tasks/{id}", get(read).post(act))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        // What the person's secretary asks, under its grant. Not A2A.
+        .merge(super::secretary::http::routes())
         .with_state(state)
 }
 
@@ -310,7 +312,7 @@ async fn directory(state: Arc<AppState>, headers: HeaderMap, base: Arc<str>) -> 
 // ---- What a client is shown -----------------------------------------------------------------
 
 /// Core's own credential is never in an answer, whatever an agent wrote.
-fn scrubbed(value: Value, secret: &str) -> Value {
+pub(super) fn scrubbed(value: Value, secret: &str) -> Value {
     match value {
         Value::String(text) if !secret.is_empty() && text.contains(secret) => {
             Value::String(text.replace(secret, "[removed]"))
@@ -519,7 +521,7 @@ fn thread_blocked(why: &'static str) -> Refusal {
 
 /// Whether `message` is not what was already taken under its `messageId` for this task. Nothing
 /// taken before under that id is no conflict.
-fn other_content(tx: &Transaction<'_>, task: &str, requester: &str, message: &Message) -> Result<bool, A2aError> {
+pub(super) fn other_content(tx: &Transaction<'_>, task: &str, requester: &str, message: &Message) -> Result<bool, A2aError> {
     let taken: Option<String> = tx
         .query_row(
             "SELECT json_extract(payload_json, '$.message') FROM task_events

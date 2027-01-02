@@ -381,7 +381,9 @@ pub(crate) fn spawn(state: &AppState, request: SpawnRequest) -> rusqlite::Result
         record_refusal(runs, &parent, &refused)?;
         return Ok(Err(refused));
     }
-    if request.execution.permission_mode == "full_access" && !settings.allow_full_access {
+    if request.execution.permission_mode == "full_access" && !settings.allow_full_access
+        && !crate::a2a_serve::secretary::running_exempt(state, &request.parent_thread_id)?
+    {
         return Ok(Err(full_access_refusal()));
     }
     let Some(execution) = request.execution.execution(state) else {

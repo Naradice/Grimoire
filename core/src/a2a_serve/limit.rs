@@ -148,6 +148,7 @@ pub(crate) fn task_of_turn(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<
 /// that started work of the session which is still running or has ended since, whatever has become
 /// of the task.
 pub(crate) fn inherit(tx: &Transaction<'_>, session: &str, last_run: &str, run: &str) -> rusqlite::Result<()> {
+    super::secretary::cleanup::note_own_turn(tx, last_run, run)?;
     tx.execute(
         "INSERT OR IGNORE INTO served_turns (run_id, task_id, publication, max_mode)
          SELECT ?1, t.task_id, t.publication, t.max_mode FROM served_turns t
@@ -185,7 +186,7 @@ fn lesser(a: PermissionMode, b: PermissionMode) -> PermissionMode {
 
 /// The limit over a task: the least of those kept for it and for the tasks above it, and of what their
 /// publications say now, where that is less.
-fn of_task(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<(PermissionMode, String)>> {
+pub(crate) fn of_task(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<(PermissionMode, String)>> {
     let kept: Vec<(String, Option<String>, String)> = tx
         .prepare(
             "WITH RECURSIVE up(id) AS (
@@ -264,8 +265,13 @@ pub(crate) fn admit_run(
         return Ok(Ok(None));
     }
     let (about, agent) = woken(tx, thread, operation)?;
+    // The secretary's work runs only while its grant covers it. How much it may have is a limit as any.
+    if let Some(why) = super::secretary::admit(tx, thread, &about)? {
+        return Ok(Err(why));
+    }
+    let own = super::secretary::task_of_thread(tx, thread)?;
     let mut held: Option<Held> = None;
-    for task in about.iter().chain(&open_sent(tx, thread)?) {
+    for task in about.iter().chain(&open_sent(tx, thread)?).chain(&own) {
         let Some((mode, publication)) = of_task(tx, task)? else { continue };
         match &mut held {
             // It stays a turn of the first; the least of the limits holds.
@@ -279,7 +285,10 @@ pub(crate) fn admit_run(
     }
     let Some(held) = held else {
         for task in &about {
-            if super::sent_to_thread(tx, task)?.is_some_and(|sent| agent.as_deref() == Some(sent.as_str())) {
+            // The secretary's may have no limit: its grant, asked above, is what let it in.
+            if super::secretary::made(tx, task)?.is_none()
+                && super::sent_to_thread(tx, task)?.is_some_and(|sent| agent.as_deref() == Some(sent.as_str()))
+            {
                 return Ok(Err(UNSET));
             }
         }
@@ -320,7 +329,7 @@ pub(crate) fn of_client_work(tx: &Transaction<'_>, thread: &str, key: &str) -> r
         }
     }
     for task in tasks {
-        if of_task(tx, &task)?.is_some() {
+        if of_task(tx, &task)?.is_some() || super::secretary::in_tree(tx, &task)? {
             return Ok(true);
         }
     }
@@ -338,7 +347,7 @@ pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
         return Ok(None);
     }
     // A task's dispatch is kept back so whatever the task is; it is said only of a client's work.
-    let shown = of_task(tx, task)?.is_some();
+    let shown = of_task(tx, task)?.is_some() || super::secretary::in_tree(tx, task)?;
     let waits: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM thread_wakes WHERE state = 'registered' AND reason = ?2
                           AND (resumes_task = ?1 OR limited_by = ?1))
@@ -348,6 +357,16 @@ pub(crate) fn waiting_reason(tx: &Transaction<'_>, task: &str) -> rusqlite::Resu
         |r| r.get(0),
     )?;
     Ok(waits.then_some(crate::task_waits::WAITING_FOR_BACKGROUND))
+}
+
+/// Whether a task a client sent to `thread` and has open holds the thread's turns to a limit.
+pub(crate) fn holds_any(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<bool> {
+    for task in open_sent(tx, thread)? {
+        if of_task(tx, &task)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a turn running on the thread is under a limit. Such a turn starts no service: one is any

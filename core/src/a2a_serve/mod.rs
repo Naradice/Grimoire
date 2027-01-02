@@ -18,6 +18,7 @@ pub(crate) mod audit;
 pub(crate) mod limit;
 pub(crate) mod operator;
 pub(crate) mod protocol;
+pub(crate) mod secretary;
 
 use crate::a2a::decider::PolicyDecider;
 use crate::a2a::ids::stable_id;
@@ -99,6 +100,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     }
     limit::initialize(tx)?;
     audit::initialize(tx)?;
+    secretary::initialize(tx)?;
     Ok(())
 }
 
@@ -232,6 +234,9 @@ pub(crate) fn wake_refused(tx: &Transaction<'_>, now: i64, task: &str, agent: &s
         THREAD_RETIRED => THREAD_RETIRED,
         limit::UNSET => limit::UNSET,
         limit::NOT_ENFORCED => limit::NOT_ENFORCED,
+        secretary::REVOKED => secretary::REVOKED,
+        secretary::EXPIRED => secretary::EXPIRED,
+        secretary::NOT_ALLOWED => secretary::NOT_ALLOWED,
         // Background work of the thread, run with other settings, did not end in the dispatch's tries.
         reason if reason.starts_with("session_settings_changed") => crate::task_waits::BACKGROUND_TIMEOUT,
         _ => "wake_refused",

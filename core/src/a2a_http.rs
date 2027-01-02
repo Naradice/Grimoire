@@ -559,7 +559,7 @@ fn delegate(
         } else {
             None
         };
-        if !settings.allow_full_access && !external {
+        if !settings.allow_full_access && !external && !crate::a2a_serve::secretary::running_exempt(state, thread)? {
             let unasked = match &chosen {
                 Some(chosen) => chosen.permission_mode == "full_access",
                 None => match runs_on.as_ref().map(|on| state.launch_secrets.recall(&state.runs, on)).transpose()?.flatten() {

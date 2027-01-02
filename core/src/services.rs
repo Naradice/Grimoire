@@ -305,7 +305,10 @@ impl Services {
         // nothing is stopped for a `replace`, and again in the transaction that records the service.
         const CEILED: &str = "This thread runs under a permission ceiling, so it starts no service.";
         let ceiled = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<bool> {
-            Ok(crate::ceiling::of(tx, thread)?.is_some() || crate::a2a_serve::limit::holds_thread(tx, thread)?)
+            Ok(crate::ceiling::of(tx, thread)?.is_some()
+                || crate::a2a_serve::limit::holds_thread(tx, thread)?
+                || crate::a2a_serve::secretary::cleanup::standing(tx, thread)?
+                    != crate::a2a_serve::secretary::cleanup::Standing::Own)
         };
         if runs.with_transaction(|tx| Ok::<_, rusqlite::Error>((ceiled(tx)?, Vec::new())))? {
             return refuse(CEILED);

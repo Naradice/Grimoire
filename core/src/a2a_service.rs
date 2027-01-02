@@ -301,7 +301,9 @@ pub(crate) fn wake_context(
         && let Some(requester) = task.requester_agent.as_deref()
         && crate::a2a_serve::is_client(tx, requester)?
     {
-        if crate::a2a_serve::is_served(tx, &request.agent_id)? {
+        if let Some(heading) = crate::a2a_serve::secretary::heading(tx, &request.task_id)? {
+            out.push_str(&heading);
+        } else if crate::a2a_serve::is_served(tx, &request.agent_id)? {
             out.push_str(crate::a2a_serve::FROM_OUTSIDE);
         } else {
             // Sent to a named thread: who sent it and when, so that an old word is not taken for a new one.
@@ -808,12 +810,23 @@ impl AgentRuntime for CoreRuntime {
                 Ok::<_, rusqlite::Error>((wake_mode(tx, &request.agent_id)?, Vec::new()))
             }),
         };
+        // The one exception to what follows: work the person's grant to their secretary covers now.
+        let granted = match state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((crate::a2a_serve::secretary::scope(tx, &request.task_id)?, Vec::new()))
+        }) {
+            Ok(crate::a2a_serve::secretary::Scope::Refused(why)) => return StartOutcome::Rejected(why.to_owned()),
+            Ok(crate::a2a_serve::secretary::Scope::Allowed) => true,
+            Ok(crate::a2a_serve::secretary::Scope::None) => false,
+            Err(error) => return StartOutcome::Unavailable(error.to_string()),
+        };
         // Words from outside never run with everything allowed, whatever the person allows their own wakes.
-        if from_outside && matches!(&mode, Ok(Some(mode)) if mode == "full_access") {
+        if from_outside && !granted && matches!(&mode, Ok(Some(mode)) if mode == "full_access") {
             return StartOutcome::Rejected(crate::a2a_serve::THREAD_FULL_ACCESS.to_owned());
         }
         match (mode, managed(&state.runs)) {
-            (Ok(mode), Ok(settings)) if mode.as_deref() == Some("full_access") && !settings.allow_full_access => {
+            (Ok(mode), Ok(settings))
+                if mode.as_deref() == Some("full_access") && !settings.allow_full_access && !granted =>
+            {
                 return StartOutcome::Rejected(
                     "full_access wakes are not allowed: nothing would stand between the agent and Core's own credential".to_owned(),
                 );
@@ -976,7 +989,8 @@ impl AgentRuntime for CoreRuntime {
                 StartOutcome::Rejected(message)
             }
             Err(ProfileError::Conflict("dispatch_not_admitted", message))
-                if message == crate::a2a_serve::limit::UNSET || message == crate::a2a_serve::limit::NOT_ENFORCED =>
+                if message == crate::a2a_serve::limit::UNSET || message == crate::a2a_serve::limit::NOT_ENFORCED
+                    || message.starts_with("secretary_") =>
             {
                 StartOutcome::Rejected(message)
             }
@@ -1620,6 +1634,9 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
             asked_inbox = std::time::Instant::now();
         }
         let done = tokio::task::spawn_blocking(move || {
+            // Whatever goes wrong with the grants, other work goes on: a run the grant no longer covers is
+            // refused where it is created. What fails is kept and shown, and tried again.
+            crate::a2a_serve::secretary::cleanup::sweep(&worker_state);
             if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
                 a2a_inbox::pull(&worker_state);
             }

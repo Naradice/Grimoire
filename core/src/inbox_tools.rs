@@ -3,6 +3,7 @@
 //! Obsidian. See `core/docs/inbox-mailbox.md`.
 
 use crate::{AppState, events::DurableEvent, provider::McpServer, runs::Runs};
+use crate::a2a_serve::secretary::cleanup as secretary;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post, put};
@@ -798,7 +799,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(call).await.map_err(internal)?
 }
 
-/// The thread whose key the request carries.
+/// The thread whose key the request carries. Every route that takes a thread's key comes through here.
 fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Context, i64), StatusCode> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let key = values.next()
@@ -808,6 +809,13 @@ fn keyed_thread(state: &AppState, headers: &HeaderMap) -> Result<(String, Contex
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let (thread, context, since) = state.runs.tool_thread(key).map_err(internal)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    // A key is no better than the grant the thread's work was done under.
+    let standing = state.runs
+        .with_transaction(|tx| Ok::<_, rusqlite::Error>((secretary::standing(tx, &thread)?, Vec::new())))
+        .map_err(internal)?;
+    if standing == secretary::Standing::Gone {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     Ok((thread, serde_json::from_str(&context).map_err(internal)?, since))
 }
 
