@@ -55,22 +55,7 @@ pub(crate) fn outside_blocked(state: &AppState, thread: &str) -> rusqlite::Resul
         Ok::<_, rusqlite::Error>((crate::a2a_serve::thread_agent(tx, thread)?, Vec::<DurableEvent>::new()))
     })?;
     let Some(agent) = agent else { return Ok(Some(crate::a2a_serve::THREAD_RETIRED)) };
-    let (mode, provider) = match recall_for(state, thread, &agent, "")? {
-        Some(Ok(kept)) => (Some(kept.permission_mode), Some(kept.provider_id)),
-        // Settings that cannot be read stop the wake by themselves.
-        Some(Err(_)) => (None, None),
-        None => state.runs.with_transaction(|tx| {
-            let provider: Option<String> = tx
-                .query_row(
-                    "SELECT p.provider_id FROM agents a LEFT JOIN roles r ON r.id = a.role_id
-                       JOIN profiles p ON p.id = COALESCE(a.profile_id, r.default_profile_id) WHERE a.id = ?1",
-                    [&agent],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok::<_, rusqlite::Error>(((wake_mode(tx, &agent)?, provider), Vec::<DurableEvent>::new()))
-        })?,
-    };
+    let (mode, provider, _) = would_run_as(state, Some(thread), &agent, None)?;
     if mode.as_deref() == Some("full_access") {
         return Ok(Some(crate::a2a_serve::THREAD_FULL_ACCESS));
     }
@@ -79,6 +64,39 @@ pub(crate) fn outside_blocked(state: &AppState, thread: &str) -> rusqlite::Resul
         !state.providers.get_adapter(&id).is_some_and(|adapter| crate::ceiling::holds(&id, adapter.capabilities().protocol))
     });
     Ok(unheld.then_some(crate::a2a_serve::limit::NOT_ENFORCED))
+}
+
+/// The permission mode, provider and model a turn of `agent` would have, on `thread` or on one of its
+/// own. `role` is the role of an agent not made yet.
+pub(crate) fn would_run_as(
+    state: &AppState, thread: Option<&str>, agent: &str, role: Option<&str>,
+) -> rusqlite::Result<(Option<String>, Option<String>, Option<String>)> {
+    let kept = match recall_for(state, thread.unwrap_or_default(), agent, "")? {
+        None => match role {
+            Some(role) => state.launch_secrets.recall(&state.runs, &a2a_spawn::role_execution_key(role))?,
+            None => None,
+        },
+        found => found,
+    };
+    match kept {
+        Some(Ok(kept)) => Ok((Some(kept.permission_mode), Some(kept.provider_id), kept.model)),
+        // Settings that cannot be read stop the wake by themselves.
+        Some(Err(_)) => Ok((None, None, None)),
+        None => state.runs.with_transaction(|tx| {
+            let found: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT p.permission_mode, p.provider_id FROM profiles p WHERE p.id = COALESCE(
+                        (SELECT COALESCE(a.profile_id, r.default_profile_id) FROM agents a
+                           LEFT JOIN roles r ON r.id = a.role_id WHERE a.id = ?1),
+                        (SELECT default_profile_id FROM roles WHERE id = ?2))",
+                    rusqlite::params![agent, role],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (mode, provider) = found.unzip();
+            Ok::<_, rusqlite::Error>(((mode, provider, None), Vec::<DurableEvent>::new()))
+        }),
+    }
 }
 
 /// A client's words, each line marked, so that none of them passes for Core's.
@@ -631,6 +649,11 @@ pub(crate) fn set_role_instructions(runs: &crate::runs::Runs, role: &str, text: 
     runs.keep_setting(&instructions_key(role), text)
 }
 
+/// Whether the plugin has said what the role is.
+pub(crate) fn role_described(runs: &crate::runs::Runs, role: &str) -> rusqlite::Result<bool> {
+    Ok(runs.setting(&instructions_key(role))?.is_some_and(|text| !text.is_empty()))
+}
+
 pub(crate) fn role_instructions(runs: &crate::runs::Runs, agent: &str) -> rusqlite::Result<Option<String>> {
     let role: Option<String> = runs.with_transaction(|tx| {
         let found: Option<Option<String>> =
@@ -810,22 +833,20 @@ impl AgentRuntime for CoreRuntime {
                 Ok::<_, rusqlite::Error>((wake_mode(tx, &request.agent_id)?, Vec::new()))
             }),
         };
-        // The one exception to what follows: work the person's grant to their secretary covers now.
-        let granted = match state.runs.with_transaction(|tx| {
-            Ok::<_, rusqlite::Error>((crate::a2a_serve::secretary::scope(tx, &request.task_id)?, Vec::new()))
+        // What the person's secretary asks for is the person's own work, and is run as that is.
+        let trusted = match state.runs.with_transaction(|tx| {
+            Ok::<_, rusqlite::Error>((crate::a2a_serve::secretary::made(tx, &request.task_id)?, Vec::new()))
         }) {
-            Ok(crate::a2a_serve::secretary::Scope::Refused(why)) => return StartOutcome::Rejected(why.to_owned()),
-            Ok(crate::a2a_serve::secretary::Scope::Allowed) => true,
-            Ok(crate::a2a_serve::secretary::Scope::None) => false,
+            Ok(trusted) => trusted,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
         // Words from outside never run with everything allowed, whatever the person allows their own wakes.
-        if from_outside && !granted && matches!(&mode, Ok(Some(mode)) if mode == "full_access") {
+        if from_outside && !trusted && matches!(&mode, Ok(Some(mode)) if mode == "full_access") {
             return StartOutcome::Rejected(crate::a2a_serve::THREAD_FULL_ACCESS.to_owned());
         }
         match (mode, managed(&state.runs)) {
             (Ok(mode), Ok(settings))
-                if mode.as_deref() == Some("full_access") && !settings.allow_full_access && !granted =>
+                if mode.as_deref() == Some("full_access") && !settings.allow_full_access =>
             {
                 return StartOutcome::Rejected(
                     "full_access wakes are not allowed: nothing would stand between the agent and Core's own credential".to_owned(),
@@ -989,8 +1010,7 @@ impl AgentRuntime for CoreRuntime {
                 StartOutcome::Rejected(message)
             }
             Err(ProfileError::Conflict("dispatch_not_admitted", message))
-                if message == crate::a2a_serve::limit::UNSET || message == crate::a2a_serve::limit::NOT_ENFORCED
-                    || message.starts_with("secretary_") =>
+                if message == crate::a2a_serve::limit::UNSET || message == crate::a2a_serve::limit::NOT_ENFORCED =>
             {
                 StartOutcome::Rejected(message)
             }
@@ -1634,9 +1654,7 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
             asked_inbox = std::time::Instant::now();
         }
         let done = tokio::task::spawn_blocking(move || {
-            // Whatever goes wrong with the grants, other work goes on: a run the grant no longer covers is
-            // refused where it is created. What fails is kept and shown, and tried again.
-            crate::a2a_serve::secretary::cleanup::sweep(&worker_state);
+            crate::a2a_serve::secretary::tell(&worker_state);
             if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
                 a2a_inbox::pull(&worker_state);
             }

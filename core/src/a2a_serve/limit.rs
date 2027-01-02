@@ -148,7 +148,6 @@ pub(crate) fn task_of_turn(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<
 /// that started work of the session which is still running or has ended since, whatever has become
 /// of the task.
 pub(crate) fn inherit(tx: &Transaction<'_>, session: &str, last_run: &str, run: &str) -> rusqlite::Result<()> {
-    super::secretary::cleanup::note_own_turn(tx, last_run, run)?;
     tx.execute(
         "INSERT OR IGNORE INTO served_turns (run_id, task_id, publication, max_mode)
          SELECT ?1, t.task_id, t.publication, t.max_mode FROM served_turns t
@@ -265,13 +264,8 @@ pub(crate) fn admit_run(
         return Ok(Ok(None));
     }
     let (about, agent) = woken(tx, thread, operation)?;
-    // The secretary's work runs only while its grant covers it. How much it may have is a limit as any.
-    if let Some(why) = super::secretary::admit(tx, thread, &about)? {
-        return Ok(Err(why));
-    }
-    let own = super::secretary::task_of_thread(tx, thread)?;
     let mut held: Option<Held> = None;
-    for task in about.iter().chain(&open_sent(tx, thread)?).chain(&own) {
+    for task in about.iter().chain(&open_sent(tx, thread)?) {
         let Some((mode, publication)) = of_task(tx, task)? else { continue };
         match &mut held {
             // It stays a turn of the first; the least of the limits holds.
@@ -285,8 +279,8 @@ pub(crate) fn admit_run(
     }
     let Some(held) = held else {
         for task in &about {
-            // The secretary's may have no limit: its grant, asked above, is what let it in.
-            if super::secretary::made(tx, task)?.is_none()
+            // What the person's secretary asks for is the person's own work, and has no limit of its own.
+            if !super::secretary::made(tx, task)?
                 && super::sent_to_thread(tx, task)?.is_some_and(|sent| agent.as_deref() == Some(sent.as_str()))
             {
                 return Ok(Err(UNSET));

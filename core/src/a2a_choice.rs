@@ -92,6 +92,20 @@ pub(crate) fn publish(state: &AppState, role: &str, published: Vec<Published>) -
     Ok(true)
 }
 
+/// What may be named for a task of `role`, by the names it is asked for with.
+pub(crate) fn offered(runs: &crate::runs::Runs, role: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let kept: Vec<Offered> =
+        runs.setting(&offered_key(role))?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    Ok(kept
+        .into_iter()
+        .map(|one| {
+            let models: Vec<_> =
+                one.models.into_iter().map(|m| serde_json::json!({ "id": m.id, "reasoning": m.reasoning, "usual": m.usual })).collect();
+            serde_json::json!({ "provider": one.provider, "models": models })
+        })
+        .collect())
+}
+
 /// The choice an agent asked for a task of `role`, or why it cannot be had.
 pub(crate) fn pick(state: &AppState, role: Option<&str>, asked: &Asked) -> rusqlite::Result<Result<Picked, String>> {
     let Some(role) = role else { return Ok(Err("That agent has no role, so nothing can be chosen for it.".to_owned())) };

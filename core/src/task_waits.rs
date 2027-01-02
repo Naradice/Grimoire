@@ -374,7 +374,6 @@ pub(crate) fn hold(state: &AppState, thread: &str, wait: &str) -> Result<Value, 
     };
     if let Some(mode) = mode
         && full_access_refused(state, &mode)?
-        && !crate::a2a_serve::secretary::running_exempt(state, thread)?
     {
         return Err(refused(
             StatusCode::CONFLICT,
@@ -1113,9 +1112,7 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
             None => return end(&state.runs, wake, "failed", "not_resumable"),
         },
     };
-    if full_access_refused(state, &permission_mode)?
-        && !crate::a2a_serve::secretary::wake_exempt(state, thread, &wake.key)?
-    {
+    if full_access_refused(state, &permission_mode)? {
         return end(&state.runs, wake, "failed", "full_access_not_allowed");
     }
     // The task's tools for an agent's thread, whose key may not exist yet.
@@ -1285,8 +1282,7 @@ fn start(state: &Arc<AppState>, wake: &Due) -> rusqlite::Result<()> {
         }
         // A turn held to a client's limit that these settings cannot be held to is not run.
         Err(ProfileError::Conflict("dispatch_not_admitted", reason))
-            if reason == crate::a2a_serve::limit::UNSET || reason == crate::a2a_serve::limit::NOT_ENFORCED
-                || reason.starts_with("secretary_") =>
+            if reason == crate::a2a_serve::limit::UNSET || reason == crate::a2a_serve::limit::NOT_ENFORCED =>
         {
             end(&state.runs, wake, "failed", &reason)
         }
