@@ -815,7 +815,7 @@ impl AgentRuntime for CoreRuntime {
             Ok::<_, rusqlite::Error>((crate::a2a_serve::secretary::scope(tx, &request.task_id)?, Vec::new()))
         }) {
             Ok(crate::a2a_serve::secretary::Scope::Refused(why)) => return StartOutcome::Rejected(why.to_owned()),
-            Ok(crate::a2a_serve::secretary::Scope::Allowed { .. }) => true,
+            Ok(crate::a2a_serve::secretary::Scope::Allowed) => true,
             Ok(crate::a2a_serve::secretary::Scope::None) => false,
             Err(error) => return StartOutcome::Unavailable(error.to_string()),
         };
@@ -1634,7 +1634,11 @@ pub(crate) async fn run_worker(state: Arc<AppState>) {
             asked_inbox = std::time::Instant::now();
         }
         let done = tokio::task::spawn_blocking(move || {
-            crate::a2a_serve::secretary::sweep(&worker_state)?;
+            // Whatever goes wrong with the grants, other work goes on: a run the grant no longer covers is
+            // refused where it is created.
+            if let Err(error) = crate::a2a_serve::secretary::sweep(&worker_state) {
+                eprintln!("Could not go over the secretary's grants: {error}");
+            }
             if ask_inbox && a2a_inbox::expects_answers(&worker_state)? {
                 a2a_inbox::pull(&worker_state);
             }

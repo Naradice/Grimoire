@@ -264,13 +264,13 @@ pub(crate) fn admit_run(
         return Ok(Ok(None));
     }
     let (about, agent) = woken(tx, thread, operation)?;
-    // The secretary's work runs only while its grant covers it, and a developer's tree no higher than it says.
-    let cap = match super::secretary::admit(tx, thread, &about)? {
-        Ok(cap) => cap,
-        Err(why) => return Ok(Err(why)),
-    };
+    // The secretary's work runs only while its grant covers it. How much it may have is a limit as any.
+    if let Some(why) = super::secretary::admit(tx, thread, &about)? {
+        return Ok(Err(why));
+    }
+    let own = super::secretary::task_of_thread(tx, thread)?;
     let mut held: Option<Held> = None;
-    for task in about.iter().chain(&open_sent(tx, thread)?) {
+    for task in about.iter().chain(&open_sent(tx, thread)?).chain(&own) {
         let Some((mode, publication)) = of_task(tx, task)? else { continue };
         match &mut held {
             // It stays a turn of the first; the least of the limits holds.
@@ -284,15 +284,12 @@ pub(crate) fn admit_run(
     }
     let Some(held) = held else {
         for task in &about {
-            // The secretary's has no limit: its grant, asked above, is what let it in.
+            // The secretary's may have no limit: its grant, asked above, is what let it in.
             if super::secretary::made(tx, task)?.is_none()
                 && super::sent_to_thread(tx, task)?.is_some_and(|sent| agent.as_deref() == Some(sent.as_str()))
             {
                 return Ok(Err(UNSET));
             }
-        }
-        if cap.is_some_and(|cap| !super::secretary::lower(cap, resolved)) {
-            return Ok(Err(NOT_ENFORCED));
         }
         return Ok(Ok(None));
     };
@@ -303,9 +300,6 @@ pub(crate) fn admit_run(
         return Ok(Err(NOT_ENFORCED));
     }
     resolved.permission_mode = mode;
-    if cap.is_some_and(|cap| !super::secretary::lower(cap, resolved)) {
-        return Ok(Err(NOT_ENFORCED));
-    }
     Ok(Ok(Some(held)))
 }
 

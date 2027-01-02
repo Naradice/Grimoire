@@ -13,12 +13,13 @@ use super::{PROJECT, client_agent, thread_agent};
 use crate::a2a::manager::{self, A2aError, Ctx, Mechanism, NewTask};
 use crate::a2a::model::{Message, Part, Role, rfc3339};
 use crate::ceiling;
-use crate::profiles::{ResolvedExecution, permission_rank};
+
 use crate::project_launch::ProjectInput;
 use crate::provider::PermissionMode;
 use crate::thread_execution::Execution;
 use crate::{AppState, a2a_service, a2a_spawn, inbox_tools};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -113,6 +114,9 @@ pub(crate) struct Provider {
     /// The models that may be named. None may be named where this is empty.
     #[serde(default)]
     pub(crate) models: Vec<String>,
+    /// The reasoning settings that may be named, likewise.
+    #[serde(default)]
+    pub(crate) reasoning: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -147,6 +151,7 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             role_id TEXT,
             provider_id TEXT,
             model TEXT,
+            reasoning TEXT,
             created_ms INTEGER NOT NULL,
             UNIQUE (grant_id, request_key)
         );
@@ -159,7 +164,9 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             action TEXT NOT NULL,
             outcome TEXT NOT NULL,
             target TEXT,
-            task_id TEXT
+            task_id TEXT,
+            -- The terms before and after, where a grant is made or changed.
+            detail TEXT
         );
         CREATE TRIGGER IF NOT EXISTS secretary_audit_unchanged BEFORE UPDATE ON secretary_audit
         BEGIN SELECT RAISE(ABORT, 'secretary_audit is append only'); END;
@@ -170,7 +177,8 @@ pub(crate) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS secretary_notices (
             notice_id TEXT PRIMARY KEY NOT NULL,
             title TEXT NOT NULL,
-            body TEXT NOT NULL
+            body TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT ''
         );",
     )
 }
@@ -213,14 +221,13 @@ pub(crate) fn entries(tx: &Transaction<'_>, client: &str, after: i64) -> rusqlit
     const PAGE: i64 = 200;
     let found: Vec<(i64, Value)> = tx
         .prepare(
-            "SELECT seq, at_ms, grant_id, action, outcome, target, task_id FROM secretary_audit
+            "SELECT seq, at_ms, grant_id, action, outcome, target, task_id, detail FROM secretary_audit
               WHERE client = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
         )?
         .query_map(params![client, after, PAGE], |r| {
             let seq: i64 = r.get(0)?;
-            Ok((
-                seq,
-                json!({
+            let detail: Option<String> = r.get(7)?;
+            let mut entry = json!({
                     "seq": seq,
                     "at": rfc3339(r.get(1)?),
                     "grantId": r.get::<_, Option<String>>(2)?,
@@ -228,8 +235,11 @@ pub(crate) fn entries(tx: &Transaction<'_>, client: &str, after: i64) -> rusqlit
                     "outcome": r.get::<_, String>(4)?,
                     "target": r.get::<_, Option<String>>(5)?,
                     "taskId": r.get::<_, Option<String>>(6)?,
-                }),
-            ))
+            });
+            if let Some(detail) = detail {
+                entry["detail"] = serde_json::from_str(&detail).unwrap_or_default();
+            }
+            Ok((seq, entry))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let next = found.last().filter(|_| found.len() as i64 == PAGE).map(|(seq, _)| *seq);
@@ -243,6 +253,53 @@ pub(crate) fn notify(tx: &Transaction<'_>, id: &str, title: &str, body: &str) ->
         [id, title, body],
     )
     .map(drop)
+}
+
+// ---- The grant's mode as a limit ------------------------------------------------------------
+//
+// A developer held below full access is held by the limit a client's task has (`limit`): its tasks are
+// written there under the grant's name. What that limit reaches (runs, the turns a process begins by
+// itself, delegated work, services) is then the same for both, and is judged in one place.
+
+fn limit_name(grant: &str) -> String {
+    format!("secretary:{grant}")
+}
+
+/// The limit a developer's mode is. Full access is none.
+fn limit_of(spec: &Spec) -> Option<&'static str> {
+    match PermissionMode::parse(&spec.developer.as_ref()?.permission_mode) {
+        Ok(PermissionMode::FullAccess) => None,
+        Ok(PermissionMode::ApprovalRequired) => Some("approval_required"),
+        Ok(PermissionMode::WorkspaceWrite) => Some("workspace_write"),
+        _ => Some("read_only"),
+    }
+}
+
+/// Holds the grant's developers to what it says now. What was lowered stays lowered.
+fn hold_developers(tx: &Transaction<'_>, grant: &str, spec: &Spec) -> rusqlite::Result<()> {
+    let Some(mode) = limit_of(spec) else { return Ok(()) };
+    let tasks: Vec<String> = tx
+        .prepare("SELECT task_id FROM secretary_tasks WHERE grant_id = ?1 AND kind = 'developer'")?
+        .query_map([grant], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let name = limit_name(grant);
+    for task in tasks {
+        super::limit::keep(tx, &task, &name, mode)?;
+    }
+    super::limit::lower(tx, &name, mode)
+}
+
+/// The developer task a thread of the secretary's making is for, which holds whatever runs on it.
+pub(crate) fn task_of_thread(tx: &Transaction<'_>, thread: &str) -> rusqlite::Result<Option<String>> {
+    if !kept_tables(tx)? {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT task_id FROM secretary_tasks WHERE thread_id = ?1 AND kind = 'developer' LIMIT 1",
+        [thread],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 // ---- The grant ----------------------------------------------------------------------------
@@ -297,9 +354,10 @@ pub(crate) struct Row {
     pub(crate) role_id: Option<String>,
     pub(crate) provider_id: Option<String>,
     pub(crate) model: Option<String>,
+    pub(crate) reasoning: Option<String>,
 }
 
-const ROW: &str = "task_id, grant_id, kind, thread_id, target, role_id, provider_id, model";
+const ROW: &str = "task_id, grant_id, kind, thread_id, target, role_id, provider_id, model, reasoning";
 
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -311,6 +369,7 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         role_id: r.get(5)?,
         provider_id: r.get(6)?,
         model: r.get(7)?,
+        reasoning: r.get(8)?,
     })
 }
 
@@ -355,6 +414,7 @@ fn covers(tx: &Transaction<'_>, row: &Row) -> rusqlite::Result<Result<Grant, &'s
                 && developer.providers.iter().any(|provider| {
                     Some(&provider.provider_id) == row.provider_id.as_ref()
                         && row.model.as_ref().is_none_or(|model| provider.models.contains(model))
+                    && row.reasoning.as_ref().is_none_or(|reasoning| provider.reasoning.contains(reasoning))
                 })
         }),
     };
@@ -364,8 +424,8 @@ fn covers(tx: &Transaction<'_>, row: &Row) -> rusqlite::Result<Result<Grant, &'s
 pub(crate) enum Scope {
     /// Not the secretary's, or a thread's own work under a message whose grant has ended.
     None,
-    /// Covered now. `cap` is the most a developer's tree may run with.
-    Allowed { cap: Option<PermissionMode> },
+    /// Covered now.
+    Allowed,
     /// The secretary's work that is no longer covered: it does not start.
     Refused(&'static str),
 }
@@ -378,12 +438,7 @@ pub(crate) fn scope(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Scope>
 fn scope_of_row(tx: &Transaction<'_>, row: &Row, itself: bool) -> rusqlite::Result<Scope> {
     let developer = row.kind == "developer";
     Ok(match covers(tx, row)? {
-        Ok(grant) => Scope::Allowed {
-            cap: developer.then(|| {
-                grant.spec.developer.as_ref().and_then(|d| PermissionMode::parse(&d.permission_mode).ok())
-                    .unwrap_or(PermissionMode::ReadOnly)
-            }),
-        },
+        Ok(_) => Scope::Allowed,
         // What a thread delegated while it served a message is its own work: it goes on as its own.
         Err(_) if !developer && !itself => Scope::None,
         Err(why) => Scope::Refused(why),
@@ -400,56 +455,20 @@ pub(crate) fn made(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<Option<
     Ok(over(tx, task)?.filter(|row| row.task_id == task))
 }
 
-/// Asked in the transaction that creates a run Core starts on `thread` about the tasks `about`.
-/// `Err` is why there is no run; else the most the run may have.
-pub(crate) fn admit(
-    tx: &Transaction<'_>, thread: &str, about: &[String],
-) -> rusqlite::Result<Result<Option<PermissionMode>, &'static str>> {
+/// Asked in the transaction that creates a run Core starts on `thread` about the tasks `about`:
+/// why there is no run, if the grant no longer covers it. How much it may have is the limit's to say.
+pub(crate) fn admit(tx: &Transaction<'_>, thread: &str, about: &[String]) -> rusqlite::Result<Option<&'static str>> {
     if !kept_tables(tx)? {
-        return Ok(Ok(None));
+        return Ok(None);
     }
-    let mut most: Option<PermissionMode> = None;
-    let mut scopes = Vec::new();
     // A developer's own thread is held to its grant whatever the run is about.
-    let own: Option<Row> = tx
-        .query_row(
-            &format!("SELECT {ROW} FROM secretary_tasks WHERE thread_id = ?1 AND kind = 'developer' LIMIT 1"),
-            [thread],
-            row_of,
-        )
-        .optional()?;
-    if let Some(row) = own {
-        scopes.push(scope_of_row(tx, &row, true)?);
-    }
-    for task in about {
-        scopes.push(scope(tx, task)?);
-    }
-    for found in scopes {
-        match found {
-            Scope::Refused(why) => return Ok(Err(why)),
-            Scope::Allowed { cap: Some(cap) }
-                if most.is_none_or(|most| permission_rank(cap) < permission_rank(most)) =>
-            {
-                most = Some(cap);
-            }
-            _ => {}
+    let own = task_of_thread(tx, thread)?;
+    for task in own.iter().chain(about) {
+        if let Scope::Refused(why) = scope(tx, task)? {
+            return Ok(Some(why));
         }
     }
-    Ok(Ok(most))
-}
-
-/// Lowers a run to `cap`. `false` where the provider cannot be held there.
-pub(crate) fn lower(cap: PermissionMode, resolved: &mut ResolvedExecution) -> bool {
-    if permission_rank(resolved.permission_mode) <= permission_rank(cap) {
-        return true;
-    }
-    let capabilities = resolved.adapter.capabilities();
-    if !ceiling::holds(&resolved.provider_id, capabilities.protocol) || !capabilities.allowed_permission_modes.contains(&cap)
-    {
-        return false;
-    }
-    resolved.permission_mode = cap;
-    true
+    Ok(None)
 }
 
 /// Whether the turn running on `thread` is about work the grant covers, so that what it starts may
@@ -467,7 +486,7 @@ pub(crate) fn running_exempt(state: &AppState, thread: &str) -> rusqlite::Result
         for (run, agent) in running {
             let task = crate::a2a::lineage::task_named_by_run(tx, &run, &agent).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if let Some(task) = task {
-                exempt |= matches!(scope(tx, &task.task_id)?, Scope::Allowed { .. });
+                exempt |= matches!(scope(tx, &task.task_id)?, Scope::Allowed);
             }
         }
         Ok::<_, rusqlite::Error>((exempt, Vec::new()))
@@ -487,7 +506,7 @@ pub(crate) fn wake_exempt(state: &AppState, thread: &str, key: &str) -> rusqlite
         let mut exempt = false;
         if let Some((resumes, held)) = about {
             for task in [resumes, held].into_iter().flatten() {
-                exempt |= matches!(scope(tx, &task)?, Scope::Allowed { .. });
+                exempt |= matches!(scope(tx, &task)?, Scope::Allowed);
             }
         }
         Ok::<_, rusqlite::Error>((exempt, Vec::new()))
@@ -575,7 +594,7 @@ pub(crate) fn revoke(tx: &Transaction<'_>, ctx: &mut Ctx<'_>, client: &str) -> r
 
 /// Stops what an expired grant left, warns of one about to end, and puts the notices into the inbox.
 pub(crate) fn sweep(state: &AppState) -> rusqlite::Result<()> {
-    let waiting: Vec<(String, String, String)> = state.runs.with_transaction(|tx| {
+    let waiting: Vec<(String, String, String, String)> = state.runs.with_transaction(|tx| {
         let now = now_ms();
         let ending: Vec<(String, String, i64)> = tx
             .prepare("SELECT grant_id, client, expires_ms FROM secretary_grants WHERE status = 'active' AND warned = 0 AND expires_ms <= ?1")?
@@ -597,15 +616,15 @@ pub(crate) fn sweep(state: &AppState) -> rusqlite::Result<()> {
         let mut ctx = Ctx::new(now, &crate::a2a::decider::PolicyDecider);
         stop_uncovered(tx, &mut ctx)?;
         let waiting = tx
-            .prepare("SELECT notice_id, title, body FROM secretary_notices ORDER BY rowid LIMIT 10")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .prepare("SELECT notice_id, title, body, detail FROM secretary_notices ORDER BY rowid LIMIT 10")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok::<_, rusqlite::Error>((waiting, ctx.feed))
     })?;
-    for (id, title, body) in waiting {
+    for (id, title, body, detail) in waiting {
         let thread = format!("{NOTICE_THREAD}{id}");
         let key = format!("grimoire:secretary:{}:{id}", state.runs.core_id()?);
-        let request = json!({
+        let mut request = json!({
             "source": { "system": "grimoire", "key": key, "displayName": "Grimoire secretary", "ref": {} },
             "deliverTo": { "mode": "none", "idempotencyGuarantee": "guaranteed" },
             "dangerLevel": "normal",
@@ -613,6 +632,9 @@ pub(crate) fn sweep(state: &AppState) -> rusqlite::Result<()> {
             "title": title,
             "question": body,
         });
+        if !detail.is_empty() {
+            request["detail"] = json!(detail);
+        }
         // Without an inbox it stays kept, and the audit has it.
         if matches!(
             inbox_tools::register_notice(state, &thread, None, &id, &key, &request)?,
@@ -710,19 +732,60 @@ fn folder_of(project: &Project) -> ProjectInput {
     }
 }
 
-/// What the person is shown of a grant's reach when one is made or changed.
-fn summary(spec: &Spec, expires_ms: i64) -> String {
-    let pms: Vec<&str> = spec.pm_threads.iter().map(|pm| pm.name.as_str()).collect();
-    let projects: Vec<&str> = spec.projects.iter().map(|project| project.name.as_str()).collect();
-    let developers = spec.developer.as_ref().map_or("none".to_owned(), |d| {
-        format!("{} at a time, {} a day, {}", d.max_open, d.max_per_day, d.permission_mode)
-    });
-    format!(
-        "Threads: {}. Projects: {}. Developers: {developers}. Ends at {}.",
-        pms.join(", "),
-        projects.join(", "),
-        rfc3339(expires_ms)
+/// The most characters an inbox item's question and detail take.
+const QUESTION: usize = 4_000;
+const DETAIL: usize = 32_000;
+
+fn terms(spec: &Value, expires_ms: i64) -> Value {
+    let mut terms = spec.clone();
+    terms["expiresAt"] = json!(rfc3339(expires_ms));
+    terms
+}
+
+/// Says to the person, and writes down, every term of a grant as it was made or changed. It holds no
+/// token and no text of a request.
+fn told(
+    tx: &Transaction<'_>, client: &str, grant: &str, created: bool, before: Option<Value>, after: Value,
+) -> rusqlite::Result<()> {
+    let changed: Vec<&str> = match (&before, after.as_object()) {
+        (Some(before), Some(after)) => {
+            after.iter().filter(|(name, value)| before.get(name.as_str()) != Some(value)).map(|(name, _)| name.as_str()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let action = if created { "create" } else { "change" };
+    let detail = json!({ "before": before, "after": after });
+    tx.execute(
+        "INSERT INTO secretary_audit (at_ms, client, grant_id, action, outcome, detail)
+         VALUES (?1, ?2, ?3, ?4, 'done', ?5)",
+        params![now_ms(), client, grant, action, detail.to_string()],
+    )?;
+    let mut question = format!("Secretary \"{client}\" was {}.", if created { "authorized" } else { "changed" });
+    if !created {
+        question.push_str(&format!(" Changed: {}.", if changed.is_empty() { "nothing".to_owned() } else { changed.join(", ") }));
+    }
+    question.push_str(&format!("\nNow: {after}"));
+    let mut whole = format!("Now: {after}");
+    if let Some(before) = &before {
+        whole.push_str(&format!("\nBefore: {before}"));
+    }
+    let cut = |text: &str, most: usize| -> String {
+        if text.chars().count() <= most {
+            return text.to_owned();
+        }
+        let rest = " [cut; see the audit]";
+        text.chars().take(most - rest.len()).chain(rest.chars()).collect()
+    };
+    tx.execute(
+        "INSERT INTO secretary_notices (notice_id, title, body, detail) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            format!("{action}-{grant}-{}", inbox_tools::random_hex(8).map_err(|_| rusqlite::Error::InvalidQuery)?),
+            if created { "Secretary authorized" } else { "Secretary authorization changed" },
+            cut(&question, QUESTION),
+            cut(&whole, DETAIL),
+        ],
     )
+    .map(drop)
 }
 
 /// Keeps a new or changed grant. The caller has checked it.
@@ -731,7 +794,9 @@ pub(crate) fn keep(
 ) -> rusqlite::Result<Option<(String, i64)>> {
     let now = now_ms();
     let expires = now + spec.expires_in_seconds * 1000;
-    let text = serde_json::to_string(spec).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let value = serde_json::to_value(spec).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let text = value.to_string();
+    let mut before = None;
     let grant = match token_hash {
         Some(hash) => {
             let grant = format!("grant-{}", inbox_tools::random_hex(16).map_err(|_| rusqlite::Error::InvalidQuery)?);
@@ -759,25 +824,24 @@ pub(crate) fn keep(
             grant
         }
         None => {
-            let found: Option<String> = tx
-                .query_row("SELECT grant_id FROM secretary_grants WHERE client = ?1 AND status = 'active'", [client], |r| r.get(0))
+            let found: Option<(String, String, i64)> = tx
+                .query_row(
+                    "SELECT grant_id, spec_json, expires_ms FROM secretary_grants WHERE client = ?1 AND status = 'active'",
+                    [client],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .optional()?;
-            let Some(grant) = found else { return Ok(None) };
+            let Some((grant, old, ended)) = found else { return Ok(None) };
+            before = Some(terms(&serde_json::from_str(&old).unwrap_or_default(), ended));
             tx.execute(
                 "UPDATE secretary_grants SET spec_json = ?2, expires_ms = ?3, updated_ms = ?4, warned = 0 WHERE grant_id = ?1",
                 params![grant, text, expires, now],
             )?;
+            hold_developers(tx, &grant, spec)?;
             grant
         }
     };
-    let action = if token_hash.is_some() { "create" } else { "change" };
-    record(tx, client, Some(&grant), action, "done", None, None)?;
-    notify(
-        tx,
-        &format!("{action}-{grant}-{now}"),
-        if token_hash.is_some() { "Secretary authorized" } else { "Secretary authorization changed" },
-        &format!("Secretary \"{client}\". {}", summary(spec, expires)),
-    )?;
+    told(tx, client, &grant, token_hash.is_some(), before, terms(&value, expires))?;
     Ok(Some((grant, expires)))
 }
 
@@ -863,8 +927,19 @@ fn made_before(tx: &Transaction<'_>, grant: &str, key: &str, hash: &str) -> rusq
 }
 
 /// How many tasks of one kind the grant has open, and how many it made in the last day.
+/// What of a kind is open, and what the day has had. The day's messages include what was said to a task
+/// afterwards: each can cost a turn.
 fn used(tx: &Transaction<'_>, grant: &str, kind: &str) -> rusqlite::Result<(i64, i64)> {
-    tx.query_row(
+    let said: i64 = if kind == "message" {
+        tx.query_row(
+            "SELECT COUNT(*) FROM secretary_audit WHERE grant_id = ?1 AND action = 'say' AND outcome = 'accepted' AND at_ms > ?2",
+            params![grant, now_ms() - DAY_MS],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    let (open, made): (i64, i64) = tx.query_row(
         &format!(
             "SELECT COALESCE(SUM(t.{OPEN}), 0), COALESCE(SUM(s.created_ms > ?3), 0)
                FROM secretary_tasks s JOIN tasks t ON t.task_id = s.task_id
@@ -872,7 +947,8 @@ fn used(tx: &Transaction<'_>, grant: &str, kind: &str) -> rusqlite::Result<(i64,
         ),
         params![grant, kind, now_ms() - DAY_MS],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )
+    )?;
+    Ok((open, made + said))
 }
 
 pub(crate) fn send(state: &AppState, grant: &Grant, to: &str, text: &str, key: &str) -> Result<String, Refusal> {
@@ -970,14 +1046,18 @@ pub(crate) fn start(state: &AppState, grant: &Grant, start: Start<'_>) -> Result
     if start.model.is_some_and(|model| !provider.models.iter().any(|allowed| allowed == model)) {
         return Err((403, NOT_ALLOWED));
     }
-    if start.reasoning.is_some_and(|reasoning| !safe(reasoning)) {
-        return Err((400, "reasoning"));
+    if start.reasoning.is_some_and(|reasoning| !provider.reasoning.iter().any(|allowed| allowed == reasoning)) {
+        return Err((403, NOT_ALLOWED));
     }
     let hash = content_hash(&[
         "developer", start.project, start.role, &provider.provider_id, start.model.unwrap_or_default(),
         start.reasoning.unwrap_or_default(), start.text,
     ]);
     let task_id = crate::a2a::ids::stable_id("task", &["secretary", &grant.id, start.key]);
+    // One at a time: the agent, the thread and its settings are made before the task, and another start
+    // under the same key must not write over them.
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     // What the quota and the key allow, before anything is made.
     let ask = |tx: &Transaction<'_>| -> rusqlite::Result<Option<Result<(), Refusal>>> {
         if let Some(found) = made_before(tx, &grant.id, start.key, &hash)? {
@@ -994,6 +1074,7 @@ pub(crate) fn start(state: &AppState, grant: &Grant, start: Start<'_>) -> Result
     {
         return answer.map(|()| (task_id, None));
     }
+    crate::work_places::test_pause_at("hold-secretary-start");
     taking(state)?;
     // A role the plugin has not described would start an agent that knows nothing of its rules.
     let described = state
@@ -1076,10 +1157,10 @@ pub(crate) fn start(state: &AppState, grant: &Grant, start: Start<'_>) -> Result
         let mut ctx = Ctx::new(now_ms(), &crate::a2a::decider::PolicyDecider);
         tx.execute(
             "INSERT INTO secretary_tasks (task_id, grant_id, kind, request_key, content_hash, thread_id, target,
-                role_id, provider_id, model, created_ms)
-             VALUES (?1, ?2, 'developer', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                role_id, provider_id, model, reasoning, created_ms)
+             VALUES (?1, ?2, 'developer', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![task_id, grant.id, start.key, hash, thread, project.name, start.role, provider.provider_id,
-                start.model, ctx.now],
+                start.model, start.reasoning, ctx.now],
         )?;
         // Asked of the row just written, so that a grant narrowed meanwhile creates nothing.
         if let Some(row) = made_row(tx, &task_id)?
@@ -1097,6 +1178,8 @@ pub(crate) fn start(state: &AppState, grant: &Grant, start: Start<'_>) -> Result
         new.deadline_at_ms = Some(ctx.now + now_grant.spec.deadline_seconds * 1000);
         new.message = Some(message(start.text, start.key, None));
         manager::create_task(tx, &mut ctx, new)?;
+        // Before any run of it: a mode below full access is a limit from the start.
+        hold_developers(tx, &now_grant.id, &now_grant.spec)?;
         record(tx, &now_grant.client, Some(&now_grant.id), "start", "accepted", Some(&project.name), Some(&task_id))?;
         Ok(((), ctx.feed))
     });
@@ -1154,6 +1237,10 @@ pub(crate) fn say(state: &AppState, grant: &Grant, task: &str, text: &str, key: 
         )?;
         if count >= MAX_MESSAGES {
             refused = Some((429, "message_limit"));
+            return Err(A2aError::Denied);
+        }
+        if used(tx, &grant.id, "message")?.1 >= grant.spec.max_messages_per_day {
+            refused = Some((429, "budget"));
             return Err(A2aError::Denied);
         }
         said.task_id = Some(task.to_owned());
