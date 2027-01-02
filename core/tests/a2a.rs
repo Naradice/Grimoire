@@ -5149,3 +5149,413 @@ fn a_message_behind_one_that_stalls_is_given_its_turn_once_that_one_has_failed()
     wait_long("the second message to be given a turn", || state_of(&core, &second) == "TASK_STATE_WORKING");
     drop(core);
 }
+
+// ---- The secretary's grant -----------------------------------------------------------------
+
+/// As `external`, for the routes of the secretary's grant.
+fn secretary(address: SocketAddr, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(
+        stream,
+        "{method} /secretary{path} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+/// As `start_serving`, with the stand-in that can run with full access.
+fn start_serving_sessions(fixture: &Fixture) -> (Core, SocketAddr) {
+    for _ in 0..5 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut command = fixture.listening(free);
+        command.env("GRIMOIRE_CORE_TEST_PLACE_RUNS", "1").env("GRIMOIRE_CORE_TEST_PAUSE", &fixture.root);
+        if let Some(core) = Fixture::try_spawned(command) {
+            return (core, free);
+        }
+    }
+    panic!("no port could be listened on");
+}
+
+/// The pm's own thread, which the person runs with full access, and the developer role described.
+fn full_access_world(fixture: &Fixture, core: &Core) -> String {
+    world(core);
+    operator(core, "PUT", "/a2a/roles/developer/instructions", json!({ "text": "You are a developer." }));
+    fixture.sql(|db| db.execute("UPDATE profiles SET provider_id = 'session-synthetic', permission_mode = 'full_access'", []));
+    let own = thread(core, "pm-a");
+    let (status, answer) = turn(core, &own, "own-1", "remember: we chose blue", json!({ "permissionMode": "full_access", "providerId": "session-synthetic" }));
+    assert_eq!(status, 201, "{answer}");
+    wait_for("the person's turn", || fixture.count("SELECT COUNT(*) FROM runs WHERE status = 'completed'") == 1);
+    own
+}
+
+fn terms(pm: &str) -> Value {
+    json!({
+        "expiresInSeconds": 3600,
+        "pmThreads": [{ "name": "pm-a", "threadId": pm }],
+        "projects": [{ "name": "one", "projectId": "p1", "workingFolder": "work" }],
+        "developer": { "roles": ["developer"], "providers": [{ "providerId": "session-synthetic" }],
+            "permissionMode": "full_access", "maxOpen": 2, "maxPerDay": 3 },
+    })
+}
+
+fn authorize(core: &Core, name: &str, grant: Value) -> String {
+    operator(core, "POST", "/a2a/secretaries", json!({ "name": name, "grant": grant }))["token"]
+        .as_str().unwrap().to_owned()
+}
+
+fn working_folder_exists(fixture: &Fixture) {
+    fs::create_dir_all(fixture.root.join("Grimoire-next-dev").join("vault").join("work")).unwrap();
+}
+
+fn to_pm(text: &str, key: &str) -> Value {
+    json!({ "to": "pm-a", "text": text, "idempotencyKey": key })
+}
+
+fn developer(text: &str, key: &str) -> Value {
+    json!({ "project": "one", "role": "developer", "text": text, "idempotencyKey": key })
+}
+
+fn last_mode_on(fixture: &Fixture, thread: &str) -> String {
+    fixture.sql(|db| db.query_row("SELECT permission_mode FROM runs WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1", [thread], |r| r.get(0)))
+}
+
+fn last_told(fixture: &Fixture) -> String {
+    fixture.sql(|db| db.query_row("SELECT display FROM a2a_runs ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)))
+}
+
+fn allow_full_access(core: &Core, allowed: bool) {
+    operator(core, "PUT", "/a2a/settings", json!({ "enabled": true, "allowFullAccess": allowed }));
+}
+
+#[test]
+fn a_secretary_writes_to_a_full_access_thread_which_keeps_its_mode_and_answers_once() {
+    for allowed in [false, true] {
+        let fixture = Fixture::new("secretary-pm");
+        working_folder_exists(&fixture);
+        let (core, at) = start_serving_sessions(&fixture);
+        let pm = full_access_world(&fixture, &core);
+        allow_full_access(&core, allowed);
+        let token = authorize(&core, "dot", terms(&pm));
+
+        let (status, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship it [slow]", "m1")));
+        assert_eq!(status, 200, "{sent}");
+        let task = sent["taskId"].as_str().unwrap().to_owned();
+        wait_for("the thread to be working on it", || state_of(&core, &task) == "TASK_STATE_WORKING");
+        assert_eq!(last_mode_on(&fixture, &pm), "full_access", "allowFullAccess={allowed}");
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM thread_ceilings"), 0);
+        let told = last_told(&fixture);
+        for part in ["person's secretary", "not the person's own approval", "\n> ship it"] {
+            assert!(told.contains(part), "{part} is not in {told}");
+        }
+
+        // The same key again is the same task and no second turn; other words under it are refused.
+        let (status, again) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship it [slow]", "m1")));
+        assert_eq!((status, again["taskId"].as_str()), (200, Some(task.as_str())), "{again}");
+        assert_eq!(secretary(at, "POST", "/messages", &token, Some(to_pm("do not", "m1"))).0, 409);
+        assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+
+        let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "shipped" });
+        assert_eq!(tool(&core, &fixture.key_of(&pm), "report", report).0, 200);
+        let (status, read) = secretary(at, "GET", &format!("/tasks/{task}"), &token, None);
+        assert_eq!((status, read["state"].as_str(), read["reply"].as_str()), (200, Some("TASK_STATE_COMPLETED"), Some("shipped")), "{read}");
+        let text = read.to_string();
+        assert!(!text.contains(&pm) && !text.contains(TOKEN), "{text}");
+
+        // The grant left the setting as the person had it.
+        assert_eq!(operator(&core, "GET", "/a2a/settings", Value::Null)["allowFullAccess"], allowed);
+        drop(core);
+    }
+}
+
+#[test]
+fn a_secretary_starts_a_developer_with_full_access_reads_it_and_says_more() {
+    let fixture = Fixture::new("secretary-dev");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, mine) = secretary(at, "GET", "", &token, None);
+    assert_eq!(mine["projects"], json!(["one"]), "{mine}");
+    assert!(!mine.to_string().contains(&pm), "{mine}");
+
+    let (status, started) = secretary(at, "POST", "/developers", &token, Some(developer("build it [slow]", "d1")));
+    assert_eq!(status, 200, "{started}");
+    let task = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let thread: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [&task], |r| r.get(0)));
+    assert_ne!(thread, pm);
+    assert_eq!(last_mode_on(&fixture, &thread), "full_access");
+    let told = last_told(&fixture);
+    for part in ["given to you by the person's secretary", "not the person's approval", "\n> build it"] {
+        assert!(told.contains(part), "{part} is not in {told}");
+    }
+
+    let (status, again) = secretary(at, "POST", "/developers", &token, Some(developer("build it [slow]", "d1")));
+    assert_eq!((status, again["taskId"].as_str()), (200, Some(task.as_str())), "{again}");
+    let (status, other) = secretary(at, "POST", "/developers", &token, Some(developer("something else", "d1")));
+    assert_eq!((status, other["error"].as_str()), (409, Some("idempotency_conflict")), "{other}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+
+    let say = json!({ "text": "also test it", "idempotencyKey": "more-1" });
+    let (status, said) = secretary(at, "POST", &format!("/tasks/{task}/messages"), &token, Some(say));
+    assert_eq!(status, 200, "{said}");
+
+    let key = fixture.key_of(&thread);
+    let report = json!({ "operationId": "done", "taskId": task, "state": "TASK_STATE_COMPLETED", "text": "built" });
+    let (status, answer) = tool(&core, &key, "report", report);
+    assert_eq!(status, 200, "{answer}");
+    let (_, read) = secretary(at, "GET", &format!("/tasks/{task}"), &token, None);
+    assert_eq!((read["kind"].as_str(), read["reply"].as_str(), read["idempotencyKey"].as_str()),
+        (Some("developer"), Some("built"), Some("d1")), "{read}");
+    let (_, listed) = secretary(at, "GET", "/tasks", &token, None);
+    assert_eq!(listed["tasks"][0]["taskId"], task.as_str(), "{listed}");
+    // The secretary is read by asking; nothing is run for it.
+    std::thread::sleep(QUIET);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs WHERE agent_id LIKE 'agent-a2a-client%'"), 0);
+}
+
+#[test]
+fn what_the_grant_does_not_cover_is_refused_and_ordinary_clients_are_as_before() {
+    let fixture = Fixture::new("secretary-no");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let mut grant = terms(&pm);
+    grant["developer"]["maxOpen"] = json!(1);
+    let token = authorize(&core, "dot", grant);
+    let runs = fixture.count("SELECT COUNT(*) FROM runs");
+
+    let (status, answer) = secretary(at, "POST", "/messages", &token, Some(json!({ "to": "pm-b", "text": "x", "idempotencyKey": "a" })));
+    assert_eq!((status, answer["error"].as_str()), (403, Some("secretary_not_allowed")), "{answer}");
+    for (field, value) in [("project", "two"), ("role", "qa"), ("provider", "codex"), ("model", "big")] {
+        let mut body = developer("x", "b");
+        body[field] = json!(value);
+        let (status, answer) = secretary(at, "POST", "/developers", &token, Some(body));
+        assert_eq!((status, answer["error"].as_str()), (403, Some("secretary_not_allowed")), "{field}: {answer}");
+    }
+    // The secretary's token opens neither the person's routes nor a publication.
+    assert_eq!(http(core.address, "GET", "/a2a/secretaries", &token, None).0, 401);
+    assert_eq!(http(core.address, "POST", "/a2a/secretaries", &token, Some(json!({}))).0, 401);
+
+    // A publication of the full access thread is refused, as ever.
+    let publication = json!({ "name": "pm", "description": "PM", "targetThreadId": pm, "maxPermissionMode": "workspace_write" });
+    let (status, answer) = http(core.address, "POST", "/a2a/publications", TOKEN, Some(publication));
+    assert_eq!((status, answer["error"].as_str()), (400, Some("thread_full_access")), "{answer}");
+    // Another client, admitted to another publication, reaches neither door.
+    let other = publish(&core, "acme", json!({}));
+    let (status, answer) = secretary(at, "POST", "/messages", &other, Some(to_pm("x", "c")));
+    assert_eq!((status, answer["error"].as_str()), (403, Some("not_a_secretary")), "{answer}");
+    assert_eq!(secretary(at, "POST", "/developers", &other, Some(developer("x", "d"))).0, 403);
+    assert_eq!(secretary(at, "GET", "/tasks", "not-a-token", None).0, 401);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM runs"), runs);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM secretary_audit WHERE outcome = 'refused_not_a_secretary'"), 2);
+
+    // The grant's own limit of open developers, whatever project.
+    assert_eq!(secretary(at, "POST", "/developers", &token, Some(developer("one [slow]", "e1"))).0, 200);
+    let (status, answer) = secretary(at, "POST", "/developers", &token, Some(developer("two", "e2")));
+    assert_eq!((status, answer["error"].as_str()), (429, Some("budget")), "{answer}");
+
+    let audit = operator(&core, "GET", "/a2a/secretaries/dot/audit", Value::Null);
+    let text = audit.to_string();
+    for part in ["create", "refused_secretary_not_allowed", "refused_budget", "accepted"] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+    assert!(Connection::open(&fixture.db).unwrap().execute("DELETE FROM secretary_audit", []).is_err());
+}
+
+#[test]
+fn removing_a_grant_stops_its_work_and_the_name_does_not_bring_it_back() {
+    let fixture = Fixture::new("secretary-revoke");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, true);
+    let token = authorize(&core, "dot", terms(&pm));
+
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let dev = started["taskId"].as_str().unwrap().to_owned();
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship [slow]", "m1")));
+    let message = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("both to be working", || {
+        state_of(&core, &dev) == "TASK_STATE_WORKING" && state_of(&core, &message) == "TASK_STATE_WORKING"
+    });
+    // Waiting behind the one the thread has in hand.
+    let (_, later) = secretary(at, "POST", "/messages", &token, Some(to_pm("and then this", "m2")));
+    let later = later["taskId"].as_str().unwrap().to_owned();
+
+    let removed = operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    assert_eq!(removed["removed"], "dot", "{removed}");
+    for task in [&dev, &message, &later] {
+        assert_eq!(state_of(&core, task), "TASK_STATE_CANCELED", "{task}");
+    }
+    wait_for("the runs to stop", || fixture.count("SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running')") == 0);
+    assert_eq!(secretary(at, "GET", "/tasks", &token, None).0, 401);
+    assert_eq!(secretary(at, "POST", "/messages", &token, Some(to_pm("x", "m3"))).0, 401);
+
+    // The same name again is another grant and another token; the old token stays dead.
+    let renewed = authorize(&core, "dot", terms(&pm));
+    assert_eq!(secretary(at, "GET", "/tasks", &token, None).0, 401);
+    assert_eq!(secretary(at, "GET", "/tasks", &renewed, None).1["tasks"], json!([]));
+    // An ordinary client is not issued over a secretary's name, and removing the client removes the grant.
+    let (status, answer) = http(core.address, "POST", "/a2a/clients", TOKEN, Some(json!({ "name": "dot", "publications": [] })));
+    assert_eq!((status, answer["error"].as_str()), (409, Some("name_is_a_secretary")), "{answer}");
+    operator(&core, "DELETE", "/a2a/clients/dot", Value::Null);
+    assert_eq!(secretary(at, "GET", "/tasks", &renewed, None).0, 401);
+    assert!(operator(&core, "GET", "/a2a/secretaries", Value::Null)["secretaries"].as_array().unwrap().is_empty());
+    // The person's own thread still runs.
+    let (status, answer) = turn(&core, &pm, "own-2", "carry on", json!({ "permissionMode": "full_access", "providerId": "session-synthetic" }));
+    assert_eq!(status, 201, "{answer}");
+}
+
+#[test]
+fn an_expired_or_narrowed_grant_stops_what_it_no_longer_covers() {
+    let fixture = Fixture::new("secretary-expiry");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    let dev = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &dev) == "TASK_STATE_WORKING");
+    let mut narrowed = terms(&pm);
+    narrowed["developer"] = Value::Null;
+    operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": narrowed }));
+    assert_eq!(state_of(&core, &dev), "TASK_STATE_CANCELED");
+    assert_eq!(secretary(at, "POST", "/developers", &token, Some(developer("again", "d2"))).0, 403);
+
+    let mut short = terms(&pm);
+    short["expiresInSeconds"] = json!(3);
+    operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": short }));
+    let (status, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship [slow]", "m1")));
+    assert_eq!(status, 200, "{sent}");
+    let message = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("the expiry to stop it", || state_of(&core, &message) == "TASK_STATE_CANCELED");
+    let (status, answer) = secretary(at, "GET", "/tasks", &token, None);
+    assert_eq!((status, answer["error"].as_str()), (401, Some("secretary_expired")), "{answer}");
+}
+
+#[test]
+fn another_clients_limit_on_the_same_thread_still_holds_it_and_the_secretary_is_told() {
+    let fixture = Fixture::new("secretary-mixed");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving(&fixture);
+    world(&core);
+    let own = persons_thread(&fixture, &core);
+    publish_to(&core, "pm", &own, json!({ "maxPermissionMode": "read_only" }));
+    let other = admit_to(&core, "acme", &["pm"]);
+    let token = authorize(&core, "dot", json!({ "expiresInSeconds": 600, "pmThreads": [{ "name": "pm-a", "threadId": own }] }));
+    let (_, first) = external(at, "POST", "pm/message:send", &other, Some(send_now("m1", "theirs [slow-cancel]")));
+    let theirs = first["task"]["id"].as_str().unwrap().to_owned();
+    wait_for("theirs to be working", || state_of(&core, &theirs) == "TASK_STATE_WORKING");
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("mine", "m1")));
+    assert_eq!(sent["limitedBy"], "another_client_request", "{sent}");
+    assert_eq!(last_mode_on(&fixture, &own), "read_only");
+}
+
+/// The running run of a thread.
+fn running_on(fixture: &Fixture, thread: &str) -> String {
+    fixture.sql(|db| db.query_row("SELECT id FROM runs WHERE thread_id = ?1 AND status IN ('queued', 'running')", [thread], |r| r.get(0)))
+}
+
+#[test]
+fn what_a_thread_delegates_for_the_secretary_runs_with_full_access_and_wakes_it_without_the_setting() {
+    let fixture = Fixture::new("secretary-follow-up");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    allow_full_access(&core, false);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship it [slow]", "m1")));
+    let message = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working on it", || state_of(&core, &message) == "TASK_STATE_WORKING");
+
+    let (status, answer) = tool(&core, &fixture.key_of(&pm), "delegate",
+        json!({ "operationId": "child", "assigneeAgent": "dev-a", "text": "build [slow]" }));
+    assert_eq!(status, 200, "{answer}");
+    let child = id_of(&answer);
+    wait_for("the child to be working", || state_of(&core, &child) == "TASK_STATE_WORKING");
+    let child_thread = fixture.serving("dev-a");
+    assert_eq!(last_mode_on(&fixture, &child_thread), "full_access");
+
+    let report = json!({ "operationId": "c-done", "taskId": child, "state": "TASK_STATE_COMPLETED", "text": "built it" });
+    assert_eq!(tool(&core, &fixture.key_of(&child_thread), "report", report).0, 200);
+    let runs = fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm}'"));
+    operator(&core, "POST", &format!("/runs/{}/cancel", running_on(&fixture, &pm)), json!({}));
+    wait_for("the thread to be woken about the child", || {
+        fixture.count(&format!("SELECT COUNT(*) FROM runs WHERE thread_id = '{pm}'")) > runs
+    });
+    assert_eq!(last_mode_on(&fixture, &pm), "full_access");
+    assert!(last_told(&fixture).contains("built it"), "{}", last_told(&fixture));
+
+    // The same thread delegating in the person's own turn is still asked for the setting.
+    let (_, read) = secretary(at, "GET", &format!("/tasks/{message}"), &token, None);
+    assert_ne!(read["state"], "TASK_STATE_FAILED", "{read}");
+}
+
+#[test]
+fn a_developers_grant_mode_is_the_most_it_and_what_it_delegates_run_with() {
+    let fixture = Fixture::new("secretary-cap");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    operator(&core, "PUT", "/a2a/roles/developer/policy",
+        json!({ "document": { "delegation": { "allowed_roles": ["qa"] } }, "sourceHash": "dev-1" }));
+    let mut grant = terms(&pm);
+    grant["developer"]["permissionMode"] = json!("approval_required");
+    let token = authorize(&core, "dot", grant);
+    let (status, started) = secretary(at, "POST", "/developers", &token, Some(developer("build [slow]", "d1")));
+    assert_eq!(status, 200, "{started}");
+    let task = started["taskId"].as_str().unwrap().to_owned();
+    wait_for("the developer to be working", || state_of(&core, &task) == "TASK_STATE_WORKING");
+    let thread: String = fixture.sql(|db| db.query_row("SELECT serving_thread FROM tasks WHERE task_id = ?1", [&task], |r| r.get(0)));
+    assert_eq!(last_mode_on(&fixture, &thread), "approval_required");
+
+    // The person raises the thread's own settings, as a turn of theirs would: a wake stays held.
+    fixture.sql(|db| db.execute("UPDATE thread_execution SET permission_mode = 'full_access' WHERE thread_id = ?1", [&thread]));
+    let (status, answer) = tool(&core, &fixture.key_of(&thread), "delegate",
+        json!({ "operationId": "qa", "assigneeAgent": "qa-a", "text": "check [slow]" }));
+    assert_eq!(status, 200, "{answer}");
+    let child = id_of(&answer);
+    wait_for("the child to be working", || state_of(&core, &child) == "TASK_STATE_WORKING");
+    assert_eq!(last_mode_on(&fixture, &fixture.serving("qa-a")), "approval_required");
+
+    // Removing the grant stops the whole tree.
+    operator(&core, "DELETE", "/a2a/secretaries/dot", Value::Null);
+    assert_eq!(state_of(&core, &task), "TASK_STATE_CANCELED");
+    assert_eq!(state_of(&core, &child), "TASK_STATE_CANCELED");
+    wait_for("the runs to stop", || fixture.count("SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running')") == 0);
+    // The person is to be told of the grant's making and removal; with no inbox it stays kept.
+    for title in ["Secretary authorized", "Secretary authorization removed"] {
+        assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM secretary_notices WHERE title = '{title}'")), 1, "{title}");
+    }
+}
+
+#[test]
+fn a_thread_swapped_out_of_the_grant_keeps_nothing_of_it() {
+    let fixture = Fixture::new("secretary-swap");
+    working_folder_exists(&fixture);
+    let (core, at) = start_serving_sessions(&fixture);
+    let pm = full_access_world(&fixture, &core);
+    let token = authorize(&core, "dot", terms(&pm));
+    let (_, sent) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship [slow]", "m1")));
+    let message = sent["taskId"].as_str().unwrap().to_owned();
+    wait_for("the thread to be working on it", || state_of(&core, &message) == "TASK_STATE_WORKING");
+
+    // The same name now means another thread: what was sent to the old one stops, and is not carried over.
+    let other = thread(&core, "pm-a");
+    operator(&core, "PUT", "/a2a/secretaries/dot", json!({ "grant": terms(&other) }));
+    assert_eq!(state_of(&core, &message), "TASK_STATE_CANCELED");
+    wait_for("its run to stop", || fixture.count("SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running')") == 0);
+    let (_, again) = secretary(at, "POST", "/messages", &token, Some(to_pm("ship [slow]", "m1")));
+    assert_eq!(again["taskId"].as_str(), Some(message.as_str()), "{again}");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM tasks"), 1);
+}

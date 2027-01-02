@@ -297,6 +297,7 @@ async fn serve() -> Result<(), &'static str> {
         .merge(a2a_http::routes())
         .merge(a2a_remote::http::routes())
         .merge(a2a_serve::operator::routes())
+        .merge(a2a_serve::secretary::http::operator_routes())
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         // Added after the layer: a thread's key opens these, not Core's token.
         .merge(inbox_tools::tool_routes())
